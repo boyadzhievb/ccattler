@@ -1,8 +1,20 @@
 name: E2E Cluster Test
 
-# Manual only while testbed-100.77 hosts the HA VM set (design/TESTING.md
-# "HA cluster on testbed-100.77"); restore the push trigger afterwards.
+# Code pushes run here, on testbed-100.77 (user decision 2026-11-30): the fast
+# check on every push, whoami on the bridged-LAN cluster. The Deploy Testbed on
+# m4800 runs only by hand (full runs). The host has 16 GB and never runs the HA
+# VM set next to this one (design/TESTING.md "HA cluster on testbed-100.77"):
+# while the HA set is up, a push run is skipped with a notice.
 on:
+  push:
+    branches:
+      - master
+      - "m[0-9]*-*"
+    paths-ignore:
+      - "openspec/**"
+      - "design/**"
+      - "website/**"
+      - "**/*.md"
   workflow_dispatch:
     inputs:
       workload:
@@ -38,27 +50,46 @@ on:
           - "nftables"
           - "ebpf"
 
+# Push runs replace each other (only the newest runs); manual runs never get
+# cancelled, and the two never share a group. The single e2e runner keeps them
+# from overlapping.
 concurrency:
-  group: baremetal-e2e
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'push' && 'baremetal-e2e-push' || 'baremetal-e2e' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   e2e:
     runs-on: [self-hosted, e2e]
     timeout-minutes: 45
     steps:
+      - name: Skip next to the HA VM set
+        id: ha_guard
+        run: |
+          if virsh -c qemu:///system list --name | grep -q -- '-cca-ha-lan-'; then
+            if [[ "${{ github.event_name }}" == "push" ]]; then
+              echo "::notice::the HA VM set is running on this host (16 GB); push run skipped"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::the HA VM set is running; stop it first (16 GB host)"
+              exit 1
+            fi
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: ${{ steps.ha_guard.outputs.skip != 'true' }}
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        if: ${{ steps.ha_guard.outputs.skip != 'true' }}
         with:
           go-version-file: go.mod
           cache: false
 
       - name: Clear existing workloads
-        if: ${{ inputs.clear_first == true }}
+        if: ${{ inputs.clear_first == true && steps.ha_guard.outputs.skip != 'true' }}
         run: ./test/e2e/cluster_test.sh --env lan --clear-workloads
 
       - name: Run e2e cluster test
+        if: ${{ steps.ha_guard.outputs.skip != 'true' }}
         run: |
           WORKLOAD="${{ inputs.workload || 'whoami' }}"
           DATAPLANE="${{ inputs.dataplane || 'auto' }}"

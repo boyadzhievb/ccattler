@@ -39,29 +39,33 @@ The replay SHALL run only the cases whose name matches the given pattern when on
 - **THEN** the replay exits non-zero naming the pattern
 - Check: `test/e2e/adversarial/run_selftest.sh`
 
-### Requirement: A code push starts a fast run
-A push to `master` or to a milestone branch that changes anything outside `openspec/`, `design/`, `website/` and Markdown files SHALL start a Deploy Testbed run with the workloads whoami and WordPress, the quick checks only, and the replay cases the push adds or changes. Docs-only pushes and tags SHALL start nothing. Of several pending push runs only the newest SHALL run, and a push run SHALL never cancel or replace a run started by hand.
+### Requirement: A code push starts a fast run on the E2E testbed
+A code push to `master` or a milestone branch (not docs-only, not a tag) SHALL start an E2E run (`e2e.yml`), with the
+workload whoami, on the bridged-LAN cluster of testbed-100.77, and SHALL NOT start a Deploy Testbed run. Only the
+newest pending push run SHALL run, and it SHALL never cancel a run started by hand.
+
+#### Scenario: Next to the HA set
+- **WHEN** a push run starts while the HA VM set runs on that host
+- **THEN** it is skipped with a notice, and the HA set keeps running
+- Check: `e2e-run:push-skips-next-to-ha`
 
 #### Scenario: Code push
 - **WHEN** a commit changing Go code is pushed to `master`
-- **THEN** a Deploy Testbed run starts with workloads whoami and WordPress, logs `skipped check groups: gate-tls,node-failure,multiport,warmzero`, runs the WordPress checks, and runs no replay case unless the push changed `cases.yml`
-- Check: `deploy-run:push-fast`, selection self-test `push uses whoami and wordpress`
-
-#### Scenario: Push with a changed replay case
-- **WHEN** a pushed commit adds the case `scale-upper-bound` to `test/e2e/adversarial/cases.yml`
-- **THEN** the push run replays exactly that case
-- Check: `deploy-run:push-changed-case`
+- **THEN** an E2E run starts on testbed-100.77 with workload whoami, and no Deploy Testbed run starts
+- Check: `e2e-run:push-fast` (the first code push after the change; its run ID is recorded)
+- Note: changed by direct user decision on 2026-11-30, without an OpenSpec change, because the CI layout is
+  infrastructure. Until then the push run was a Deploy Testbed fast run on m4800.
 
 #### Scenario: Docs-only push
 - **WHEN** a push changes only files under `openspec/` and `design/`
-- **THEN** no Deploy Testbed run starts
-- Check: `deploy-run:push-docs-only`
+- **THEN** no E2E and no Deploy Testbed run starts
+- Check: `e2e-run:push-docs-only`
 
-#### Scenario: Push while a manual full run is in progress
-- **GIVEN** a manual full run is running
-- **WHEN** two code pushes follow
-- **THEN** the full run completes, the older push run is cancelled or never starts, and the newest push run runs after the full run
-- Check: `deploy-run:push-vs-manual`
+#### Scenario: Push while the HA set is up
+- **GIVEN** the HA VM set (`cca-ha-lan-*`) is running on testbed-100.77
+- **WHEN** a code push arrives
+- **THEN** the push run logs "the HA VM set is running on this host (16 GB); push run skipped", ends successfully, and the HA VMs keep running
+- Check: `e2e-run:push-skips-next-to-ha`
 
 ### Requirement: WordPress is a deploy workload
 The deploy test SHALL be able to deploy WordPress (MariaDB, two WordPress instances sharing an uploads volume, two nginx with a configuration file, a gate) and SHALL check that the site answers through its service VIP and through the gate.

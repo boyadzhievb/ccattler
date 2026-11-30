@@ -80,7 +80,7 @@ Three vmherd VMs (Debian cloud image) on testbed-100.77, attached to the host br
 - Images come from the `registry:2` container on testbed-100.77 (`192.168.100.77:5000`).
 - VMs stay running after a run (failed runs keep them for inspection); destroy with `cd test/e2e/vm-lan && vmherd destroy`.
 
-Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; manual dispatch only while the HA set occupies the host, see "HA cluster on testbed-100.77")
+Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; runs on every code push and by hand; a push run is skipped while the HA set is up, see "HA cluster on testbed-100.77")
 
 ### Deploy cluster (libvirt VMs on m4800)
 
@@ -111,14 +111,13 @@ The adversarial replay runs all cases in `cases.yml`, or only those whose name m
 
 Self-tests that need no cluster: `test/e2e/check_groups_selftest.sh`, `test/e2e/adversarial/run_selftest.sh`, `test/e2e/select_deploy_checks_selftest.sh`.
 
-#### Deploy Testbed runs: manual, push, full (M231)
+#### Deploy Testbed runs: manual only, full or narrowed (M231)
 
-`test/e2e/select_deploy_checks.sh` decides what a run executes; the workflow only passes it the trigger and the form.
+`test/e2e/select_deploy_checks.sh` decides what a run executes; the workflow only passes it the form.
 
 - **Manual (Run workflow)**: the form's workload list, one checkbox per slow group plus the replay (all ticked by default) and a replay case filter. Running the form unchanged is a full run.
-- **Push** to `master` or a milestone branch (`m<number>-…`), except pushes that only change `openspec/`, `design/`, `website/` or Markdown: workloads whoami and WordPress (WordPress since M232), the quick checks, and only the replay cases the push added or changed (none → no replay; a new branch → all). Only the newest push run runs; a push never cancels or replaces a manual run.
-  Limitation: a push run replays the cases changed since the commit before *that* push. If a push run is cancelled or replaced by a newer push, the cases only the earlier push changed are not replayed by any push run; the next full run replays them.
-- **Full run**: at least the default workloads (airflow, whoami, whoami-multiport, gate-tls), no group skipped, every replay case. The job summary says `full run` only when the run was planned as full and both the deploy and the replay step passed; otherwise it names what it was (partial, or incomplete with each step's outcome). **The Deploy Testbed run that closes a milestone must be a full run**; partial and push runs are for iterating.
+- **No push runs here** (user decision 2026-11-30): a code push runs the E2E workflow on testbed-100.77 instead (`e2e.yml`, whoami on the LAN cluster; see "E2E cluster" and design/graphs/CI_GRAPH.md), so m4800 serves only runs started by hand.
+- **Full run**: at least the default workloads (airflow, whoami, whoami-multiport, gate-tls), no group skipped, every replay case. The job summary says `full run` only when the run was planned as full and both the deploy and the replay step passed; otherwise it names what it was (partial, or incomplete with each step's outcome). **The Deploy Testbed run that closes a milestone must be a full run**; partial runs are for iterating.
 
 ### Resource requirements for workloads
 
@@ -195,7 +194,7 @@ sudo systemctl start actions.runner.boyadzhievb-ccattler.y510p.service
 
 The HA servers listen on the host IP only: on a control-plane host use `CCA_API=<host ip>:9770 sudo -E cca …`.
 
-While the HA set occupies the host (since 2026-11-11), `e2e.yml`, `e2e-extended.yml` and `upgrade-test.yml` run only on manual dispatch (their push, schedule and release triggers are removed); restore them when the e2e set returns.
+Since 2026-11-30, `e2e.yml` runs again on every code push (the fast check, whoami). While the HA set is up, a push run is skipped with a notice and never stops it; a manual `e2e.yml` run refuses to start next to it. `e2e-extended.yml` and `upgrade-test.yml` stay manual only.
 
 ## Root key rotation (runbook, M178)
 

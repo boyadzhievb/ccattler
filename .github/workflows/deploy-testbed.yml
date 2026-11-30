@@ -1,7 +1,8 @@
 name: Deploy Testbed Cluster
 
-# Manual runs are full unless narrowed in the form; a code push to master or a
-# milestone branch starts a fast run (M231, design/TESTING.md). The run that
+# Manual runs only: full unless narrowed in the form (M231, design/TESTING.md).
+# Code pushes run the E2E workflow on testbed-100.77 instead (user decision
+# 2026-11-30), so m4800 serves only the runs started by hand. The run that
 # closes a milestone must be a full run: the job summary says which it was.
 
 on:
@@ -64,26 +65,14 @@ on:
         required: false
         default: ""
         type: string
-  push:
-    branches:
-      - master
-      - "m[0-9]*-*"
-    paths-ignore:
-      - "openspec/**"
-      - "design/**"
-      - "website/**"
-      - "**/*.md"
-
 # Read-only token whatever the repository default is; the job only reads the code.
 permissions:
   contents: read
 
-# Push runs replace each other (only the newest runs); manual runs never get
-# cancelled, and the two never share a group, so a push cannot replace a
-# pending manual run. The single deploy runner keeps them from overlapping.
+# Manual runs never cancel each other; the single deploy runner keeps them from overlapping.
 concurrency:
-  group: ${{ github.event_name == 'push' && 'testbed-deploy-push' || 'testbed-deploy' }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  group: testbed-deploy
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -92,7 +81,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0  # push runs compare cases.yml with the commit before the push
           persist-credentials: false  # nothing pushes; keep the token out of .git/config on the runner
 
       - name: Clear existing workloads
@@ -110,7 +98,6 @@ jobs:
         id: selection
         shell: bash  # pipefail: a failing selection must fail the step, not reach tee's exit code
         env:
-          EVENT_NAME: ${{ github.event_name }}
           WORKLOAD_INPUT: ${{ inputs.workload }}
           CHECK_GATE_TLS: ${{ inputs.check_gate_tls }}
           CHECK_NODE_FAILURE: ${{ inputs.check_node_failure }}
@@ -118,7 +105,6 @@ jobs:
           CHECK_WARMZERO: ${{ inputs.check_warmzero }}
           RUN_ADVERSARIAL: ${{ inputs.run_adversarial }}
           ADVERSARIAL_CASES: ${{ inputs.adversarial_cases }}
-          BEFORE_SHA: ${{ github.event.before }}
         run: ./test/e2e/select_deploy_checks.sh | tee -a "$GITHUB_OUTPUT"
 
       - name: Install vmherd
