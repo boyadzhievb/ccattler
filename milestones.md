@@ -607,8 +607,8 @@ timestamps one second apart.
   two reconciles must inject every clock.
 - **Found on 2026-11-30:** warm-zero is a second case with a live clock.
 
-OpenSpec change: [`determinism-test-clocks`](openspec/changes/determinism-test-clocks/) (approved by the user
-2026-11-30; implementing).
+OpenSpec change: [`determinism-test-clocks`](openspec/changes/archive/2026-11-30-determinism-test-clocks/)
+(approved by the user 2026-11-30; released v1.102.0-beta and archived 2026-11-30).
 
 ### Phase 284 — Concurrent First Start Can Refuse a Complete Keyring (M284, bug, to reproduce first)
 
@@ -627,8 +627,8 @@ already noted as flaky before). It passes alone (30/30). Milestone by user decis
 - **Note for M283:** its signing-key bootstrap uses the same create-only pattern and must not copy this race. "A
   losing replica loads the winner's key" must re-read after the lost transaction.
 
-OpenSpec change: [`keyring-bootstrap-race`](openspec/changes/keyring-bootstrap-race/) (approved by the user 2026-11-30, "go";
-checklist in its `tasks.md`).
+OpenSpec change: [`keyring-bootstrap-race`](openspec/changes/archive/2026-11-30-keyring-bootstrap-race/) (approved by
+the user 2026-11-30, "go"; released v1.101.0-beta and archived 2026-11-30).
 
 ### Phase 283 — API Tokens Survive Restarts and Work on Every Replica (M283, security bug)
 
