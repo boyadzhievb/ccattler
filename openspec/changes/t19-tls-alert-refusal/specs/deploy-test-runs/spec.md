@@ -9,7 +9,8 @@ alert arrived while the client was sending or receiving. Every other outcome SHA
 connection refused, an unloadable key, a successful handshake, or a non-certificate alert.
 
 #### Scenario: The refusal arrives during send or during receive
-- **GIVEN** etcd refusing a gate certificate, observed once as curl exit 55 and once as exit 56
+- **GIVEN** etcd refusing a gate certificate, once while the client is still sending data and once while it receives
+  (the two timings that gave curl exit 55 and 56)
 - **WHEN** T19 evaluates each probe
 - **THEN** both count as refused, and T19 passes
 - Check: the local harness `t19-alert-harness` (scratch, recorded in tasks.md); `deploy-run:gate-cert-not-client`

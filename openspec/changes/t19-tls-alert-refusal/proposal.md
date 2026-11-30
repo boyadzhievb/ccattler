@@ -28,8 +28,8 @@ In Deploy Testbed run 45995761994 (an M283 iteration run on 91c9e1e), T19 failed
   - **This also closes a second weakness:** a `protocol version` alert can no longer count as a refusal.
 - **Every other outcome stays a failure:** a timeout, connection refused, a DNS failure, a key curl cannot load, a
   handshake that succeeds, or any non-certificate alert.
-- **The probe stays as safe as before:** curl still runs as root on the node, and the key and token are never
-  printed or put in argv. Only the code, the exit and the alert name come back.
+- **The probe stays as safe as before:** it runs as root on the node (`openssl s_client` since decision A), and the
+  key and token are never printed or put in argv. Only the alert name, or the outcome without one, comes back.
 
 ## Capabilities
 

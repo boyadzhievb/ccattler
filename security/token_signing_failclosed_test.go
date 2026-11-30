@@ -32,19 +32,19 @@ type refusingLegacyKeyProvider struct {
 }
 
 // WrapKey counts the call and refuses it.
-func (refusingProvider *refusingLegacyKeyProvider) WrapKey(context.Context, []byte) ([]byte, error) {
-	refusingProvider.useCount.Add(1)
+func (refusingLegacyKeyProvider *refusingLegacyKeyProvider) WrapKey(context.Context, []byte) ([]byte, error) {
+	refusingLegacyKeyProvider.useCount.Add(1)
 	return nil, errRefusingLegacyKeyProvider
 }
 
 // UnwrapKey counts the call and refuses it.
-func (refusingProvider *refusingLegacyKeyProvider) UnwrapKey(context.Context, []byte) ([]byte, error) {
-	refusingProvider.useCount.Add(1)
+func (refusingLegacyKeyProvider *refusingLegacyKeyProvider) UnwrapKey(context.Context, []byte) ([]byte, error) {
+	refusingLegacyKeyProvider.useCount.Add(1)
 	return nil, errRefusingLegacyKeyProvider
 }
 
 // ProviderName names the stand-in.
-func (refusingProvider *refusingLegacyKeyProvider) ProviderName() string {
+func (refusingLegacyKeyProvider *refusingLegacyKeyProvider) ProviderName() string {
 	return "refusing-legacy"
 }
 

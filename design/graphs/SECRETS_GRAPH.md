@@ -72,7 +72,7 @@ encryptedStorePrefixes [security/keyring.go:78] = secrets/, credentials/, keyrin
 KeyringEnvelopeCodec.SealEnvelopeForKey [security/envelope_codec.go:111] → legacy present ? SealEnvelope(legacy) : SealEnvelopeV2ForKey
 KeyringEnvelopeCodec.SealEnvelopeV2ForKey [:125] → sealEnvelopeV2(active KEK, AAD=storeKey) in every legacy state
   (also called directly for keys no agent opens: keyring/token-signing/key/{kid}, M283 SA1-M1)
-KeyringEnvelopeCodec.OpenEnvelopeForKey [:125] → isEnvelopeV2 ? openEnvelopeV2Payload(KEK[version]) : legacy (refused once retired)
+KeyringEnvelopeCodec.OpenEnvelopeForKey [:133] → isEnvelopeV2 ? openEnvelopeV2Payload(KEK[version]) : legacy (refused once retired)
 Callers: SecretStore.PutSecret/GetSecretThroughStore, CredentialStore, SealSecretValue(codec, storeKey, ...),
          RouteTLSController and GateKeyMigrationController (the server passes keyringCodec directly)
 
