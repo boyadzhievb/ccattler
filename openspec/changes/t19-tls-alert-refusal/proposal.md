@@ -18,9 +18,14 @@ In Deploy Testbed run 45995761994 (an M283 iteration run on 91c9e1e), T19 failed
 
 ## What Changes
 
-- **T19 recognizes a refusal by the TLS alert itself.** curl's error message must name a certificate alert
-  (`unknown ca`, `bad certificate`, `certificate required`). A refusal counts whether it arrives during send or
-  receive.
+- **T19 recognizes a refusal by the TLS alert itself.** The peer must send a certificate alert (`unknown ca`,
+  `bad certificate`, `certificate required`).
+  - **Revised by user decision (2026-11-30, option A):** the refusal probes use `openssl s_client`, as root on the
+    node, sending no data, with a bounded timeout. They verify the server against the right CA, and pass only on
+    the peer certificate alert. The positive controls keep curl.
+  - **Why:** M287's harness showed that curl's exit-55 text ("Send failure: Broken pipe") never names the alert,
+    because OpenSSL does not read it once a send fails.
+  - **This also closes a second weakness:** a `protocol version` alert can no longer count as a refusal.
 - **Every other outcome stays a failure:** a timeout, connection refused, a DNS failure, a key curl cannot load, a
   handshake that succeeds, or any non-certificate alert.
 - **The probe stays as safe as before:** curl still runs as root on the node, and the key and token are never
