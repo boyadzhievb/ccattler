@@ -284,7 +284,8 @@ func TestDeterministicPlanVerification(t *testing.T) {
 
 // TestDeterministicPlanCasesFreezeClocks guards TestDeterministicPlanVerification (M285): every case whose
 // controller has an injectable clock (a func() time.Time field) must replace the wall-clock default, or two
-// reconciles a tick apart can differ.
+// reconciles a tick apart can differ. Limit: it sees only top-level fields of exactly that type, not nested,
+// named-type or wrapped clocks (M285 L1, D2); a clock refactor to one of those forms must extend this guard.
 func TestDeterministicPlanCasesFreezeClocks(t *testing.T) {
 	wallClockPointer := reflect.ValueOf(time.Now).Pointer()
 	clockFunctionType := reflect.TypeOf(time.Now)

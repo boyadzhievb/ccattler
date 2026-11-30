@@ -43,6 +43,9 @@ Milestone M285. Test-only (`skip_specs`); see proposal.md.
     embedded or named-type clock (or a wrapper closure, D2) would slip past. None exists today.
   - L2 out of scope: credential_broker.go:158,234, keyring_migration.go:84 and route_tls.go:281 read the wall clock
     with no injectable field. None is a determinism case today; a future case for one could not be frozen.
+  User decision (2026-11-30): M285 approved, no second round. L1 accepted as a guard limit, kept visible in the
+  guard's doc comment; L2 stays outside M285, and those four reads remain determinism gaps this change does not
+  cover.
 - [ ] 3.3 A full Deploy Testbed run that passes (job summary `full run`), which may be shared with the next
   milestone; record the run ID.
 
