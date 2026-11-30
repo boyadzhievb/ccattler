@@ -74,3 +74,19 @@ reach" to "for the printed etcd client rule".
   - without it, the main block prints no 2379 rule, and the note prints only `<your node network>`-scoped commands
     and names the flag (`TestSetupScriptLeavesEtcdClientPortClosedWithoutNetworks`).
   The user also placed the ufw detection fix (`'^Status: active'` instead of the substring `active`) in M286.
+
+### D5: Rules added from the task 1.1 evidence (2026-11-30, the user approved: "yes")
+
+The task 1.1 evidence is in tasks.md: Rocky 9.8 with firewalld and Debian 13 with ufw, single host, steps A–E.
+- **New port-list entry, needed on every host with either firewall:** 53/udp and 53/tcp to the node, from the
+  cluster CIDR, for the agent's DNS forwarder (`cca agent` listens on `<advertise address>:53`,
+  cmd/cca/command_agent.go:236). Containers resolve names through it, and firewalld and ufw both reject it until
+  it's opened. The printed rule's source is the cluster's `--cluster-cidr`, or the default `10.100.0.0/16`, never a
+  literal. The guide's port table gets the matching row.
+- **New ufw rule, needed on every host:** `ufw route allow in on cca0` and `ufw route allow out on cca0`. ufw's
+  packaged forward policy is DROP, which blocks container egress and the VIP even on a single host. firewalld
+  needs no equivalent, because forwarding worked there with nothing opened.
+- **Labelled "not needed on a single host":** firewalld masquerade and the ufw route rules on `cca-vxlan0` (steps D
+  and E). Whether several nodes need them is decided by task 3.2 (the two-node check). If they aren't needed there
+  either, removing them is a further decision for the user.
+- The spec's firewalld and ufw scenarios and the labelled-forwarding scenario are updated to match.

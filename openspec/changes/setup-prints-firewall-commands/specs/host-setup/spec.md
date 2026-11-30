@@ -79,14 +79,15 @@ SHALL print where the port list is. Firewalling is the operator's job (kubeadm m
 - **GIVEN** firewalld running (`firewall-cmd --state` answers `running`)
 - **WHEN** the generated `setup.sh` runs
 - **THEN** the only `firewall-cmd` call it makes is `firewall-cmd --state`, and it prints the firewalld commands
-  for 2379/tcp (per the etcd rule above), 9770/tcp, 15353/udp and 4789/udp, the masquerade rule, and the reload
+  for 2379/tcp (per the etcd rule above), 9770/tcp, 15353/udp and 4789/udp, 53/udp and 53/tcp from the cluster
+  CIDR (added 2026-11-30, design.md D5), the masquerade rule, and the reload
 - Test: `TestSetupScriptNeverChangesHostFirewall/firewalld` (fake tools log every call)
 
 #### Scenario: ufw active
 - **GIVEN** ufw active (`ufw status` answers `Status: active`)
 - **WHEN** the generated `setup.sh` runs
-- **THEN** the only `ufw` call it makes is `ufw status`, and it prints the ufw commands for the same ports and the
-  route rules on `cca-vxlan0`
+- **THEN** the only `ufw` call it makes is `ufw status`, and it prints the ufw commands for the same ports, the
+  route rules on the container bridge `cca0` (added 2026-11-30, design.md D5), and the route rules on `cca-vxlan0`
 - Test: `TestSetupScriptNeverChangesHostFirewall/ufw`
 
 #### Scenario: No host firewall active
@@ -108,8 +109,9 @@ SHALL print where the port list is. Firewalling is the operator's job (kubeadm m
 - **GIVEN** the single-host verification recorded in this change's design.md (Rocky 9 with firewalld, Debian 13
   with ufw: container egress, a service VIP, DNS and a gate, with the firewall active and nothing opened)
 - **WHEN** the generated `setup.sh` prints the forwarding rules
-- **THEN** each rule's label matches that evidence ("needed on every host" or "needed only with several nodes"),
-  and the guide says the same
+- **THEN** each rule's label matches that evidence ("needed on every host" or "not needed on a single host"; the
+  several-node need is settled by the two-node check), and the guide says the same (changed 2026-11-30, design.md
+  D5)
 - Test: `TestSetupScriptNeverChangesHostFirewall` (asserts the labels); Check: `install-host:m286-firewalld-rocky`,
   `install-host:m286-ufw-debian` (by hand, the verification itself)
 
