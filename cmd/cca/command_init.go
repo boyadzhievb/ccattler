@@ -88,7 +88,7 @@ func parseInitCommandArgs(args []string) (initCommandConfig, error) {
 	flagSet.StringVar(&parsedConfig.existingEtcdAccessCAKeyPath, "etcd-access-ca-key", "", "private key of the existing etcd access CA")
 	flagSet.StringVar(&parsedConfig.existingGateHTTPSCAPath, "gate-https-ca", "", "existing gate HTTPS CA to reuse (HA setup)")
 	flagSet.StringVar(&parsedConfig.existingGateHTTPSCAKeyPath, "gate-https-ca-key", "", "private key of the existing gate HTTPS CA")
-	flagSet.Func("etcd-client-cidr", "network allowed to reach etcd on 2379/tcp (repeatable or comma-separated)", func(flagValue string) error {
+	flagSet.Func("etcd-client-cidr", "network for the printed etcd client rule on 2379/tcp; setup.sh prints, never runs, firewall commands (repeatable or comma-separated)", func(flagValue string) error {
 		parsedNetworks, cidrError := parseEtcdClientCIDRs(flagValue)
 		parsedConfig.etcdClientNetworks = append(parsedConfig.etcdClientNetworks, parsedNetworks...)
 		return cidrError
@@ -728,81 +728,6 @@ func buildSetupScript(advertiseAddress string, nodeID string, sourceDirectory st
 	scriptBuilder.WriteString("echo '  Check status:      cca status'\n")
 
 	return scriptBuilder.String()
-}
-
-// buildSetupScriptFirewallStep returns the setup.sh step that opens the
-// CCattler ports in ufw or firewalld when either is active: VXLAN, the API
-// port, and the etcd client port only from etcdClientNetworks (D5).
-func buildSetupScriptFirewallStep(etcdClientNetworks []*net.IPNet) string {
-	var scriptBuilder strings.Builder
-	scriptBuilder.WriteString("echo '==> Opening VXLAN port (UDP 4789) in host firewall'\n")
-	scriptBuilder.WriteString("HOST_FIREWALL=\n")
-	scriptBuilder.WriteString("if command -v ufw >/dev/null 2>&1 && ufw status | grep -q 'active'; then\n")
-	scriptBuilder.WriteString("    HOST_FIREWALL=ufw\n")
-	scriptBuilder.WriteString("    ufw allow 4789/udp comment 'CCattler VXLAN'\n")
-	fmt.Fprintf(&scriptBuilder, "    ufw allow %s/tcp comment 'CCattler API'\n", defaultAPIListenPort)
-	for _, etcdClientNetwork := range etcdClientNetworks {
-		fmt.Fprintf(&scriptBuilder, "    ufw allow from %s to any port %s proto tcp comment 'CCattler etcd clients'\n",
-			etcdClientNetwork, setupScriptEtcdClientPort)
-	}
-	scriptBuilder.WriteString("    ufw route allow in on cca-vxlan0 comment 'CCattler VXLAN forward'\n")
-	scriptBuilder.WriteString("    ufw route allow out on cca-vxlan0 comment 'CCattler VXLAN forward'\n")
-	scriptBuilder.WriteString("elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state 2>/dev/null | grep -q running; then\n")
-	scriptBuilder.WriteString("    HOST_FIREWALL=firewalld\n")
-	scriptBuilder.WriteString("    firewall-cmd --permanent --add-port=4789/udp\n")
-	fmt.Fprintf(&scriptBuilder, "    firewall-cmd --permanent --add-port=%s/tcp\n", defaultAPIListenPort)
-	for _, etcdClientNetwork := range etcdClientNetworks {
-		fmt.Fprintf(&scriptBuilder, "    firewall-cmd --permanent --add-rich-rule="+setupScriptFirewalldEtcdRule+"\n",
-			firewalldAddressFamily(etcdClientNetwork), etcdClientNetwork, setupScriptEtcdClientPort)
-	}
-	scriptBuilder.WriteString("    firewall-cmd --permanent --add-masquerade\n")
-	scriptBuilder.WriteString("    firewall-cmd --reload\n")
-	scriptBuilder.WriteString("fi\n\n")
-	if len(etcdClientNetworks) == 0 {
-		scriptBuilder.WriteString(buildSetupScriptEtcdPortClosedNote())
-	}
-	return scriptBuilder.String()
-}
-
-// setupScriptFirewalldEtcdRule is the firewalld rich rule that opens the etcd client
-// port to one network; its format verbs are the address family, the network and the port.
-const setupScriptFirewalldEtcdRule = `'rule family="%s" source address="%s" port port="%s" protocol="tcp" accept'`
-
-// setupScriptEtcdFamilyPlaceholder stands for the rich-rule family of the operator's
-// network, which the note cannot know.
-const setupScriptEtcdFamilyPlaceholder = "<ipv4 or ipv6>"
-
-// setupScriptEtcdPortPlaceholder stands for the operator's node network in the
-// printed commands when cca init got no --etcd-client-cidr.
-const setupScriptEtcdPortPlaceholder = "<your node network>"
-
-// firewalldAddressFamily returns the firewalld rich-rule family of a network.
-func firewalldAddressFamily(network *net.IPNet) string {
-	if network.IP.To4() != nil {
-		return "ipv4"
-	}
-	return "ipv6"
-}
-
-// buildSetupScriptEtcdPortClosedNote returns the setup.sh lines printed without
-// --etcd-client-cidr: whether the active firewall keeps 2379/tcp closed or no
-// firewall is active, and the commands that open it for one network (D5).
-func buildSetupScriptEtcdPortClosedNote() string {
-	var noteBuilder strings.Builder
-	noteBuilder.WriteString("if [ -n \"$HOST_FIREWALL\" ]; then\n")
-	fmt.Fprintf(&noteBuilder, "    echo \"NOTE: $HOST_FIREWALL is active and setup.sh did not open the etcd client port %s/tcp, because\"\n", setupScriptEtcdClientPort)
-	noteBuilder.WriteString("    echo 'cca init got no --etcd-client-cidr. Agents on worker hosts need it. Open it only for your node network:'\n")
-	noteBuilder.WriteString("else\n")
-	fmt.Fprintf(&noteBuilder, "    echo 'NOTE: No ufw or firewalld is active, so neither blocks the etcd client port %s/tcp. If you enable one,'\n", setupScriptEtcdClientPort)
-	noteBuilder.WriteString("    echo 'open the port only for your node network (cca init --etcd-client-cidr does this when one is active):'\n")
-	noteBuilder.WriteString("fi\n")
-	noteBuilder.WriteString("cat <<'ETCD_PORT_NOTE'\n")
-	fmt.Fprintf(&noteBuilder, "  firewalld: firewall-cmd --permanent --add-rich-rule="+setupScriptFirewalldEtcdRule+" && firewall-cmd --reload\n",
-		setupScriptEtcdFamilyPlaceholder, setupScriptEtcdPortPlaceholder, setupScriptEtcdClientPort)
-	fmt.Fprintf(&noteBuilder, "  ufw:       ufw allow from '%s' to any port %s proto tcp comment 'CCattler etcd clients'\n",
-		setupScriptEtcdPortPlaceholder, setupScriptEtcdClientPort)
-	noteBuilder.WriteString("ETCD_PORT_NOTE\n\n")
-	return noteBuilder.String()
 }
 
 // buildSetupScriptEtcdStep returns the setup.sh step that finds the etcd

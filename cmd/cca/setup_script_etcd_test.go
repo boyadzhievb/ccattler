@@ -47,20 +47,23 @@ echo "chown $*" >> "$FAKE_CALL_LOG"
 `,
 	"firewall-cmd": `#!/bin/sh
 echo "firewall-cmd $*" >> "$FAKE_CALL_LOG"
+if [ "$1" = "--state" ] && [ -n "${FAKE_HOST_FIREWALL_INACTIVE:-}" ]; then echo "not running"; exit 252; fi
 if [ "$1" = "--state" ]; then echo running; fi
 `,
 	"ufw": `#!/bin/sh
 echo "ufw $*" >> "$FAKE_CALL_LOG"
+if [ "$1" = "status" ] && [ -n "${FAKE_HOST_FIREWALL_INACTIVE:-}" ]; then echo "Status: inactive"; exit 0; fi
 if [ "$1" = "status" ]; then echo "Status: active"; fi
 `,
 }
 
 // setupScriptStepOptions places etcd and selects the fakes for one setup.sh step run.
 type setupScriptStepOptions struct {
-	etcdOnPath          bool     // a fake etcd is on the script's PATH
-	etcdInRootLocations []string // root-relative paths of extra fake etcd binaries, e.g. /usr/local/bin/etcd
-	etcdUnitExists      bool     // systemctl cat etcd.service succeeds
-	omitFakeTools       []string // fake tools left off PATH (e.g. ufw for the firewalld case)
+	etcdOnPath           bool     // a fake etcd is on the script's PATH
+	etcdInRootLocations  []string // root-relative paths of extra fake etcd binaries, e.g. /usr/local/bin/etcd
+	etcdUnitExists       bool     // systemctl cat etcd.service succeeds
+	omitFakeTools        []string // fake tools left off PATH (e.g. ufw for the firewalld case)
+	hostFirewallInactive bool     // the fake ufw and firewall-cmd report an installed but inactive firewall
 }
 
 // setupScriptStepRun is the outcome of running one setup.sh step.
@@ -120,6 +123,9 @@ func runSetupScriptStep(t *testing.T, scriptStep string, options setupScriptStep
 	}
 	if options.etcdUnitExists {
 		command.Env = append(command.Env, "FAKE_ETCD_UNIT_EXISTS=1")
+	}
+	if options.hostFirewallInactive {
+		command.Env = append(command.Env, "FAKE_HOST_FIREWALL_INACTIVE=1")
 	}
 	output, runError := command.CombinedOutput()
 	callLog, _ := os.ReadFile(callLogPath) // #nosec G304 -- test temp file
@@ -281,35 +287,52 @@ func etcdClientPortCalls(toolCalls []string) []string {
 	return portCalls
 }
 
-// TestSetupScriptOpensEtcdClientPortOnlyToGivenNetworks: with --etcd-client-cidr
-// networks, the firewall step opens 2379/tcp only from those networks (one
-// source-restricted rule each), next to the API port and VXLAN, in firewalld and ufw.
-// It replaces TestSetupScriptOpensEtcdClientPort, which asserted the open-to-all
-// rule that the S2 decision (2026-11-24, option b) removed.
-func TestSetupScriptOpensEtcdClientPortOnlyToGivenNetworks(t *testing.T) {
+// readOnlyFirewallCalls are the only firewall calls setup.sh may make: the detection (M286).
+var readOnlyFirewallCalls = []string{"firewall-cmd --state", "ufw status"}
+
+// stateChangingFirewallCalls returns the logged firewall-cmd and ufw calls other than the read-only detection.
+func stateChangingFirewallCalls(toolCalls []string) []string {
+	var changingCalls []string
+	for _, toolCall := range toolCalls {
+		isFirewallCall := strings.HasPrefix(toolCall, "firewall-cmd") || strings.HasPrefix(toolCall, "ufw")
+		if isFirewallCall && !slices.Contains(readOnlyFirewallCalls, toolCall) {
+			changingCalls = append(changingCalls, toolCall)
+		}
+	}
+	return changingCalls
+}
+
+// printedEtcdClientRules returns the trimmed output lines that hold a 2379 firewalld or ufw rule.
+func printedEtcdClientRules(output string) []string {
+	var ruleLines []string
+	for _, outputLine := range strings.Split(output, "\n") {
+		if strings.Contains(outputLine, `port port="2379"`) || strings.Contains(outputLine, "port 2379 proto") {
+			ruleLines = append(ruleLines, strings.TrimSpace(outputLine))
+		}
+	}
+	return ruleLines
+}
+
+// TestSetupScriptPrintsEtcdClientRuleOnlyForGivenNetworks: with --etcd-client-cidr
+// networks, the firewall step prints one source-restricted 2379/tcp rule per network
+// for the active firewall and runs none of them (M286; it replaces
+// TestSetupScriptOpensEtcdClientPortOnlyToGivenNetworks, whose script opened the port).
+func TestSetupScriptPrintsEtcdClientRuleOnlyForGivenNetworks(t *testing.T) {
 	etcdClientNetworks := parseTestNetworks(t, "192.0.2.0/24", "198.51.100.0/25", "2001:db8::/64")
 	testCases := []struct {
-		name            string   // subcase name
-		omitTools       []string // the other firewall's fake is left off PATH
-		wantedPortCalls []string // every logged call that mentions 2379, in order
-		wantedCalls     []string // other calls that must appear
+		name               string   // subcase name
+		omitTools          []string // the other firewall's fake is left off PATH
+		wantedPrintedRules []string // every printed line that mentions 2379, in order
 	}{
-		{name: "firewalld", omitTools: []string{"ufw"}, wantedPortCalls: []string{
-			`firewall-cmd --permanent --add-rich-rule=rule family="ipv4" source address="192.0.2.0/24" port port="2379" protocol="tcp" accept`,
-			`firewall-cmd --permanent --add-rich-rule=rule family="ipv4" source address="198.51.100.0/25" port port="2379" protocol="tcp" accept`,
-			`firewall-cmd --permanent --add-rich-rule=rule family="ipv6" source address="2001:db8::/64" port port="2379" protocol="tcp" accept`,
-		}, wantedCalls: []string{
-			"firewall-cmd --permanent --add-port=" + defaultAPIListenPort + "/tcp",
-			"firewall-cmd --permanent --add-port=4789/udp",
-			"firewall-cmd --reload",
+		{name: "firewalld", omitTools: []string{"ufw"}, wantedPrintedRules: []string{
+			`firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.0.2.0/24" port port="2379" protocol="tcp" accept'`,
+			`firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="198.51.100.0/25" port port="2379" protocol="tcp" accept'`,
+			`firewall-cmd --permanent --add-rich-rule='rule family="ipv6" source address="2001:db8::/64" port port="2379" protocol="tcp" accept'`,
 		}},
-		{name: "ufw", omitTools: []string{"firewall-cmd"}, wantedPortCalls: []string{
-			"ufw allow from 192.0.2.0/24 to any port 2379 proto tcp comment CCattler etcd clients",
-			"ufw allow from 198.51.100.0/25 to any port 2379 proto tcp comment CCattler etcd clients",
-			"ufw allow from 2001:db8::/64 to any port 2379 proto tcp comment CCattler etcd clients",
-		}, wantedCalls: []string{
-			"ufw allow " + defaultAPIListenPort + "/tcp comment CCattler API",
-			"ufw allow 4789/udp comment CCattler VXLAN",
+		{name: "ufw", omitTools: []string{"firewall-cmd"}, wantedPrintedRules: []string{
+			"ufw allow from 192.0.2.0/24 to any port 2379 proto tcp comment 'CCattler etcd clients'",
+			"ufw allow from 198.51.100.0/25 to any port 2379 proto tcp comment 'CCattler etcd clients'",
+			"ufw allow from 2001:db8::/64 to any port 2379 proto tcp comment 'CCattler etcd clients'",
 		}},
 	}
 	for _, testCase := range testCases {
@@ -318,12 +341,62 @@ func TestSetupScriptOpensEtcdClientPortOnlyToGivenNetworks(t *testing.T) {
 			if stepRun.exitError != nil {
 				t.Fatalf("firewall step failed: %v\n%s", stepRun.exitError, stepRun.output)
 			}
-			if portCalls := etcdClientPortCalls(stepRun.toolCalls); !slices.Equal(portCalls, testCase.wantedPortCalls) {
-				t.Errorf("etcd port calls:\n%s\nwant:\n%s", strings.Join(portCalls, "\n"), strings.Join(testCase.wantedPortCalls, "\n"))
+			if changingCalls := stateChangingFirewallCalls(stepRun.toolCalls); len(changingCalls) != 0 {
+				t.Errorf("state-changing firewall calls:\n%s", strings.Join(changingCalls, "\n"))
 			}
-			for _, wantedCall := range testCase.wantedCalls {
-				if !slices.Contains(stepRun.toolCalls, wantedCall) {
-					t.Errorf("missing call %q; calls:\n%s", wantedCall, strings.Join(stepRun.toolCalls, "\n"))
+			if printedRules := printedEtcdClientRules(stepRun.output); !slices.Equal(printedRules, testCase.wantedPrintedRules) {
+				t.Errorf("printed etcd rules:\n%s\nwant:\n%s", strings.Join(printedRules, "\n"), strings.Join(testCase.wantedPrintedRules, "\n"))
+			}
+		})
+	}
+}
+
+// TestSetupScriptNeverChangesHostFirewall: whether firewalld or ufw is active or
+// neither is, the firewall step only runs the read-only detection, and with one
+// active it prints that firewall's commands for every port it prints (15353/udp
+// included) and the forwarding rules, which it never runs (M286).
+func TestSetupScriptNeverChangesHostFirewall(t *testing.T) {
+	etcdClientNetworks := parseTestNetworks(t, "192.0.2.0/24")
+	testCases := []struct {
+		name                 string   // subcase name
+		omitTools            []string // the other firewall's fake is left off PATH
+		hostFirewallInactive bool     // both fakes are installed but report an inactive firewall
+		wantedPrintedText    []string // text the step must print
+	}{
+		{name: "firewalld", omitTools: []string{"ufw"}, wantedPrintedText: []string{
+			`firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.0.2.0/24" port port="2379" protocol="tcp" accept'`,
+			"firewall-cmd --permanent --add-port=9770/tcp",
+			"firewall-cmd --permanent --add-port=15353/udp",
+			"firewall-cmd --permanent --add-port=4789/udp",
+			"firewall-cmd --permanent --add-masquerade",
+			"firewall-cmd --reload",
+		}},
+		{name: "ufw", omitTools: []string{"firewall-cmd"}, wantedPrintedText: []string{
+			"ufw allow from 192.0.2.0/24 to any port 2379 proto tcp comment 'CCattler etcd clients'",
+			"ufw allow 9770/tcp comment 'CCattler API'",
+			"ufw allow 15353/udp comment 'CCattler DNS'",
+			"ufw allow 4789/udp comment 'CCattler VXLAN'",
+			"ufw route allow in on cca-vxlan0 comment 'CCattler VXLAN forward'",
+			"ufw route allow out on cca-vxlan0 comment 'CCattler VXLAN forward'",
+		}},
+		{name: "none", hostFirewallInactive: true, wantedPrintedText: []string{
+			"No ufw or firewalld is active",
+			"https://ccattler.org/installation#ports-and-firewalling",
+		}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			stepRun := runSetupScriptStep(t, buildSetupScriptFirewallStep(etcdClientNetworks),
+				setupScriptStepOptions{omitFakeTools: testCase.omitTools, hostFirewallInactive: testCase.hostFirewallInactive})
+			if stepRun.exitError != nil {
+				t.Fatalf("firewall step failed: %v\n%s", stepRun.exitError, stepRun.output)
+			}
+			if changingCalls := stateChangingFirewallCalls(stepRun.toolCalls); len(changingCalls) != 0 {
+				t.Errorf("state-changing firewall calls:\n%s", strings.Join(changingCalls, "\n"))
+			}
+			for _, wantedText := range testCase.wantedPrintedText {
+				if !strings.Contains(stepRun.output, wantedText) {
+					t.Errorf("output lacks %q:\n%s", wantedText, stepRun.output)
 				}
 			}
 		})
@@ -455,9 +528,22 @@ func prefixIntervalsCoverFamily(prefixes []netip.Prefix) bool {
 	return false
 }
 
+// firewallCommandBlockPattern matches one quoted heredoc of printed firewall commands (M286, D1).
+var firewallCommandBlockPattern = regexp.MustCompile(`(?s)cat <<'FIREWALL_COMMANDS'\n(.*?)\nFIREWALL_COMMANDS\n`)
+
+// printedFirewallCommandBlocks returns the bodies of every printed firewall command heredoc in a script, joined.
+func printedFirewallCommandBlocks(setupScript string) string {
+	var blockBodies []string
+	for _, blockMatch := range firewallCommandBlockPattern.FindAllStringSubmatch(setupScript, -1) {
+		blockBodies = append(blockBodies, blockMatch[1])
+	}
+	return strings.Join(blockBodies, "\n")
+}
+
 // TestSetupScriptEtcdRulesNeverCoverEveryAddress: for every --etcd-client-cidr value
-// cca init accepts, the 2379 rules read back out of the generated setup.sh never
-// cover every address of a family, alone or together (firewalld and ufw lines).
+// cca init accepts, the 2379 rules setup.sh prints (read out of its printed firewall
+// command heredocs) never cover every address of a family, alone or together
+// (firewalld and ufw lines).
 func TestSetupScriptEtcdRulesNeverCoverEveryAddress(t *testing.T) {
 	for _, flagValue := range []string{
 		"0.0.0.0/0", "0.0.0.0/00", "::/0", "::/000", "::ffff:0.0.0.0/96", "::ffff:0.0.0.0/096",
@@ -471,9 +557,10 @@ func TestSetupScriptEtcdRulesNeverCoverEveryAddress(t *testing.T) {
 				return // refused: no setup.sh is written
 			}
 			setupScript := buildSetupScript("192.0.2.10", "ctrl", "/tmp/cca-init", "", "", parsedConfig.etcdClientNetworks, threeCAClusterPKILayout)
+			printedCommands := printedFirewallCommandBlocks(setupScript)
 			for _, rulePattern := range setupScriptEtcdRulePatterns {
 				var rulePrefixes []netip.Prefix
-				for _, ruleMatch := range rulePattern.FindAllStringSubmatch(setupScript, -1) {
+				for _, ruleMatch := range rulePattern.FindAllStringSubmatch(printedCommands, -1) {
 					rulePrefix, prefixError := netip.ParsePrefix(ruleMatch[1])
 					if prefixError != nil {
 						t.Fatalf("rule source %q is not a canonical prefix: %v", ruleMatch[1], prefixError)

@@ -13,18 +13,33 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
 - [ ] 1.2 Write `TestSetupScriptNeverChangesHostFirewall` (firewalld, ufw and none subcases, with fake tools logging
   every call; asserts the only calls are `firewall-cmd --state` and `ufw status`, the printed ports include
   15353/udp, and the labels from 1.1). Record it failing on the current code.
-- [ ] 1.3 Write `TestClusterPortListMatchesInstallGuide`, including the subcase with a modified table. Record it
+  Progress (2026-11-30): written without the label assertions (they wait for 1.1). Red on 74515df
+  (`go test ./cmd/cca/ -run TestSetupScriptNeverChangesHostFirewall`): firewalld and ufw subcases list the
+  state-changing calls (`firewall-cmd --permanent --add-port=4789/udp`, `ufw allow 9770/tcp ...`); `none` (both
+  tools installed but inactive) too, because `grep -q 'active'` matched `Status: inactive`. Green after 2.1.
+- [x] 1.3 Write `TestClusterPortListMatchesInstallGuide`, including the subcase with a modified table. Record it
   failing, since no port list exists yet.
-- [ ] 1.4 Rename `TestSetupScriptOpensEtcdClientPortOnlyToGivenNetworks` to
+  Result: cmd/cca/cluster_port_list_test.go; subcases `guide`, `modified table` (15353/udp row swapped for 1234/tcp,
+  both named) and `printed by firewalld/ufw step`. Red on 74515df: build failed, `undefined: clusterPort`,
+  `undefined: clusterPorts`. Green after 2.1.
+- [x] 1.4 Rename `TestSetupScriptOpensEtcdClientPortOnlyToGivenNetworks` to
   `TestSetupScriptPrintsEtcdClientRuleOnlyForGivenNetworks` and make it assert printed rules and no state-changing
   calls. Point `TestSetupScriptEtcdRulesNeverCoverEveryAddress` at the printed rules. Record both failing on the
   current code.
+  Result: red on 74515df: the renamed test's firewalld and ufw subcases list state-changing calls; the cover test
+  reads only the `FIREWALL_COMMANDS` heredocs and failed `no 2379 rule found` in its 4 accepted subcases. Green
+  after 2.1.
 
 ## 2. Implementation
 
-- [ ] 2.1 The cluster port list (D2), and a firewall step that detects firewalld or ufw and prints the commands in a
+- [x] 2.1 The cluster port list (D2), and a firewall step that detects firewalld or ufw and prints the commands in a
   quoted heredoc (D1). The no-firewall note points to the guide. The etcd rule comes from `--etcd-client-cidr` or
   the placeholder, as today. The flag help is updated (D4). 1.2–1.4 go green.
+  Result: cmd/cca/setup_script_firewall.go (firewall step and etcd note moved out of command_init.go): `clusterPorts`
+  (7 entries, the guide's gate row as 443/tcp and 80/tcp), a `hostFirewall` table (ufw, firewalld) with function
+  values for the rule forms, one `cat <<'FIREWALL_COMMANDS'` per firewall; the no-firewall line points to
+  https://ccattler.org/installation#ports-and-firewalling. Detection now `grep -q '^Status: active'` and
+  `grep -qx running` (design's failure table: inactive is inactive). 1.2 (without labels), 1.3, 1.4 green.
 - [ ] 2.2 Docs:
   - website/installation.md: the RHEL section, "Ports and firewalling", "Adding worker hosts", the worker etcd note,
     and an upgrade note (older rules stay);
@@ -33,7 +48,9 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
 
 ## 3. Checks
 
-- [ ] 3.1 gofmt, golangci-lint, `go test ./cmd/cca/`, and the doc cross-check tests.
+- [x] 3.1 gofmt, golangci-lint, `go test ./cmd/cca/`, and the doc cross-check tests.
+  Result (2026-11-30, before 2.2): `gofmt -l cmd/cca/` empty; `golangci-lint run ./cmd/cca/...` 0 issues;
+  `go test -race -count=1 ./cmd/cca/` ok; `go test ./integration/ -run TestDocCrossCheck` 5 PASS. Rerun after 2.2.
 - [ ] 3.2 By hand on the hosts from 1.1, with the new binary:
   - `install-host:m286-firewalld-rocky` and `install-host:m286-ufw-debian`: the firewall listing is identical
     before and after setup.sh; with the printed commands applied, the single-host cluster works.

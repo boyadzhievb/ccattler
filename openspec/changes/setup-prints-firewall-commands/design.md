@@ -61,4 +61,9 @@ reach" to "for the printed etcd client rule".
 
 ## Decisions recorded during apply
 
-(none yet)
+- 2026-11-30, lead-developer, for the user to confirm: the guide's one gate row (`443/tcp, 80/tcp`) is matched
+  port by port: the test splits a Port cell on `, ` and the list holds two entries with the same service. The test
+  also compares the "Reachable from" column, because the list holds it (D2) and prints it as each rule's comment.
+- 2026-11-30, lead-developer: without `--etcd-client-cidr`, the printed block names 2379 in a comment and the
+  existing etcd note below it prints the firewalld and ufw placeholder commands (the "No networks given" scenario),
+  so the placeholder rule is not printed twice.
