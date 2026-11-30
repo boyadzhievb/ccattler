@@ -37,7 +37,10 @@ Milestone M284. Spec: [secret-keyring](specs/secret-keyring/spec.md). Graph: des
     exit 0; `go test -count=1 ./...` exit 0; `go test -race -count=200 -run TestKeyringConcurrentBootstrapAgrees
     ./security/` → ok (1.5s). The test has no `etcd_integration` variant (only token_signing_key_etcd_test.go is
     tagged), so none was run.
-- [ ] 3.2 Independent review: `code-reviewer` with a patterns review, plus `security-audit`.
+- [x] 3.2 Independent review: `code-reviewer` with a patterns review, plus `security-audit`.
+  Two rounds:
+  - **Round 1 (3a):** one MEDIUM for the goal, fixed in the rework (3b).
+  - **Round 2, the last (3c below):** both approve, LOW only, recorded.
   - **At most two rounds.** The main session stops after each, reports, and waits for the user's go.
   - **LOW findings are recorded.**
 - [ ] 3.3 One full Deploy Testbed run (job summary `full run`); record the run ID.
@@ -74,6 +77,26 @@ Milestone M284. Spec: [secret-keyring](specs/secret-keyring/spec.md). Graph: des
 - **Checks:** `gofmt -l .` empty; `golangci-lint run ./...` exit 0; `go test -count=1 ./...` exit 0;
   `go test -race -count=200 -run 'TestKeyringConcurrentBootstrapAgrees|TestKeyringBootstrapTolerates' ./security/`
   → ok (7.3s).
+
+### 3c. Review round 2, the last (2026-11-30, on a6609f4..946962a)
+
+**security-audit:** no security finding; the round-1 window is closed.
+- **Every interleaving:** `TestM284AuditR2EveryInterleaving` commits the winner before each of the loser's 10 store
+  calls, with and without the legacy key. All pass on HEAD; on 2e0188d it fails at the secrets/, credentials/ and
+  token-signing/key/ scans.
+- **Fail-closed:** a planted `keyring/active` alone fails the root check; a winner with another root key gives
+  `ErrKeyringRootCheckFailed`.
+- **Evidence:** `-race -count=100` passes (scratchpad m284-audit-r2-*).
+
+**code-reviewer:** approve.
+- **Mutations caught:** reverting the scan order, and checking the v2 refusal before `active`.
+- **Stress:** `-race -count=200 -cpu=1,2,8` on the keyring tests passes. The rename is complete.
+- **Codex** approves with no findings.
+
+| ID | Finding | Handling |
+|---|---|---|
+| SA2-L1 (PLAUSIBLE, pre-existing) | The bootstrap transaction compares only the keyring keys, never the envelope areas. An envelope written after this replica's envelope scan (e.g. a v1 envelope from an old-version replica during an upgrade, on a replica without the legacy key) is still missed; the new order lengthens that gap by one scan. No legitimate v2 writer exists without a keyring | Record |
+| CR2-L1 (CONFIRMED) | The "after the envelope scans" subtest passes with either order (it guards the window the new order opens), and it assumes `types.ScanTokenSigningKeys` stays last in `encryptedStorePrefixes` (keyring.go:78) | Record |
 
 ## Workflow follow-up
 
