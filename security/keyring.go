@@ -101,17 +101,18 @@ type keyringSnapshot struct {
 	legacyKeyState    LegacyKeyState // legacyKeyState decides v1 vs v2 writes and whether v1 opens.
 }
 
-// ensureKeyring creates the keyring once, in one create-only transaction
-// (every bootstrap key compared absent). A fresh cluster (no legacy key, no
-// envelope) starts with legacy none; otherwise present. Losing the race to
-// another replica is not an error; a partial or lost keyring is (security F2).
+// ensureKeyring creates the keyring once, in one create-only transaction (every
+// bootstrap key compared absent); a fresh cluster starts with legacy none, else
+// present. Losing the race to another replica, even after keyring/active read
+// absent, is not an error; a partial or lost keyring is (security F2).
 func ensureKeyring(ctx context.Context, factStore store.StateStore, rootKeyProvider KeyProvider, legacyKeyAvailable bool) error {
 	if _, getError := factStore.Get(ctx, types.KeyKeyringActive); getError == nil {
 		return nil
 	} else if !errors.Is(getError, store.ErrKeyNotFound) {
 		return fmt.Errorf("read %s: %w", types.KeyKeyringActive, getError)
 	}
-	if refusalError := refuseKeyringRebootstrap(ctx, factStore, legacyKeyAvailable); refusalError != nil {
+	keyringAlreadyCreated, refusalError := refuseKeyringRebootstrap(ctx, factStore, legacyKeyAvailable)
+	if refusalError != nil || keyringAlreadyCreated {
 		return refusalError
 	}
 	bootstrapOperations, buildError := buildKeyringBootstrapOperations(ctx, rootKeyProvider, legacyKeyAvailable)
@@ -128,28 +129,34 @@ func ensureKeyring(ctx context.Context, factStore store.StateStore, rootKeyProvi
 	return nil
 }
 
-// refuseKeyringRebootstrap stops a bootstrap that would replace a keyring:
-// any other keyring/ key or any v2 envelope means the keyring was lost or
-// tampered with (restore it from a backup); v1 envelopes need the legacy key.
-func refuseKeyringRebootstrap(ctx context.Context, factStore store.StateStore, legacyKeyAvailable bool) error {
+// refuseKeyringRebootstrap decides from one scan of keyring/: keyring/active
+// in it means another replica just created the keyring (true, load it); other
+// keyring/ keys or any v2 envelope mean it was lost or tampered with (restore
+// it from a backup); v1 envelopes need the legacy key (M284).
+func refuseKeyringRebootstrap(ctx context.Context, factStore store.StateStore, legacyKeyAvailable bool) (keyringAlreadyCreated bool, refusalError error) {
 	keyringFacts, keyringError := factStore.Scan(ctx, types.PrefixKeyring+"/")
 	if keyringError != nil {
-		return fmt.Errorf("scan %s/: %w", types.PrefixKeyring, keyringError)
+		return false, fmt.Errorf("scan %s/: %w", types.PrefixKeyring, keyringError)
+	}
+	for _, keyringFact := range keyringFacts {
+		if keyringFact.Key == types.KeyKeyringActive {
+			return true, nil
+		}
 	}
 	if len(keyringFacts) > 0 {
-		return fmt.Errorf("keyring is incomplete (%s missing, %d other keyring keys exist); refusing to create a new one over it: restore the keyring from an etcd backup", types.KeyKeyringActive, len(keyringFacts))
+		return false, fmt.Errorf("keyring is incomplete (%s missing, %d other keyring keys exist); refusing to create a new one over it: restore the keyring from an etcd backup", types.KeyKeyringActive, len(keyringFacts))
 	}
 	envelopeFacts, scanError := scanStorePrefixes(ctx, factStore, encryptedStorePrefixes...)
 	if scanError != nil {
-		return scanError
+		return false, scanError
 	}
 	if len(envelopeFacts) > countV1Envelopes(envelopeFacts) {
-		return errors.New("v2 secret envelopes exist but the keyring is missing; refusing to create a new keyring (they would become unreadable): restore the keyring from an etcd backup")
+		return false, errors.New("v2 secret envelopes exist but the keyring is missing; refusing to create a new keyring (they would become unreadable): restore the keyring from an etcd backup")
 	}
 	if len(envelopeFacts) > 0 && !legacyKeyAvailable {
-		return errors.New("secrets exist but the legacy secret-master.key is missing; restore it from another control-plane replica before upgrading")
+		return false, errors.New("secrets exist but the legacy secret-master.key is missing; restore it from another control-plane replica before upgrading")
 	}
-	return nil
+	return false, nil
 }
 
 // buildKeyringBootstrapOperations generates KEK 1, wraps it and the root check

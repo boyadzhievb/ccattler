@@ -286,3 +286,56 @@ func TestKeyringRefusesRebootstrapOverExistingData(t *testing.T) {
 		t.Errorf("rebootstrap over v2 envelopes: %v", codecError)
 	}
 }
+
+// keyringWinnerCommittingStore lets another replica commit its whole keyring
+// bootstrap right before this replica's first scan of keyring/, the M284
+// interleaving: keyring/active was read absent, the scan sees it present.
+type keyringWinnerCommittingStore struct {
+	store.StateStore              // StateStore is the shared store.
+	commitWinnerOnce sync.Once    // commitWinnerOnce fires the winner's bootstrap once.
+	commitWinner     func() error // commitWinner runs the other replica's whole bootstrap.
+	winnerError      error        // winnerError is the winner's bootstrap error.
+}
+
+// Scan lets the winner commit before the first keyring/ scan, then forwards.
+func (racingStore *keyringWinnerCommittingStore) Scan(ctx context.Context, prefix string) ([]store.Fact, error) {
+	if prefix == types.PrefixKeyring+"/" {
+		racingStore.commitWinnerOnce.Do(func() { racingStore.winnerError = racingStore.commitWinner() })
+	}
+	return racingStore.StateStore.Scan(ctx, prefix)
+}
+
+// TestKeyringBootstrapToleratesConcurrentWinner verifies a replica that read
+// keyring/active as absent just before another replica committed the keyring
+// starts with that keyring instead of refusing it as incomplete (M284).
+func TestKeyringBootstrapToleratesConcurrentWinner(t *testing.T) {
+	ctx := context.Background()
+	sharedStore := store.NewMemoryStore()
+	defer sharedStore.Close()
+	rootKeyProvider := newTestKeyProvider(t)
+	var winnerCodec *KeyringEnvelopeCodec
+	racingStore := &keyringWinnerCommittingStore{StateStore: sharedStore}
+	racingStore.commitWinner = func() error {
+		var winnerError error
+		winnerCodec, winnerError = NewKeyringEnvelopeCodec(ctx, sharedStore, rootKeyProvider, nil)
+		return winnerError
+	}
+
+	loserCodec, loserError := NewKeyringEnvelopeCodec(ctx, racingStore, rootKeyProvider, nil)
+	if racingStore.winnerError != nil {
+		t.Fatalf("winner: %v", racingStore.winnerError)
+	}
+	if winnerCodec == nil {
+		t.Fatal("the winner's bootstrap never ran between the read of keyring/active and the scan")
+	}
+	if loserError != nil {
+		t.Fatalf("the replica that lost the race refused to start: %v", loserError)
+	}
+	envelope, sealError := winnerCodec.SealEnvelopeForKey(ctx, "secrets/db", []byte("shared"))
+	if sealError != nil {
+		t.Fatal(sealError)
+	}
+	if opened, openError := loserCodec.OpenEnvelopeForKey(ctx, "secrets/db", envelope); openError != nil || string(opened) != "shared" {
+		t.Errorf("the losing replica cannot open the winner's envelope: %v", openError)
+	}
+}

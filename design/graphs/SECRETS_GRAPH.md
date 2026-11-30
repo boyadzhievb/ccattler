@@ -55,7 +55,8 @@ startSecretEnvelopeCodec                                [cmd/cca/server_secret_k
 │       └── else LoadSecretRootKeyFile + ValidateSecretRootKeyDistinctFromLegacy → NewLocalKeyProvider
 ├── NewKeyringEnvelopeCodec(ctx, factStore, root, legacy)   [security/envelope_codec.go]
 │   ├── ensureKeyring                                    [security/keyring.go; every bootstrap key compared rev 0]
-│   │   refuseKeyringRebootstrap: other keyring/ keys or v2 envelopes without keyring/active → error
+│   │   refuseKeyringRebootstrap (one scan of keyring/): keyring/active in it → another replica won, no bootstrap
+│   │     (M284); other keyring/ keys or v2 envelopes without keyring/active → error
 │   │   writes keyring/kek/1, kek/1/state, active, root_check, legacy, observed/keyring/migration
 │   │   fresh (no legacy, no envelopes) → legacy none; else present
 │   └── Refresh (serialized) → loadKeyringSnapshot (root_check, unwrap KEKs, active, legacy state)
