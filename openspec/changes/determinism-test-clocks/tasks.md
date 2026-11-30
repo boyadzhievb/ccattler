@@ -46,8 +46,11 @@ Milestone M285. Test-only (`skip_specs`); see proposal.md.
   User decision (2026-11-30): M285 approved, no second round. L1 accepted as a guard limit, kept visible in the
   guard's doc comment; L2 stays outside M285, and those four reads remain determinism gaps this change does not
   cover.
-- [ ] 3.3 A full Deploy Testbed run that passes (job summary `full run`), which may be shared with the next
+- [x] 3.3 A full Deploy Testbed run that passes (job summary `full run`), which may be shared with the next
   milestone; record the run ID.
+  Run 46481715000 on 0d2fed1 (2026-11-30): success; RUN_KIND full, DEPLOY_OUTCOME and REPLAY_OUTCOME success;
+  gate TLS T1–T19 passed. The two caddy-sync SKIPs are the standing M281 deferral. The only later code commit,
+  1367c2f, adds a test doc comment.
 
 ## Workflow follow-up
 
