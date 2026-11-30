@@ -605,6 +605,10 @@ timestamps one second apart.
 - **Fix:** freeze `Now` in the rollout case.
 - **Also:** check the other cases for controllers with an injectable clock that is left unset. A test that compares
   two reconciles must inject every clock.
+- **Found on 2026-11-30:** warm-zero is a second case with a live clock.
+
+OpenSpec change: [`determinism-test-clocks`](openspec/changes/determinism-test-clocks/) (proposal, awaiting the
+user's go).
 
 ### Phase 284 — Concurrent First Start Can Refuse a Complete Keyring (M284, bug, to reproduce first)
 
