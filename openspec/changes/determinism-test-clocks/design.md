@@ -4,7 +4,7 @@ Test-only change (see proposal.md); no runtime flow in design/runtime-invariant-
 
 ## Decisions
 
-### D1: The warm-zero case gets clock-dependent facts (2026-11-30, lead-developer; to be confirmed by the user)
+### D1: The warm-zero case gets clock-dependent facts (2026-11-30, lead-developer; confirmed by the user 2026-11-30)
 
 The warm-zero case's original facts (`idle_timeout` and one endpoint) never reach the clock:
 `WarmZeroController.computeDesiredState` reads the time only for an `active` service with a running instance and a
@@ -22,4 +22,5 @@ the facts that make its clock matter.
 `TestDeterministicPlanCasesFreezeClocks` builds every case's controller and inspects each `func() time.Time` field by
 reflection: it must be non-nil and not `time.Now` (compared by function pointer). It covers any future case whose
 controller has such a field, without a hand-kept list. It does not catch a wrapper closure around `time.Now`; every
-constructor in the package defaults to `time.Now` directly.
+constructor in the package defaults to `time.Now` directly. Accepted by the user (2026-11-30) as a documented limit;
+the reviewer verifies the direct-use assumption against the code.
