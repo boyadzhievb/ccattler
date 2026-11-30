@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.100.0-beta <Badge type="tip" text="latest" /> {#v1-100-0-beta}
+## v1.101.0-beta <Badge type="tip" text="latest" /> {#v1-101-0-beta}
+
+**2026-11-30** — Concurrent First Start Can Refuse a Complete Keyring.
+
+- **Concurrent First Start Can Refuse a Complete Keyring** (M284) — Bug fix (found in M280 rework 3, 2026-11-25): when two control-plane replicas started for the first time at once, one could read the store between the other's keyring bootstrap and its own check, and refuse to start with a misleading "restore from backup" error. A replica now decides from one final scan of the keyring area, after the envelope areas, so it loads a keyring another replica has just created; a truly damaged keyring is still refused.
+
+---
+
+## v1.100.0-beta {#v1-100-0-beta}
 
 **2026-11-30** — API Tokens Survive Restarts and Work on Every Replica.
 
