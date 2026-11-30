@@ -567,7 +567,7 @@ Found in Deploy Testbed run 45995761994 (2026-11-27, on 91c9e1e, an M283 iterati
 - **Priority:** it blocks M283's closing run, since T19 runs in every full run. It is done with the M283 rework
   after the usage reset, before that closing run.
 
-OpenSpec change: [`t19-tls-alert-refusal`](openspec/changes/t19-tls-alert-refusal/) (proposal, awaiting the user's go).
+OpenSpec change: [`t19-tls-alert-refusal`](openspec/changes/t19-tls-alert-refusal/). Approved by the user 2026-11-30 ("go").
 
 ### Phase 286 — setup.sh Stops Editing the Host Firewall (M286, bug)
 
