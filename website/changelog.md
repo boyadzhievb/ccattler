@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.99.0-beta <Badge type="tip" text="latest" /> {#v1-99-0-beta}
+## v1.100.0-beta <Badge type="tip" text="latest" /> {#v1-100-0-beta}
+
+**2026-11-30** — API Tokens Survive Restarts and Work on Every Replica.
+
+- **API Tokens Survive Restarts and Work on Every Replica** (M283) — Security bug fix (found in the M280 rework, 2026-11-25): the API token signing key was created in memory at every server start, so every `cca user token` token died at a restart and worked only on the HA replica that minted it. The key now lives sealed in the keyring in etcd and is shared by every replica; it fails closed when lost; keys rotate by key ID, and tokens have a maximum lifetime (`cca server --max-user-token-ttl`, default 24h). The cluster's token issuer URL is stored at the first start (`--token-issuer-url`, else the first replica's listen address). Tokens issued before this release must be re-created once. Also in this release: M287, the deploy check T19 judges a TLS refusal by the peer certificate alert (`openssl s_client`, server verified) instead of curl's exit code, so timing no longer decides it; and CI: code pushes run the fast E2E check on testbed-100.77, while the Deploy Testbed runs only by hand.
+
+---
+
+## v1.99.0-beta {#v1-99-0-beta}
 
 **2026-11-26** — Every Cluster-CA Certificate Is an etcd Root Client.
 
