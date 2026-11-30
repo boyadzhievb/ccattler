@@ -10,6 +10,20 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
   - **Debian 13 with ufw** (192.168.100.103): the same, with ufw active.
   On each, record container egress, a service VIP, cluster DNS and a gate, first with no forwarding rule and then
   with each one. Record the outcome in design.md as the labels for the printed rules.
+  Progress, Rocky 9.8 + firewalld (2026-11-30, binary m286-7be4d51, single host `rocky`, cluster CIDR 10.100.0.0/16;
+  scripts and logs in scratchpad m286/):
+  - setup.sh printed the commands, and the firewalld listing before and after it is identical (`FIREWALL_UNCHANGED`).
+  - A: nothing opened: `egress_ip=OK dns=FAIL egress_name=FAIL vip_ip=OK vip_name=FAIL`. Containers query the
+    agent's DNS forwarder on the node address, port 53 (`192.168.100.108:53`, from `cca0`), and firewalld's
+    public zone rejects it (`nslookup: write to '192.168.100.108': No route to host`).
+  - B: exactly the printed commands (9770/tcp, 15353/udp, 4789/udp, masquerade, reload): the same, DNS still fails.
+  - C: B plus 53/udp and 53/tcp from the cluster CIDR (rich rules): everything OK.
+  - D: C without masquerade: everything OK. A single host does not need masquerade.
+  - Gate (agent `--proxy-listen 192.168.100.108:8080` by drop-in, gate `web.m286.test`): 200 from the host;
+    blocked from the LAN until the operator opens the gate port (the guide's gate row, not printed).
+  - Found on the way, outside M286: a changed service `command` never reaches the running instance (the agent's
+    config hash, agent/agent.go:1655, covers env, files, grants, connections, pull secret and secret generations,
+    not the command); reported to the user.
 - [ ] 1.2 Write `TestSetupScriptNeverChangesHostFirewall` (firewalld, ufw and none subcases, with fake tools logging
   every call; asserts the only calls are `firewall-cmd --state` and `ufw status`, the printed ports include
   15353/udp, and the labels from 1.1). Record it failing on the current code.
