@@ -32,8 +32,17 @@ Milestone M285. Test-only (`skip_specs`); see proposal.md.
   - Result: `gofmt -l controllers/` empty; `golangci-lint run ./controllers/...` 0 issues;
     `go test -race -count=200 -run TestDeterministicPlanVerification ./controllers/` ok (2.7 s);
     `go test ./controllers/` ok.
-- [ ] 3.2 Independent review: `code-reviewer` with a patterns review (at most two rounds; the main session stops
+- [x] 3.2 Independent review: `code-reviewer` with a patterns review (at most two rounds; the main session stops
   after each and waits for the user's go).
+  Round 1 (2026-11-30, on fc6493a): APPROVE, no HIGH/MEDIUM; Codex adversarial-review approved with no findings.
+  The reviewer reproduced 1.1 and 1.2 red with `go test -overlay` (no repository edits), verified D2 (all nine
+  constructor clocks default to `time.Now` directly) and D1 (the warm-zero case reaches the clock read).
+  `-race -count=200 -run TestDeterministicPlan`, `go test ./controllers/`, gofmt and golangci-lint all clean.
+  LOWs, recorded, not fixed (both checked in the code):
+  - L1 write_domain_test.go:294: the guard sees only top-level fields typed exactly `func() time.Time`; a nested,
+    embedded or named-type clock (or a wrapper closure, D2) would slip past. None exists today.
+  - L2 out of scope: credential_broker.go:158,234, keyring_migration.go:84 and route_tls.go:281 read the wall clock
+    with no injectable field. None is a determinism case today; a future case for one could not be frozen.
 - [ ] 3.3 A full Deploy Testbed run that passes (job summary `full run`), which may be shared with the next
   milestone; record the run ID.
 
