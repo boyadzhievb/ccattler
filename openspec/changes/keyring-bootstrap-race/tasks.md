@@ -43,7 +43,11 @@ Milestone M284. Spec: [secret-keyring](specs/secret-keyring/spec.md). Graph: des
   - **Round 2, the last (3c below):** both approve, LOW only, recorded.
   - **At most two rounds.** The main session stops after each, reports, and waits for the user's go.
   - **LOW findings are recorded.**
-- [ ] 3.3 One full Deploy Testbed run (job summary `full run`); record the run ID.
+- [x] 3.3 One full Deploy Testbed run (job summary `full run`); record the run ID.
+  **Run 46462205354** (manual, on 1cdb48e, 2026-11-30): completed success.
+  - **Summary:** RUN_KIND full, DEPLOY_OUTCOME success, REPLAY_OUTCOME success.
+  - **Checks:** gate TLS T1–T19 passed; `deploy-run:user-token-survives-restart` passed.
+  - Log saved as scratchpad run-46462205354.log.
 
 ### 3a. Review round 1 (2026-11-30, on 5a66174..2e0188d)
 
