@@ -67,3 +67,10 @@ reach" to "for the printed etcd client rule".
 - 2026-11-30, lead-developer: without `--etcd-client-cidr`, the printed block names 2379 in a comment and the
   existing etcd note below it prints the firewalld and ufw placeholder commands (the "No networks given" scenario),
   so the placeholder rule is not printed twice.
+- 2026-11-30, the user confirmed all three, with one condition on the third: no printed 2379 command may open the
+  port beyond the given networks. It holds:
+  - with `--etcd-client-cidr`, the only 2379 rules printed are scoped to exactly those networks
+    (`TestSetupScriptPrintsEtcdClientRuleOnlyForGivenNetworks`, `TestSetupScriptEtcdRulesNeverCoverEveryAddress`);
+  - without it, the main block prints no 2379 rule, and the note prints only `<your node network>`-scoped commands
+    and names the flag (`TestSetupScriptLeavesEtcdClientPortClosedWithoutNetworks`).
+  The user also placed the ufw detection fix (`'^Status: active'` instead of the substring `active`) in M286.
