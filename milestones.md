@@ -623,6 +623,9 @@ already noted as flaky before). It passes alone (30/30). Milestone by user decis
 - **Note for M283:** its signing-key bootstrap uses the same create-only pattern and must not copy this race. "A
   losing replica loads the winner's key" must re-read after the lost transaction.
 
+OpenSpec change: [`keyring-bootstrap-race`](openspec/changes/keyring-bootstrap-race/) (proposal, awaiting the user's
+go; checklist in its `tasks.md`).
+
 ### Phase 283 — API Tokens Survive Restarts and Work on Every Replica (M283, security bug)
 
 Found during the M280 rework (CR-H1), 2026-11-25; confirmed in the code by the main session and by the user's review
