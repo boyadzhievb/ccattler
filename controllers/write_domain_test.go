@@ -6,7 +6,9 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -167,7 +169,7 @@ func TestEveryControllerOutputPrefixesComplete(t *testing.T) {
 			controllerName: "autoscale",
 			controllerInstance: func() Controller {
 				autoController := NewAutoscaleController()
-				autoController.timeNow = func() time.Time { return time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC) }
+				autoController.timeNow = deterministicPlanFrozenClock
 				return autoController
 			}(),
 			inputFacts: buildFacts(
@@ -200,7 +202,7 @@ func TestEveryControllerOutputPrefixesComplete(t *testing.T) {
 			controllerInstance: func() Controller {
 				failureController := NewFailureController()
 				failureController.NewID = seqIDGen()
-				failureController.NowFunc = func() time.Time { return time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC) }
+				failureController.NowFunc = deterministicPlanFrozenClock
 				return failureController
 			}(),
 			inputFacts: buildFacts(
@@ -252,11 +254,86 @@ func TestEveryControllerOutputPrefixesComplete(t *testing.T) {
 func TestDeterministicPlanVerification(t *testing.T) {
 	const reconcileIterations = 5
 
-	testCases := []struct {
-		controllerName    string
-		controllerFactory func() Controller
-		inputFacts        []store.Fact
-	}{
+	testCases := deterministicPlanTestCases()
+
+	for _, testCase := range testCases {
+		t.Run(testCase.controllerName, func(t *testing.T) {
+			var referenceChanges []Change
+			for iteration := 0; iteration < reconcileIterations; iteration++ {
+				controller := testCase.controllerFactory()
+				changes, err := controller.Reconcile(context.Background(), testCase.inputFacts)
+				if err != nil {
+					t.Fatalf("iteration %d: %v", iteration, err)
+				}
+
+				if iteration == 0 {
+					referenceChanges = changes
+					continue
+				}
+
+				if !changesEqual(referenceChanges, changes) {
+					t.Fatalf("iteration %d produced different changes than iteration 0\n"+
+						"iteration 0: %s\niteration %d: %s",
+						iteration, formatChanges(referenceChanges),
+						iteration, formatChanges(changes))
+				}
+			}
+		})
+	}
+}
+
+// TestDeterministicPlanCasesFreezeClocks guards TestDeterministicPlanVerification (M285): every case whose
+// controller has an injectable clock (a func() time.Time field) must replace the wall-clock default, or two
+// reconciles a tick apart can differ.
+func TestDeterministicPlanCasesFreezeClocks(t *testing.T) {
+	wallClockPointer := reflect.ValueOf(time.Now).Pointer()
+	clockFunctionType := reflect.TypeOf(time.Now)
+	clockFieldsFound := 0
+
+	for _, testCase := range deterministicPlanTestCases() {
+		controllerValue := reflect.Indirect(reflect.ValueOf(testCase.controllerFactory()))
+		if controllerValue.Kind() != reflect.Struct {
+			continue
+		}
+		controllerType := controllerValue.Type()
+		for fieldIndex := 0; fieldIndex < controllerType.NumField(); fieldIndex++ {
+			if controllerType.Field(fieldIndex).Type != clockFunctionType {
+				continue
+			}
+			clockFieldsFound++
+			clockField := controllerValue.Field(fieldIndex)
+			if clockField.IsNil() || clockField.Pointer() == wallClockPointer {
+				t.Errorf("case %q: clock field %s.%s is not frozen (still the wall clock)",
+					testCase.controllerName, controllerType.Name(), controllerType.Field(fieldIndex).Name)
+			}
+		}
+	}
+	if clockFieldsFound == 0 {
+		t.Fatal("no clock fields found: the guard no longer inspects any controller")
+	}
+}
+
+// deterministicPlanFrozenTime is the frozen clock of every controller in the determinism and write-domain
+// tests of this file, so two reconciles a tick apart read the same time (M285).
+var deterministicPlanFrozenTime = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
+
+// deterministicPlanFrozenClock is the injectable clock that always returns deterministicPlanFrozenTime.
+func deterministicPlanFrozenClock() time.Time { return deterministicPlanFrozenTime }
+
+// deterministicWarmZeroIdleTimeout is the idle timeout of the warm-zero determinism case.
+const deterministicWarmZeroIdleTimeout = 300 * time.Second
+
+// deterministicPlanTestCase is one controller run by TestDeterministicPlanVerification.
+type deterministicPlanTestCase struct {
+	controllerName    string            // controller name, also the subtest name
+	controllerFactory func() Controller // builds a fresh controller with any clock frozen
+	inputFacts        []store.Fact      // facts every reconcile of the case reads
+}
+
+// deterministicPlanTestCases returns the cases of TestDeterministicPlanVerification; the clock guard
+// TestDeterministicPlanCasesFreezeClocks inspects the same list.
+func deterministicPlanTestCases() []deterministicPlanTestCase {
+	return []deterministicPlanTestCase{
 		{
 			controllerName: "instance",
 			controllerFactory: func() Controller {
@@ -286,10 +363,9 @@ func TestDeterministicPlanVerification(t *testing.T) {
 		{
 			controllerName: "failure",
 			controllerFactory: func() Controller {
-				frozenTime := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 				failureController := NewFailureController()
 				failureController.NewID = seqIDGen()
-				failureController.NowFunc = func() time.Time { return frozenTime }
+				failureController.NowFunc = deterministicPlanFrozenClock
 				return failureController
 			},
 			inputFacts: buildFacts(
@@ -322,9 +398,8 @@ func TestDeterministicPlanVerification(t *testing.T) {
 		{
 			controllerName: "autoscale",
 			controllerFactory: func() Controller {
-				frozenTime := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 				autoController := NewAutoscaleController()
-				autoController.timeNow = func() time.Time { return frozenTime }
+				autoController.timeNow = deterministicPlanFrozenClock
 				return autoController
 			},
 			inputFacts: buildFacts(
@@ -352,7 +427,9 @@ func TestDeterministicPlanVerification(t *testing.T) {
 		{
 			controllerName: "rollout",
 			controllerFactory: func() Controller {
-				return NewRolloutController()
+				rolloutController := NewRolloutController()
+				rolloutController.Now = deterministicPlanFrozenClock
+				return rolloutController
 			},
 			inputFacts: buildFacts(
 				kv(types.KeyDesiredServiceImage("web"), "nginx:1.28"),
@@ -367,11 +444,21 @@ func TestDeterministicPlanVerification(t *testing.T) {
 		{
 			controllerName: "warm-zero",
 			controllerFactory: func() Controller {
-				return NewWarmZeroController()
+				warmZeroController := NewWarmZeroController()
+				warmZeroController.timeNow = deterministicPlanFrozenClock
+				return warmZeroController
 			},
+			// An active service whose last request is one second past the idle timeout at the frozen time,
+			// so the outcome depends on the clock (a frozen clock makes it inactive every time).
 			inputFacts: buildFacts(
-				kv("desired/service/web/scale/horizontal/idle_timeout", "300"),
+				kv("desired/service/web/scale/horizontal/idle_timeout",
+					strconv.Itoa(int(deterministicWarmZeroIdleTimeout/time.Second))),
 				kv("endpoint/service/web/i1/8080", "10.0.1.5:8080"),
+				kv(types.KeyObservedInstanceState("i1"), string(types.InstanceRunning)),
+				kv(types.KeyObservedInstanceService("i1"), "web"),
+				kv(types.KeyDerivedServiceActivationState("web"), "active"),
+				kv(types.KeyObservedServiceLastRequestTime("web"), strconv.FormatInt(
+					deterministicPlanFrozenTime.Add(-deterministicWarmZeroIdleTimeout-time.Second).UnixMilli(), 10)),
 			),
 		},
 		{
@@ -384,31 +471,6 @@ func TestDeterministicPlanVerification(t *testing.T) {
 				kv("desired/volume/dbvol/persistent", "true"),
 			),
 		},
-	}
-
-	for _, testCase := range testCases {
-		t.Run(testCase.controllerName, func(t *testing.T) {
-			var referenceChanges []Change
-			for iteration := 0; iteration < reconcileIterations; iteration++ {
-				controller := testCase.controllerFactory()
-				changes, err := controller.Reconcile(context.Background(), testCase.inputFacts)
-				if err != nil {
-					t.Fatalf("iteration %d: %v", iteration, err)
-				}
-
-				if iteration == 0 {
-					referenceChanges = changes
-					continue
-				}
-
-				if !changesEqual(referenceChanges, changes) {
-					t.Fatalf("iteration %d produced different changes than iteration 0\n"+
-						"iteration 0: %s\niteration %d: %s",
-						iteration, formatChanges(referenceChanges),
-						iteration, formatChanges(changes))
-				}
-			}
-		})
 	}
 }
 

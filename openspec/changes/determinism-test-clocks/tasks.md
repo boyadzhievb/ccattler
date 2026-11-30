@@ -4,19 +4,34 @@ Milestone M285. Test-only (`skip_specs`); see proposal.md.
 
 ## 1. Test first
 
-- [ ] 1.1 The guard test: every `TestDeterministicPlanVerification` case whose controller has an injectable clock
+- [x] 1.1 The guard test: every `TestDeterministicPlanVerification` case whose controller has an injectable clock
   sets it. Record it failing on the current test file (rollout, warm-zero).
-- [ ] 1.2 Record the rollout and warm-zero cases failing under a temporary ticking default clock (mutation; revert
+  - Result: `TestDeterministicPlanCasesFreezeClocks` (controllers/write_domain_test.go) reflects over each case's
+    `func() time.Time` fields; nil or `time.Now` fails (design.md D2). Red on the unfrozen file:
+    `go test -count=1 -run TestDeterministicPlan ./controllers/` → FAIL, `case "rollout": clock field
+    RolloutController.Now is not frozen`, `case "warm-zero": clock field WarmZeroController.timeNow is not frozen`.
+- [x] 1.2 Record the rollout and warm-zero cases failing under a temporary ticking default clock (mutation; revert
   after).
+  - Result: mutation script swaps both constructors' `time.Now` for per-controller clocks ticking 1 s per call, runs
+    `go test -count=1 -run TestDeterministicPlanVerification ./controllers/`, then `git checkout`s both files. Red:
+    `rollout` iteration 1 differs (`rollout/failures` timestamps), `warm-zero` iteration 0 `[]` vs iteration 1
+    `activation/state="inactive"`. Warm-zero needed clock-dependent facts first (design.md D1). After revert
+    `git status --short` lists only the test file.
 
 ## 2. Fix
 
-- [ ] 2.1 Freeze the rollout and warm-zero clocks; one package-level test constant for the frozen time replaces the
+- [x] 2.1 Freeze the rollout and warm-zero clocks; one package-level test constant for the frozen time replaces the
   repeated literal. 1.1 and 1.2 go green.
+  - Result: `deterministicPlanFrozenTime` (a var; `time.Time` cannot be const) and `deterministicPlanFrozenClock`
+    replace all four copies of the literal (both determinism and write-domain cases); rollout and warm-zero set it.
+    Guard and determinism tests PASS; the 1.2 mutation rerun → `ok`, production files unchanged.
 
 ## 3. Checks
 
-- [ ] 3.1 gofmt, golangci-lint, and `go test -race -count=200 -run TestDeterministicPlanVerification ./controllers/`.
+- [x] 3.1 gofmt, golangci-lint, and `go test -race -count=200 -run TestDeterministicPlanVerification ./controllers/`.
+  - Result: `gofmt -l controllers/` empty; `golangci-lint run ./controllers/...` 0 issues;
+    `go test -race -count=200 -run TestDeterministicPlanVerification ./controllers/` ok (2.7 s);
+    `go test ./controllers/` ok.
 - [ ] 3.2 Independent review: `code-reviewer` with a patterns review (at most two rounds; the main session stops
   after each and waits for the user's go).
 - [ ] 3.3 A full Deploy Testbed run that passes (job summary `full run`), which may be shared with the next
