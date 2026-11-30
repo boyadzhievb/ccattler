@@ -42,6 +42,21 @@ Milestone M284. Spec: [secret-keyring](specs/secret-keyring/spec.md). Graph: des
   - **LOW findings are recorded.**
 - [ ] 3.3 One full Deploy Testbed run (job summary `full run`); record the run ID.
 
+### 3a. Review round 1 (2026-11-30, on 5a66174..2e0188d)
+
+- **security-audit:** no security regression. A forged `keyring/active` still fails closed in `Refresh` and the
+  root check; the real refusals are unchanged; the new test fails on 5a66174 as recorded.
+- **code-reviewer:** approve.
+  - Mutations caught: the active-marker check, and "any keys" turned into "already created".
+  - `-race -count=200` and `-cpu=1,2,8` stress pass.
+  - Codex's one finding was rejected: a lost compare returns `(false, nil)` (store/etcd.go:423), not an error.
+
+| ID | Finding | Proposed handling (waits for the user's go) |
+|---|---|---|
+| SA1 (MEDIUM for the goal, LOW for security; CONFIRMED with a deterministic test) / CR1 (LOW, PLAUSIBLE) | A second window remains between the `keyring/` scan and the envelope scans (keyring.go:137-153). Since M283 every API replica's first start writes a v2 signing-key envelope (`keyring/token-signing/key/`, in `encryptedStorePrefixes`). A winner can commit the keyring and its signing key between the loser's empty `keyring/` scan and its envelope scan, and the loser refuses with "v2 secret envelopes exist but the keyring is missing … restore from backup". It fails closed, and a restart clears it, but it breaks the spec's "every replica SHALL load it". The auditor's `TestM284AuditEnvelopeScanWindow` (scratchpad m284-audit-head) fails on HEAD | **Fix:** scan the envelope prefixes first and `keyring/` last. Envelopes exist only after a keyring, so a later `keyring/` scan without `active` proves those envelopes have no keyring. Add the auditor's deterministic test as `TestKeyringBootstrapToleratesWinnerSigningKey` (red first) |
+| CR2 (LOW, suggestion) | `refuseKeyringRebootstrap` also reports "already created" now, so the name no longer fits | **Fix**, in the same edit: rename, e.g. `inspectExistingKeyring` |
+| Note | The main session's premise "envelopes only come through the API" was wrong: M283 writes one at every first start | Recorded |
+
 ## Workflow follow-up
 
 - Release with `scripts/release.sh M284 <version>`, then archive (sync `secret-keyring`).
