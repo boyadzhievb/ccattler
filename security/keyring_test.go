@@ -339,3 +339,84 @@ func TestKeyringBootstrapToleratesConcurrentWinner(t *testing.T) {
 		t.Errorf("the losing replica cannot open the winner's envelope: %v", openError)
 	}
 }
+
+// winnerHookPoint says when keyringSigningWinnerStore lets the winner commit
+// around this replica's scan of the signing-key envelopes.
+type winnerHookPoint string
+
+const (
+	// winnerBeforeSigningKeyScan commits the winner just before that scan.
+	winnerBeforeSigningKeyScan winnerHookPoint = "before the signing-key envelope scan"
+	// winnerAfterSigningKeyScan commits the winner after that scan returns,
+	// between the envelope scans and the keyring/ scan.
+	winnerAfterSigningKeyScan winnerHookPoint = "after the envelope scans, before the keyring/ scan"
+)
+
+// keyringSigningWinnerStore lets another replica commit its keyring and its
+// first token signing key (a v2 envelope, M283) around this replica's scan of
+// keyring/token-signing/key/, the second M284 window (review SA1).
+type keyringSigningWinnerStore struct {
+	store.StateStore                 // StateStore is the shared store.
+	hookPoint        winnerHookPoint // hookPoint is when the winner commits.
+	commitWinnerOnce sync.Once       // commitWinnerOnce fires the winner's start once.
+	commitWinner     func() error    // commitWinner runs the other replica's keyring and signing-key start.
+	winnerError      error           // winnerError is the winner's start error.
+}
+
+// Scan fires the winner at hookPoint around the signing-key envelope scan.
+func (racingStore *keyringSigningWinnerStore) Scan(ctx context.Context, prefix string) ([]store.Fact, error) {
+	commitWinner := func() { racingStore.winnerError = racingStore.commitWinner() }
+	if prefix != types.ScanTokenSigningKeys {
+		return racingStore.StateStore.Scan(ctx, prefix)
+	}
+	if racingStore.hookPoint == winnerBeforeSigningKeyScan {
+		racingStore.commitWinnerOnce.Do(commitWinner)
+	}
+	facts, scanError := racingStore.StateStore.Scan(ctx, prefix)
+	if racingStore.hookPoint == winnerAfterSigningKeyScan {
+		racingStore.commitWinnerOnce.Do(commitWinner)
+	}
+	return facts, scanError
+}
+
+// TestKeyringBootstrapToleratesWinnerSigningKey verifies a replica starts with
+// the winner's keyring when the winner commits the keyring and its v2 signing
+// key around this replica's envelope scans; it never asks for a backup restore.
+func TestKeyringBootstrapToleratesWinnerSigningKey(t *testing.T) {
+	for _, hookPoint := range []winnerHookPoint{winnerBeforeSigningKeyScan, winnerAfterSigningKeyScan} {
+		t.Run(string(hookPoint), func(t *testing.T) {
+			ctx := context.Background()
+			sharedStore := store.NewMemoryStore()
+			defer sharedStore.Close()
+			rootKeyProvider := newTestKeyProvider(t)
+			var winnerCodec *KeyringEnvelopeCodec
+			racingStore := &keyringSigningWinnerStore{StateStore: sharedStore, hookPoint: hookPoint}
+			racingStore.commitWinner = func() error {
+				var winnerError error
+				if winnerCodec, winnerError = NewKeyringEnvelopeCodec(ctx, sharedStore, rootKeyProvider, nil); winnerError != nil {
+					return winnerError
+				}
+				_, winnerError = LoadOrCreateTokenSigningIdentity(ctx, sharedStore, winnerCodec, "", "https://winner:9770")
+				return winnerError
+			}
+
+			loserCodec, loserError := NewKeyringEnvelopeCodec(ctx, racingStore, rootKeyProvider, nil)
+			if racingStore.winnerError != nil {
+				t.Fatalf("winner: %v", racingStore.winnerError)
+			}
+			if winnerCodec == nil {
+				t.Fatal("the winner never ran around the signing-key envelope scan")
+			}
+			if loserError != nil {
+				t.Fatalf("the replica that lost the race refused to start: %v", loserError)
+			}
+			envelope, sealError := winnerCodec.SealEnvelopeForKey(ctx, "secrets/db", []byte("shared"))
+			if sealError != nil {
+				t.Fatal(sealError)
+			}
+			if opened, openError := loserCodec.OpenEnvelopeForKey(ctx, "secrets/db", envelope); openError != nil || string(opened) != "shared" {
+				t.Errorf("the losing replica cannot open the winner's envelope: %v", openError)
+			}
+		})
+	}
+}

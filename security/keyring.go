@@ -111,7 +111,7 @@ func ensureKeyring(ctx context.Context, factStore store.StateStore, rootKeyProvi
 	} else if !errors.Is(getError, store.ErrKeyNotFound) {
 		return fmt.Errorf("read %s: %w", types.KeyKeyringActive, getError)
 	}
-	keyringAlreadyCreated, refusalError := refuseKeyringRebootstrap(ctx, factStore, legacyKeyAvailable)
+	keyringAlreadyCreated, refusalError := inspectExistingKeyring(ctx, factStore, legacyKeyAvailable)
 	if refusalError != nil || keyringAlreadyCreated {
 		return refusalError
 	}
@@ -129,11 +129,15 @@ func ensureKeyring(ctx context.Context, factStore store.StateStore, rootKeyProvi
 	return nil
 }
 
-// refuseKeyringRebootstrap decides from one scan of keyring/: keyring/active
-// in it means another replica just created the keyring (true, load it); other
-// keyring/ keys or any v2 envelope mean it was lost or tampered with (restore
-// it from a backup); v1 envelopes need the legacy key (M284).
-func refuseKeyringRebootstrap(ctx context.Context, factStore store.StateStore, legacyKeyAvailable bool) (keyringAlreadyCreated bool, refusalError error) {
+// inspectExistingKeyring scans the envelopes first and keyring/ last (envelopes
+// only follow a keyring): keyring/active there → another replica created it
+// (true, load it); other keyring/ keys or v2 envelopes → lost or tampered with
+// (restore a backup); v1 envelopes need the legacy key (M284).
+func inspectExistingKeyring(ctx context.Context, factStore store.StateStore, legacyKeyAvailable bool) (keyringAlreadyCreated bool, refusalError error) {
+	envelopeFacts, scanError := scanStorePrefixes(ctx, factStore, encryptedStorePrefixes...)
+	if scanError != nil {
+		return false, scanError
+	}
 	keyringFacts, keyringError := factStore.Scan(ctx, types.PrefixKeyring+"/")
 	if keyringError != nil {
 		return false, fmt.Errorf("scan %s/: %w", types.PrefixKeyring, keyringError)
@@ -145,10 +149,6 @@ func refuseKeyringRebootstrap(ctx context.Context, factStore store.StateStore, l
 	}
 	if len(keyringFacts) > 0 {
 		return false, fmt.Errorf("keyring is incomplete (%s missing, %d other keyring keys exist); refusing to create a new one over it: restore the keyring from an etcd backup", types.KeyKeyringActive, len(keyringFacts))
-	}
-	envelopeFacts, scanError := scanStorePrefixes(ctx, factStore, encryptedStorePrefixes...)
-	if scanError != nil {
-		return false, scanError
 	}
 	if len(envelopeFacts) > countV1Envelopes(envelopeFacts) {
 		return false, errors.New("v2 secret envelopes exist but the keyring is missing; refusing to create a new keyring (they would become unreadable): restore the keyring from an etcd backup")

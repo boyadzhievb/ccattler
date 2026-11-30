@@ -57,6 +57,24 @@ Milestone M284. Spec: [secret-keyring](specs/secret-keyring/spec.md). Graph: des
 | CR2 (LOW, suggestion) | `refuseKeyringRebootstrap` also reports "already created" now, so the name no longer fits | **Fix**, in the same edit: rename, e.g. `inspectExistingKeyring` |
 | Note | The main session's premise "envelopes only come through the API" was wrong: M283 writes one at every first start | Recorded |
 
+### 3b. Rework round 1 (2026-11-30, user go; uncommitted on a6609f4)
+
+- **SA1/CR1, fixed:** `inspectExistingKeyring` scans `encryptedStorePrefixes` first and `keyring/` last.
+  `keyring/active` in that later scan → already created, whatever the envelope scan saw. The refusals are unchanged:
+  keys without `active`, v2 envelopes with no keyring keys, and v1 envelopes without the legacy key.
+  - **Red on 2e0188d code** (a6609f4 changed only tasks.md): `TestKeyringBootstrapToleratesWinnerSigningKey`, based
+    on the auditor's test, is table-driven over two hook points. In `before the signing-key envelope scan`, the
+    winner runs its codec plus `LoadOrCreateTokenSigningIdentity`. It FAILED with "v2 secret envelopes exist but the
+    keyring is missing … restore the keyring from an etcd backup". The `after the envelope scans, before the
+    keyring/ scan` case is the window that the new order opens. It passed on the old order, as expected.
+  - **Green:** both subtests pass. `TestKeyringBootstrapToleratesConcurrentWinner` and
+    `TestKeyringRefusesRebootstrapOverExistingData` stay green.
+- **CR2, fixed:** `refuseKeyringRebootstrap` is renamed to `inspectExistingKeyring`. Both SECRETS_GRAPH lines are
+  updated, along with the order of the scans.
+- **Checks:** `gofmt -l .` empty; `golangci-lint run ./...` exit 0; `go test -count=1 ./...` exit 0;
+  `go test -race -count=200 -run 'TestKeyringConcurrentBootstrapAgrees|TestKeyringBootstrapTolerates' ./security/`
+  → ok (7.3s).
+
 ## Workflow follow-up
 
 - Release with `scripts/release.sh M284 <version>`, then archive (sync `secret-keyring`).

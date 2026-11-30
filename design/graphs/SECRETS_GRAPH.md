@@ -55,8 +55,9 @@ startSecretEnvelopeCodec                                [cmd/cca/server_secret_k
 │       └── else LoadSecretRootKeyFile + ValidateSecretRootKeyDistinctFromLegacy → NewLocalKeyProvider
 ├── NewKeyringEnvelopeCodec(ctx, factStore, root, legacy)   [security/envelope_codec.go]
 │   ├── ensureKeyring                                    [security/keyring.go; every bootstrap key compared rev 0]
-│   │   refuseKeyringRebootstrap (one scan of keyring/): keyring/active in it → another replica won, no bootstrap
-│   │     (M284); other keyring/ keys or v2 envelopes without keyring/active → error
+│   │   inspectExistingKeyring: scanStorePrefixes(encryptedStorePrefixes) first, keyring/ last (M284):
+│   │     keyring/active in the keyring/ scan → another replica won, no bootstrap;
+│   │     other keyring/ keys, v2 envelopes with no keyring, or v1 without the legacy key → error
 │   │   writes keyring/kek/1, kek/1/state, active, root_check, legacy, observed/keyring/migration
 │   │   fresh (no legacy, no envelopes) → legacy none; else present
 │   └── Refresh (serialized) → loadKeyringSnapshot (root_check, unwrap KEKs, active, legacy state)
@@ -69,7 +70,7 @@ startSecretEnvelopeCodec                                [cmd/cca/server_secret_k
 keyring/legacy (authority): none | present → migrating → retired   [advanceLegacyKeyState, security/keyring_migration.go:112]
 encryptedStorePrefixes [security/keyring.go:78] = secrets/, credentials/, keyring/token-signing/key/ (M283 D4)
   storedEnvelopeArea(key) [:82] → (in an encrypted area, base64 = secrets/ only); used by PlanKEKRewrapBatch,
-  PlanLegacyMigrationBatch, countV1Envelopes; checkRetirementStoreConditions and refuseKeyringRebootstrap scan the list
+  PlanLegacyMigrationBatch, countV1Envelopes; checkRetirementStoreConditions and inspectExistingKeyring scan the list
 KeyringEnvelopeCodec.SealEnvelopeForKey [security/envelope_codec.go:111] → legacy present ? SealEnvelope(legacy) : SealEnvelopeV2ForKey
 KeyringEnvelopeCodec.SealEnvelopeV2ForKey [:125] → sealEnvelopeV2(active KEK, AAD=storeKey) in every legacy state
   (also called directly for keys no agent opens: keyring/token-signing/key/{kid}, M283 SA1-M1)
