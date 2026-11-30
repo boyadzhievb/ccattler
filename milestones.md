@@ -14,6 +14,11 @@ An architecture review found holes that the threat model did not list, plus feat
 
 ### Phase 175 — Status Snapshot & Bulk Reads (M175)
 
+Released v1.74.0-beta; three items left. Placement (user decision 2026-11-30): the `hostname/x` DNS-key collision
+stays separate from M230 until its key-space cause is confirmed (M230's service-field fix does not solve a DNS
+namespace collision); the controller read-loop audit comes after M266; the etcd revision-growth measurement comes
+after M266 too, so the known write loop does not dominate it.
+
 Found 2026-11-06 on the deploy cluster: uncached `GET /api/status` takes 17–21s (`cca top`, `cca get`, `cca status` all decode the full `ClusterStatus`); a cached hit within the 2s TTL takes 0.02s. `buildStatusFromStore` (`api/status.go`) issues ~330 sequential store reads for 16 instances / 3 nodes / ~10 services: 14 `Get`s per instance, a placement `Get` per instance × node, `ReadService` + tag scan + config scan per service, a grant `Get` per secret × service. etcd logged 41k "apply request took too long" (~110ms single-key reads) in 30 min on the memory-starved testbed host.
 
 - [x] Benchmark first: status build against a store with injected 110ms per-call latency; count store round-trips; assert the count is constant in instance, node and service count — baseline 615 reads / 68s (16 instances, 3 nodes, 8 services); `TestStatusBuildRoundTripsConstantInClusterSize` (cluster and team scope)
@@ -54,6 +59,10 @@ Specification: `design/config-secrets.md` "M174 design" (decisions 1–7, A–C,
 - [x] Second review 2026-11-06 (R1–R8): fresh root key, old master key only as control-plane legacy key; ownership and shares via CLI; `team/default` write scope; gate keys cached in tmpfs; event-driven retry with 5-minute fallback; delivery before `pulling`; measurable migration and retirement gates; v2 under legacy AAD first, canonical AAD after `migrate-names`
 
 ### Phase 178 — Keyring Rotation (M178)
+
+Released v1.77.0-beta; two items left. Placement (user decision 2026-11-30): the kill-at-each-step rotation tests run
+before the secret work in M179 and M209. Restoring the `e2e-extended` schedule and the release-triggered
+`upgrade-test` is a separate CI housekeeping item (`e2e.yml` on push came back with the 2026-11-30 CI change).
 
 Design: [Flow 30](design/runtime-invariant-flows.md#flow-30-keyring-rotation--root-key-rotation-m178), decisions in [config-secrets.md](design/config-secrets.md#rotation-crash-safe) (2026-11-11).
 
@@ -110,6 +119,9 @@ Design: [Flow 30](design/runtime-invariant-flows.md#flow-30-keyring-rotation--ro
 
 ### Phase 210 — Job Secret Isolation Fix (M210)
 
+Released v1.78.0-beta. The one unticked item is a scope note; user decision 2026-11-30: no milestone of its own, it
+is carried into M181's design (item there).
+
 Found by the M179 round-3 security audit (2026-11-12, SA H2), present in released code since M174: `controllers/job.go:177` writes `observed/instance/{id}/service = {job name}`, and delivery (`security/secret_delivery.go` `authorizeNodeForInstance`) trusted it, so a job named like a service received that service's secrets without `secret.use` (job names are free strings). Scheduled before M179 as a separate fix (user decision 2026-11-12).
 
 - [x] Failing test first: `TestSecretDeliveryRefusesWrongNodeUnplacedDisabledAndUnenrolled` cases "job instance named like a service" and "service not declared" failed (delivery returned the secrets)
@@ -129,6 +141,9 @@ Found by the M179 round-3 security audit (2026-11-12, SA H2), present in release
 - [ ] Not in scope (recorded): the service identity fact stays node-writable (`observed/instance/{id}/service`, compromised node) until M181
 
 ### Phase 214 — Adversarial User Testing (M214)
+
+User decision 2026-11-30: resume sessions 2–5; the replay script is not completion. Every confirmed finding becomes a
+bug with a regression test.
 
 Priority: right after M210 (user decision 2026-11-12). Unit tests, reviews and the scripted deploy run check what we expected; this milestone has someone act as a real user (and as a careless or hostile one) on a deployed cluster, the way M210's job hole and the M211–M213 bugs would have been found earlier. Manual first, then automate what was confirmed.
 
@@ -173,6 +188,10 @@ Tester A's self-escalation probe (`role grant adv-dev cluster-admin`) was blocke
 - [ ] AI testers stay **manual, run from the developer workstation** (decision 2026-11-14): `claude -p` on the deploy host (m4800) would give the haiku model unrestricted Bash as a user with sudo — it could `rm -rf`, kill etcd, or destroy VMs regardless of prompt instructions. The forced-command SSH keys are the real security boundary and only work when the model runs on a different machine. Run from the workstation as in run 1 (orchestrator launches haiku subagents that SSH through forced-command keys to m4800). Infrequent (once per security milestone). CI automation deferred to [design/plans/plan-M214-ai-testers-api-key.md](design/plans/plan-M214-ai-testers-api-key.md) pending a safe execution environment (dedicated unprivileged VM or workload-identity-federated remote runner with no shell access to m4800)
 
 ### Phase 227 — Daemons Ignore Unknown Flags (M227, bug)
+
+Released v1.83.0-beta; one item left (`cca events` and the two `benchmark` commands ignore unknown flags). User
+decision 2026-11-30: fold it into M250 only if M250 fixes the same parser path; otherwise it becomes a small follow-up
+bug.
 
 Found by the M221 review (2026-11-16), verified: the flag `switch` in `parseServerCommandArgs` (`cmd/cca/command_server.go:133`) has no `default` case, so `cca server` silently ignores a flag it does not know, and a flag given without its value. A mistyped or removed security flag (`--kms-provider` after M221, a typo in `--tls-cert`, `--oidc-issuer`, `--authn-webhook-url`) leaves the server running without that setting and without any message.
 
@@ -858,6 +877,8 @@ Split from M179 on 2026-11-12; scheduled right after M179 (number chosen so noth
 ### Phase 181 — Store Access Isolation (M181)
 
 - [ ] Design doc: agent access to state (etcd roles vs API gateway)
+- [ ] From M210 (user decision 2026-11-30): the service identity fact `observed/instance/{id}/service` stays
+  node-writable until this milestone; the design closes it for a compromised node
 - [ ] From M280 (2026-11-26, user decision): etcd's peer port 2380 trusts the etcd access CA, which also signs every
   worker's etcd client certificate. A worker can therefore reach 2380 if the operator leaves it open; the product
   does not manage host firewalls (kubeadm model). Close it here, e.g. with a separate etcd peer CA, or by etcd
@@ -1016,6 +1037,10 @@ Future placeholder: additional Airflow services for full Helm chart parity.
 
 Ordered by priority. Renumbered 2026-11-03: the security review milestones were inserted as M171–M177, and the former M171–M193 became M178–M200. Renumbered 2026-11-06: M174 was split into M174–M178, and the former M175–M203 became M179–M207. Renumbered again 2026-11-06: the status bulk-read milestone was inserted as M175 (blocker), and the former M175–M207 became M176–M208. Earlier plans in `design/plans/` use older numbers.
 
+**Order (user decision 2026-11-30): bugs first.** M286, M282, M278, M230, M265, M266, M249, M250, then M252, M253 and
+the other open bugs; M264 (docs) after them; M281 (testbed) follows the bug queue. M179 stays ahead of M209. The
+earlier plan to run M281 right after M280 is withdrawn.
+
 | Milestone | Phases | Demo |
 |-----------|--------|------|
 | **Tier 0S — Security review fixes (2026-11-03)** | | |
@@ -1023,27 +1048,27 @@ Ordered by priority. Renumbered 2026-11-03: the security review milestones were 
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
+| M286 — setup.sh Stops Editing the Host Firewall | 286 | Bug fix (found after M280, 2026-11-26): `setup.sh` from `cca init` changed firewalld and ufw itself and missed 15353/udp, so worker DNS failed on multi-node clusters with a host firewall. It now changes nothing and prints the exact commands for every port the cluster needs, from the same port table as the guide (kubeadm model: firewalling is the operator's job). |
+| M282 — The Debug Proxy Accepts an Agent Certificate of Any Usage | 282 | Bug fix (from the M280 security audit, to confirm first): the server's connection to an agent debug API verifies the agent's certificate with any usage, so on clusters from before M280 a gate certificate named like a node could pass as that agent. |
+| M278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown | 278 | Bug fix (found in the M267 round-9 review, 2026-11-24): when an instance's IP could not be resolved, its state was published without an IP and the old value stayed, so after a move the target could show `running` with the source's IP and traffic went there. A serving state is now never published next to another node's IP. |
 | M230 — Hierarchical Service Names Overwrite Other Services | 230 | Bug fix (M217 security audit): a service named `web/image` or `web/instances` compiles its declaration to a key of service `web`, so applying it blanks `web`'s image or count. Names that collide with another service's keys are refused at apply. |
-| M242 — Names the DSL Accepts Are Refused Elsewhere | 242 | Bug fix (found in the M238 reviews): names the configuration language accepts for services and jobs (dots, colons, underscores, uppercase) produced instance IDs that secret delivery and the container runtime refused; one naming rule is now enforced when a configuration is applied. |
-| M244 — Apply Never Removes Fields Deleted From a Configuration | 244 | Bug fix (found in M241): applying a configuration only added or changed facts, so a field removed from it (a port, env var, probe, resource or update setting) stayed in effect and `cca diff` never showed a deletion. Apply now replaces each declared service's configuration, and diff lists what will be removed. |
-| M245 — A Full Per-Node Service Reads as a Capacity Shortage | 245 | Bug fix (found in M241): when every matching node already ran a per-node service, the scheduler reported `insufficient_capacity`, so the cluster-scale controller asked for a node and rollout reasons named a capacity stall that did not exist. This case now has its own reason, which cluster scaling ignores. |
-| M247 — Drain Ignores the Budget of Per-Node Services | 247 | Bug fix (found in M241): a drain read the configured count, which is 0 for per-node services, so their `max_unavailable` never limited a drain. |
+| M265 — Controllers Read Watched Prefixes at Different Revisions | 265 | Bug fix (found in the M262 testbed check, 2026-11-23): a controller read each watched prefix at a different store revision, so one reconcile could see a state that never existed (seen: the scheduler wrote unplaced facts for an instance GC had just removed). All prefixes of a reconcile are now read at one revision. |
+| M266 — Agents Rewrite Unchanged Instance State Every Second | 266 | Bug fix (found in the M262 testbed check, 2026-11-23): every agent rewrote each running instance's unchanged state once per second, an etcd write per instance per second that woke every controller watching instances. The agent now writes only a changed state, and the test store behaves like etcd for unchanged writes in transactions, so such loops fail unit tests. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
 | M252 — Short Image Names Do Not Pull | 252 | Bug fix (found testing the install docs, 2026-11-19): the containerd runtime passed image names as written, so a Docker Hub short name such as `nginx:1.28` or `redis:7-alpine` failed to pull (`parse "dummy://nginx:1.28": invalid port`). Names are now normalized as Docker and Kubernetes do (`nginx:1.28` → `docker.io/library/nginx:1.28`). |
 | M253 — The Lima Demo Never Delivers Secrets | 253 | Bug fix (found in the M248 review, 2026-11-20): the Lima demo built its own certificates and units, so its agent had no API address and its certificate named another node than the agent, and instances that need a secret waited forever. The Lima playbook now sets the VM up with `cca init` and `setup.sh`, like a real host. |
+| M242 — Names the DSL Accepts Are Refused Elsewhere | 242 | Bug fix (found in the M238 reviews): names the configuration language accepts for services and jobs (dots, colons, underscores, uppercase) produced instance IDs that secret delivery and the container runtime refused; one naming rule is now enforced when a configuration is applied. |
+| M244 — Apply Never Removes Fields Deleted From a Configuration | 244 | Bug fix (found in M241): applying a configuration only added or changed facts, so a field removed from it (a port, env var, probe, resource or update setting) stayed in effect and `cca diff` never showed a deletion. Apply now replaces each declared service's configuration, and diff lists what will be removed. |
+| M245 — A Full Per-Node Service Reads as a Capacity Shortage | 245 | Bug fix (found in M241): when every matching node already ran a per-node service, the scheduler reported `insufficient_capacity`, so the cluster-scale controller asked for a node and rollout reasons named a capacity stall that did not exist. This case now has its own reason, which cluster scaling ignores. |
+| M247 — Drain Ignores the Budget of Per-Node Services | 247 | Bug fix (found in M241): a drain read the configured count, which is 0 for per-node services, so their `max_unavailable` never limited a drain. |
 | M256 — Zone-Spread Placement Picks the Wrong Node | 256 | Bug fix (found in the data-structures review, 2026-11-23): with zone spread, the scheduler took the first node of an allowed zone in the heap's internal order instead of the least-loaded one, and when the allowed zones were full it placed the instance in a zone already over its skew. It now picks the least-loaded node in the allowed zones and otherwise leaves the instance unplaced. |
 | M257 — Vertical Autoscaler Percentile Counts Reconciles, Not Time | 257 | Bug fix (found in the data-structures review, 2026-11-23): the vertical autoscaler added a metric sample on every reconcile, so its 95th percentile followed how busy the cluster was rather than usage over time, and its window grew with the reconcile rate. A sample is now added only when the metric changes. Controller ordering is also made fully deterministic. |
 | M258 — Placement Ignores Priority Order | 258 | Bug fix (found in the M243 review, 2026-11-23): the scheduler placed services in name order, so after a preemption the stopped instance's replacement could take the freed room before the higher-priority instance it was stopped for, which then preempted again. Placement now goes by priority, and preemption for a group checks the group's combined request. |
 | M261 — Error Status and Unplaced Reason Shown Wrongly | 261 | Bug fix (found in the M243 testbed run, 2026-11-23): an apply refused for a schema error answered HTTP 403 (forbidden) instead of a bad-request status, and `cca status`, `cca describe service` and `cca get instances` showed no reason for instances the scheduler could not place. Schema errors now answer 400 or 422, and the unplaced reason (for example `insufficient_capacity`) is shown. |
 | M263 — A Service Without `instances` Gets Zero Silently | 263 | Bug fix (found testing v1.95.0-beta on a single host, 2026-11-23): a service declared without `instances` got 0 instances and never started, with no warning. An omitted `instances` now means 1, as in Kubernetes and Nomad; `instances 0` still means 0. **BREAKING** for configurations that relied on the omission meaning 0. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
-| M265 — Controllers Read Watched Prefixes at Different Revisions | 265 | Bug fix (found in the M262 testbed check, 2026-11-23): a controller read each watched prefix at a different store revision, so one reconcile could see a state that never existed (seen: the scheduler wrote unplaced facts for an instance GC had just removed). All prefixes of a reconcile are now read at one revision. |
-| M266 — Agents Rewrite Unchanged Instance State Every Second | 266 | Bug fix (found in the M262 testbed check, 2026-11-23): every agent rewrote each running instance's unchanged state once per second, an etcd write per instance per second that woke every controller watching instances. The agent now writes only a changed state, and the test store behaves like etcd for unchanged writes in transactions, so such loops fail unit tests. |
-| M286 — setup.sh Stops Editing the Host Firewall | 286 | Bug fix (found after M280, 2026-11-26): `setup.sh` from `cca init` changed firewalld and ufw itself and missed 15353/udp, so worker DNS failed on multi-node clusters with a host firewall. It now changes nothing and prints the exact commands for every port the cluster needs, from the same port table as the guide (kubeadm model: firewalling is the operator's job). |
 | M281 — The Testbed Load Balancer Forwards to Gates | 281 | Testbed: HAProxy replaces Caddy on the testbed host and forwards TCP 80/443 unchanged to the gate nodes, as a cloud network load balancer would (user decision 2026-11-25), instead of reading routes, backends and overlay subnets from the API with a token. No API credential to renew and no internal network map outside the cluster. |
-| M282 — The Debug Proxy Accepts an Agent Certificate of Any Usage | 282 | Bug fix (from the M280 security audit, to confirm first): the server's connection to an agent debug API verifies the agent's certificate with any usage, so on clusters from before M280 a gate certificate named like a node could pass as that agent. |
-| M278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown | 278 | Bug fix (found in the M267 round-9 review, 2026-11-24): when an instance's IP could not be resolved, its state was published without an IP and the old value stayed, so after a move the target could show `running` with the source's IP and traffic went there. A serving state is now never published next to another node's IP. |
 | M276 — Security and Trust Proven by Evidence | 276 | Security and trust (requested 2026-11-24; M277 merged in): a user can check that CCattler is not malware without trusting the project: reproducible, signed releases with provenance and an SBOM verified by install.sh, no outbound connection except configured ones (egress check, air-gapped install), a documented host footprint with an install-then-uninstall test, hardened units, OpenSSF Scorecard and an "Is CCattler safe to try?" page. Then every threat in the threat model maps to a control and every control to a named test or deploy check. An exhaustive route × capability authorization matrix, fuzzing of untrusted input, govulncheck and gosec in CI, adversarial deploy checks (no plaintext secrets, no admin certificate from a join token, no workload access to the debug API), a hardening benchmark checked by `cca security-check` (like kube-bench), a public security model, a disclosure process (SECURITY.md, private reporting, advisories), then a published external audit. |
 | M268 — Docs State What Is Done | 268 | Docs (three external reviews, 2026-11-23, read open milestones and planned security features as done): the milestone table gets a Status column (open, in progress, released with its version, set by `release.sh`), and the security model and threat model mark each control as implemented, tested, partly implemented, planned or accepted risk. |
 | M269 — Reconciliation Consistency Contract | 269 | Design and tests (external review, 2026-11-23): what a controller may assume when it reconciles and what the runner guarantees when it commits (one snapshot, read-set and absence guards, no unchanged writes, bounded output, fencing, recovery after compaction), each guarantee with a named test. Draft: `design/plans/reconciliation-consistency-contract.md`. |
