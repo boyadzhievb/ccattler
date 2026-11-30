@@ -239,7 +239,8 @@ Wanted:
 - **A test:** the generated script runs no `firewall-cmd` or `ufw` command that changes state.
 - **Docs:** the guide's RHEL and Debian sections, and the M279 text that says setup.sh opens ports.
 
-To be proposed as an OpenSpec change.
+OpenSpec change: [`setup-prints-firewall-commands`](openspec/changes/setup-prints-firewall-commands/) (proposal,
+awaiting the user's go).
 
 ### Phase 281 — The Testbed Load Balancer Forwards to Gates (M281, testbed)
 

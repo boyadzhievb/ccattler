@@ -1,0 +1,64 @@
+# Design
+
+## Context
+
+See proposal.md (Why). The firewall step is `buildSetupScriptFirewallStep` (cmd/cca/command_init.go:733-765), with
+`buildSetupScriptEtcdPortClosedNote` (:785-806) for the no-network case. It is host setup and runs before any
+CCattler process, so no flow in design/runtime-invariant-flows.md covers it, and none is added. It reads and writes
+no store keys. No controller or agent output changes.
+
+## Goals / Non-Goals
+
+- Goal: setup.sh can't change firewall state by construction. Every firewall command it emits is inside a printed
+  heredoc, and the tests run the generated script with fake tools that log every call.
+- Non-goal: deciding the operator's policy. The printed commands are the minimum the cluster needs, scoped where
+  CCattler knows the scope (2379 per `--etcd-client-cidr`).
+
+## Decisions
+
+### D1: Print, never run; detect with read-only calls
+
+The script keeps today's detection (`ufw status`, `firewall-cmd --state`), because naming the active firewall
+makes the printed commands exact. The commands are emitted in a quoted heredoc (`cat <<'FIREWALL_COMMANDS'`), so
+the shell can't expand or run them.
+
+Alternative: print a generic port list with no detection. Rejected, because the operator would have to translate
+it, and the current printed etcd note already proves the exact form is useful.
+
+### D2: One port list in Go, checked against the guide
+
+The list lives in cmd/cca, next to the step that prints it. Each entry holds port, protocol, service, who reaches
+it, and whether setup.sh prints it (2380 and the gate ports are listed but not printed). A test parses the guide's
+"Ports and firewalling" table and compares both ways.
+
+Alternative: generate the guide's table from Go. Rejected, because the guide is hand-written VitePress Markdown, a
+generator is out of proportion for six rows, and the cross-check test catches drift just as well.
+`TestDocCrossCheckCLICommandsExist` is the precedent.
+
+### D3: The forwarding rules are labelled from evidence, never dropped on assumption
+
+The ufw route rules on `cca-vxlan0` and firewalld masquerade are printed as today's script runs them. Task 1.1
+records whether a single host needs them, and the result fixes each rule's label. If the verification shows that a
+single host needs a rule the old script did not have (for example a rule for the container bridge), that rule is
+added to the printed list and recorded here as a decision.
+
+### D4: `--etcd-client-cidr` keeps its validation
+
+The flag's refusals (every-address networks, unions that cover a family) and its wide-network warning stay. A
+printed rule the operator copies is still a rule that opens etcd. The flag's help text changes from "allowed to
+reach" to "for the printed etcd client rule".
+
+## Failure cases
+
+| Case | What happens |
+|---|---|
+| firewalld installed but not running | detected as inactive; prints the no-firewall note |
+| ufw installed but inactive | detected as inactive; prints the no-firewall note |
+| both active (unusual) | ufw is checked first, as today; the printed note names ufw. The guide says to manage one firewall |
+| `firewall-cmd --state` hangs or fails | the `2>/dev/null` and `grep -q` checks treat it as inactive, as today; nothing is changed either way |
+| operator never applies the printed commands on a multi-node cluster | workers can't reach 2379, 9770 or 15353 on the control plane: the agent logs connection errors and DNS fails. The guide's "Adding worker hosts" step names the commands |
+| host configured by an older setup.sh | its rules stay; nothing is removed (upgrade note) |
+
+## Decisions recorded during apply
+
+(none yet)
