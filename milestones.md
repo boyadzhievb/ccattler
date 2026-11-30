@@ -607,8 +607,8 @@ timestamps one second apart.
   two reconciles must inject every clock.
 - **Found on 2026-11-30:** warm-zero is a second case with a live clock.
 
-OpenSpec change: [`determinism-test-clocks`](openspec/changes/determinism-test-clocks/) (proposal, awaiting the
-user's go).
+OpenSpec change: [`determinism-test-clocks`](openspec/changes/determinism-test-clocks/) (approved by the user
+2026-11-30; implementing).
 
 ### Phase 284 — Concurrent First Start Can Refuse a Complete Keyring (M284, bug, to reproduce first)
 
