@@ -23,7 +23,7 @@ Milestone M287. Spec: [deploy-test-runs](specs/deploy-test-runs/spec.md).
 
 ## 2. Fix
 
-- [ ] 2.1 Revised by user decision (2026-11-30, option A, after the 1.1 finding): the refusal probes use
+- [x] 2.1 Revised by user decision (2026-11-30, option A, after the 1.1 finding): the refusal probes use
   `openssl s_client`, not curl's error text; the spec is unchanged.
   - **The probe:** run as root on the node, with the test certificate and key, sending no application data, with a
     bounded timeout, and capturing stdout and stderr. The probe returns only the peer alert name.
@@ -35,6 +35,30 @@ Milestone M287. Spec: [deploy-test-runs](specs/deploy-test-runs/spec.md).
   - **Proof:** the harness from 1.1 passes both refusal cases and fails every other case, including the
     `non-certificate-alert` case. shellcheck shows no new findings. Update design/TESTING.md if the gate-tls wording
     changes.
+  - Done (2026-11-30, lead-developer): `GATE_TLS_ALERT_PROBE_SH` defines a POSIX-sh `alert_probe`. It runs
+    `timeout 5 openssl s_client -CAfile <CA> -verify_return_error -cert -key -quiet -ign_eof </dev/null` as root on
+    the node and prints only the peer alert name (`(sslv3|tlsv1|tlsv13) alert …`), else
+    `no alert: s_client exit <n>[, verify error:num=N | connect:errno=N]`. `gate_tls_alert_probe` (gate pair,
+    via `sudo sh -c`) and the gate-CA mint script share it. `gate_tls_handshake_refused` matches only
+    unknown ca / bad certificate / certificate required. The positive controls keep curl (`gate_tls_client_probe`).
+  - Green (`t19-alert-harness.sh`, `green.txt`; cca server from d7eeac2, etcd v3.5.36):
+    - Refused, as required: "tlsv1 alert unknown ca" for etcd and the API, both with no data and with 20 MB written
+      while the alert arrives.
+    - Not refused, as required:
+      - wrong key "no alert: s_client exit 1";
+      - closed port "connect:errno=111";
+      - wrong server CA, etcd "verify error:num=20" and API "num=19";
+      - timeout "exit 124";
+      - successful handshake "exit 124";
+      - `non-certificate-alert` "tlsv1 alert protocol version".
+    - Full `gate_tls_check_gate_cert_not_client`, gate-CA client part included: T19 PASS.
+    - RESULT mismatches=0. No "BEGIN" or "PRIVATE" in the output.
+  - Mutation (`mutation-no-verify.txt`): without `-verify_return_error`, both wrong-server-CA cases are judged
+    refused (WRONG ×2). So the server check is load-bearing.
+  - shellcheck: test/e2e/gate_tls_checks.sh has 1 finding before and after, the existing SC2034 `total_requests`.
+    No new findings.
+  - design/TESTING.md gate-tls row: refusal judged by the peer certificate alert from `openssl s_client` after it
+    verifies the server.
 
 ## 3. Checks
 

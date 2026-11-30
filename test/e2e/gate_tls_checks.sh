@@ -257,13 +257,31 @@ gate_tls_client_probe() {
         --cacert $ca_expression $client_certificate_flags $url; echo \" \$?\"" 2>/dev/null | tr -d '\r' || true
 }
 
-# gate_tls_handshake_refused succeeds only when the server refused the client
-# certificate at the handshake: no HTTP response and curl exit 35 (TLS
-# handshake failed) or 56 (connection closed by the peer, TLS 1.3 alert after
-# the handshake). An unusable pair (58), an unreachable endpoint (7) or a
-# timeout (28) is not a refusal (SA3-L3).
+# GATE_TLS_ALERT_PROBE_SH defines alert_probe (POSIX sh, run as root on a node):
+# alert_probe <timeout> <host:port> <server CA> <certificate> <key> presents the
+# pair with openssl s_client, sends no data (M287: curl's exit 55 hides the alert),
+# verifies the server against the CA (-verify_return_error) and prints only the
+# peer alert ("tlsv1 alert unknown ca"), else "no alert: s_client exit <n>[, reason]".
+# shellcheck disable=SC2016 # expanded by the remote sh, not here
+GATE_TLS_ALERT_PROBE_SH='alert_probe() { output=$(timeout "$1" openssl s_client -connect "$2" -CAfile "$3" -verify_return_error -cert "$4" -key "$5" -quiet -ign_eof </dev/null 2>&1); status=$?; alert=$(printf "%s\n" "$output" | grep -o -E "(sslv3|tlsv1|tlsv13) alert [a-z ]+" | head -n 1); if [ -n "$alert" ]; then echo "$alert"; else reason=$(printf "%s\n" "$output" | grep -o -E "verify error:num=[0-9]+|connect:errno=[0-9]+" | head -n 1); echo "no alert: s_client exit $status${reason:+, $reason}"; fi; }'
+
+# gate_tls_alert_probe prints alert_probe's outcome for a TLS handshake from
+# GATE_TLS_NODE to host_port with the given certificate and key, verifying the
+# server against the CA named by ca_expression (paths evaluated on that node).
+# The private key stays in its root-only file there; only the alert name comes back.
+gate_tls_alert_probe() {
+    local host_port="$1" ca_expression="$2" certificate="$3" private_key="$4"
+    ssh_vm "$GATE_TLS_NODE" "sudo sh -c $(printf '%q' "$GATE_TLS_ALERT_PROBE_SH; alert_probe \"\$@\"") alert-probe \
+        ${GATE_TLS_HANDSHAKE_TIMEOUT} ${host_port} ${ca_expression} ${certificate} ${private_key}" 2>/dev/null | tr -d '\r' || true
+}
+
+# gate_tls_handshake_refused succeeds only when an alert probe's outcome is a
+# peer certificate alert (unknown ca, bad certificate, certificate required),
+# whether it came during the client's send or receive (M287). A timeout, a
+# refused connection, an unusable pair, a server the CA does not verify or any
+# other alert (protocol version) is not a refusal (SA3-L3).
 gate_tls_handshake_refused() {
-    [[ "$1" == "000 35" || "$1" == "000 56" ]]
+    [[ "$1" =~ ^(sslv3|tlsv1|tlsv13)\ alert\ (unknown\ ca|bad\ certificate|certificate\ required)$ ]]
 }
 
 # gate_tls_response_received succeeds when a probe got an HTTP response (curl exit 0).
@@ -280,7 +298,8 @@ gate_tls_response_received() {
 # etcd client certificate is accepted by etcd, and the API answers /healthz
 # without a client certificate.
 gate_tls_check_gate_cert_not_client() {
-    local gate_pair_flags="--cert ${GATE_TLS_CACHED_PAIR_DIR}/certificate.pem --key ${GATE_TLS_CACHED_PAIR_DIR}/private-key.pem"
+    local gate_certificate="${GATE_TLS_CACHED_PAIR_DIR}/certificate.pem" gate_private_key="${GATE_TLS_CACHED_PAIR_DIR}/private-key.pem"
+    local gate_pair_flags="--cert $gate_certificate --key $gate_private_key"
     local etcd_ca cluster_ca node_etcd_flags probe_result
     etcd_ca=$(pki_file_remote_expression etcd-access-ca.pem ca.pem)
     cluster_ca=$(pki_file_remote_expression cluster-identity-ca.pem ca.pem)
@@ -293,11 +312,11 @@ gate_tls_check_gate_cert_not_client() {
     gate_tls_response_received "$probe_result" || fail "gate-tls T19: curl could not use the gate pair against the gate listener (positive control: $probe_result)"
     probe_result=$(gate_tls_client_probe "https://${CTRL_IP}:2379/health" "$etcd_ca" "$node_etcd_flags")
     [[ "$probe_result" == "200 0" ]] || fail "gate-tls T19: etcd refused the node etcd client certificate (positive control: $probe_result)"
-    probe_result=$(gate_tls_client_probe "https://${CTRL_IP}:2379/health" "$etcd_ca" "$gate_pair_flags")
+    probe_result=$(gate_tls_alert_probe "${CTRL_IP}:2379" "$etcd_ca" "$gate_certificate" "$gate_private_key")
     gate_tls_handshake_refused "$probe_result" || fail "gate-tls T19: etcd did not refuse the gate certificate at the handshake ($probe_result)"
     probe_result=$(gate_tls_client_probe "https://${CTRL_IP}:9770/healthz" "$cluster_ca" "")
     [[ "$probe_result" == "200 0" ]] || fail "gate-tls T19: API /healthz unreachable without a client certificate (positive control: $probe_result)"
-    probe_result=$(gate_tls_client_probe "https://${CTRL_IP}:9770/healthz" "$cluster_ca" "$gate_pair_flags")
+    probe_result=$(gate_tls_alert_probe "${CTRL_IP}:9770" "$cluster_ca" "$gate_certificate" "$gate_private_key")
     gate_tls_handshake_refused "$probe_result" || fail "gate-tls T19: the API did not refuse the gate certificate at the handshake ($probe_result)"
     local gate_ca_client_claim=" and a ClientAuth certificate from the gate CA"
     gate_tls_check_gate_ca_client_refused || gate_ca_client_claim=""
@@ -308,8 +327,8 @@ gate_tls_check_gate_cert_not_client() {
 # gate_tls_gate_ca_client_remote_command prints a command for the control node
 # (one line, POSIX sh, run as root): it mints a ClientAuth certificate from the
 # gate HTTPS CA in a root-only mktemp -d directory, checks it (openssl verify,
-# key matches), presents it to etcd :2379 and the API :9770 and prints one
-# "<http code> <curl exit>" line for each. Key and certificate are never printed
+# key matches), presents it to etcd :2379 and the API :9770 with alert_probe
+# (GATE_TLS_ALERT_PROBE_SH) and prints its outcome line for each. Key and certificate are never printed
 # and are removed on exit, also when interrupted (HUP, INT, TERM, PIPE).
 # Prints "single-ca" only for the single-CA layout (ca.pem and no
 # cluster-identity-ca.pem, as pki_file_remote_expression decides), and
@@ -317,17 +336,17 @@ gate_tls_check_gate_cert_not_client() {
 # (the first line starting with "error", as openssl verify prints it after the
 # subject, else the first line that is not a progress line).
 gate_tls_gate_ca_client_remote_command() {
-    # $1 PKI directory, $2 control-plane IP, $3 curl timeout (seconds)
+    # $1 PKI directory, $2 control-plane IP, $3 handshake timeout (seconds)
     # shellcheck disable=SC2016 # expanded by the remote sh, not here
-    local remote_script='pki=$1; host=$2; timeout=$3; if [ -f "$pki/ca.pem" ] && [ ! -f "$pki/cluster-identity-ca.pem" ]; then echo single-ca; exit 0; fi; [ -f "$pki/gate-https-ca-key.pem" ] || { echo "mint-failed: three-CA layout without $pki/gate-https-ca-key.pem"; exit 0; }; umask 077; work=$(mktemp -d) || { echo "mint-failed: mktemp -d"; exit 0; }; trap "rm -f \"$work\"/key.pem \"$work\"/request.pem \"$work\"/extensions.cnf \"$work\"/certificate.pem \"$work\"/openssl-errors.txt; rmdir \"$work\"" EXIT; trap "exit 1" HUP INT TERM PIPE; mint_failed() { reason=$(grep -m 1 "^error" "$work/openssl-errors.txt") || reason=$(grep -v -e "^$" -e "self-signature ok" -e "^subject=" "$work/openssl-errors.txt" | head -n 1); echo "mint-failed: $1: $reason"; exit 0; }; printf "extendedKeyUsage=clientAuth\n" > "$work/extensions.cnf"; serial=$(od -An -N8 -tx1 /dev/urandom | tr -d " \n"); openssl ecparam -name prime256v1 -genkey -noout -out "$work/key.pem" >/dev/null 2>"$work/openssl-errors.txt" || mint_failed key; openssl req -new -key "$work/key.pem" -subj /CN=t19-gate-ca-client -out "$work/request.pem" >/dev/null 2>"$work/openssl-errors.txt" || mint_failed request; openssl x509 -req -in "$work/request.pem" -CA "$pki/gate-https-ca.pem" -CAkey "$pki/gate-https-ca-key.pem" -set_serial "0x$serial" -days 1 -extfile "$work/extensions.cnf" -out "$work/certificate.pem" >/dev/null 2>"$work/openssl-errors.txt" || mint_failed sign; openssl verify -CAfile "$pki/gate-https-ca.pem" -purpose sslclient "$work/certificate.pem" >"$work/openssl-errors.txt" 2>&1 || mint_failed verify; [ "$(openssl x509 -noout -pubkey -in "$work/certificate.pem" 2>/dev/null)" = "$(openssl pkey -pubout -in "$work/key.pem" 2>/dev/null)" ] || { echo "mint-failed: key-match: the certificate does not match its key"; exit 0; }; for target in "2379/health etcd-access-ca.pem" "9770/healthz cluster-identity-ca.pem"; do set -- $target; curl -s -o /dev/null -w "%{http_code}" --max-time "$timeout" --cacert "$pki/$2" --cert "$work/certificate.pem" --key "$work/key.pem" "https://$host:$1"; echo " $?"; done'
+    local remote_script='pki=$1; host=$2; timeout=$3; if [ -f "$pki/ca.pem" ] && [ ! -f "$pki/cluster-identity-ca.pem" ]; then echo single-ca; exit 0; fi; [ -f "$pki/gate-https-ca-key.pem" ] || { echo "mint-failed: three-CA layout without $pki/gate-https-ca-key.pem"; exit 0; }; umask 077; work=$(mktemp -d) || { echo "mint-failed: mktemp -d"; exit 0; }; trap "rm -f \"$work\"/key.pem \"$work\"/request.pem \"$work\"/extensions.cnf \"$work\"/certificate.pem \"$work\"/openssl-errors.txt; rmdir \"$work\"" EXIT; trap "exit 1" HUP INT TERM PIPE; mint_failed() { reason=$(grep -m 1 "^error" "$work/openssl-errors.txt") || reason=$(grep -v -e "^$" -e "self-signature ok" -e "^subject=" "$work/openssl-errors.txt" | head -n 1); echo "mint-failed: $1: $reason"; exit 0; }; printf "extendedKeyUsage=clientAuth\n" > "$work/extensions.cnf"; serial=$(od -An -N8 -tx1 /dev/urandom | tr -d " \n"); openssl ecparam -name prime256v1 -genkey -noout -out "$work/key.pem" >/dev/null 2>"$work/openssl-errors.txt" || mint_failed key; openssl req -new -key "$work/key.pem" -subj /CN=t19-gate-ca-client -out "$work/request.pem" >/dev/null 2>"$work/openssl-errors.txt" || mint_failed request; openssl x509 -req -in "$work/request.pem" -CA "$pki/gate-https-ca.pem" -CAkey "$pki/gate-https-ca-key.pem" -set_serial "0x$serial" -days 1 -extfile "$work/extensions.cnf" -out "$work/certificate.pem" >/dev/null 2>"$work/openssl-errors.txt" || mint_failed sign; openssl verify -CAfile "$pki/gate-https-ca.pem" -purpose sslclient "$work/certificate.pem" >"$work/openssl-errors.txt" 2>&1 || mint_failed verify; [ "$(openssl x509 -noout -pubkey -in "$work/certificate.pem" 2>/dev/null)" = "$(openssl pkey -pubout -in "$work/key.pem" 2>/dev/null)" ] || { echo "mint-failed: key-match: the certificate does not match its key"; exit 0; }; for target in "2379 etcd-access-ca.pem" "9770 cluster-identity-ca.pem"; do set -- $target; alert_probe "$timeout" "$host:$1" "$pki/$2" "$work/certificate.pem" "$work/key.pem"; done'
     local quoted_arguments
     printf -v quoted_arguments ' %q' "$CLUSTER_PKI_DIRECTORY" "$CTRL_IP" "$GATE_TLS_HANDSHAKE_TIMEOUT"
-    printf 'sudo sh -c %q gate-ca-client%s' "$remote_script" "$quoted_arguments"
+    printf 'sudo sh -c %q gate-ca-client%s' "$GATE_TLS_ALERT_PROBE_SH; $remote_script" "$quoted_arguments"
 }
 
 # gate_tls_check_gate_ca_client_refused is the CA-separation part of T19
 # (SA4-L1): a ClientAuth certificate from the gate HTTPS CA must be refused at
-# the handshake (curl exit 35 or 56) by etcd and the API, so T19 does not rest
+# the handshake (a peer certificate alert) by etcd and the API, so T19 does not rest
 # on the real gate certificate's missing ClientAuth alone. A single-CA cluster
 # from before M280 has no separation to prove: it logs a SKIP and returns 1, so
 # the caller's PASS line does not claim the check (CR5-L2). A three-CA cluster
