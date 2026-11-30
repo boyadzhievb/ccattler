@@ -62,10 +62,16 @@ Milestone M287. Spec: [deploy-test-runs](specs/deploy-test-runs/spec.md).
 
 ## 3. Checks
 
-- [ ] 3.1 Independent review: `code-reviewer` with a patterns review (at most two rounds; the main session stops
+- [x] 3.1 Independent review: `code-reviewer` with a patterns review (at most two rounds; the main session stops
   after each and waits for the user's go).
-- [ ] 3.2 One full Deploy Testbed run (job summary `full run`) in which T19 passes; it may be the M283 closing run.
+  One round (3a): approve, LOW only. The doc fix (CR-B2) is in f8f99d7; the rest is recorded.
+- [x] 3.2 One full Deploy Testbed run (job summary `full run`) in which T19 passes; it may be the M283 closing run.
   Record the run ID.
+  **Run 46421105196** (manual, on 6d165eb, 2026-11-30): RUN_KIND full, deploy and replay success.
+  - **T19:** "T19 PASS (deploy-run:gate-cert-not-client): etcd and the API refuse tls-auto's gate certificate and a
+    ClientAuth certificate from the gate CA at the handshake; the same gate pair loads against the gate listener; the
+    node etcd client certificate is accepted".
+  - **Gate TLS:** checks T1–T19 passed.
 
 ### 3a. Review round 1 (2026-11-30, on ad9c16f..fcba645)
 

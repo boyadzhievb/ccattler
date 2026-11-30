@@ -80,14 +80,23 @@ Graphs to read before the code: design/graphs/AUTHN_GRAPH.md and design/graphs/S
   cmd/cca.
   — 2026-11-26: gofmt clean; golangci-lint 0 issues (also with the etcd_integration tag); go test ./... all ok;
   etcd_integration security + cmd/cca ok; -race on security, api, cmd/cca ok; -race -count=30 on the race tests ok.
-- [ ] 3.2 Independent review: `code-reviewer` with a patterns review against design/Anti-pattern.md, plus
+- [x] 3.2 Independent review: `code-reviewer` with a patterns review against design/Anti-pattern.md, plus
   `security-audit`.
+  Two rounds:
+  - **Round 1 (3b):** one MEDIUM (SA1-M1) plus LOWs, fixed in the rework (3c).
+  - **Round 2, the last (3d):** both approve with LOW only; two small fixes in f8f99d7, the rest recorded.
   - **At most two rounds.** After each round the main session stops, reports the verdict and its classification of
     each finding (fix, record or cut), and waits for the user's go.
   - **LOW findings are recorded** unless they are real defects in this milestone's goal.
   - **Stop-time hook findings are recorded only.**
-- [ ] 3.3 One full Deploy Testbed run (job summary `full run`) whose log shows `deploy-run:user-token-survives-restart`
+- [x] 3.3 One full Deploy Testbed run (job summary `full run`) whose log shows `deploy-run:user-token-survives-restart`
   passed; record the run ID.
+  **Run 46421105196** (manual, on 6d165eb, 2026-11-30): completed success.
+  - **Summary:** RUN_KIND full, DEPLOY_OUTCOME success, REPLAY_OUTCOME success.
+  - **The token check:** "PASS (deploy-run:user-token-survives-restart): the token minted before the cca-server
+    restart works after it".
+  - **Gate TLS:** checks T1–T19 passed. Log saved as scratchpad run-46421105196.log.
+  - **The HA check `ha:user-token-cross-replica`** is verified on the next E2E HA run (the user's rule).
 
 **Main session (2026-11-26), on the implementation report:**
 - **Accepted, the agent's choices:**
