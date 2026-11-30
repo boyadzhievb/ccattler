@@ -14,17 +14,16 @@ import (
 )
 
 // newLocalUserTestAuthenticator returns the internal user-token authenticator
-// wrapped by the user-record check over a memory store, and the issuer.
+// wrapped by the user-record check over a memory store, and the issuer, both
+// from the cluster's token signing identity as cca server builds them.
 func newLocalUserTestAuthenticator(t *testing.T) (Authenticator, *UserTokenIssuer, store.StateStore) {
 	t.Helper()
-	workloadIssuer, issuerError := newWorkloadTokenIssuerForTest("https://cca.test")
-	if issuerError != nil {
-		t.Fatal(issuerError)
+	keyringCodec, factStore := newFreshKeyringCodec(t)
+	identity, loadError := LoadOrCreateTokenSigningIdentity(context.Background(), factStore, keyringCodec, "", "https://cca.test")
+	if loadError != nil {
+		t.Fatal(loadError)
 	}
-	internalConfig := OIDCConfig{Issuer: workloadIssuer.IssuerURL(), Audience: "ccattler", ClaimMapping: ClaimMapping{PrincipalClaim: "sub", TeamClaim: "team"}}
-	internalAuthenticator := NewBearerTokenAuthenticator(NewOIDCAuthenticator(internalConfig, workloadIssuer.PublicKey()))
-	factStore := store.NewMemoryStore()
-	return NewLocalUserRecordAuthenticator(internalAuthenticator, factStore), newUserTokenIssuerForTest(workloadIssuer), factStore
+	return identity.BuildInternalTokenAuthenticator(factStore), identity.BuildUserTokenIssuer(), factStore
 }
 
 // authenticateUserToken runs the authenticator on a request carrying token.

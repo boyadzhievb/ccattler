@@ -80,7 +80,8 @@ func parseTokenSigningTestServerArgs(t *testing.T, serverArgs ...string) serverC
 }
 
 // startReplica starts one replica the way cca server does: keyring codec,
-// then the token signing identity, then the API with its authenticators.
+// then the token signing identity, then the API built by
+// buildClusterAPIServer, the production constructor (CR1-L1).
 func (cluster *tokenSigningTestCluster) startReplica(t *testing.T, serverArgs ...string) (*tokenSigningTestReplica, error) {
 	t.Helper()
 	ctx := context.Background()
@@ -93,14 +94,12 @@ func (cluster *tokenSigningTestCluster) startReplica(t *testing.T, serverArgs ..
 	if identityError != nil {
 		return nil, identityError
 	}
-	apiServer := api.NewServer(cluster.factStore)
 	authenticators := appendBearerTokenAuthenticators(nil, identity, cluster.factStore, parsedConfig)
-	apiServer.SetAuthenticatorChain(security.NewAuthenticatorChain(append(authenticators, &adminHeaderAuthenticator{})...))
-	apiServer.SetRequirePrincipal(true)
+	authenticatorChain := security.NewAuthenticatorChain(append(authenticators, &adminHeaderAuthenticator{})...)
+	apiServer := buildClusterAPIServer(cluster.factStore, authenticatorChain, identity, parsedConfig)
 	apiAuthorizer := security.NewAPIAuthorizer()
 	apiAuthorizer.GrantRole(tokenSigningTestAdminPrincipal, "cluster-admin")
 	apiServer.SetAPIAuthorizer(apiAuthorizer)
-	attachTokenSigningIdentity(apiServer, identity, parsedConfig)
 	return &tokenSigningTestReplica{t: t, identity: identity, apiServer: apiServer}, nil
 }
 
@@ -356,6 +355,22 @@ func TestUserTokenTTLAboveMaximumRefused(t *testing.T) {
 		if statusCode, token, responseBody = replica.mintUserToken("alice", allowedTTL); statusCode != http.StatusOK || token == "" {
 			t.Errorf("ttl %q: %d %s; want a token", allowedTTL, statusCode, responseBody)
 		}
+	}
+}
+
+// TestMaxUserTokenTTLFlagApplied: with --max-user-token-ttl 48h, a 30h token
+// is minted and a 49h request is refused naming 48h, so a custom maximum is
+// never silently ignored (CR1-L1).
+func TestMaxUserTokenTTLFlagApplied(t *testing.T) {
+	cluster := newTokenSigningTestCluster(t)
+	cluster.createUser(t, "alice")
+	replica := cluster.mustStartReplica(t, "--listen", "10.0.0.1:9770", "--tls", "--max-user-token-ttl", "48h")
+
+	if statusCode, token, responseBody := replica.mintUserToken("alice", "30h"); statusCode != http.StatusOK || token == "" {
+		t.Fatalf("30h token under a 48h maximum: %d %s; want a token", statusCode, responseBody)
+	}
+	if statusCode, token, responseBody := replica.mintUserToken("alice", "49h"); statusCode != http.StatusBadRequest || token != "" || !strings.Contains(responseBody, "48h") {
+		t.Fatalf("49h token under a 48h maximum: %d token=%q %s; want 400 naming 48h", statusCode, token, responseBody)
 	}
 }
 

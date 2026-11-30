@@ -69,7 +69,9 @@ keyring/legacy (authority): none | present → migrating → retired   [advanceL
 encryptedStorePrefixes [security/keyring.go:78] = secrets/, credentials/, keyring/token-signing/key/ (M283 D4)
   storedEnvelopeArea(key) [:82] → (in an encrypted area, base64 = secrets/ only); used by PlanKEKRewrapBatch,
   PlanLegacyMigrationBatch, countV1Envelopes; checkRetirementStoreConditions and refuseKeyringRebootstrap scan the list
-KeyringEnvelopeCodec.SealEnvelopeForKey [security/envelope_codec.go:111] → legacy present ? SealEnvelope(legacy) : sealEnvelopeV2(active KEK, AAD=storeKey)
+KeyringEnvelopeCodec.SealEnvelopeForKey [security/envelope_codec.go:111] → legacy present ? SealEnvelope(legacy) : SealEnvelopeV2ForKey
+KeyringEnvelopeCodec.SealEnvelopeV2ForKey [:125] → sealEnvelopeV2(active KEK, AAD=storeKey) in every legacy state
+  (also called directly for keys no agent opens: keyring/token-signing/key/{kid}, M283 SA1-M1)
 KeyringEnvelopeCodec.OpenEnvelopeForKey [:125] → isEnvelopeV2 ? openEnvelopeV2Payload(KEK[version]) : legacy (refused once retired)
 Callers: SecretStore.PutSecret/GetSecretThroughStore, CredentialStore, SealSecretValue(codec, storeKey, ...),
          RouteTLSController and GateKeyMigrationController (the server passes keyringCodec directly)
@@ -272,7 +274,7 @@ Server-side `lang.Diff(..., allowLocalFiles=false)`, `applyDirect` and the polic
 | Key Pattern | Where Written |
 |---|---|
 | `secrets/{name}` | SecretStore.PutSecret, keyring migration and rotation controllers |
-| `keyring/token-signing/key/{kid}` | createTokenSigningIdentity (once, raw keyring envelope, AAD = this key); re-wrapped by keyring-rotation, moved to v2 by keyring-migration (M283) |
+| `keyring/token-signing/key/{kid}` | createTokenSigningIdentity (once, always a v2 envelope under the active KEK, AAD = this key); re-wrapped by keyring-rotation; a v1 one (pre-rework M283 build) moved to v2 by keyring-migration (M283) |
 | `desired/secret_generation/{name}` | SecretStore.PutSecret only, on a changed value (M236); kept by DeleteSecret as a tombstone; read by the agent's config hash; hidden from /api/state, admin-only to write |
 
 ---

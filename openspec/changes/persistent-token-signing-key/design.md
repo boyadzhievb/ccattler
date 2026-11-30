@@ -90,6 +90,9 @@ The issuer URL at creation is `explicitIssuerURL`, else `defaultIssuerURL` (toda
 - The KEK-rotation and legacy-migration controllers watch it, and their write domains gain it
   (controllers/topological_sort.go).
 - Retirement and `countV1Envelopes` cover it through the same list. Tests prove each of these.
+- **Changed 2026-11-27 (user, review round 1, SA1-M1):** the signing key is always sealed as a v2 envelope under the
+  active KEK (`SealEnvelopeV2ForKey`), also while `keyring/legacy` is present; the legacy key never protects it.
+  Migration and retirement still cover a v1 key, which only a pre-rework M283 build could have written.
 
 ### D5. Maximum TTL
 - New flag `--max-user-token-ttl`, default 24 h, the guide's own example (website/installation.md:499).

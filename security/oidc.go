@@ -51,8 +51,8 @@ type singleVerificationKey struct {
 }
 
 // VerificationKeyForKeyID returns the one key; a non-ECDSA key refuses.
-func (singleKey singleVerificationKey) VerificationKeyForKeyID(string) (*ecdsa.PublicKey, error) {
-	ecdsaKey, isECDSA := singleKey.verifyingKey.(*ecdsa.PublicKey)
+func (singleVerificationKey singleVerificationKey) VerificationKeyForKeyID(string) (*ecdsa.PublicKey, error) {
+	ecdsaKey, isECDSA := singleVerificationKey.verifyingKey.(*ecdsa.PublicKey)
 	if !isECDSA {
 		return nil, fmt.Errorf("oidc: verifying key is not ECDSA")
 	}

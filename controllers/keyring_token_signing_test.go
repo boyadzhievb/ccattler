@@ -25,7 +25,7 @@ const tokenSigningControllerTestCycles = 20
 
 // loadTestTokenSigningIdentity loads (or creates) the signing identity with
 // keyringCodec, as cca server does at start.
-func loadTestTokenSigningIdentity(t *testing.T, factStore store.StateStore, keyringCodec security.SecretEnvelopeCodec) *security.TokenSigningIdentity {
+func loadTestTokenSigningIdentity(t *testing.T, factStore store.StateStore, keyringCodec *security.KeyringEnvelopeCodec) *security.TokenSigningIdentity {
 	t.Helper()
 	identity, loadError := security.LoadOrCreateTokenSigningIdentity(context.Background(), factStore, keyringCodec, "", tokenSigningControllerTestIssuer)
 	if loadError != nil {
@@ -125,17 +125,25 @@ func TestKEKRetirementWaitsForTokenSigningKey(t *testing.T) {
 	t.Fatalf("KEK 1 never became retiring: %+v", cluster.readRotationStatus(t))
 }
 
-// TestLegacyMigrationMovesTokenSigningKeyToV2: on an upgraded cluster the
-// signing key is created as a v1 envelope; the migration controller, run by
-// the real runner, moves it to v2, and after the legacy key is retired a
-// restarted replica still loads it and accepts an earlier token.
+// TestLegacyMigrationMovesTokenSigningKeyToV2: the signing key is always
+// created v2 (SA1-M1), but a v1 one, as a pre-rework M283 build sealed it with
+// the legacy key, is still moved to v2 by the migration controller, run by
+// the real runner; after the legacy key is retired a restarted replica still
+// loads it and accepts an earlier token.
 func TestLegacyMigrationMovesTokenSigningKeyToV2(t *testing.T) {
 	ctx := context.Background()
-	factStore, keyringCodec, rootKeyProvider, _ := newUpgradedKeyringCluster(t, 2)
+	factStore, keyringCodec, rootKeyProvider, legacyKeyProvider := newUpgradedKeyringCluster(t, 2)
 	identity := loadTestTokenSigningIdentity(t, factStore, keyringCodec)
-	if envelope := storedTokenSigningEnvelope(t, factStore, identity.ActiveKeyID()); len(envelope) == 0 || envelope[0] != 0 {
-		t.Fatal("signing key on a cluster with legacy present is not a v1 envelope")
+	signingKeyStoreKey := types.KeyTokenSigningKey(identity.ActiveKeyID())
+	privateKeyDER, openError := keyringCodec.OpenEnvelopeForKey(ctx, signingKeyStoreKey, storedTokenSigningEnvelope(t, factStore, identity.ActiveKeyID()))
+	if openError != nil {
+		t.Fatal(openError)
 	}
+	legacyEnvelope, sealError := security.SealEnvelope(ctx, legacyKeyProvider, privateKeyDER)
+	if sealError != nil {
+		t.Fatal(sealError)
+	}
+	factStore.Put(ctx, signingKeyStoreKey, legacyEnvelope)
 	token := mintTestAliceToken(t, factStore, identity)
 	if startError := keyringCodec.StartLegacyMigration(ctx, "user:admin"); startError != nil {
 		t.Fatal(startError)

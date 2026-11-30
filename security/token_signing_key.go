@@ -52,14 +52,14 @@ type tokenSigningArea struct {
 // creates it once when the area is empty (D2): a lost create re-reads and
 // loads the winner's. A lost or unreadable identity fails closed; an explicit
 // issuer URL must match the stored one.
-func LoadOrCreateTokenSigningIdentity(ctx context.Context, factStore store.StateStore, envelopeCodec SecretEnvelopeCodec, explicitIssuerURL string, defaultIssuerURL string) (*TokenSigningIdentity, error) {
+func LoadOrCreateTokenSigningIdentity(ctx context.Context, factStore store.StateStore, keyringCodec *KeyringEnvelopeCodec, explicitIssuerURL string, defaultIssuerURL string) (*TokenSigningIdentity, error) {
 	for readAttempt := 1; readAttempt <= tokenSigningBootstrapReads; readAttempt++ {
 		signingArea, readError := readTokenSigningArea(ctx, factStore)
 		if readError != nil {
 			return nil, readError
 		}
 		if signingArea.marker != nil {
-			return openTokenSigningIdentity(ctx, envelopeCodec, signingArea, explicitIssuerURL)
+			return openTokenSigningIdentity(ctx, keyringCodec, signingArea, explicitIssuerURL)
 		}
 		if refusalError := signingArea.refuseWithoutMarker(); refusalError != nil {
 			return nil, refusalError
@@ -71,7 +71,7 @@ func LoadOrCreateTokenSigningIdentity(ctx context.Context, factStore store.State
 		if creationIssuerURL == "" {
 			creationIssuerURL = defaultIssuerURL
 		}
-		if createError := createTokenSigningIdentity(ctx, factStore, envelopeCodec, creationIssuerURL); createError != nil {
+		if createError := createTokenSigningIdentity(ctx, factStore, keyringCodec, creationIssuerURL); createError != nil {
 			return nil, createError
 		}
 	}
@@ -106,18 +106,18 @@ func readTokenSigningArea(ctx context.Context, factStore store.StateStore) (toke
 
 // refuseWithoutMarker refuses an area that holds signing state but no marker:
 // the marker was lost, so creating a new identity would hide the loss.
-func (signingArea tokenSigningArea) refuseWithoutMarker() error {
-	if signingArea.active == nil && len(signingArea.sealedKeys) == 0 {
+func (tokenSigningArea tokenSigningArea) refuseWithoutMarker() error {
+	if tokenSigningArea.active == nil && len(tokenSigningArea.sealedKeys) == 0 {
 		return nil
 	}
 	return fmt.Errorf("token signing state without its marker (%s missing, %d keys under %s); refusing to create a new identity: restore keyring/ from an etcd backup",
-		types.KeyTokenSigningInitialized, len(signingArea.sealedKeys), types.ScanTokenSigningKeys)
+		types.KeyTokenSigningInitialized, len(tokenSigningArea.sealedKeys), types.ScanTokenSigningKeys)
 }
 
-// createTokenSigningIdentity generates a P-256 key, seals it bound to its
-// store key and commits marker, active kid and key in one transaction, each
+// createTokenSigningIdentity generates a P-256 key, seals it as v2 bound to
+// its store key and commits marker, active kid and key in one transaction, each
 // compared absent. Losing that transaction is not an error: the caller re-reads.
-func createTokenSigningIdentity(ctx context.Context, factStore store.StateStore, envelopeCodec SecretEnvelopeCodec, issuerURL string) error {
+func createTokenSigningIdentity(ctx context.Context, factStore store.StateStore, keyringCodec *KeyringEnvelopeCodec, issuerURL string) error {
 	signingKey, generateError := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if generateError != nil {
 		return fmt.Errorf("generate token signing key: %w", generateError)
@@ -128,7 +128,9 @@ func createTokenSigningIdentity(ctx context.Context, factStore store.StateStore,
 	if marshalError != nil {
 		return fmt.Errorf("encode token signing key: %w", marshalError)
 	}
-	sealedKey, sealError := envelopeCodec.SealEnvelopeForKey(ctx, signingKeyStoreKey, privateKeyDER)
+	// Always v2 under the active KEK, also while keyring/legacy is present:
+	// nodes may hold the legacy key, and agents never read this key (SA1-M1).
+	sealedKey, sealError := keyringCodec.SealEnvelopeV2ForKey(signingKeyStoreKey, privateKeyDER)
 	clear(privateKeyDER)
 	if sealError != nil {
 		return fmt.Errorf("seal %s: %w", signingKeyStoreKey, sealError)
@@ -155,7 +157,7 @@ func createTokenSigningIdentity(ctx context.Context, factStore store.StateStore,
 // openTokenSigningIdentity builds the identity from an area with a marker:
 // the marker's issuer (an explicit one must match), the active kid and every
 // key, each opened and checked. Anything missing or unreadable is an error.
-func openTokenSigningIdentity(ctx context.Context, envelopeCodec SecretEnvelopeCodec, signingArea tokenSigningArea, explicitIssuerURL string) (*TokenSigningIdentity, error) {
+func openTokenSigningIdentity(ctx context.Context, keyringCodec *KeyringEnvelopeCodec, signingArea tokenSigningArea, explicitIssuerURL string) (*TokenSigningIdentity, error) {
 	var storedMarker tokenSigningMarker
 	if unmarshalError := json.Unmarshal(signingArea.marker.Value, &storedMarker); unmarshalError != nil || storedMarker.IssuerURL == "" {
 		return nil, fmt.Errorf("%s is not a valid marker (issuer_url missing or not JSON); restore keyring/ from an etcd backup", types.KeyTokenSigningInitialized)
@@ -180,7 +182,7 @@ func openTokenSigningIdentity(ctx context.Context, envelopeCodec SecretEnvelopeC
 	}
 	sort.Strings(keyIDs)
 	for _, keyID := range keyIDs {
-		signingKey, openError := openTokenSigningKey(ctx, envelopeCodec, keyID, signingArea.sealedKeys[keyID].Value)
+		signingKey, openError := openTokenSigningKey(ctx, keyringCodec, keyID, signingArea.sealedKeys[keyID].Value)
 		if openError != nil {
 			return nil, openError
 		}
@@ -194,9 +196,9 @@ func openTokenSigningIdentity(ctx context.Context, envelopeCodec SecretEnvelopeC
 
 // openTokenSigningKey opens one sealed key and checks it is a P-256 key whose
 // kid matches its store key; every error names the store key.
-func openTokenSigningKey(ctx context.Context, envelopeCodec SecretEnvelopeCodec, keyID string, sealedKey []byte) (*ecdsa.PrivateKey, error) {
+func openTokenSigningKey(ctx context.Context, keyringCodec *KeyringEnvelopeCodec, keyID string, sealedKey []byte) (*ecdsa.PrivateKey, error) {
 	signingKeyStoreKey := types.KeyTokenSigningKey(keyID)
-	privateKeyDER, openError := envelopeCodec.OpenEnvelopeForKey(ctx, signingKeyStoreKey, sealedKey)
+	privateKeyDER, openError := keyringCodec.OpenEnvelopeForKey(ctx, signingKeyStoreKey, sealedKey)
 	if openError != nil {
 		return nil, fmt.Errorf("open %s: %w; refusing to start (never a new identity): check the root key, or restore keyring/ from an etcd backup", signingKeyStoreKey, openError)
 	}
@@ -216,22 +218,22 @@ func openTokenSigningKey(ctx context.Context, envelopeCodec SecretEnvelopeCodec,
 }
 
 // IssuerURL returns the cluster issuer URL stored at creation.
-func (identity *TokenSigningIdentity) IssuerURL() string {
-	return identity.issuerURL
+func (tokenSigningIdentity *TokenSigningIdentity) IssuerURL() string {
+	return tokenSigningIdentity.issuerURL
 }
 
 // ActiveKeyID returns the kid of the key that signs new tokens.
-func (identity *TokenSigningIdentity) ActiveKeyID() string {
-	return identity.activeKeyID
+func (tokenSigningIdentity *TokenSigningIdentity) ActiveKeyID() string {
+	return tokenSigningIdentity.activeKeyID
 }
 
 // VerificationKeyForKeyID returns the stored public key of keyID; a token
 // without a kid or with an unknown one is refused (D3).
-func (identity *TokenSigningIdentity) VerificationKeyForKeyID(keyID string) (*ecdsa.PublicKey, error) {
+func (tokenSigningIdentity *TokenSigningIdentity) VerificationKeyForKeyID(keyID string) (*ecdsa.PublicKey, error) {
 	if keyID == "" {
 		return nil, errors.New("oidc: token has no key id (kid)")
 	}
-	verificationKey, isKnown := identity.verificationKeys[keyID]
+	verificationKey, isKnown := tokenSigningIdentity.verificationKeys[keyID]
 	if !isKnown {
 		return nil, fmt.Errorf("oidc: unknown signing key id %q", keyID)
 	}
@@ -240,25 +242,25 @@ func (identity *TokenSigningIdentity) VerificationKeyForKeyID(keyID string) (*ec
 
 // BuildWorkloadTokenIssuer returns the issuer that signs with the active key
 // and publishes every stored key in its JWKS and the stored issuer in discovery.
-func (identity *TokenSigningIdentity) BuildWorkloadTokenIssuer() *WorkloadTokenIssuer {
-	workloadTokenIssuer := NewWorkloadTokenIssuerWithKey(identity.issuerURL, identity.activeSigningKey)
-	workloadTokenIssuer.publishedKeys = identity.verificationKeys
+func (tokenSigningIdentity *TokenSigningIdentity) BuildWorkloadTokenIssuer() *WorkloadTokenIssuer {
+	workloadTokenIssuer := NewWorkloadTokenIssuerWithKey(tokenSigningIdentity.issuerURL, tokenSigningIdentity.activeSigningKey)
+	workloadTokenIssuer.publishedKeys = tokenSigningIdentity.verificationKeys
 	return workloadTokenIssuer
 }
 
 // BuildUserTokenIssuer returns the user token issuer on the active key.
-func (identity *TokenSigningIdentity) BuildUserTokenIssuer() *UserTokenIssuer {
-	return NewUserTokenIssuerWithKey(identity.issuerURL, identity.activeSigningKey)
+func (tokenSigningIdentity *TokenSigningIdentity) BuildUserTokenIssuer() *UserTokenIssuer {
+	return NewUserTokenIssuerWithKey(tokenSigningIdentity.issuerURL, tokenSigningIdentity.activeSigningKey)
 }
 
 // BuildInternalTokenAuthenticator returns the authenticator for this
 // cluster's own JWTs: stored issuer, audience "ccattler", key chosen by kid,
 // and the user-record revision check (M216).
-func (identity *TokenSigningIdentity) BuildInternalTokenAuthenticator(factStore store.StateStore) *LocalUserRecordAuthenticator {
+func (tokenSigningIdentity *TokenSigningIdentity) BuildInternalTokenAuthenticator(factStore store.StateStore) *LocalUserRecordAuthenticator {
 	internalConfig := OIDCConfig{
-		Issuer:       identity.issuerURL,
+		Issuer:       tokenSigningIdentity.issuerURL,
 		Audience:     userTokenAudience,
 		ClaimMapping: ClaimMapping{PrincipalClaim: "sub", TeamClaim: "team"},
 	}
-	return NewLocalUserRecordAuthenticator(NewBearerTokenAuthenticator(NewOIDCAuthenticatorWithKeyResolver(internalConfig, identity)), factStore)
+	return NewLocalUserRecordAuthenticator(NewBearerTokenAuthenticator(NewOIDCAuthenticatorWithKeyResolver(internalConfig, tokenSigningIdentity)), factStore)
 }

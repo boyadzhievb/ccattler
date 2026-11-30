@@ -83,20 +83,15 @@ func newStreamTestHarness(t *testing.T) *streamTestHarness {
 	factStore := store.NewMemoryStore()
 	t.Cleanup(func() { _ = factStore.Close() })
 	flakyStore := &flakyAuthStore{StateStore: factStore, failedRead: make(chan struct{}, streamMaxConsecutiveUnavailable)}
-	signingKey, keyError := security.GenerateOIDCKeyPair()
-	if keyError != nil {
-		t.Fatal(keyError)
-	}
-	workloadIssuer := security.NewWorkloadTokenIssuerWithKey("https://cca.stream.test", signingKey)
-	oidcConfig := security.OIDCConfig{Issuer: workloadIssuer.IssuerURL(), Audience: "ccattler", ClaimMapping: security.ClaimMapping{PrincipalClaim: "sub", TeamClaim: "team"}}
-	userTokens := security.NewLocalUserRecordAuthenticator(security.NewBearerTokenAuthenticator(security.NewOIDCAuthenticator(oidcConfig, workloadIssuer.PublicKey())), flakyStore)
+	identity, _ := newTestTokenSigningIdentity(t, factStore, "https://cca.stream.test")
+	userTokens := identity.BuildInternalTokenAuthenticator(flakyStore)
 	apiAuthorizer := security.NewAPIAuthorizer()
 	apiAuthorizer.GrantRole("user:stream-admin", "cluster-admin")
 	apiServer := NewServer(factStore)
 	apiServer.SetAPIAuthorizer(apiAuthorizer)
 	apiServer.SetAuthenticatorChain(security.NewAuthenticatorChain(userTokens, streamTestAdminAuthenticator{}))
 	apiServer.SetRequirePrincipal(true)
-	apiServer.SetUserTokenIssuer(security.NewUserTokenIssuerWithKey(workloadIssuer.IssuerURL(), signingKey))
+	apiServer.SetUserTokenIssuer(identity.BuildUserTokenIssuer())
 	apiServer.SetAuditStore(factStore)
 	apiServer.streamReauthorizationInterval = streamTestInterval
 	httpServer := httptest.NewServer(apiServer.Handler())

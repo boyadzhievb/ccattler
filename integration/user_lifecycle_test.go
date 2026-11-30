@@ -44,13 +44,17 @@ func newUserLifecycleHarness(t *testing.T) *userLifecycleHarness {
 	t.Helper()
 	factStore := store.NewMemoryStore()
 	t.Cleanup(func() { _ = factStore.Close() })
-	signingKey, keyError := security.GenerateOIDCKeyPair()
-	if keyError != nil {
-		t.Fatal(keyError)
+	rootKey, _ := security.GenerateMasterKey()
+	rootKeyProvider, _ := security.NewLocalKeyProvider(rootKey)
+	keyringCodec, codecError := security.NewKeyringEnvelopeCodec(context.Background(), factStore, rootKeyProvider, nil)
+	if codecError != nil {
+		t.Fatal(codecError)
 	}
-	workloadIssuer := security.NewWorkloadTokenIssuerWithKey("https://cca.lifecycle.test", signingKey)
-	internalConfig := security.OIDCConfig{Issuer: workloadIssuer.IssuerURL(), Audience: "ccattler", ClaimMapping: security.ClaimMapping{PrincipalClaim: "sub", TeamClaim: "team"}}
-	userTokenAuthenticator := security.NewLocalUserRecordAuthenticator(security.NewBearerTokenAuthenticator(security.NewOIDCAuthenticator(internalConfig, workloadIssuer.PublicKey())), factStore)
+	identity, identityError := security.LoadOrCreateTokenSigningIdentity(context.Background(), factStore, keyringCodec, "", "https://cca.lifecycle.test")
+	if identityError != nil {
+		t.Fatal(identityError)
+	}
+	userTokenAuthenticator := identity.BuildInternalTokenAuthenticator(factStore)
 	authenticatorChain := security.NewAuthenticatorChain(userTokenAuthenticator, &lifecycleAdminAuthenticator{})
 
 	apiAuthorizer := security.NewAPIAuthorizer()
@@ -59,7 +63,7 @@ func newUserLifecycleHarness(t *testing.T) *userLifecycleHarness {
 	apiServer.SetAPIAuthorizer(apiAuthorizer)
 	apiServer.SetAuthenticatorChain(authenticatorChain)
 	apiServer.SetRequirePrincipal(true)
-	apiServer.SetUserTokenIssuer(security.NewUserTokenIssuerWithKey(workloadIssuer.IssuerURL(), signingKey))
+	apiServer.SetUserTokenIssuer(identity.BuildUserTokenIssuer())
 	return &userLifecycleHarness{t: t, factStore: factStore, apiServer: apiServer, apiAuthorizer: apiAuthorizer, authController: controllers.NewAuthController(apiAuthorizer), authenticator: authenticatorChain}
 }
 

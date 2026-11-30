@@ -646,13 +646,13 @@ func configureAndStartAPIServer(
 	}
 	startAPIAuthorizationSync(ctx, factStore, apiAuthorizer)
 
-	statusAPIServer := launchStatusAPIServer(authorizedStore, authenticatorChain, parsedConfig.listenAddress, serverTLSConfig, enrollmentEnabled)
+	statusAPIServer := buildClusterAPIServer(authorizedStore, authenticatorChain, tokenSigningIdentity, parsedConfig)
+	serveStatusAPIServer(statusAPIServer, parsedConfig.listenAddress, serverTLSConfig, enrollmentEnabled)
 	statusAPIServer.SetEventLog(eventLog)
 	statusAPIServer.SetAuditStore(factStore)
 	statusAPIServer.SetWatchMultiplexer(api.NewWatchMultiplexer(factStore))
 	statusAPIServer.SetAPIAuthorizer(apiAuthorizer)
 	statusAPIServer.SetAgentDebugClientTLS(buildMTLSClientTLSConfig(serverTLSConfig))
-	attachTokenSigningIdentity(statusAPIServer, tokenSigningIdentity, parsedConfig)
 
 	if parsedConfig.oidcIssuerURL != "" && parsedConfig.oidcClientID != "" {
 		statusAPIServer.SetExternalOIDCConfig(parsedConfig.oidcIssuerURL, parsedConfig.oidcClientID)
@@ -1184,13 +1184,27 @@ func (demoAuthenticator *demoAlwaysAdminAuthenticator) Authenticate(_ *http.Requ
 	}, nil
 }
 
-// launchStatusAPIServer starts the HTTP API server in the background. Every
-// route is an api.Server route; the root-level paths (/healthz, /metrics, OIDC)
-// are forwarded to it. When serverTLSConfig is non-nil, the listener is wrapped
-// with TLS for mTLS. When enrollmentEnabled is true, client certs are enforced
-// via middleware (except on /api/enroll) instead of at the TLS layer.
-// Returns the api.Server so callers can attach optional components like EventLog.
+// buildClusterAPIServer creates the cca server API with its authenticator
+// chain and the cluster's token signing identity attached (issuers, JWKS,
+// maximum user token lifetime). The token tests build their replicas with it.
+func buildClusterAPIServer(factStore store.StateStore, authenticatorChain *security.AuthenticatorChain, tokenSigningIdentity *security.TokenSigningIdentity, parsedConfig serverCommandConfig) *api.Server {
+	apiServer := newStatusAPIServer(factStore, authenticatorChain)
+	attachTokenSigningIdentity(apiServer, tokenSigningIdentity, parsedConfig)
+	return apiServer
+}
+
+// launchStatusAPIServer creates the API server (newStatusAPIServer) and
+// serves it in the background (serveStatusAPIServer). Returns the api.Server
+// so callers can attach optional components like EventLog.
 func launchStatusAPIServer(factStore store.StateStore, authenticatorChain *security.AuthenticatorChain, listenAddress string, serverTLSConfig *tls.Config, enrollmentEnabled bool) *api.Server {
+	apiServer := newStatusAPIServer(factStore, authenticatorChain)
+	serveStatusAPIServer(apiServer, listenAddress, serverTLSConfig, enrollmentEnabled)
+	return apiServer
+}
+
+// newStatusAPIServer creates the API server with authenticatorChain, or, when
+// it is nil (cca run demo mode), with a permissive demo authenticator.
+func newStatusAPIServer(factStore store.StateStore, authenticatorChain *security.AuthenticatorChain) *api.Server {
 	apiServer := api.NewServer(factStore)
 	if authenticatorChain != nil {
 		apiServer.SetAuthenticatorChain(authenticatorChain)
@@ -1206,7 +1220,14 @@ func launchStatusAPIServer(factStore store.StateStore, authenticatorChain *secur
 		demoAuthorizer.Grant("user:local-demo", security.CapabilityClusterAdmin, security.ScopeCluster)
 		apiServer.SetAPIAuthorizer(demoAuthorizer)
 	}
+	return apiServer
+}
 
+// serveStatusAPIServer serves apiServer in the background. Every route is an
+// api.Server route; the root-level paths (/healthz, /metrics, OIDC) are
+// forwarded to it. A non-nil serverTLSConfig wraps the listener for mTLS; with
+// enrollmentEnabled, middleware enforces client certs (except /api/enroll).
+func serveStatusAPIServer(apiServer *api.Server, listenAddress string, serverTLSConfig *tls.Config, enrollmentEnabled bool) {
 	httpMux := http.NewServeMux()
 	httpMux.Handle("/api/", apiServer.Handler())
 
@@ -1221,7 +1242,7 @@ func launchStatusAPIServer(factStore store.StateStore, authenticatorChain *secur
 
 	listener, err := net.Listen("tcp", listenAddress)
 	if err != nil {
-		return apiServer
+		return
 	}
 	if serverTLSConfig != nil {
 		listener = tls.NewListener(listener, serverTLSConfig)
@@ -1241,8 +1262,6 @@ func launchStatusAPIServer(factStore store.StateStore, authenticatorChain *secur
 			fmt.Fprintf(os.Stderr, "status api server: %v\n", serveError)
 		}
 	}()
-
-	return apiServer
 }
 
 // buildClusterStatusJSON collects the full cluster state from the fact store

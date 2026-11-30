@@ -1995,14 +1995,15 @@ cca server (API replicas; after startSecretEnvelopeCodec, before the controllers
   │     explicit --token-issuer-url ≠ stored issuer_url → exit naming both
   │     active, its key, or any envelope missing/corrupt/unopenable → exit naming the key (never a new identity)
   ├── no marker, but active or key/* present → exit: lost marker, restore keyring/ from an etcd backup
-  └── empty → generate P-256, seal for key/{kid}, ONE txn (initialized, active, key/{kid}; each compared absent)
+  └── empty → generate P-256, seal for key/{kid} (always v2 under the active KEK, never the legacy key, also
+        while keyring/legacy is present), ONE txn (initialized, active, key/{kid}; each compared absent)
         won or lost → re-read once (lost: the winner's key is loaded, the local key is discarded)
         still no marker after the re-read → exit
 TokenSigningIdentity → BuildWorkloadTokenIssuer (JWKS = every key, kid order; discovery = stored issuer)
                      → BuildUserTokenIssuer (POST /api/user/token; TTL ≤ --max-user-token-ttl, default 24h)
                      → BuildInternalTokenAuthenticator (iss = stored issuer, aud ccattler, key by kid, M216 user revision)
 KEK rotation   → PlanKEKRewrapBatch re-wraps key/{kid} and counts it before KEK retirement (write domain: key/ only)
-Legacy migration → v1 key/{kid} → v2; retirement's full scan counts it (encryptedStorePrefixes)
+Legacy migration → a v1 key/{kid} (only from a pre-rework M283 build) → v2; retirement's full scan counts it
 Root key rotation → nothing: it re-wraps the KEKs only
 ```
 

@@ -244,21 +244,27 @@ fi
 # ============================================================
 # Check 6b: ha:user-token-cross-replica (M283) — a user token minted on
 # replica 1 works on replica 2 (one signing key in the keyring), and both
-# replicas publish the same JWKS. The test token is short-lived; it is passed
-# in the remote command like the other test tokens, never the admin token.
+# replicas publish the same JWKS. The token is minted on replica 1's host into
+# a root-only file and never leaves it: the remote root shell reads it into
+# CCA_TOKEN and calls replica 2's API (the CLI sends no client certificate),
+# so it is never printed, captured here or in an argv (as gate_tls_checks.sh).
 # ============================================================
 log "Check 6b: user token accepted by another replica (ha:user-token-cross-replica)"
-HA_TOKEN_USER="e2e-ha-admin"
+HA_TOKEN_USER="e2e-ha-admin"                      # user with a direct cluster.admin grant
+HA_TOKEN_FILE="/root/.cca-e2e-ha-admin-token"     # root-only token file on replica 1's host
 CTRL1_CCA="$(local_admin_cca_remote_command "https://${CTRL1_IP}:9770" user delete "$HA_TOKEN_USER") >/dev/null 2>&1;"
 CTRL1_CCA+=" $(local_admin_cca_remote_command "https://${CTRL1_IP}:9770" user create "$HA_TOKEN_USER") >/dev/null &&"
-CTRL1_CCA+=" $(local_admin_cca_remote_command "https://${CTRL1_IP}:9770" role grant "user:${HA_TOKEN_USER}" --capability cluster.admin --scope cluster) >/dev/null"
-HA_USER_TOKEN=""
-if ssh_vm "${CTRL_NAMES[0]}" "$CTRL1_CCA"; then
-    HA_USER_TOKEN=$(ssh_vm "${CTRL_NAMES[0]}" "$(local_admin_cca_remote_command "https://${CTRL1_IP}:9770" user token "$HA_TOKEN_USER" --ttl 1h)" | tr -d '\r\n')
-fi
-if [[ -z "$HA_USER_TOKEN" ]]; then
+CTRL1_CCA+=" $(local_admin_cca_remote_command "https://${CTRL1_IP}:9770" role grant "user:${HA_TOKEN_USER}" --capability cluster.admin --scope cluster) >/dev/null &&"
+CTRL1_CCA+=" sudo sh -c 'umask 077; $(local_admin_cca_remote_command "https://${CTRL1_IP}:9770" user token "$HA_TOKEN_USER" --ttl 1h)"
+CTRL1_CCA+=" > $HA_TOKEN_FILE && test -s $HA_TOKEN_FILE'"
+# \$(cat …) is expanded by the remote root shell on replica 1's host, never here.
+CTRL2_STATUS="sudo sh -c 'CCA_TOKEN=\$(cat $HA_TOKEN_FILE) && export CCA_TOKEN \
+    && CCA_API=https://${CTRL2_IP}:9770 /usr/local/bin/cca status >/dev/null 2>&1'"
+# Every step is a condition, so a failure is counted and cleaned up below,
+# never an abort under set -euo pipefail.
+if ! ssh_vm "${CTRL_NAMES[0]}" "$CTRL1_CCA"; then
     fail "ha:user-token-cross-replica: no user token minted on ${CTRL_NAMES[0]}"
-elif ssh_vm "${CTRL_NAMES[1]}" "CCA_TOKEN=$(printf '%q' "$HA_USER_TOKEN") CCA_API=https://${CTRL2_IP}:9770 /usr/local/bin/cca status >/dev/null"; then
+elif ssh_vm "${CTRL_NAMES[0]}" "$CTRL2_STATUS"; then
     pass "ha:user-token-cross-replica: token from ${CTRL_NAMES[0]} accepted by ${CTRL_NAMES[1]}"
 else
     fail "ha:user-token-cross-replica: token from ${CTRL_NAMES[0]} refused by ${CTRL_NAMES[1]}"
@@ -270,7 +276,8 @@ if [[ "$JWKS_CTRL1" == "$JWKS_CTRL2" && "$JWKS_CTRL1" == *'"kid"'* ]]; then
 else
     fail "ha:user-token-cross-replica: /oidc/jwks differs: ${JWKS_CTRL1} vs ${JWKS_CTRL2}"
 fi
-ssh_vm "${CTRL_NAMES[0]}" "$(local_admin_cca_remote_command "https://${CTRL1_IP}:9770" user delete "$HA_TOKEN_USER") >/dev/null 2>&1" || true
+ssh_vm "${CTRL_NAMES[0]}" "sudo rm -f $HA_TOKEN_FILE; \
+    $(local_admin_cca_remote_command "https://${CTRL1_IP}:9770" user delete "$HA_TOKEN_USER") >/dev/null 2>&1" || true
 
 # ============================================================
 # Check 7: VIP routing — curl whoami VIP from each worker node

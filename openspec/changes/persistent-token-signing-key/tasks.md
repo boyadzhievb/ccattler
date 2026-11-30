@@ -160,6 +160,44 @@ back to back.
 - **TTL limit:** `cca user token tester --ttl 25h` was refused: "ttl 25h0m0s is above the maximum user token
   lifetime 24h0m0s (cca server --max-user-token-ttl)".
 
+### 3c. Rework round 1 (2026-11-30, lead-developer, on d3da97f)
+
+Evidence in the scratchpad: m283-r1-red-security.txt, m283-r1-mutations.txt (each mutation applied, the test run,
+the file restored), m283-r1-harness.txt, m283-r1-shellcheck.txt, m283-r1-gotest.txt, m283-r1-race.txt,
+m283-r1-etcd.txt.
+
+| Row | Change | Red | Green |
+|---|---|---|---|
+| SA1-M1 | `KeyringEnvelopeCodec.SealEnvelopeV2ForKey` (active KEK in every legacy state); `createTokenSigningIdentity` uses it; the identity functions take `*KeyringEnvelopeCodec` | `TestTokenSigningKeySealedV2OnLegacyCluster` "not a v2 envelope"; `TestTokenSigningKeyNeverUsesLegacyKey` "seal … wrap DEK: the legacy key must never be used" | both pass; reverting the seal call fails both again |
+| SA1-M1, replica without secret-master.key | Not done as written: see the note below | — | — |
+| SA1-M1, migration tests | `TestLegacyMigrationMovesTokenSigningKeyToV2` and `TestLegacyRetirementGateCountsTokenSigningKey` kept; they now write the v1 envelope directly (a pre-rework M283 build's key, the only source left), since creation is v2 | — | pass |
+| SA1-L1 | `TestTokenSigningRefusesStateWithoutMarker` (marker lost; marker and active lost), store unchanged | mutation `refuseWithoutMarker` → nil: both cases fail (one creates a new identity) | pass |
+| SA1-L2 | `TestTokenSigningRefusesKeyOfAnotherKid`, `TestTokenSigningRefusesNonP256Key` (P-384, Ed25519), `TestTokenSigningUnknownKidNeverUsesActiveKey` | kid check off, curve check off, unknown kid → active key: each caught by its test | pass |
+| CR1-L2 | `TestTokenSigningRefusesUnreadableNonActiveKey` | skipping a non-active key's open error: caught | pass |
+| CR1-L1 | `buildClusterAPIServer` (newStatusAPIServer + attachTokenSigningIdentity) is the production constructor in `configureAndStartAPIServer` and in the cmd/cca token tests; `launchStatusAPIServer` split into `newStatusAPIServer` + `serveStatusAPIServer`; new `TestMaxUserTokenTTLFlagApplied` (48h flag: 30h minted, 49h refused) | removing the attach call: 3 tests fail (503 "user token issuer not configured", JWKS 404); removing `SetMaxUserTokenTTL`: `TestMaxUserTokenTTLFlagApplied` fails | pass |
+| CR1-L3 | `TestUserTokenSurvivesServerRestartOnEtcd` (new etcd client and codec, same kid and issuer, token accepted) | absent on the base; mutation "ignore the marker on the first read": fails | pass on etcd v3.5.36 |
+| SA1-L5 | gate_tls_checks.sh: a failed restart goes through `user_token_restart_fail`; `USER_TOKEN_RESTART_PENDING` plus `user_token_restart_cleanup_on_exit`, called by cluster_test.sh's EXIT `cleanup`. ha_test.sh Check 6b: token minted into a root-only file on ctrl-1 and used there against ctrl-2's API (the CLI sends no client certificate); every step is a condition; cleanup removes the file and the user | stub harness on HEAD: restart failure and an unexpected exit leave the file and the user (0 removals); ha mint failure aborts the script before cleanup | harness: all 6 gate scenarios and 3 HA scenarios clean up once; no token in any ssh argv; shellcheck: no new findings except 4 SC2317 notes in the trap function `cleanup`, the class every line of it already has |
+| CR1 style | receivers `tokenSigningIdentity`, `tokenSigningArea`, `singleVerificationKey`; the 3 hand-built internal configs (security/authn_local_user_test.go, api/stream_reauthorization_test.go, integration/user_lifecycle_test.go) use `BuildInternalTokenAuthenticator`; api gets one helper `newTestTokenSigningIdentity` (also used by the confinement test) | — | pass |
+
+**Not done, needs a decision (SA1-M1 second test):** "a legacy-mode API replica without secret-master.key starts and
+signs" contradicts M177: `NewKeyringEnvelopeCodec` refuses a replica without the legacy key while `keyring/legacy`
+is present or migrating (security/envelope_codec.go:65), tested by `TestKeyringRefusesMissingOrWrongKeys`. So that
+replica already could not start before M283; the claim in CR1's row ("before M283 only secret operations failed")
+does not hold. In its place, `TestTokenSigningKeyNeverUsesLegacyKey` proves the signing key never depends on the
+legacy key (a legacy provider that refuses and counts every use: create, restart, sign, verify, 0 uses).
+
+**Checks:** gofmt clean; golangci-lint 0 issues (also `--build-tags etcd_integration`); `go test -count=1 ./...` ok;
+-race on security, api, cmd/cca ok; `etcd_integration` on security and cmd/cca ok with ETCD_BIN etcd v3.5.36
+(binary SHA-256 9027d254…c39c30e6; the store package's etcd tests need an etcd already on localhost:2379, not
+ETCD_BIN, and were not part of this check); `openspec validate persistent-token-signing-key --strict` valid.
+
+**Main session (2026-11-30): the open SA1-M1 test is resolved without a decision.**
+- **The reviewer's premise was wrong:** an API replica without secret-master.key on a legacy-mode keyring could
+  never start, before or after M283. Confirmed in the code: `NewKeyringEnvelopeCodec` refuses it
+  (security/envelope_codec.go:65, M177), and `TestKeyringRefusesMissingOrWrongKeys` covers that.
+- **The test that matters is `TestTokenSigningKeyNeverUsesLegacyKey`:** create, restart, sign and verify with 0
+  legacy-key uses, which is SA1-M1's actual requirement. M177's start refusal is unchanged.
+
 ## Workflow follow-up
 
 - Release with `scripts/release.sh M283 <version>`, then archive (sync `api-token-signing`).

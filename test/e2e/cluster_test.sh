@@ -316,6 +316,10 @@ collect_vm_logs() {
 
 cleanup() {
     local exit_code=$?
+    # gate_tls_checks.sh: remove a user token left by an interrupted T12 (M283).
+    if declare -F user_token_restart_cleanup_on_exit >/dev/null; then
+        user_token_restart_cleanup_on_exit || true
+    fi
     if [[ $exit_code -ne 0 ]]; then
         collect_vm_logs || true
         log "Test FAILED — keeping VMs running for investigation"

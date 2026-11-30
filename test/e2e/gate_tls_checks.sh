@@ -484,10 +484,12 @@ gate_tls_check_rotation() {
 USER_TOKEN_RESTART_USER="e2e-admin"                   # user with a direct cluster.admin grant
 USER_TOKEN_RESTART_FILE="/root/.cca-e2e-admin-token"  # root-only token file on the control node
 USER_TOKEN_RESTART_TTL="1h"                           # lifetime of the test token
+USER_TOKEN_RESTART_PENDING=false                      # true from prepare until cleanup (EXIT hook)
 
 # user_token_restart_prepare creates e2e-admin with a direct cluster.admin
 # grant (if it does not exist) and mints its token into the root-only file.
 user_token_restart_prepare() {
+    USER_TOKEN_RESTART_PENDING=true
     ssh_vm "$CTRL_NODE" "sudo /usr/local/bin/cca user create $USER_TOKEN_RESTART_USER >/dev/null 2>&1 || true; \
         sudo /usr/local/bin/cca role grant user:$USER_TOKEN_RESTART_USER --capability cluster.admin --scope cluster >/dev/null \
         && sudo sh -c 'umask 077; /usr/local/bin/cca user token $USER_TOKEN_RESTART_USER --ttl $USER_TOKEN_RESTART_TTL \
@@ -506,12 +508,22 @@ user_token_restart_status_ok() {
 user_token_restart_cleanup() {
     ssh_vm "$CTRL_NODE" "sudo rm -f $USER_TOKEN_RESTART_FILE; \
         sudo /usr/local/bin/cca user delete $USER_TOKEN_RESTART_USER >/dev/null 2>&1" || true
+    USER_TOKEN_RESTART_PENDING=false
 }
 
-# user_token_restart_fail cleans up, then fails the run naming the check.
+# user_token_restart_cleanup_on_exit is called by cluster_test.sh's EXIT
+# trap: an exit between prepare and cleanup (a signal, an unexpected error)
+# still removes the token file and the user.
+user_token_restart_cleanup_on_exit() {
+    if [[ "$USER_TOKEN_RESTART_PENDING" == "true" ]]; then
+        user_token_restart_cleanup
+    fi
+}
+
+# user_token_restart_fail cleans up, then fails the run with the message.
 user_token_restart_fail() {
     user_token_restart_cleanup
-    fail "FAIL (deploy-run:user-token-survives-restart): $1"
+    fail "$1"
 }
 
 # gate_tls_check_restart_stability covers T12: restarts keep the same auto cert;
@@ -519,11 +531,12 @@ user_token_restart_fail() {
 gate_tls_check_restart_stability() {
     local fingerprint_before worker_ip="${NODE_IPS[$WORKER1_NODE]}"
     fingerprint_before=$(gate_tls_fingerprint "$GATE_TLS_NODE_IP" "tls-auto.home.arpa")
-    user_token_restart_prepare || user_token_restart_fail "could not create $USER_TOKEN_RESTART_USER or mint its token"
-    user_token_restart_status_ok || user_token_restart_fail "cca status with the user token failed before the restart"
-    ssh_vm "$CTRL_NODE" "sudo systemctl restart cca-server" || fail "gate-tls T12: cca-server restart failed"
+    local check_failure="FAIL (deploy-run:user-token-survives-restart)"
+    user_token_restart_prepare || user_token_restart_fail "$check_failure: could not create $USER_TOKEN_RESTART_USER or mint its token"
+    user_token_restart_status_ok || user_token_restart_fail "$check_failure: cca status with the user token failed before the restart"
+    ssh_vm "$CTRL_NODE" "sudo systemctl restart cca-server" || user_token_restart_fail "gate-tls T12: cca-server restart failed"
     gate_tls_wait_until_quiet "$GATE_TLS_RECOVERY_TIMEOUT" user_token_restart_status_ok \
-        || user_token_restart_fail "cca status with the same user token failed after the cca-server restart"
+        || user_token_restart_fail "$check_failure: cca status with the same user token failed after the cca-server restart"
     user_token_restart_cleanup
     log "  PASS (deploy-run:user-token-survives-restart): the token minted before the cca-server restart works after it"
     ssh_vm "$WORKER1_NODE" "sudo systemctl restart cca-agent" || fail "gate-tls T12: cca-agent restart failed"

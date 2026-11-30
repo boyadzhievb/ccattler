@@ -143,25 +143,29 @@ executeServerCommand [cmd/cca/command_server.go:302] (API replicas, after startS
     └── loadServerTokenSigningIdentity [:58] (--token-issuer-url, resolveServerIssuerURL as the first-start default)
         └── LoadOrCreateTokenSigningIdentity(ctx, store, codec, explicit, default)   [:55; at most 2 reads]
             ├── readTokenSigningArea [:83]   ONE Scan(keyring/token-signing/) → marker, active, key/{kid}
-            ├── marker → openTokenSigningIdentity [:158]
+            ├── marker → openTokenSigningIdentity [:160]
             │   ├── marker JSON {issuer_url, created}; explicit ≠ stored → error naming both
             │   ├── active missing / key/{active} missing → error naming the key
-            │   └── every key (kid order): openTokenSigningKey [:197]
+            │   └── every key (kid order): openTokenSigningKey [:199]   [any unreadable key, active or not → error]
             │       OpenEnvelopeForKey(key/{kid}) → PKCS#8 → ECDSA P-256 → computeKeyID = kid, else error
             ├── no marker: refuseWithoutMarker [:109] (active or key/* present → error, never re-create)
             └── empty: createTokenSigningIdentity [:120]
-                generate P-256, SealEnvelopeForKey(key/{kid}), Txn[initialized, active, key/{kid} all rev 0]
+                generate P-256, SealEnvelopeV2ForKey(key/{kid}) [always v2, active KEK, also with legacy present; SA1-M1],
+                Txn[initialized, active, key/{kid} all rev 0]
                 won or lost → loop: re-read (lost → the winner's key; never "incomplete" from a partial read)
 TokenSigningIdentity
-├── VerificationKeyForKeyID(kid) [:230]        stored public key; "" or unknown kid → error
-├── BuildWorkloadTokenIssuer() [:243]          NewWorkloadTokenIssuerWithKey + publishedKeys = every key
-├── BuildUserTokenIssuer() [:250]              NewUserTokenIssuerWithKey(stored issuer, active key)
-└── BuildInternalTokenAuthenticator(store) [:257]
+├── VerificationKeyForKeyID(kid) [:232]        stored public key; "" or unknown kid → error (never the active key)
+├── BuildWorkloadTokenIssuer() [:245]          NewWorkloadTokenIssuerWithKey + publishedKeys = every key
+├── BuildUserTokenIssuer() [:252]              NewUserTokenIssuerWithKey(stored issuer, active key)
+└── BuildInternalTokenAuthenticator(store) [:259]
     NewLocalUserRecordAuthenticator(NewBearerTokenAuthenticator(NewOIDCAuthenticatorWithKeyResolver(
       {iss: stored, aud: ccattler, sub/team}, identity)), store)
 configureAndStartAPIServer → buildServerAuthenticatorAndBindings → appendBearerTokenAuthenticators [command_server.go:557]
-                           → attachTokenSigningIdentity [server_token_signing.go:78]
-                             (SetWorkloadTokenIssuer, SetUserTokenIssuer, SetMaxUserTokenTTL)
+                           → buildClusterAPIServer [command_server.go:1190] (also the token tests' constructor)
+                             ├── newStatusAPIServer [:1207] (authenticator chain, principal required)
+                             └── attachTokenSigningIdentity [server_token_signing.go:78]
+                                 (SetWorkloadTokenIssuer, SetUserTokenIssuer, SetMaxUserTokenTTL)
+                           → serveStatusAPIServer [:1230] (mux, listener, TLS)
 ```
 
 ### User Token (security/user_token.go)
@@ -462,6 +466,9 @@ EnrollmentService.ListJoinTokens(ctx)                          [:336]
 | `readTokenSigningArea`, `openTokenSigningIdentity`, `createTokenSigningIdentity` | LoadOrCreateTokenSigningIdentity |
 | `openTokenSigningKey` | openTokenSigningIdentity |
 | `BuildWorkloadTokenIssuer`, `BuildUserTokenIssuer` | attachTokenSigningIdentity (cmd/cca) |
+| `attachTokenSigningIdentity` | buildClusterAPIServer (cmd/cca) |
+| `buildClusterAPIServer` | configureAndStartAPIServer (cmd/cca) |
+| `KeyringEnvelopeCodec.SealEnvelopeV2ForKey` | createTokenSigningIdentity, SealEnvelopeForKey |
 | `BuildInternalTokenAuthenticator` | appendBearerTokenAuthenticators (cmd/cca) |
 | `NewWorkloadTokenIssuerWithKey` | BuildWorkloadTokenIssuer |
 | `NewUserTokenIssuerWithKey` | BuildUserTokenIssuer |

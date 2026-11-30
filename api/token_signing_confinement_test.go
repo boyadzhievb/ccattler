@@ -105,6 +105,25 @@ func confinementProbePaths(t *testing.T, keyID string) []string {
 	return probePaths
 }
 
+// newTestTokenSigningIdentity creates a keyring on factStore with a fresh root
+// key and the cluster's token signing identity on it, as cca server does at
+// its first start; it returns the identity and the keyring codec.
+func newTestTokenSigningIdentity(t *testing.T, factStore store.StateStore, issuerURL string) (*security.TokenSigningIdentity, *security.KeyringEnvelopeCodec) {
+	t.Helper()
+	ctx := context.Background()
+	rootKey, _ := security.GenerateMasterKey()
+	rootKeyProvider, _ := security.NewLocalKeyProvider(rootKey)
+	keyringCodec, codecError := security.NewKeyringEnvelopeCodec(ctx, factStore, rootKeyProvider, nil)
+	if codecError != nil {
+		t.Fatal(codecError)
+	}
+	identity, identityError := security.LoadOrCreateTokenSigningIdentity(ctx, factStore, keyringCodec, "", issuerURL)
+	if identityError != nil {
+		t.Fatal(identityError)
+	}
+	return identity, keyringCodec
+}
+
 // newConfinementTestServer builds an API server as cca server wires it, with
 // the signing identity, secrets, keyring administration and a store audit log.
 func newConfinementTestServer(t *testing.T, factStore store.StateStore, keyringCodec *security.KeyringEnvelopeCodec, identity *security.TokenSigningIdentity) *Server {
@@ -147,16 +166,7 @@ func TestTokenSigningKeyNeverExposed(t *testing.T) {
 	ctx := context.Background()
 	factStore := store.NewMemoryStore()
 	defer factStore.Close()
-	rootKey, _ := security.GenerateMasterKey()
-	rootKeyProvider, _ := security.NewLocalKeyProvider(rootKey)
-	keyringCodec, codecError := security.NewKeyringEnvelopeCodec(ctx, factStore, rootKeyProvider, nil)
-	if codecError != nil {
-		t.Fatal(codecError)
-	}
-	identity, identityError := security.LoadOrCreateTokenSigningIdentity(ctx, factStore, keyringCodec, "", "https://ctrl-1:9770")
-	if identityError != nil {
-		t.Fatal(identityError)
-	}
+	identity, keyringCodec := newTestTokenSigningIdentity(t, factStore, "https://ctrl-1:9770")
 	signingKeyStoreKey := types.KeyTokenSigningKey(identity.ActiveKeyID())
 	sealedKeyFact, getError := factStore.Get(ctx, signingKeyStoreKey)
 	if getError != nil {

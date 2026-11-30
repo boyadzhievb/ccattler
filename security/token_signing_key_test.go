@@ -199,19 +199,12 @@ type tokenSigningTestKeySet struct {
 // writeTokenSigningTestKey seals signingKey for its key ID and puts it.
 func writeTokenSigningTestKey(t *testing.T, factStore store.StateStore, keyringCodec *KeyringEnvelopeCodec, signingKey *ecdsa.PrivateKey) string {
 	t.Helper()
-	ctx := context.Background()
 	keyID := computeKeyID(&signingKey.PublicKey)
 	privateKeyDER, marshalError := x509.MarshalPKCS8PrivateKey(signingKey)
 	if marshalError != nil {
 		t.Fatal(marshalError)
 	}
-	sealedKey, sealError := keyringCodec.SealEnvelopeForKey(ctx, types.KeyTokenSigningKey(keyID), privateKeyDER)
-	if sealError != nil {
-		t.Fatal(sealError)
-	}
-	if _, putError := factStore.Put(ctx, types.KeyTokenSigningKey(keyID), sealedKey); putError != nil {
-		t.Fatal(putError)
-	}
+	putSealedTokenSigningKey(t, factStore, keyringCodec, keyID, privateKeyDER)
 	return keyID
 }
 
@@ -365,15 +358,27 @@ func TestInternalAuthenticatorRefusesUnknownKid(t *testing.T) {
 	}
 }
 
-// TestLegacyRetirementGateCountsTokenSigningKey: on an upgraded cluster the
-// signing key is a v1 envelope; with every secret migrated but the signing
-// key still v1, the retirement gate's full scan counts it and refuses (D4).
+// TestLegacyRetirementGateCountsTokenSigningKey: the signing key is created
+// v2 (SA1-M1); a v1 one, as a pre-rework M283 build sealed it, is still
+// counted: with every secret migrated but the signing key v1, the retirement
+// gate's full scan counts it and refuses (D4).
 func TestLegacyRetirementGateCountsTokenSigningKey(t *testing.T) {
 	ctx := context.Background()
 	fixture := newMigrationTestFixture(t, 2)
-	if _, loadError := LoadOrCreateTokenSigningIdentity(ctx, fixture.factStore, fixture.keyringCodec, "", tokenSigningTestIssuerURL); loadError != nil {
+	identity, loadError := LoadOrCreateTokenSigningIdentity(ctx, fixture.factStore, fixture.keyringCodec, "", tokenSigningTestIssuerURL)
+	if loadError != nil {
 		t.Fatal(loadError)
 	}
+	signingKeyStoreKey := types.KeyTokenSigningKey(identity.ActiveKeyID())
+	privateKeyDER, marshalError := x509.MarshalPKCS8PrivateKey(identity.activeSigningKey)
+	if marshalError != nil {
+		t.Fatal(marshalError)
+	}
+	legacyEnvelope, sealError := SealEnvelope(ctx, fixture.legacyKeyProvider, privateKeyDER)
+	if sealError != nil {
+		t.Fatal(sealError)
+	}
+	fixture.factStore.Put(ctx, signingKeyStoreKey, legacyEnvelope)
 	if startError := fixture.keyringCodec.StartLegacyMigration(ctx, "user:admin"); startError != nil {
 		t.Fatal(startError)
 	}

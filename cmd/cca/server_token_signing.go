@@ -55,15 +55,15 @@ func validateTokenIssuerURL(issuerURL string) error {
 // loadServerTokenSigningIdentity loads the cluster's token signing identity,
 // or creates it on the first start with --token-issuer-url, else this
 // replica's listen address, as the issuer (Flow 37). Errors stop the server.
-func loadServerTokenSigningIdentity(ctx context.Context, factStore store.StateStore, envelopeCodec security.SecretEnvelopeCodec, parsedConfig serverCommandConfig) (*security.TokenSigningIdentity, error) {
-	return security.LoadOrCreateTokenSigningIdentity(ctx, factStore, envelopeCodec, parsedConfig.tokenIssuerURL, resolveServerIssuerURL(parsedConfig))
+func loadServerTokenSigningIdentity(ctx context.Context, factStore store.StateStore, keyringCodec *security.KeyringEnvelopeCodec, parsedConfig serverCommandConfig) (*security.TokenSigningIdentity, error) {
+	return security.LoadOrCreateTokenSigningIdentity(ctx, factStore, keyringCodec, parsedConfig.tokenIssuerURL, resolveServerIssuerURL(parsedConfig))
 }
 
 // establishServerTokenSigningIdentity loads the identity and prints its kid
 // and issuer (public values only); any error exits before the server serves
 // or writes anything else, like the keyring start.
-func establishServerTokenSigningIdentity(ctx context.Context, factStore store.StateStore, envelopeCodec security.SecretEnvelopeCodec, parsedConfig serverCommandConfig) *security.TokenSigningIdentity {
-	identity, identityError := loadServerTokenSigningIdentity(ctx, factStore, envelopeCodec, parsedConfig)
+func establishServerTokenSigningIdentity(ctx context.Context, factStore store.StateStore, keyringCodec *security.KeyringEnvelopeCodec, parsedConfig serverCommandConfig) *security.TokenSigningIdentity {
+	identity, identityError := loadServerTokenSigningIdentity(ctx, factStore, keyringCodec, parsedConfig)
 	if identityError != nil {
 		fmt.Fprintf(os.Stderr, "error: token signing identity: %v\n", identityError)
 		os.Exit(1)

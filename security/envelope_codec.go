@@ -111,12 +111,20 @@ func (keyringCodec *KeyringEnvelopeCodec) currentState() (*keyringSnapshot, KeyP
 func (keyringCodec *KeyringEnvelopeCodec) SealEnvelopeForKey(ctx context.Context, storeKey string, plaintext []byte) ([]byte, error) {
 	snapshot, currentLegacyKeyProvider := keyringCodec.currentState()
 	if snapshot.legacyKeyState.writesV2() {
-		return sealEnvelopeV2(snapshot.keyEncryptionKeys[snapshot.activeKEKVersion], snapshot.activeKEKVersion, storeKey, plaintext)
+		return keyringCodec.SealEnvelopeV2ForKey(storeKey, plaintext)
 	}
 	if currentLegacyKeyProvider == nil {
 		return nil, errors.New("seal: v1 writes need the legacy key, which this replica does not hold")
 	}
 	return SealEnvelope(ctx, currentLegacyKeyProvider, plaintext)
+}
+
+// SealEnvelopeV2ForKey always writes a v2 envelope with the active KEK, which
+// exists in every keyring state, never v1 with the legacy key: for keys no
+// agent opens, such as the token signing key (M283 SA1-M1).
+func (keyringCodec *KeyringEnvelopeCodec) SealEnvelopeV2ForKey(storeKey string, plaintext []byte) ([]byte, error) {
+	snapshot := keyringCodec.currentSnapshot()
+	return sealEnvelopeV2(snapshot.keyEncryptionKeys[snapshot.activeKEKVersion], snapshot.activeKEKVersion, storeKey, plaintext)
 }
 
 // OpenEnvelopeForKey opens v2 envelopes with the KEK they name (re-reading the

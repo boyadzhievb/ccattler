@@ -121,3 +121,48 @@ func TestTokenSigningKeyConcurrentFirstStartConvergesOnEtcd(t *testing.T) {
 	}
 	assertReplicasConvergedOnOneIdentity(t, replicaStores[0], identities)
 }
+
+// TestUserTokenSurvivesServerRestartOnEtcd is the real-etcd tier of the
+// restart case (CR1-L3): a replica creates the identity and mints a token,
+// closes its etcd client; a restarted replica, with a new client and a new
+// keyring codec, loads the same kid and issuer and accepts the token.
+func TestUserTokenSurvivesServerRestartOnEtcd(t *testing.T) {
+	ctx := context.Background()
+	clientURL := startTokenSigningTestEtcd(t)
+	rootKeyProvider := newTestKeyProvider(t)
+	firstStore := openTokenSigningTestEtcdStore(t, clientURL)
+	firstCodec, codecError := NewKeyringEnvelopeCodec(ctx, firstStore, rootKeyProvider, nil)
+	if codecError != nil {
+		t.Fatal(codecError)
+	}
+	firstIdentity, firstError := LoadOrCreateTokenSigningIdentity(ctx, firstStore, firstCodec, "", tokenSigningTestIssuerURL)
+	if firstError != nil {
+		t.Fatal(firstError)
+	}
+	userRevision := putTestUser(t, firstStore, "alice")
+	token, mintError := firstIdentity.BuildUserTokenIssuer().MintUserToken("alice", "", nil, time.Hour, userRevision)
+	if mintError != nil {
+		t.Fatal(mintError)
+	}
+	if closeError := firstStore.Close(); closeError != nil {
+		t.Fatal(closeError)
+	}
+
+	restartedStore := openTokenSigningTestEtcdStore(t, clientURL)
+	restartedCodec, restartError := NewKeyringEnvelopeCodec(ctx, restartedStore, rootKeyProvider, nil)
+	if restartError != nil {
+		t.Fatal(restartError)
+	}
+	restartedIdentity, loadError := LoadOrCreateTokenSigningIdentity(ctx, restartedStore, restartedCodec, "", "https://restarted:9770")
+	if loadError != nil {
+		t.Fatal(loadError)
+	}
+	if restartedIdentity.ActiveKeyID() != firstIdentity.ActiveKeyID() || restartedIdentity.IssuerURL() != tokenSigningTestIssuerURL {
+		t.Fatalf("restarted replica: kid %s issuer %s; want kid %s issuer %s", restartedIdentity.ActiveKeyID(),
+			restartedIdentity.IssuerURL(), firstIdentity.ActiveKeyID(), tokenSigningTestIssuerURL)
+	}
+	result, authError := authenticateBearerToken(restartedIdentity.BuildInternalTokenAuthenticator(restartedStore), token)
+	if authError != nil || result == nil || result.Principal != "user:alice" {
+		t.Fatalf("token after the restart: %+v, %v; want user:alice", result, authError)
+	}
+}
