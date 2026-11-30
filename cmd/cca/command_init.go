@@ -618,7 +618,7 @@ func buildSetupScript(advertiseAddress string, nodeID string, sourceDirectory st
 	scriptBuilder.WriteString("SYSCTL\n")
 	scriptBuilder.WriteString("echo 'br_netfilter' > /etc/modules-load.d/ccattler.conf\n\n")
 
-	scriptBuilder.WriteString(buildSetupScriptFirewallStep(etcdClientNetworks))
+	scriptBuilder.WriteString(buildSetupScriptFirewallStep(clusterCIDR, etcdClientNetworks))
 
 	scriptBuilder.WriteString("echo '==> Creating directories'\n")
 	scriptBuilder.WriteString("mkdir -p /etc/ccattler \"$PKI_DIR\" \"$LOG_DIR\"\n\n")

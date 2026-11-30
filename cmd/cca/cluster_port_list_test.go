@@ -148,7 +148,7 @@ func TestClusterPortListMatchesInstallGuide(t *testing.T) {
 		{name: "printed by ufw step", omitTools: []string{"firewall-cmd"}},
 	} {
 		t.Run(firewallCase.name, func(t *testing.T) {
-			stepRun := runSetupScriptStep(t, buildSetupScriptFirewallStep(parseTestNetworks(t, "192.0.2.0/24")),
+			stepRun := runSetupScriptStep(t, buildSetupScriptFirewallStep(setupScriptTestClusterCIDR, parseTestNetworks(t, "192.0.2.0/24")),
 				setupScriptStepOptions{omitFakeTools: firewallCase.omitTools})
 			if stepRun.exitError != nil {
 				t.Fatalf("firewall step failed: %v\n%s", stepRun.exitError, stepRun.output)
