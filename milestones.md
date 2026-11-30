@@ -215,6 +215,27 @@ Decision (2026-11-16): kube-apiserver, etcd, Consul and Vault all stop at startu
   - noted, pre-existing — `--listen ""` and non-TLS `--listen 0.0.0.0:…` only warn
 - [x] Unit tests, Deploy Testbed (run 43836945179 on 5a0751c green: servers and agents start through the new parsers, workers enrol with `cca join`)
 
+### Phase 288 — A Changed Service Command Never Reaches Running Instances (M288, bug)
+
+Found on 2026-11-30 during M286 task 1.1 (Rocky 9.8 test host .108, single-host cluster on binary m286-7be4d51).
+Milestone by user decision ("add bug milestone"). In the bugs-first queue after M263 (the other open bugs), before
+M264 and M281.
+- **Seen:** `cca apply` of the `netcheck` service with a changed `command` was accepted. `cca describe service
+  netcheck` showed the new command, but the running instance kept the old one (same ID, 0 restarts, old output in
+  its log). Only `cca restart <instance>` started it with the new command.
+- **Cause, verified in the code:** the agent decides an in-place restart from the service config hash
+  (`computeServiceConfigHash`, agent/agent.go:1655). That hash covers env vars, files, grants, connections, the
+  pull secret and secret generations, but not the command. An image change rolls out through the rollout
+  controller instead. The command is read only when an instance starts (`lookupServiceCommandFromStore`,
+  agent/agent.go:1433).
+- **Wanted:** a changed command reaches running instances progressively, like other configuration changes (M239:
+  start new, then stop old, within the service's rollout limits). A failing test comes first.
+- **Also wanted:** the proposal lists every other service field that is read only at start and is missing from both
+  the hash and the rollout trigger (for example resources, exposed ports, init steps, probes), each verified in the
+  code, and decides with the user which ones this milestone covers.
+
+To be proposed as an OpenSpec change.
+
 ### Phase 286 — setup.sh Stops Editing the Host Firewall (M286, bug)
 
 Found after the M280 release (2026-11-26). Milestone by user decision ("yes create milestone").
@@ -1068,6 +1089,7 @@ earlier plan to run M281 right after M280 is withdrawn.
 | M258 — Placement Ignores Priority Order | 258 | Bug fix (found in the M243 review, 2026-11-23): the scheduler placed services in name order, so after a preemption the stopped instance's replacement could take the freed room before the higher-priority instance it was stopped for, which then preempted again. Placement now goes by priority, and preemption for a group checks the group's combined request. |
 | M261 — Error Status and Unplaced Reason Shown Wrongly | 261 | Bug fix (found in the M243 testbed run, 2026-11-23): an apply refused for a schema error answered HTTP 403 (forbidden) instead of a bad-request status, and `cca status`, `cca describe service` and `cca get instances` showed no reason for instances the scheduler could not place. Schema errors now answer 400 or 422, and the unplaced reason (for example `insufficient_capacity`) is shown. |
 | M263 — A Service Without `instances` Gets Zero Silently | 263 | Bug fix (found testing v1.95.0-beta on a single host, 2026-11-23): a service declared without `instances` got 0 instances and never started, with no warning. An omitted `instances` now means 1, as in Kubernetes and Nomad; `instances 0` still means 0. **BREAKING** for configurations that relied on the omission meaning 0. |
+| M288 — A Changed Service Command Never Reaches Running Instances | 288 | Bug fix (found in M286 task 1.1, 2026-11-30): re-applying a service with a changed `command` updated the store, but running instances kept the old command until something else restarted them. A changed command now rolls out like the other configuration changes. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
 | M281 — The Testbed Load Balancer Forwards to Gates | 281 | Testbed: HAProxy replaces Caddy on the testbed host and forwards TCP 80/443 unchanged to the gate nodes, as a cloud network load balancer would (user decision 2026-11-25), instead of reading routes, backends and overlay subnets from the API with a token. No API credential to renew and no internal network map outside the cluster. |
 | M276 — Security and Trust Proven by Evidence | 276 | Security and trust (requested 2026-11-24; M277 merged in): a user can check that CCattler is not malware without trusting the project: reproducible, signed releases with provenance and an SBOM verified by install.sh, no outbound connection except configured ones (egress check, air-gapped install), a documented host footprint with an install-then-uninstall test, hardened units, OpenSSF Scorecard and an "Is CCattler safe to try?" page. Then every threat in the threat model maps to a control and every control to a named test or deploy check. An exhaustive route × capability authorization matrix, fuzzing of untrusted input, govulncheck and gosec in CI, adversarial deploy checks (no plaintext secrets, no admin certificate from a join token, no workload access to the debug API), a hardening benchmark checked by `cca security-check` (like kube-bench), a public security model, a disclosure process (SECURITY.md, private reporting, advisories), then a published external audit. |
