@@ -95,6 +95,28 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
     before and after setup.sh; with the printed commands applied, the single-host cluster works.
   - `install-host:m286-worker-dns`: the .108 control plane with only the printed commands applied, and the .103
     host as a worker. The worker's DNS resolves a service.
+  Progress (2026-11-30, binary m286-c9e48d1, both hosts reverted to their snapshots first; scripts in scratchpad
+  m286/: cp_32.sh, worker_32.sh, two_node_check.sh, prober_rounds.sh):
+  - **Rocky .108, control plane with firewalld:**
+    - `cca init --etcd-client-cidr 192.168.100.0/24` and setup.sh: `FIREWALL_UNCHANGED`.
+    - Only the printed commands applied: 2379 from 192.168.100.0/24, 9770, 15353, 53/udp+tcp from 10.100.0.0/16,
+      4789, masquerade, reload.
+  - **Debian .103, worker with ufw:**
+    - Joined with a one-time token; the guide's worker unit.
+    - ufw: 53 from the cluster CIDR, 4789, and route rules on `cca0` and `cca-vxlan0`.
+  - **Result:** `dns=OK egress_ip=OK vip_name=OK` on both nodes. The worker's DNS forwarder
+    (`192.168.100.103:53`, upstream `192.168.100.108:15353`) resolves through firewalld. This is the M286 bug,
+    fixed.
+  - **Not done yet:**
+    - The negative check (15353 removed on .108, then worker DNS must fail) was stopped by the user before its
+      result; firewalld was reloaded, so 15353 is open again.
+    - The single-host `install-host:m286-ufw-debian` and `-firewalld-rocky` runs with the final binary: the
+      no-change part passed on Rocky; the single-host part is covered by 1.1 on m286-7be4d51.
+  - **Blocked, a separate product bug:** the by-hand path never sets `--network-mode vxlan` (not in setup.sh's
+    agent unit, not in the guide's worker unit). Every agent runs in `local` mode, and both nodes gave out
+    10.100.0.2 from the whole cluster CIDR (cmd/cca/command_agent.go:197). Cross-node container traffic can't work
+    there, so whether several nodes need masquerade or the `cca-vxlan0` route rules can't be answered on this
+    setup. Reported to the user for a decision.
 - [ ] 3.3 Independent review: `code-reviewer` (correctness and a patterns review against design/Anti-pattern.md) and
   `security-audit`. At most two rounds; the main session stops after each and waits for the user's go. LOW
   findings are recorded, not fixed.
