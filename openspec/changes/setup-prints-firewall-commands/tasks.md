@@ -21,6 +21,17 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
   - D: C without masquerade: everything OK. A single host does not need masquerade.
   - Gate (agent `--proxy-listen 192.168.100.108:8080` by drop-in, gate `web.m286.test`): 200 from the host;
     blocked from the LAN until the operator opens the gate port (the guide's gate row, not printed).
+  Progress, Debian 13 + ufw (2026-11-30, same binary, single host `debian`, ufw enabled with OpenSSH allowed,
+  `DEFAULT_FORWARD_POLICY="DROP"` as packaged):
+  - The ufw rule listing before and after setup.sh is identical. Only the header line changed, from
+    "disabled (routed)" to "deny (routed)": ufw prints "disabled" while kernel IP forwarding is off, and setup.sh
+    turns it on (sysctl, as before M286). The forward policy stays DROP.
+  - A: nothing opened: everything fails (`egress_ip`, `dns`, `egress_name`, `vip_ip` and `vip_name` all FAIL).
+  - B: exactly the printed commands (9770/tcp, 15353/udp, 4789/udp, route in/out on `cca-vxlan0`): everything
+    still fails.
+  - C: B plus 53/udp and 53/tcp from the cluster CIDR: DNS OK, the rest still fails.
+  - D: C plus `ufw route allow in on cca0` and `out on cca0`: everything OK.
+  - E: D without the `cca-vxlan0` route rules: everything OK. A single host does not need them.
   - Found on the way, outside M286: a changed service `command` never reaches the running instance (the agent's
     config hash, agent/agent.go:1655, covers env, files, grants, connections, pull secret and secret generations,
     not the command); reported to the user.
