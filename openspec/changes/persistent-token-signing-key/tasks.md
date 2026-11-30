@@ -198,6 +198,24 @@ ETCD_BIN, and were not part of this check); `openspec validate persistent-token-
 - **The test that matters is `TestTokenSigningKeyNeverUsesLegacyKey`:** create, restart, sign and verify with 0
   legacy-key uses, which is SA1-M1's actual requirement. M177's start refusal is unchanged.
 
+### 3d. Review round 2, the last (2026-11-30, on d3da97f..3a6fef2)
+
+**security-audit:** no CRITICAL, HIGH or MEDIUM findings (m283-security-audit-r2.txt).
+- **SA1-M1 closed:** a probe across all four legacy states shows a v2 envelope sealed with the active KEK that the
+  legacy key cannot open. `SealEnvelopeV2ForKey` has one production caller and is not on `SecretEnvelopeCodec`.
+- **Every Fix row caught its mutation;** the script harness cleaned up on every path, including SIGTERM.
+
+**code-reviewer:** approve (m283-m287-code-review.txt; Codex job review-mx34txth-tckoar). All 3b Fix rows are closed;
+the start order is better than before; the Go, real-etcd and lint checks pass.
+
+| ID | Finding | Handling |
+|---|---|---|
+| SA2-L1 / CR2-A1 (CONFIRMED by mutation) | `configureAndStartAPIServer` (command_server.go:649) could call `newStatusAPIServer` instead of `buildClusterAPIServer` and no unit test fails; only T12 and HA 6b would catch it | Record (the deploy check covers it) |
+| SA2-L2 / CR2-A2 (CONFIRMED) | ha_test.sh has no EXIT trap: a signal during Check 6b leaves the root-only 1h token file and the user on ctrl-1 | Record |
+| SA2-L3 (PLAUSIBLE) | If T12's restart fails, cleanup removes the token file but cannot delete e2e-admin while the server is down | Record |
+| CR2-A3 (CONFIRMED, doc) | SECRETS_GRAPH.md:75 names `OpenEnvelopeForKey [:125]`; it is now at :133 | Proposed: fix |
+| CR2-A4 (CONFIRMED, style) | token_signing_failclosed_test.go:35/41/47: receiver `refusingProvider` on type `refusingLegacyKeyProvider` | Proposed: fix |
+
 ## Workflow follow-up
 
 - Release with `scripts/release.sh M283 <version>`, then archive (sync `api-token-signing`).

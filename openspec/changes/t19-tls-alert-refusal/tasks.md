@@ -67,6 +67,21 @@ Milestone M287. Spec: [deploy-test-runs](specs/deploy-test-runs/spec.md).
 - [ ] 3.2 One full Deploy Testbed run (job summary `full run`) in which T19 passes; it may be the M283 closing run.
   Record the run ID.
 
+### 3a. Review round 1 (2026-11-30, on ad9c16f..fcba645)
+
+**code-reviewer:** approve (m283-m287-code-review.txt; Codex job review-mx34uq8z-gak9j3).
+- **What holds:** the probe passes only on an anchored peer certificate alert, verifies the chain against the
+  port's CA, and keeps the key in its root-only file; the quoting works through ssh, the login shell and
+  `sudo sh -c` (dash).
+- **The harness, re-run:** 11/11 cases right, T19 PASS, no key material. shellcheck shows no new findings.
+
+| ID | Finding | Handling |
+|---|---|---|
+| CR-B1 (CONFIRMED) | `s_client` verifies the chain but not the server IP (curl did); a local trust failure still cannot count as a refusal | Record (optional `-verify_ip` later) |
+| CR-B2 (CONFIRMED, doc) | proposal.md still says "curl still runs as root"; the spec scenario still describes curl exits 55/56 | Proposed: fix the wording (the spec's behaviour is unchanged) |
+| Codex | "no deploy-cluster proof" | Rejected: that is task 3.2, the closing full run |
+| Residual (PLAUSIBLE) | The probe now needs `openssl` and `timeout` on the agent node it runs on; on Debian, ca-certificates depends on openssl | Recorded; the full run proves it |
+
 ## Workflow follow-up
 
 - Release together with M283 (`scripts/release.sh`), then archive (sync `deploy-test-runs`).
