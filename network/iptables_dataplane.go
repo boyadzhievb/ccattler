@@ -337,11 +337,11 @@ func (iptablesDataPlane *IptablesDataPlane) ensureGlobalChainAndJumpRules() erro
 // bridge traffic from reaching etcd ports. Prevents rogue containers from
 // flooding or manipulating cluster state. Rate-limited LOG + unconditional DROP.
 func (iptablesDataPlane *IptablesDataPlane) ensureContainerIsolationRules() error {
-	dropArgs := []string{"-i", containerBridgeInterface, "-p", "tcp",
+	dropArgs := []string{"-i", ContainerBridgeInterface, "-p", "tcp",
 		"-m", "multiport", "--dports", fmt.Sprintf("%d,%d", etcdClientPort, etcdPeerPort),
 		"-j", "DROP"}
 	if err := runIptablesFilter("-C", "INPUT", dropArgs); err != nil {
-		logArgs := []string{"-i", containerBridgeInterface, "-p", "tcp",
+		logArgs := []string{"-i", ContainerBridgeInterface, "-p", "tcp",
 			"-m", "multiport", "--dports", fmt.Sprintf("%d,%d", etcdClientPort, etcdPeerPort),
 			"-m", "limit", "--limit", "1/min",
 			"-j", "LOG", "--log-prefix", "cca:etcd-blocked: "}

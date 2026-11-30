@@ -35,9 +35,15 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
   - Found on the way, outside M286: a changed service `command` never reaches the running instance (the agent's
     config hash, agent/agent.go:1655, covers env, files, grants, connections, pull secret and secret generations,
     not the command); reported to the user.
-- [ ] 1.2 Write `TestSetupScriptNeverChangesHostFirewall` (firewalld, ufw and none subcases, with fake tools logging
+- [x] 1.2 Write `TestSetupScriptNeverChangesHostFirewall` (firewalld, ufw and none subcases, with fake tools logging
   every call; asserts the only calls are `firewall-cmd --state` and `ufw status`, the printed ports include
   15353/udp, and the labels from 1.1). Record it failing on the current code.
+  Result (D5 assertions, 2026-11-30): added 53/udp+tcp from the cluster CIDR, the ufw `cca0` route rules, each label
+  pinned to its rules (multi-line match), and a `default cluster CIDR` subcase. Red on 4fc3a5e plus the guide's 53 row
+  (`go test ./cmd/cca/ -run 'TestSetupScriptNeverChangesHostFirewall|TestClusterPortListMatchesInstallGuide'`):
+  firewalld, ufw and default subcases `output lacks ... port port="53" ...`, `... # needed on every host:` and
+  `... # not needed on a single host:`; `TestClusterPortListMatchesInstallGuide/guide`: `53/tcp`, `53/udp`: in the
+  guide's table, not in the cluster port list. Green after the code change.
   Progress (2026-11-30): written without the label assertions (they wait for 1.1). Red on 74515df
   (`go test ./cmd/cca/ -run TestSetupScriptNeverChangesHostFirewall`): firewalld and ufw subcases list the
   state-changing calls (`firewall-cmd --permanent --add-port=4789/udp`, `ufw allow 9770/tcp ...`); `none` (both
@@ -65,17 +71,25 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
   values for the rule forms, one `cat <<'FIREWALL_COMMANDS'` per firewall; the no-firewall line points to
   https://ccattler.org/installation#ports-and-firewalling. Detection now `grep -q '^Status: active'` and
   `grep -qx running` (design's failure table: inactive is inactive). 1.2 (without labels), 1.3, 1.4 green.
-- [ ] 2.2 Docs:
+- [x] 2.2 Docs:
   - website/installation.md: the RHEL section, "Ports and firewalling", "Adding worker hosts", the worker etcd note,
     and an upgrade note (older rules stay);
   - design/cli-reference.md:19.
   Each place states that M279's opening of ports is superseded.
+  Result: website/installation.md: RHEL section (prints, runs none; single host needs 53 and ufw `cca0` routes),
+  "Ports and firewalling" (prints, never runs; new 53/udp, 53/tcp row; which ports are printed and scoped how; the
+  D5 labels; upgrade note: older rules stay), step 1 "Firewall" + "Adding worker hosts", worker note (control plane
+  needs 2379/9770/15353 opened by hand; a firewalled worker needs 53, 4789, ufw `cca0` routes);
+  design/cli-reference.md:19. Each names M286 superseding M279. Code: D5 rules (53 from the cluster CIDR,
+  ufw `cca0` routes) and labels in cmd/cca/setup_script_firewall.go; `network.ContainerBridgeInterface` exported;
+  `nodeDNSForwarderPort` shared with cmd/cca/command_agent.go.
 
 ## 3. Checks
 
 - [x] 3.1 gofmt, golangci-lint, `go test ./cmd/cca/`, and the doc cross-check tests.
-  Result (2026-11-30, before 2.2): `gofmt -l cmd/cca/` empty; `golangci-lint run ./cmd/cca/...` 0 issues;
-  `go test -race -count=1 ./cmd/cca/` ok; `go test ./integration/ -run TestDocCrossCheck` 5 PASS. Rerun after 2.2.
+  Result (2026-11-30, after 2.2 and D5): `gofmt -l cmd/cca/ network/` empty; `golangci-lint run ./cmd/cca/...
+  ./network/...` 0 issues; `go test -race -count=1 ./cmd/cca/ ./network/` ok; `go test ./integration/ -run
+  TestDocCrossCheck` 5 PASS.
 - [ ] 3.2 By hand on the hosts from 1.1, with the new binary:
   - `install-host:m286-firewalld-rocky` and `install-host:m286-ufw-debian`: the firewall listing is identical
     before and after setup.sh; with the printed commands applied, the single-host cluster works.

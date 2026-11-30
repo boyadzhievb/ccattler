@@ -74,6 +74,11 @@ reach" to "for the printed etcd client rule".
   - without it, the main block prints no 2379 rule, and the note prints only `<your node network>`-scoped commands
     and names the flag (`TestSetupScriptLeavesEtcdClientPortClosedWithoutNetworks`).
   The user also placed the ufw detection fix (`'^Status: active'` instead of the substring `active`) in M286.
+- 2026-11-30, lead-developer, for the user to confirm (D5 apply): the printed ufw 53 rules use the same form as the
+  2379 rule, `ufw allow from <cluster CIDR> to any port 53 proto udp|tcp comment 'CCattler node DNS'`, not the
+  tested `ufw allow proto udp from <cluster CIDR> to any port 53 ...`; ufw documents both orders as the same rule,
+  and one form keeps one rule formatter. A `--cluster-cidr` that does not parse (cca init does not validate it) is
+  printed as given with the `<ipv4 or ipv6>` family placeholder in the firewalld rule.
 
 ### D5: Rules added from the task 1.1 evidence (2026-11-30, the user approved: "yes")
 

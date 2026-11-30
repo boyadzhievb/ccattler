@@ -195,10 +195,11 @@ expected: `setup.sh` (below) reconfigures it with TLS. On RHEL, AlmaLinux and Ro
 `setup.sh` creates the `etcd` user and writes `etcd.service`, with its data in `/var/lib/etcd/default`.
 
 **SELinux and firewalld (RHEL, AlmaLinux, Rocky).** Leave both on. `container-selinux`, installed with `containerd.io`,
-is the policy for containers. The quick install restores the SELinux label of `cca`, so systemd can run it. When
-firewalld is running, `setup.sh` opens 9770/tcp (API) and 4789/udp (VXLAN) and enables masquerading; with ufw active
-on Debian or Ubuntu it opens the same ports. It opens 2379/tcp (etcd clients, used by agents on worker hosts) only
-from the networks given to `cca init --etcd-client-cidr` (see [Set up a cluster by hand](#set-up-a-cluster-by-hand)).
+is the policy for containers. The quick install restores the SELinux label of `cca`, so systemd can run it.
+`setup.sh` changes no firewall rule: when firewalld (or ufw on Debian and Ubuntu) is active, it prints the commands
+that open the cluster's ports and runs none of them (since M286; M279's `setup.sh` opened them). Run them yourself;
+even a single host needs 53/udp and 53/tcp from the cluster CIDR, and on ufw the route rules on `cca0` (see
+[Ports and firewalling](#ports-and-firewalling)).
 
 ## Quick install
 
@@ -336,8 +337,10 @@ Second run detects the existing inventory and deploys CCattler across your hosts
 
 ### Ports and firewalling
 
-Firewalling is the operator's job (as with kubeadm). CCattler restricts no port beyond what `setup.sh` opens in an
-active firewalld or ufw (see above; for 2379 only from the networks given with `--etcd-client-cidr`).
+Firewalling is the operator's job (as with kubeadm). `setup.sh` changes no firewall rule. When firewalld or ufw is
+active, it prints the exact commands for that firewall, for every port below that it prints, and runs none of them;
+when neither is active, it prints a pointer to this table. Since M286 this replaces M279's `setup.sh`, which opened
+the ports itself.
 
 | Port | Service | Reachable from |
 |---|---|---|
@@ -345,8 +348,25 @@ active firewalld or ufw (see above; for 2379 only from the networks given with `
 | 2380/tcp | etcd peers (multi-node etcd only) | the etcd members only |
 | 9770/tcp | CCattler API (`cca server`) | agents, `cca` CLI users and the other API servers |
 | 15353/udp | cluster DNS (`cca server --dns`) | the agents on every node |
+| 53/udp, 53/tcp | node DNS forwarder (`cca agent`) | the containers on this node (the cluster CIDR) |
 | 443/tcp, 80/tcp | gates (agent gate proxy: HTTPS with `--proxy-tls-listen`, HTTP with `--proxy-listen`; the Ansible roles use 8080 for HTTP) | the clients of your gates |
 | 4789/udp | VXLAN overlay | the other nodes |
+
+`setup.sh` prints rules for 2379, 9770, 15353, 53 and 4789. It prints 2379 only from the networks given to
+`cca init --etcd-client-cidr` (without the flag, with a `<your node network>` placeholder), and 53 only from the
+cluster CIDR (`--cluster-cidr`, default `10.100.0.0/16`). It does not print 2380 or the gate ports: open those for
+your own setup.
+
+It also prints forwarding rules, each labelled with what needs it (tested on a single host with Rocky 9 and firewalld,
+and Debian 13 and ufw):
+
+- **ufw: `ufw route allow in on cca0` and `ufw route allow out on cca0`: needed on every host.** ufw's packaged
+  forward policy is DROP, which blocks container egress and service VIPs even on a single host.
+- **ufw: the route rules on `cca-vxlan0`, and firewalld's masquerade: not needed on a single host.** firewalld needs
+  no forwarding rule on a single host.
+
+**Hosts set up by an older release:** rerunning `setup.sh` removes nothing. Rules an older `setup.sh` added stay until
+you remove them. Check that the 53 rules and, on ufw, the `cca0` route rules are in place.
 
 Keep 2380 closed to everything but the etcd members: until M181, etcd's peer port trusts the etcd access CA, which
 also signs every worker's etcd client certificate, so a worker could reach it if the port is left open.
@@ -379,11 +399,15 @@ sudo systemctl enable --now cca-server cca-agent
 sudo cca status
 ```
 
-**Adding worker hosts later?** Their agents reach etcd on this host on 2379/tcp. With firewalld or ufw active,
-`setup.sh` opens that port only from the networks you name: etcd has no per-client permissions yet, so every etcd
-client certificate (the server's and each node's) has full access to it. Add `--etcd-client-cidr` with the network of your worker hosts to the `cca init` line, for example
-`--etcd-client-cidr 192.168.1.0/24` (repeat the flag or separate several networks with commas). Without it the port
-stays closed, and `setup.sh` prints the firewalld and ufw commands that open it later.
+**Firewall.** With firewalld or ufw active, `setup.sh` prints the firewall commands and runs none of them (since
+M286; M279's `setup.sh` opened the ports). Run them yourself (see [Ports and firewalling](#ports-and-firewalling)).
+
+**Adding worker hosts later?** Their agents reach this host on 2379/tcp (etcd), 9770/tcp (API) and 15353/udp (DNS).
+Open 2379 only from the networks of your hosts: etcd has no per-client permissions yet, so every etcd client
+certificate (the server's and each node's) has full access to it. Add `--etcd-client-cidr` with the network of your
+worker hosts to the `cca init` line, for example `--etcd-client-cidr 192.168.1.0/24` (repeat the flag or separate
+several networks with commas): `setup.sh` then prints the 2379 rule with that network filled in. Without it,
+`setup.sh` prints the firewalld and ufw commands with a placeholder network.
 
 `cca init` writes three CAs, each for one purpose, and one certificate per process; every file starts with a
 `# CCattler ...` line that says what it is:
@@ -419,15 +443,18 @@ If something fails, read the logs: `sudo journalctl -u cca-server -u cca-agent -
 On each worker, install the prerequisites without etcd ([step 3 of Prepare a fresh host](#prepare-a-fresh-host))
 and the `cca` binary.
 
-Workers need etcd's port 2379/tcp on the control-plane host. If that host runs firewalld or ufw, it is open only when
-`cca init` there got `--etcd-client-cidr` with the workers' network (step 1). Otherwise open it there yourself, for the
-workers' network only, with the command `setup.sh` printed, for example on firewalld:
+Workers need 2379/tcp (etcd), 9770/tcp (API) and 15353/udp (DNS) on the control-plane host. If that host runs
+firewalld or ufw, they are open only after you run the commands its `setup.sh` printed (step 1); `setup.sh` opens
+nothing itself (since M286, superseding M279). Open 2379 for the workers' network only, for example on firewalld:
 
 ```bash
 sudo firewall-cmd --permanent \
     --add-rich-rule='rule family="ipv4" source address="192.168.1.0/24" port port="2379" protocol="tcp" accept'
 sudo firewall-cmd --reload
 ```
+
+If a worker runs firewalld or ufw itself, open the same host rules there: 53/udp and 53/tcp from the cluster CIDR,
+4789/udp from the other nodes, and on ufw the route rules on `cca0` (see [Ports and firewalling](#ports-and-firewalling)).
 
 Create a join token **on the control-plane host**. It works once, for this worker name, for 15 minutes:
 

@@ -233,7 +233,7 @@ func executeAgentCommand(parsedConfig agentCommandConfig) {
 	if parsedConfig.advertiseAddress != "" && parsedConfig.dnsUpstream != "" {
 		systemUpstream := network.ParseSystemResolvers("/etc/resolv.conf", parsedConfig.advertiseAddress)
 		dnsForwarder := network.NewDNSForwarder(
-			net.JoinHostPort(parsedConfig.advertiseAddress, "53"),
+			net.JoinHostPort(parsedConfig.advertiseAddress, nodeDNSForwarderPort),
 			parsedConfig.dnsUpstream,
 			systemUpstream,
 		)
@@ -486,6 +486,10 @@ func createDataPlaneProvider(dataPlaneBackend string, factStore store.StateStore
 // defaultGateHTTPSPort is the port the gate HTTPS listener uses when
 // --proxy-tls-listen is not given.
 const defaultGateHTTPSPort = "443"
+
+// nodeDNSForwarderPort is the port of the agent's DNS forwarder on the advertise
+// address, which the node's containers query (setup.sh prints its rule, M286 D5).
+const nodeDNSForwarderPort = "53"
 
 // deriveGateHTTPSListenAddress returns the proxy listen host with the default
 // gate HTTPS port, so both listeners bind the same interface.

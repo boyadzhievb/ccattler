@@ -30,10 +30,10 @@ const nftablesServiceChainPrefix = "svc_"
 // to form per-route chain names (e.g. "rt_web_public").
 const nftablesRouteChainPrefix = "rt_"
 
-// containerBridgeInterface is the Linux bridge that containers attach to
+// ContainerBridgeInterface is the Linux bridge that containers attach to
 // via veth pairs. Traffic from this interface to control plane ports is
 // blocked by the container isolation chain.
-const containerBridgeInterface = "cca0"
+const ContainerBridgeInterface = "cca0"
 
 // etcdClientPort is the etcd client API port, blocked from containers.
 const etcdClientPort = 2379
@@ -307,10 +307,10 @@ func writeContainerIsolationChain(rulesetBuilder *strings.Builder) {
 	rulesetBuilder.WriteString("        type filter hook input priority 0; policy accept;\n")
 	fmt.Fprintf(rulesetBuilder,
 		"        iifname \"%s\" tcp dport { %d, %d } limit rate 1/minute log prefix \"cca:etcd-blocked: \"\n",
-		containerBridgeInterface, etcdClientPort, etcdPeerPort)
+		ContainerBridgeInterface, etcdClientPort, etcdPeerPort)
 	fmt.Fprintf(rulesetBuilder,
 		"        iifname \"%s\" tcp dport { %d, %d } counter drop\n",
-		containerBridgeInterface, etcdClientPort, etcdPeerPort)
+		ContainerBridgeInterface, etcdClientPort, etcdPeerPort)
 	rulesetBuilder.WriteString("    }\n\n")
 }
 

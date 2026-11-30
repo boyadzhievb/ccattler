@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/boyadzhievb/ccattler/network"
 )
 
 // setupScriptTestAdvertiseAddress is the control-plane address the setup.sh tests use.
@@ -337,7 +339,7 @@ func TestSetupScriptPrintsEtcdClientRuleOnlyForGivenNetworks(t *testing.T) {
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			stepRun := runSetupScriptStep(t, buildSetupScriptFirewallStep(etcdClientNetworks), setupScriptStepOptions{omitFakeTools: testCase.omitTools})
+			stepRun := runSetupScriptStep(t, buildSetupScriptFirewallStep(setupScriptTestClusterCIDR, etcdClientNetworks), setupScriptStepOptions{omitFakeTools: testCase.omitTools})
 			if stepRun.exitError != nil {
 				t.Fatalf("firewall step failed: %v\n%s", stepRun.exitError, stepRun.output)
 			}
@@ -351,33 +353,49 @@ func TestSetupScriptPrintsEtcdClientRuleOnlyForGivenNetworks(t *testing.T) {
 	}
 }
 
+// setupScriptTestClusterCIDR is the --cluster-cidr the firewall step tests pass; it differs from the default.
+const setupScriptTestClusterCIDR = "10.244.0.0/16"
+
 // TestSetupScriptNeverChangesHostFirewall: whether firewalld or ufw is active or
 // neither is, the firewall step only runs the read-only detection, and with one
-// active it prints that firewall's commands for every port it prints (15353/udp
-// included) and the forwarding rules, which it never runs (M286).
+// active it prints that firewall's commands for every port it prints (15353/udp,
+// and 53 from the cluster CIDR, included) and the forwarding rules under their
+// labels from the task 1.1 evidence (design.md D5), and runs none of them (M286).
 func TestSetupScriptNeverChangesHostFirewall(t *testing.T) {
 	etcdClientNetworks := parseTestNetworks(t, "192.0.2.0/24")
 	testCases := []struct {
 		name                 string   // subcase name
+		clusterCIDR          string   // the --cluster-cidr given to cca init ("" for the default)
 		omitTools            []string // the other firewall's fake is left off PATH
 		hostFirewallInactive bool     // both fakes are installed but report an inactive firewall
-		wantedPrintedText    []string // text the step must print
+		wantedPrintedText    []string // text the step must print; a multi-line entry pins a label to its rules
 	}{
-		{name: "firewalld", omitTools: []string{"ufw"}, wantedPrintedText: []string{
+		{name: "firewalld", clusterCIDR: setupScriptTestClusterCIDR, omitTools: []string{"ufw"}, wantedPrintedText: []string{
 			`firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.0.2.0/24" port port="2379" protocol="tcp" accept'`,
 			"firewall-cmd --permanent --add-port=9770/tcp",
 			"firewall-cmd --permanent --add-port=15353/udp",
+			`firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="10.244.0.0/16" port port="53" protocol="udp" accept'`,
+			`firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="10.244.0.0/16" port port="53" protocol="tcp" accept'`,
 			"firewall-cmd --permanent --add-port=4789/udp",
-			"firewall-cmd --permanent --add-masquerade",
+			"  # not needed on a single host:\n  firewall-cmd --permanent --add-masquerade\n",
 			"firewall-cmd --reload",
 		}},
-		{name: "ufw", omitTools: []string{"firewall-cmd"}, wantedPrintedText: []string{
+		{name: "ufw", clusterCIDR: setupScriptTestClusterCIDR, omitTools: []string{"firewall-cmd"}, wantedPrintedText: []string{
 			"ufw allow from 192.0.2.0/24 to any port 2379 proto tcp comment 'CCattler etcd clients'",
 			"ufw allow 9770/tcp comment 'CCattler API'",
 			"ufw allow 15353/udp comment 'CCattler DNS'",
+			"ufw allow from 10.244.0.0/16 to any port 53 proto udp comment 'CCattler node DNS'",
+			"ufw allow from 10.244.0.0/16 to any port 53 proto tcp comment 'CCattler node DNS'",
 			"ufw allow 4789/udp comment 'CCattler VXLAN'",
-			"ufw route allow in on cca-vxlan0 comment 'CCattler VXLAN forward'",
-			"ufw route allow out on cca-vxlan0 comment 'CCattler VXLAN forward'",
+			"  # needed on every host:\n" +
+				"  ufw route allow in on cca0 comment 'CCattler containers forward'\n" +
+				"  ufw route allow out on cca0 comment 'CCattler containers forward'\n",
+			"  # not needed on a single host:\n" +
+				"  ufw route allow in on cca-vxlan0 comment 'CCattler VXLAN forward'\n" +
+				"  ufw route allow out on cca-vxlan0 comment 'CCattler VXLAN forward'\n",
+		}},
+		{name: "default cluster CIDR", omitTools: []string{"ufw"}, wantedPrintedText: []string{
+			`source address="` + network.DefaultClusterCIDR + `" port port="53" protocol="udp"`,
 		}},
 		{name: "none", hostFirewallInactive: true, wantedPrintedText: []string{
 			"No ufw or firewalld is active",
@@ -386,7 +404,7 @@ func TestSetupScriptNeverChangesHostFirewall(t *testing.T) {
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			stepRun := runSetupScriptStep(t, buildSetupScriptFirewallStep(etcdClientNetworks),
+			stepRun := runSetupScriptStep(t, buildSetupScriptFirewallStep(testCase.clusterCIDR, etcdClientNetworks),
 				setupScriptStepOptions{omitFakeTools: testCase.omitTools, hostFirewallInactive: testCase.hostFirewallInactive})
 			if stepRun.exitError != nil {
 				t.Fatalf("firewall step failed: %v\n%s", stepRun.exitError, stepRun.output)
@@ -418,7 +436,7 @@ func TestSetupScriptLeavesEtcdClientPortClosedWithoutNetworks(t *testing.T) {
 		{name: "no firewall", omitTools: []string{"ufw", "firewall-cmd"}, wantedNote: "No ufw or firewalld is active"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			stepRun := runSetupScriptStep(t, buildSetupScriptFirewallStep(nil), setupScriptStepOptions{omitFakeTools: testCase.omitTools})
+			stepRun := runSetupScriptStep(t, buildSetupScriptFirewallStep("", nil), setupScriptStepOptions{omitFakeTools: testCase.omitTools})
 			if stepRun.exitError != nil {
 				t.Fatalf("firewall step failed: %v\n%s", stepRun.exitError, stepRun.output)
 			}
