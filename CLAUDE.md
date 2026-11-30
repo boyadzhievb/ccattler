@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M284 — Concurrent First Start Can Refuse a Complete Keyring (v1.101.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M285 — The Rollout Determinism Test Reads the Wall Clock (v1.102.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 

@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.101.0-beta <Badge type="tip" text="latest" /> {#v1-101-0-beta}
+## v1.102.0-beta <Badge type="tip" text="latest" /> {#v1-102-0-beta}
+
+**2026-11-30** — The Rollout Determinism Test Reads the Wall Clock.
+
+- **The Rollout Determinism Test Reads the Wall Clock** (M285) — Test bug fix (found in M280 rework 4, 2026-11-25): the determinism test left the rollout and warm-zero controllers on the real clock, so it could fail when two reconciles straddled a second. Both clocks are now frozen at one shared test time, and a guard test fails if any case leaves a controller's clock on the real clock. Test-only; no production code changed.
+
+---
+
+## v1.101.0-beta {#v1-101-0-beta}
 
 **2026-11-30** — Concurrent First Start Can Refuse a Complete Keyring.
 
