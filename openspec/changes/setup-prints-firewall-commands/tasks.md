@@ -107,11 +107,27 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
   - **Result:** `dns=OK egress_ip=OK vip_name=OK` on both nodes. The worker's DNS forwarder
     (`192.168.100.103:53`, upstream `192.168.100.108:15353`) resolves through firewalld. This is the M286 bug,
     fixed.
-  - **Not done yet:**
-    - The negative check (15353 removed on .108, then worker DNS must fail) was stopped by the user before its
-      result; firewalld was reloaded, so 15353 is open again.
-    - The single-host `install-host:m286-ufw-debian` and `-firewalld-rocky` runs with the final binary: the
-      no-change part passed on Rocky; the single-host part is covered by 1.1 on m286-7be4d51.
+  - **Negative check** (2026-12-01, both hosts powered on as left, not reverted; scratchpad
+    m286/negative_check.sh):
+    - 15353/udp removed from .108's runtime config: the worker went from `dns=OK` (one more round answered from
+      the forwarder's cache) to `dns=FAIL vip_name=FAIL`.
+    - `firewall-cmd --reload` restored it, and the worker went from `dns=FAIL` back to `dns=OK vip_name=OK`.
+    - So the worker's DNS depends on the 15353/udp rule the old script never opened, and the printed rule fixes
+      it.
+  - **The printed ufw 53 form was run, not only read:** the worker's ufw got
+    `ufw allow from 10.100.0.0/16 to any port 53 proto udp|tcp` (worker_32.sh), and its DNS works. That settles
+    apply decision 1 (the rule form) by execution.
+  - **Where each check stands:**
+    - `install-host:m286-firewalld-rocky`: met on the final binary m286-c9e48d1. setup.sh left firewalld
+      unchanged, and with only the printed commands the control plane's own containers had `egress_ip=OK dns=OK
+      vip_name=OK`.
+    - `install-host:m286-ufw-debian`: the no-change listing and the single-host run were on m286-7be4d51 (1.1,
+      steps A–E). Since then the firewall step only gained printed lines, and `TestSetupScriptNeverChangesHostFirewall`
+      shows it still makes no state-changing call. Not rerun on c9e48d1 as a single host.
+    - `install-host:m286-worker-dns`: met (above).
+  - **Side observation after the reboot, not M286:** `web` on rocky went `failed` while both nodes again gave out
+    addresses from the same 10.100.0.x range. That fits M289 (no overlay; every node uses the whole cluster CIDR)
+    and is left to it.
   - **Blocked, a separate product bug:** the by-hand path never sets `--network-mode vxlan` (not in setup.sh's
     agent unit, not in the guide's worker unit). Every agent runs in `local` mode, and both nodes gave out
     10.100.0.2 from the whole cluster CIDR (cmd/cca/command_agent.go:197). Cross-node container traffic can't work
