@@ -215,6 +215,54 @@ Decision (2026-11-16): kube-apiserver, etcd, Consul and Vault all stop at startu
   - noted, pre-existing — `--listen ""` and non-TLS `--listen 0.0.0.0:…` only warn
 - [x] Unit tests, Deploy Testbed (run 43836945179 on 5a0751c green: servers and agents start through the new parsers, workers enrol with `cca join`)
 
+### Phase 289 — Clusters Set Up by Hand Have No Overlay Between Nodes (M289, bug)
+
+Found on 2026-11-30 in M286 task 3.2: the two-node check with Rocky .108 as the control plane and Debian .103 as a
+worker, built by hand per the install guide on binary m286-c9e48d1. Milestone by user decision (2026-12-01).
+- **Seen:** both nodes' agents gave out container IP 10.100.0.2, and each node's `cca0` held 10.100.0.1/16, the whole
+  cluster CIDR. Neither node had `cca-vxlan0`.
+- **Cause, verified in the code:**
+  - The agent creates the VXLAN overlay and takes a node /24 only with `--network-mode vxlan`
+    (cmd/cca/command_agent.go:197). The default `""` means local mode, a bridge only.
+  - setup.sh's agent unit (cmd/cca/command_init.go) and the guide's worker unit (website/installation.md, "2. Worker
+    hosts") don't pass the flag.
+  - Ansible passes it only in the worker role's template (deploy/ansible/roles/worker/templates/cca-agent.service.j2:23,
+    applied to `workers` only, site.yml:27-32).
+- **To verify first:** whether the agent that setup.sh writes on an Ansible control-plane host also runs in local
+  mode, and what that means for the deploy testbed's control-plane containers.
+- **Wanted:**
+  - a multi-node cluster built by hand gets per-node subnets and the overlay, with the same default on every path
+    (setup.sh, the guide's worker unit, Ansible);
+  - a failing test first;
+  - a two-node check by hand that shows containers on different nodes reaching each other.
+  - Then M286's open question (whether several nodes need firewalld masquerade or the ufw route rules on
+    `cca-vxlan0`) can be answered.
+- **Design question for the proposal:** should `vxlan` be the default whenever the agent joins a cluster, or should
+  the generated units set it explicitly? Compare with flannel and k3s, where the overlay is the default.
+
+To be proposed as an OpenSpec change.
+
+### Phase 290 — Cluster and VIP Ranges Are Never Checked for Overlap (M290, bug)
+
+Found on 2026-11-30 during M286. Milestone by user decision (2026-12-01).
+- **Seen, verified in the code:**
+  - CLAUDE.md ("Network CIDRs") says `--cluster-cidr` and `--vip-cidr` must not overlap each other or the physical
+    network, but nothing checks it: no overlap check exists in cmd/cca, network/ or agent/.
+  - `cca init` doesn't even parse `--cluster-cidr`, so an unparsable value goes into setup.sh as given (M286 apply
+    decision 2).
+- **User question (2026-11-30): randomize the default range?** Recommended against it: Kubernetes and Docker use fixed
+  defaults (kubeadm's service range 10.96.0.0/12; pod ranges chosen by the operator or the network plugin: flannel
+  10.244.0.0/16, k3s 10.42.0.0/16), and Docker skips a subnet already routed on the host. Firewall rules, docs and
+  support need a predictable range. The Ansible testbed already randomizes per deploy (group_vars/all.yml:59-65) to
+  prove nothing is hard-coded.
+- **Wanted:**
+  - `cca init` (and `cca server` and `cca agent` at start) refuse a cluster or VIP range that doesn't parse, that
+    overlaps the other range, or that overlaps a network on the host's interfaces or routes, naming both ranges;
+  - failing tests first;
+  - the proposal decides with the user whether `cca init` also offers the next free range (Docker-style).
+
+To be proposed as an OpenSpec change.
+
 ### Phase 288 — A Changed Service Command Never Reaches Running Instances (M288, bug)
 
 Found on 2026-11-30 during M286 task 1.1 (Rocky 9.8 test host .108, single-host cluster on binary m286-7be4d51).
@@ -1090,6 +1138,8 @@ earlier plan to run M281 right after M280 is withdrawn.
 | M261 — Error Status and Unplaced Reason Shown Wrongly | 261 | Bug fix (found in the M243 testbed run, 2026-11-23): an apply refused for a schema error answered HTTP 403 (forbidden) instead of a bad-request status, and `cca status`, `cca describe service` and `cca get instances` showed no reason for instances the scheduler could not place. Schema errors now answer 400 or 422, and the unplaced reason (for example `insufficient_capacity`) is shown. |
 | M263 — A Service Without `instances` Gets Zero Silently | 263 | Bug fix (found testing v1.95.0-beta on a single host, 2026-11-23): a service declared without `instances` got 0 instances and never started, with no warning. An omitted `instances` now means 1, as in Kubernetes and Nomad; `instances 0` still means 0. **BREAKING** for configurations that relied on the omission meaning 0. |
 | M288 — A Changed Service Command Never Reaches Running Instances | 288 | Bug fix (found in M286 task 1.1, 2026-11-30): re-applying a service with a changed `command` updated the store, but running instances kept the old command until something else restarted them. A changed command now rolls out like the other configuration changes. |
+| M289 — Clusters Set Up by Hand Have No Overlay Between Nodes | 289 | Bug fix (found in M286 task 3.2, 2026-11-30): the agent units from `setup.sh` and the install guide never set `--network-mode vxlan`, so every agent ran in local mode on the whole cluster CIDR: two nodes gave out the same container IP and containers on different nodes could not reach each other. Agents now get their own node subnet and the VXLAN overlay. |
+| M290 — Cluster and VIP Ranges Are Never Checked for Overlap | 290 | Bug fix (found during M286, 2026-11-30): `--cluster-cidr` and `--vip-cidr` were never checked against each other or the host's networks, though both must not overlap. `cca init` now refuses an overlapping or unparsable range with a clear message. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
 | M281 — The Testbed Load Balancer Forwards to Gates | 281 | Testbed: HAProxy replaces Caddy on the testbed host and forwards TCP 80/443 unchanged to the gate nodes, as a cloud network load balancer would (user decision 2026-11-25), instead of reading routes, backends and overlay subnets from the API with a token. No API credential to renew and no internal network map outside the cluster. |
 | M276 — Security and Trust Proven by Evidence | 276 | Security and trust (requested 2026-11-24; M277 merged in): a user can check that CCattler is not malware without trusting the project: reproducible, signed releases with provenance and an SBOM verified by install.sh, no outbound connection except configured ones (egress check, air-gapped install), a documented host footprint with an install-then-uninstall test, hardened units, OpenSSF Scorecard and an "Is CCattler safe to try?" page. Then every threat in the threat model maps to a control and every control to a named test or deploy check. An exhaustive route × capability authorization matrix, fuzzing of untrusted input, govulncheck and gosec in CI, adversarial deploy checks (no plaintext secrets, no admin certificate from a join token, no workload access to the debug API), a hardening benchmark checked by `cca security-check` (like kube-bench), a public security model, a disclosure process (SECURITY.md, private reporting, advisories), then a published external audit. |
