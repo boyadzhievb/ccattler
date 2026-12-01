@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.103.0-beta <Badge type="tip" text="latest" /> {#v1-103-0-beta}
+## v1.104.0-beta <Badge type="tip" text="latest" /> {#v1-104-0-beta}
+
+**2026-12-01** — The Debug Proxy Accepts an Agent Certificate of Any Usage.
+
+- **The Debug Proxy Accepts an Agent Certificate of Any Usage** (M282) — Bug fix (from the M280 security audit, confirmed 2026-12-01): when the API server proxied `cca exec`, `cca logs`, `cca node-inspect` and `cca images` to an agent, it accepted the agent's certificate with any usage. On servers that issue gate certificates from the cluster CA (clusters from before M280, servers without `--gate-ca-cert`, and `cca server --tls`), a gate certificate named like a node could therefore pass as that node's agent. The proxy now also requires the ClientAuth usage that node identity certificates carry and gate certificates don't, and its 502 answer says why. The e2e scripts no longer report a found match as a failure (a piped `grep -q` under pipefail), and a test keeps that pattern out.
+
+---
+
+## v1.103.0-beta {#v1-103-0-beta}
 
 **2026-12-01** — setup.sh Stops Editing the Host Firewall.
 
