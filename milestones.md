@@ -289,33 +289,6 @@ M264 and M281.
 
 To be proposed as an OpenSpec change.
 
-### Phase 286 — setup.sh Stops Editing the Host Firewall (M286, bug)
-
-Found after the M280 release (2026-11-26). Milestone by user decision ("yes create milestone").
-- **What setup.sh does today:** with firewalld or ufw active, the `setup.sh` from `cca init` edits the host
-  firewall (cmd/cca/command_init.go:734-759): 4789/udp, 9770/tcp, 2379/tcp from `--etcd-client-cidr` networks, ufw
-  route rules on `cca-vxlan0`, and firewalld masquerade.
-- **Bug:** it does not open 15353/udp (cluster DNS, which worker agents query on the control plane) or the gate ports.
-  On a multi-node cluster with firewalld or ufw active on the control plane, worker DNS fails.
-- **Design problem:** the product edits the user's firewall. The user's direction since M280's peer-firewall
-  removal is that firewalling is the operator's job.
-- **The Kubernetes model:** kubeadm never touches the firewall. Its preflight detects firewalld and warns, and its
-  docs list the required ports.
-
-Wanted:
-- **First:** verify on a RHEL-family VM with firewalld, and on Debian with ufw, whether containers on a *single* host
-  need the masquerade or forwarding rules (container egress, VIP, gate). On a single host no port needs opening.
-- **`setup.sh` stops changing firewalld and ufw.** When either is active, it prints the exact commands for the
-  ports this cluster needs (all of them, 15353/udp included), plus any forwarding rule the first step proves
-  necessary. It never runs them.
-- **One source for ports:** the guide's port table (website/installation.md "Ports and firewalling") and the
-  printed commands come from it; a test checks that they agree.
-- **A test:** the generated script runs no `firewall-cmd` or `ufw` command that changes state.
-- **Docs:** the guide's RHEL and Debian sections, and the M279 text that says setup.sh opens ports.
-
-OpenSpec change: [`setup-prints-firewall-commands`](openspec/changes/setup-prints-firewall-commands/) (approved by
-the user 2026-11-30; implementing).
-
 ### Phase 281 — The Testbed Load Balancer Forwards to Gates (M281, testbed)
 
 Decided with the user on 2026-11-25, during the M280 review.
@@ -1123,7 +1096,6 @@ earlier plan to run M281 right after M280 is withdrawn.
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
-| M286 — setup.sh Stops Editing the Host Firewall | 286 | Bug fix (found after M280, 2026-11-26): `setup.sh` from `cca init` changed firewalld and ufw itself and missed 15353/udp, so worker DNS failed on multi-node clusters with a host firewall. It now changes no firewall rule and prints the exact commands for every port the cluster needs, from one port list checked against the guide's table (kubeadm model: firewalling is the operator's job). The list gains 53/udp and 53/tcp from the cluster CIDR, because containers resolve names through the agent on their own node and both firewalls blocked that even on a single host; ufw hosts also need `ufw route allow in on cca0`. Each forwarding rule says when it is needed. Detection no longer mistakes an inactive ufw or a stopped firewalld for an active one. Upgrade note: rules an older `setup.sh` added stay until you remove them. |
 | M282 — The Debug Proxy Accepts an Agent Certificate of Any Usage | 282 | Bug fix (from the M280 security audit, to confirm first): the server's connection to an agent debug API verifies the agent's certificate with any usage, so on clusters from before M280 a gate certificate named like a node could pass as that agent. |
 | M278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown | 278 | Bug fix (found in the M267 round-9 review, 2026-11-24): when an instance's IP could not be resolved, its state was published without an IP and the old value stayed, so after a move the target could show `running` with the source's IP and traffic went there. A serving state is now never published next to another node's IP. |
 | M230 — Hierarchical Service Names Overwrite Other Services | 230 | Bug fix (M217 security audit): a service named `web/image` or `web/instances` compiles its declaration to a key of service `web`, so applying it blanks `web`'s image or count. Names that collide with another service's keys are refused at apply. |

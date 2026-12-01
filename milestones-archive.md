@@ -2298,6 +2298,33 @@ timestamps one second apart.
 OpenSpec change: [`determinism-test-clocks`](openspec/changes/archive/2026-11-30-determinism-test-clocks/)
 (approved by the user 2026-11-30; released v1.102.0-beta and archived 2026-11-30).
 
+### Phase 286 — setup.sh Stops Editing the Host Firewall (M286, bug)
+
+Found after the M280 release (2026-11-26). Milestone by user decision ("yes create milestone").
+- **What setup.sh does today:** with firewalld or ufw active, the `setup.sh` from `cca init` edits the host
+  firewall (cmd/cca/command_init.go:734-759): 4789/udp, 9770/tcp, 2379/tcp from `--etcd-client-cidr` networks, ufw
+  route rules on `cca-vxlan0`, and firewalld masquerade.
+- **Bug:** it does not open 15353/udp (cluster DNS, which worker agents query on the control plane) or the gate ports.
+  On a multi-node cluster with firewalld or ufw active on the control plane, worker DNS fails.
+- **Design problem:** the product edits the user's firewall. The user's direction since M280's peer-firewall
+  removal is that firewalling is the operator's job.
+- **The Kubernetes model:** kubeadm never touches the firewall. Its preflight detects firewalld and warns, and its
+  docs list the required ports.
+
+Wanted:
+- **First:** verify on a RHEL-family VM with firewalld, and on Debian with ufw, whether containers on a *single* host
+  need the masquerade or forwarding rules (container egress, VIP, gate). On a single host no port needs opening.
+- **`setup.sh` stops changing firewalld and ufw.** When either is active, it prints the exact commands for the
+  ports this cluster needs (all of them, 15353/udp included), plus any forwarding rule the first step proves
+  necessary. It never runs them.
+- **One source for ports:** the guide's port table (website/installation.md "Ports and firewalling") and the
+  printed commands come from it; a test checks that they agree.
+- **A test:** the generated script runs no `firewall-cmd` or `ufw` command that changes state.
+- **Docs:** the guide's RHEL and Debian sections, and the M279 text that says setup.sh opens ports.
+
+OpenSpec change: [`setup-prints-firewall-commands`](openspec/changes/archive/2026-12-01-setup-prints-firewall-commands/) (approved by
+the user 2026-11-30; implementing).
+
 ### Phase 287 — T19 Judges a TLS Refusal by curl's Exit Code (M287, test bug)
 
 Found in Deploy Testbed run 45995761994 (2026-11-27, on 91c9e1e, an M283 iteration run). Milestone by user decision
@@ -2519,6 +2546,7 @@ OpenSpec change: [`t19-tls-alert-refusal`](openspec/changes/archive/2026-11-30-t
 | M283 — API Tokens Survive Restarts and Work on Every Replica | 283 | Security bug fix (found in the M280 rework, 2026-11-25): the API token signing key was created in memory at every server start, so every `cca user token` token died at a restart and worked only on the HA replica that minted it. The key now lives sealed in the keyring in etcd and is shared by every replica; it fails closed when lost; keys rotate by key ID, and tokens have a maximum lifetime (`cca server --max-user-token-ttl`, default 24h). The cluster's token issuer URL is stored at the first start (`--token-issuer-url`, else the first replica's listen address). Tokens issued before this release must be re-created once. Also in this release: M287, the deploy check T19 judges a TLS refusal by the peer certificate alert (`openssl s_client`, server verified) instead of curl's exit code, so timing no longer decides it; and CI: code pushes run the fast E2E check on testbed-100.77, while the Deploy Testbed runs only by hand. |
 | M284 — Concurrent First Start Can Refuse a Complete Keyring | 284 | Bug fix (found in M280 rework 3, 2026-11-25): when two control-plane replicas started for the first time at once, one could read the store between the other's keyring bootstrap and its own check, and refuse to start with a misleading "restore from backup" error. A replica now decides from one final scan of the keyring area, after the envelope areas, so it loads a keyring another replica has just created; a truly damaged keyring is still refused. |
 | M285 — The Rollout Determinism Test Reads the Wall Clock | 285 | Test bug fix (found in M280 rework 4, 2026-11-25): the determinism test left the rollout and warm-zero controllers on the real clock, so it could fail when two reconciles straddled a second. Both clocks are now frozen at one shared test time, and a guard test fails if any case leaves a controller's clock on the real clock. Test-only; no production code changed. |
+| M286 — setup.sh Stops Editing the Host Firewall | 286 | Bug fix (found after M280, 2026-11-26): `setup.sh` from `cca init` changed firewalld and ufw itself and missed 15353/udp, so worker DNS failed on multi-node clusters with a host firewall. It now changes no firewall rule and prints the exact commands for every port the cluster needs, from one port list checked against the guide's table (kubeadm model: firewalling is the operator's job). The list gains 53/udp and 53/tcp from the cluster CIDR, because containers resolve names through the agent on their own node and both firewalls blocked that even on a single host; ufw hosts also need `ufw route allow in on cca0`. Each forwarding rule says when it is needed. Detection no longer mistakes an inactive ufw or a stopped firewalld for an active one. Upgrade note: rules an older `setup.sh` added stay until you remove them. |
 | M287 — T19 Judges a TLS Refusal by curl's Exit Code | 287 | Test bug fix (found 2026-11-27, run 45995761994): the deploy check T19 failed when etcd's TLS refusal reached curl during send (exit 55) instead of receive (exit 56). T19 now recognizes the refusal by the TLS alert itself, so timing no longer decides the result. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.
