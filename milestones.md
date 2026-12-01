@@ -268,6 +268,41 @@ Found on 2026-11-30 during M286. Milestone by user decision (2026-12-01).
 
 To be proposed as an OpenSpec change.
 
+### Phase 291 — The Ansible Roles Open etcd and Other Ports in the Host Firewall (M291, bug)
+
+Found on 2026-12-01 by a trial EGM review (Google's elephant-goldfish-model plugin, run blind on the M286 proposal
+ee43708); verified in the code and still on master. Milestone by user decision ("can't you fix ansible firewall").
+- **Seen, verified in the code:**
+  - `deploy/ansible/roles/common/tasks/main.yml:106-119` runs on every host (site.yml:10-13, `hosts: all`). When
+    `ufw.service` is running, it opens 4789/udp, 9770/tcp, **2379/tcp** and the gate HTTP and HTTPS ports to any
+    source.
+  - Nothing opens 15353/udp or 53 from the cluster CIDR, so the Ansible path on a ufw host has the DNS gap that M286
+    fixed in setup.sh's printed commands.
+  - `:121-124` sets the iptables FORWARD policy to ACCEPT on every host, whatever firewall runs, so the host forwards
+    traffic from any source.
+- **Why it is a bug:**
+  - It contradicts the user decision that CCattler manages no host firewall (2026-11-26,
+    design/graphs/PKI_GRAPH.md:45).
+  - It opens the etcd client port wider than M279 ever allowed setup.sh.
+  - The M286 proposal and the archived change say the roles don't touch the firewall. That check looked for
+    `firewall-cmd` and `ufw` commands and missed the Ansible `ufw` module.
+- **History:** both tasks were added on 2026-10-20 for the bare-metal cluster (a38f416 "Fix bare-metal cross-node
+  networking", 081f992).
+- **To verify first:**
+  - which testbeds run ufw or have a FORWARD policy of DROP (the deploy VMs on m4800, the E2E VMs .50–.52), so the
+    fix doesn't break their runs;
+  - whether forwarding between nodes needs the FORWARD policy at all, or only rules scoped to `cca0` and
+    `cca-vxlan0`.
+- **Design question for the proposal:**
+  - (a) the roles stop changing the firewall, like setup.sh since M286: they print the same port list's commands, and
+    any testbed that needs rules opens them in its own playbook or inventory;
+  - (b) a firewall variable, off by default, that applies the printed list, with 2379 scoped like
+    `--etcd-client-cidr`.
+- **Wanted:** a failing check first (no role changes the host firewall unless the operator opts in), and a full
+  Deploy Testbed run plus an E2E run on the changed roles.
+
+To be proposed as an OpenSpec change. Its place in the bugs-first queue is for the user to decide.
+
 ### Phase 288 — A Changed Service Command Never Reaches Running Instances (M288, bug)
 
 Found on 2026-11-30 during M286 task 1.1 (Rocky 9.8 test host .108, single-host cluster on binary m286-7be4d51).
@@ -1148,6 +1183,7 @@ earlier plan to run M281 right after M280 is withdrawn.
 | M288 — A Changed Service Command Never Reaches Running Instances | 288 | Bug fix (found in M286 task 1.1, 2026-11-30): re-applying a service with a changed `command` updated the store, but running instances kept the old command until something else restarted them. A changed command now rolls out like the other configuration changes. |
 | M289 — Clusters Set Up by Hand Have No Overlay Between Nodes | 289 | Bug fix (found in M286 task 3.2, 2026-11-30): the agent units from `setup.sh` and the install guide never set `--network-mode vxlan`, so every agent ran in local mode on the whole cluster CIDR: two nodes gave out the same container IP and containers on different nodes could not reach each other. Agents now get their own node subnet and the VXLAN overlay. |
 | M290 — Cluster and VIP Ranges Are Never Checked for Overlap | 290 | Bug fix (found during M286, 2026-11-30): `--cluster-cidr` and `--vip-cidr` were never checked against each other or the host's networks, though both must not overlap. `cca init` now refuses an overlapping or unparsable range with a clear message. |
+| M291 — The Ansible Roles Open etcd and Other Ports in the Host Firewall | 291 | Bug fix (found by a trial EGM review of the M286 proposal, 2026-12-01): on hosts running ufw, the Ansible common role opened 2379/tcp (etcd clients), 9770/tcp, 4789/udp and the gate ports to any source, and it set the iptables FORWARD policy to ACCEPT on every host, though CCattler manages no host firewall. The fix is decided with the user in the proposal. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
 | M281 — The Testbed Load Balancer Forwards to Gates | 281 | Testbed: HAProxy replaces Caddy on the testbed host and forwards TCP 80/443 unchanged to the gate nodes, as a cloud network load balancer would (user decision 2026-11-25), instead of reading routes, backends and overlay subnets from the API with a token. No API credential to renew and no internal network map outside the cluster. |
 | M276 — Security and Trust Proven by Evidence | 276 | Security and trust (requested 2026-11-24; M277 merged in): a user can check that CCattler is not malware without trusting the project: reproducible, signed releases with provenance and an SBOM verified by install.sh, no outbound connection except configured ones (egress check, air-gapped install), a documented host footprint with an install-then-uninstall test, hardened units, OpenSSF Scorecard and an "Is CCattler safe to try?" page. Then every threat in the threat model maps to a control and every control to a named test or deploy check. An exhaustive route × capability authorization matrix, fuzzing of untrusted input, govulncheck and gosec in CI, adversarial deploy checks (no plaintext secrets, no admin certificate from a join token, no workload access to the debug API), a hardening benchmark checked by `cca security-check` (like kube-bench), a public security model, a disclosure process (SECURITY.md, private reporting, advisories), then a published external audit. |
