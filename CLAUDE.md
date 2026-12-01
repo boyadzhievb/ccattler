@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M285 — The Rollout Determinism Test Reads the Wall Clock (v1.102.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M286 — setup.sh Stops Editing the Host Firewall (v1.103.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 

@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.102.0-beta <Badge type="tip" text="latest" /> {#v1-102-0-beta}
+## v1.103.0-beta <Badge type="tip" text="latest" /> {#v1-103-0-beta}
+
+**2026-12-01** — setup.sh Stops Editing the Host Firewall.
+
+- **setup.sh Stops Editing the Host Firewall** (M286) — Bug fix (found after M280, 2026-11-26): `setup.sh` from `cca init` changed firewalld and ufw itself and missed 15353/udp, so worker DNS failed on multi-node clusters with a host firewall. It now changes no firewall rule and prints the exact commands for every port the cluster needs, from one port list checked against the guide's table (kubeadm model: firewalling is the operator's job). The list gains 53/udp and 53/tcp from the cluster CIDR, because containers resolve names through the agent on their own node and both firewalls blocked that even on a single host; ufw hosts also need `ufw route allow in on cca0`. Each forwarding rule says when it is needed. Detection no longer mistakes an inactive ufw or a stopped firewalld for an active one. Upgrade note: rules an older `setup.sh` added stay until you remove them.
+
+---
+
+## v1.102.0-beta {#v1-102-0-beta}
 
 **2026-11-30** — The Rollout Determinism Test Reads the Wall Clock.
 
