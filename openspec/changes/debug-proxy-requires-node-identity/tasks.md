@@ -114,6 +114,15 @@ Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; deci
 - [ ] 3.3 A full Deploy Testbed run on the final commit (job summary says `full run`). Its log shows both proxy lines
   of test/e2e/cluster_test.sh:992-1008: "cca node-inspect, exec and logs OK through the API proxy" and "cca images
   pull OK through the API proxy". Record the run ID.
+  - Run 46702483401 (b8b2bb3, 2026-12-01) failed at step 4, "Install yq", before touching the cluster. It's a CI
+    fault, not M282.
+    - GitHub's release download returned an XML error page. `curl -sSL` without `-f` saved it, and the step
+      installed it as yq ("syntax error near unexpected token `newline'").
+    - The same URL returned the binary right after (HTTP 200, ELF, 9.96 MB).
+    - Fixed in the infrastructure: release downloads in deploy-testbed.yml and health-check.yml use
+      `curl -fsSL --retry 3 --retry-all-errors`. On the runner host, the commands as written fetch yq and vmherd
+      v0.4.2, and a 404 now fails with exit 22 after retries.
+    - The run is to be repeated.
 
 ## Proposal review notes
 
