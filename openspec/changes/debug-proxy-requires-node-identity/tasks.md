@@ -179,6 +179,10 @@ Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; deci
 - 2026-12-01, Codex stop-time check, recorded only (stop-hook findings never trigger work): "M282's requirement
   overstates what option (A) guarantees." The same point came up as EGM C2 and was fixed there: the requirement now
   says what the check verifies, and the residuals are in design.md Risks.
+- 2026-12-01, Codex stop-time check during the 3.3 test-bug fix, recorded only: "The worktree contains partial
+  direct edits, and several local `grep -q` pipelines remain." It ran while the lead-developer was still converting.
+  At 01ac4ca the tree is clean, the guard passes, and the only piped quiet grep left is the remote `dig` check
+  inside an ssh_vm string, which runs on the VM, not under this shell's pipefail.
 - 2026-12-01, trial EGM review of the proposal at 66b6c32. It ran headless and uninterrupted through 5 stages and
   11 reviewer runs: no blockers, 12 majors, 14 nits; 16 minutes, about $6.90. Reports in the session scratchpad
   (egm/ws-m282/egm-reports/). Each finding was checked in the code before it was applied:
