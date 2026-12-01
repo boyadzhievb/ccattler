@@ -74,7 +74,7 @@ Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; deci
   - On 1918020 (go1.26.11): `gofmt -l api/` empty; golangci-lint `0 issues.`; `go test ./api/ -race -count=1`
     `ok ... 10.688s`; `go test ./... -count=1` exit 0, 20 packages `ok`, no FAIL; openspec validate
     "Change 'debug-proxy-requires-node-identity' is valid".
-- [ ] 3.2 Independent review: `code-reviewer` (correctness, and a patterns review against design/Anti-pattern.md)
+- [x] 3.2 Independent review: `code-reviewer` (correctness, and a patterns review against design/Anti-pattern.md)
   and `security-audit` (TLS and authentication change).
   - The reviewer confirms that the 1.1 test and the 1.2 rejection case fail on the tests-only commit.
   - At most two rounds; the main session stops after each round and waits for the user's go.
@@ -110,6 +110,7 @@ Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; deci
     - SA-L3 (pre-existing, outside M282): an `http://` loopback debug address is still allowed without an identity
       check, even when the server has agent debug TLS (api/node_debug_proxy.go:145-149). Hardening only: no way was
       found for a non-root attacker to listen on the API host's loopback.
+  - User go after round 1 (2026-12-01, "go"): no second round. The LOWs stay recorded.
 - [ ] 3.3 A full Deploy Testbed run on the final commit (job summary says `full run`). Its log shows both proxy lines
   of test/e2e/cluster_test.sh:992-1008: "cca node-inspect, exec and logs OK through the API proxy" and "cca images
   pull OK through the API proxy". Record the run ID.
