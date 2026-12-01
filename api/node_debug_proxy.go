@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/boyadzhievb/ccattler/logging"
@@ -154,8 +155,7 @@ func (apiServer *Server) resolveAgentDebugTarget(nodeID string, publishedAddress
 // buildNodePinnedTLSConfig returns a client TLS config that accepts only a
 // certificate chaining to the cluster CA whose CN is expectedNodeID. Hostname
 // checks are replaced by this identity check because the address comes from
-// the store; any extended key usage is accepted because enrolled node
-// certificates are client-auth only (Flow 11).
+// the store; the agent serves its node identity certificate, so ClientAuth is required (M282).
 func buildNodePinnedTLSConfig(baseClientTLS *tls.Config, expectedNodeID string) *tls.Config {
 	pinnedTLSConfig := baseClientTLS.Clone()
 	pinnedTLSConfig.MinVersion = tls.VersionTLS13
@@ -167,21 +167,25 @@ func buildNodePinnedTLSConfig(baseClientTLS *tls.Config, expectedNodeID string) 
 	return pinnedTLSConfig
 }
 
-// verifyNodeCertificate checks that the peer chain verifies against the
-// cluster roots and that the leaf CN equals the expected node ID.
+// verifyNodeCertificate checks that the leaf carries ClientAuth (a node identity
+// certificate), that the chain verifies against the cluster roots for that
+// usage, and that the CN equals the node ID.
 func verifyNodeCertificate(peerCertificates []*x509.Certificate, clusterRoots *x509.CertPool, expectedNodeID string) error {
 	if len(peerCertificates) == 0 {
 		return fmt.Errorf("agent presented no certificate")
+	}
+	leafCertificate := peerCertificates[0]
+	if !slices.Contains(leafCertificate.ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
+		return fmt.Errorf("agent certificate for node %q has no ClientAuth usage; it is not a node identity certificate", expectedNodeID)
 	}
 	intermediatePool := x509.NewCertPool()
 	for _, intermediateCertificate := range peerCertificates[1:] {
 		intermediatePool.AddCert(intermediateCertificate)
 	}
-	leafCertificate := peerCertificates[0]
 	if _, verifyError := leafCertificate.Verify(x509.VerifyOptions{
 		Roots:         clusterRoots,
 		Intermediates: intermediatePool,
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}); verifyError != nil {
 		return fmt.Errorf("agent certificate not signed by the cluster CA: %w", verifyError)
 	}

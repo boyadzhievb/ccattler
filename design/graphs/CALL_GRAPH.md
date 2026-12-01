@@ -922,7 +922,7 @@ Server.handleNodeDebugProxy(w, r)                     [api/node_debug_proxy.go]
 ├── factStore.Get("observed/node/{nodeID}/debug_address")
 ├── resolveAgentDebugTarget(nodeID, address)
 │   ├── https → buildNodePinnedTLSConfig(agentDebugClientTLS, nodeID)
-│   │   └── VerifyConnection → verifyNodeCertificate(chain → cluster CA, CN == nodeID)
+│   │   └── VerifyConnection → verifyNodeCertificate(leaf ClientAuth, chain → cluster CA for ClientAuth, CN == nodeID)
 │   └── http  → loopback hosts only
 └── buildNodeDebugReverseProxy → /debug/{endpoint}    [Authorization/Cookie stripped, FlushInterval -1]
 

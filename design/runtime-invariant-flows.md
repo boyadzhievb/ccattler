@@ -907,7 +907,7 @@ The debug API can run commands in any container, so users never reach it directl
 - With `--cert/--key/--ca` (or the auto-discovered `/etc/ccattler/pki` files) the agent serves the debug API over TLS 1.3 and requires a client certificate signed by the cluster CA. It publishes `https://<advertise>:<port>`.
 - The agent allows a request only when `auth/grant/node/<client-cn>/role/cluster-admin` exists. The server principal gets that grant in `bootstrapAdminGrants`; enrolled nodes never do (Flow 11).
 - Without TLS credentials the agent refuses a non-loopback `--debug-listen` and publishes `http://127.0.0.1:<port>` (single-host dev mode).
-- The API server verifies the agent certificate against the cluster CA and requires its CN to equal the target node ID. Enrolled node certificates are client-auth only (Flow 11), so this check accepts any extended key usage. Hostname verification is not used because the address comes from the store.
+- The API server verifies the agent certificate against the cluster CA, requires the ClientAuth usage that node identity certificates carry (gate certificates issued since M280 have ServerAuth only), and requires its CN to equal the target node ID (M282). Hostname verification is not used because the address comes from the store.
 - The API server never forwards the caller's `Authorization` header to the agent.
 - Plain `http://` debug addresses are proxied only to loopback hosts.
 - `exec` takes `args`, a JSON array, and the runtime runs it as given: no implicit shell, so it works in shell-less images and arguments are never re-parsed. `cca exec <id> -- <args...>` sends its arguments unchanged; use `-- sh -c '…'` for shell syntax. Probes, lifecycle hooks and init commands are DSL strings and keep `sh -c`.

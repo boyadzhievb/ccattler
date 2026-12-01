@@ -46,8 +46,10 @@ look for the new names first and fall back to these (`installedEtcdClientFileSet
 | agent debug API | cluster identity CA | `SetMutualTLS`, agent/debug_api.go | `node:<CN>` holding cluster-admin |
 | gate proxy | none (serving only) | network/gate_proxy.go | — |
 
-The agent debug API trusts the cluster CA. After M280 gate certificates carry no ClientAuth, and on new clusters
-they do not come from that CA at all, so a gate key cannot reach the debug API either.
+The agent debug API trusts the cluster CA. After M280 gate certificates carry no ClientAuth, and on servers with a
+gate CA (`--gate-ca-cert`) they do not come from that CA at all, so a gate key cannot reach the debug API either.
+In the other direction, the API's debug proxy accepts an agent's serving certificate only with ClientAuth and CN =
+node ID (M282).
 
 ## 3. Residual trust until M181
 
