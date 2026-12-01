@@ -123,6 +123,22 @@ Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; deci
       `curl -fsSL --retry 3 --retry-all-errors`. On the runner host, the commands as written fetch yq and vmherd
       v0.4.2, and a 404 now fails with exit 22 after retries.
     - The run is to be repeated.
+  - Run 46703904372 (b6f3096, 2026-12-01) got past Install yq (the CI fix works) and failed at step 8 on "FAIL:
+    agent debug missing CONTAINERS section" (test/e2e/cluster_test.sh:912), right after "echo: write error: Broken
+    pipe". **It's a test bug, not M282 and not the product:**
+    - `cca agent debug` inspects the worker's containerd locally and doesn't use the API proxy that M282 changed.
+      M282's diff touches only api/.
+    - The check is `echo "$AGENT_DEBUG_OUTPUT" | grep -q "CONTAINERS" || fail` under `set -Eeuo pipefail`, with
+      SIGPIPE ignored on the runner.
+    - `grep -q` stops reading only after a match, so echo's EPIPE shows grep had found CONTAINERS. pipefail then
+      turned echo's write error into the pipeline's failure.
+    - Reproduced (scratchpad pipefail_race.sh): `echo "$big" | grep -q` fails with the same message although it
+      matches. It fails every time at 200 KB, and rarely at 64 KB locally.
+    - On the kept VMs the output is 1566 bytes now (6 containers), with CONTAINERS on line 4.
+    - The same pattern (`| grep -q` under pipefail) appears in 36 checks in test/e2e (cluster_test.sh 29,
+      gate_tls_checks.sh 5, placement_test.sh 2).
+    - Earlier full runs passed this check (46633724210 and before). Not rerun until green; the fix is for the user
+      to decide.
 
 ## Proposal review notes
 
