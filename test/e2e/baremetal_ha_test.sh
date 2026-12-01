@@ -128,7 +128,9 @@ ETCD_HEALTHY_COUNT=0
 for index in "${!CTRL_NAMES[@]}"; do
     ctrl_name="${CTRL_NAMES[$index]}"
     ctrl_ip="${CTRL_IPS[$index]}"
-    if ssh_node "$ctrl_name" "ETCDCTL_API=3 etcdctl --endpoints https://${ctrl_ip}:2379 $(etcd_tls_flags) endpoint health" 2>/dev/null | grep -q "is healthy"; then
+    if etcd_health_output=$(ssh_node "$ctrl_name" \
+        "ETCDCTL_API=3 etcdctl --endpoints https://${ctrl_ip}:2379 $(etcd_tls_flags) endpoint health" 2>/dev/null) \
+        && grep -q "is healthy" <<<"$etcd_health_output"; then
         pass "etcd on $ctrl_name ($ctrl_ip) healthy"
         ETCD_HEALTHY_COUNT=$((ETCD_HEALTHY_COUNT + 1))
     else
@@ -156,7 +158,7 @@ log "Check 3: cca-server API health"
 for index in "${!CTRL_NAMES[@]}"; do
     ctrl_ip="${CTRL_IPS[$index]}"
     ctrl_name="${CTRL_NAMES[$index]}"
-    if api_curl "$ctrl_ip" "/healthz" | grep -qi "ok\|healthy"; then
+    if healthz_output=$(api_curl "$ctrl_ip" "/healthz") && grep -qi "ok\|healthy" <<<"$healthz_output"; then
         pass "cca-server on $ctrl_name serves API"
     else
         fail "cca-server on $ctrl_name NOT responding"
@@ -250,7 +252,8 @@ except:
 if [[ -n "$WHOAMI_VIP" ]]; then
     pass "whoami VIP assigned: $WHOAMI_VIP"
     for node_name in "${ALL_NAMES[@]}"; do
-        if ssh_node "$node_name" "curl -sf --max-time 5 http://${WHOAMI_VIP}:80/" 2>/dev/null | grep -qi "hostname"; then
+        if vip_body=$(ssh_node "$node_name" "curl -sf --max-time 5 http://${WHOAMI_VIP}:80/" 2>/dev/null) \
+            && grep -qi "hostname" <<<"$vip_body"; then
             pass "VIP reachable from $node_name"
         else
             fail "VIP NOT reachable from $node_name"
@@ -315,7 +318,8 @@ else
         fail "no new leader elected within 30s"
     fi
 
-    if api_curl "$SURVIVOR_IP" "/healthz" 2>/dev/null | grep -qi "ok\|healthy"; then
+    if healthz_output=$(api_curl "$SURVIVOR_IP" "/healthz" 2>/dev/null) \
+        && grep -qi "ok\|healthy" <<<"$healthz_output"; then
         pass "API still healthy on $SURVIVOR_NAME after leader failover"
     else
         fail "API unhealthy on $SURVIVOR_NAME after leader failover"
@@ -330,7 +334,8 @@ else
     log "  Restarting cca-server on $LEADER_CTRL_NAME"
     ssh_node "$LEADER_CTRL_NAME" "sudo systemctl start cca-server" 2>/dev/null
     sleep 5
-    if api_curl "${CTRL_IPS[$LEADER_CTRL_INDEX]}" "/healthz" 2>/dev/null | grep -qi "ok\|healthy"; then
+    if healthz_output=$(api_curl "${CTRL_IPS[$LEADER_CTRL_INDEX]}" "/healthz" 2>/dev/null) \
+        && grep -qi "ok\|healthy" <<<"$healthz_output"; then
         pass "$LEADER_CTRL_NAME rejoined cluster"
     else
         fail "$LEADER_CTRL_NAME did not rejoin after restart"
@@ -355,7 +360,9 @@ else
     for quorum_index in 0 1; do
         quorum_name="${CTRL_NAMES[$quorum_index]}"
         quorum_ip="${CTRL_IPS[$quorum_index]}"
-        if ssh_node "$quorum_name" "ETCDCTL_API=3 etcdctl --endpoints https://${quorum_ip}:2379 $(etcd_tls_flags) endpoint health" 2>/dev/null | grep -q "is healthy"; then
+        if etcd_health_output=$(ssh_node "$quorum_name" \
+            "ETCDCTL_API=3 etcdctl --endpoints https://${quorum_ip}:2379 $(etcd_tls_flags) endpoint health" \
+            2>/dev/null) && grep -q "is healthy" <<<"$etcd_health_output"; then
             QUORUM_OK=true
             break
         fi
@@ -368,7 +375,8 @@ else
 
     API_OK=false
     for api_index in 0 1; do
-        if api_curl "${CTRL_IPS[$api_index]}" "/healthz" 2>/dev/null | grep -qi "ok\|healthy"; then
+        if healthz_output=$(api_curl "${CTRL_IPS[$api_index]}" "/healthz" 2>/dev/null) \
+            && grep -qi "ok\|healthy" <<<"$healthz_output"; then
             API_OK=true
             break
         fi
@@ -383,7 +391,9 @@ else
     ssh_node "$ETCD_VICTIM" "sudo systemctl start etcd" 2>/dev/null
     sleep 5
 
-    if ssh_node "$ETCD_VICTIM" "ETCDCTL_API=3 etcdctl --endpoints https://${ETCD_VICTIM_IP}:2379 $(etcd_tls_flags) endpoint health" 2>/dev/null | grep -q "is healthy"; then
+    if etcd_health_output=$(ssh_node "$ETCD_VICTIM" \
+        "ETCDCTL_API=3 etcdctl --endpoints https://${ETCD_VICTIM_IP}:2379 $(etcd_tls_flags) endpoint health" \
+        2>/dev/null) && grep -q "is healthy" <<<"$etcd_health_output"; then
         pass "etcd member $ETCD_VICTIM rejoined cluster"
     else
         fail "etcd member $ETCD_VICTIM did not rejoin"

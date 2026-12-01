@@ -248,7 +248,7 @@ ssh_ctrl "/usr/local/bin/cca apply /dev/stdin" \
 
 if wait_for_placements ssd-preferred 3 45; then
     nodes=$(get_placed_nodes ssd-preferred)
-    if echo "$nodes" | grep -q "deploy-node-1"; then
+    if grep -q "deploy-node-1" <<<"$nodes"; then
         pass "prefer ssd=true → deploy-node-1 received instance (preferred node used)"
     else
         fail_scenario "prefer ssd=true → deploy-node-1 not used: $nodes"
@@ -370,7 +370,7 @@ ssh_ctrl "/usr/local/bin/cca apply /dev/stdin" \
 if wait_for_placements combined-placement 2 45; then
     nodes=$(get_placed_nodes combined-placement | tr '\n' ',')
     # node-3 excluded (arm64). node-1 and node-2 eligible (amd64, gpu=true, accept dedicated-compute).
-    if echo "$nodes" | grep -q "deploy-node-1" && echo "$nodes" | grep -q "deploy-node-2"; then
+    if grep -q "deploy-node-1" <<<"$nodes" && grep -q "deploy-node-2" <<<"$nodes"; then
         pass "combined → placed on node-1 and node-2 (correct intersection)"
     else
         fail_scenario "combined → placed on $nodes (expected node-1,node-2)"

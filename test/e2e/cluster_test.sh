@@ -622,14 +622,16 @@ ssh_vm "$CTRL_NODE" "sudo /usr/local/bin/cca status >/dev/null" || fail "cca ser
 
 log "Verifying etcd rejects unauthenticated access (T1 mTLS enforcement)..."
 if ssh_vm "$CTRL_NODE" "command -v etcdctl >/dev/null 2>&1" ; then
-    if ssh_vm "$CTRL_NODE" "etcdctl --endpoints=$ETCD_ENDPOINTS endpoint health 2>&1" 2>/dev/null | grep -q "is healthy"; then
+    if etcd_health_output=$(ssh_vm "$CTRL_NODE" "etcdctl --endpoints=$ETCD_ENDPOINTS endpoint health 2>&1" \
+        2>/dev/null) && grep -q "is healthy" <<<"$etcd_health_output"; then
         fail "etcd accepted unauthenticated connection — mTLS not enforced (T1 CRITICAL)"
     fi
     log "etcd correctly rejects connections without client certificate"
 
     log "Verifying etcd rejects plain HTTP access..."
     ETCD_HTTP_ENDPOINT="http://${CTRL_IP}:2379"
-    if ssh_vm "$CTRL_NODE" "etcdctl --endpoints=$ETCD_HTTP_ENDPOINT endpoint health 2>&1" 2>/dev/null | grep -q "is healthy"; then
+    if etcd_health_output=$(ssh_vm "$CTRL_NODE" "etcdctl --endpoints=$ETCD_HTTP_ENDPOINT endpoint health 2>&1" \
+        2>/dev/null) && grep -q "is healthy" <<<"$etcd_health_output"; then
         fail "etcd accepted plain HTTP connection — TLS not enforced (T1 CRITICAL)"
     fi
     log "etcd correctly rejects plain HTTP — all access requires mTLS"
@@ -892,7 +894,8 @@ if [[ "$CLUSTER_ENV" == "deploy" ]]; then
     log "SKIP (deferred to M281): caddy-sync and Caddy are not installed on the testbed host"
     # A caddy-sync an earlier run installed would keep polling the API with the
     # old cluster's node certificate (CR2-L3); stop it. Caddy itself is left alone.
-    if systemctl list-unit-files caddy-sync.service --no-legend 2>/dev/null | grep -q caddy-sync; then
+    if caddy_sync_unit_files=$(systemctl list-unit-files caddy-sync.service --no-legend 2>/dev/null) \
+        && grep -q caddy-sync <<<"$caddy_sync_unit_files"; then
         sudo systemctl disable --now caddy-sync.service \
             || fail "could not stop and disable the caddy-sync an earlier run installed"
         log "Stopped and disabled the caddy-sync.service an earlier run installed (M281 replaces it)"
@@ -909,9 +912,9 @@ log "$(skipped_check_groups_report)"
 
 log "Testing 'cca agent debug' on worker node (local runtime inspection)..."
 AGENT_DEBUG_OUTPUT=$(ssh_vm "$WORKER1_NODE" "sudo /usr/local/bin/cca agent debug 2>&1") || fail "cca agent debug failed"
-echo "$AGENT_DEBUG_OUTPUT" | grep -q "CONTAINERS" || fail "agent debug missing CONTAINERS section"
-echo "$AGENT_DEBUG_OUTPUT" | grep -q "RESOURCE USAGE" || fail "agent debug missing RESOURCE USAGE section"
-echo "$AGENT_DEBUG_OUTPUT" | grep -q "IMAGES" || fail "agent debug missing IMAGES section"
+grep -q "CONTAINERS" <<<"$AGENT_DEBUG_OUTPUT" || fail "agent debug missing CONTAINERS section"
+grep -q "RESOURCE USAGE" <<<"$AGENT_DEBUG_OUTPUT" || fail "agent debug missing RESOURCE USAGE section"
+grep -q "IMAGES" <<<"$AGENT_DEBUG_OUTPUT" || fail "agent debug missing IMAGES section"
 log "'cca agent debug' OK — shows containers, resource usage, and images"
 
 log "Discovering agent debug addresses from etcd..."
@@ -939,18 +942,18 @@ DEBUG_PROXY="${CCA_API}/api/node/debug/${WORKER1_NODE_ID}"
 
 log "Testing GET /debug/containers on worker-1 (via API proxy)..."
 CONTAINERS_JSON=$(control_plane_api_curl -sf "${DEBUG_PROXY}/containers" 2>&1) || fail "debug/containers request failed"
-echo "$CONTAINERS_JSON" | grep -q '"node_id"' || fail "debug/containers missing node_id"
+grep -q '"node_id"' <<<"$CONTAINERS_JSON" || fail "debug/containers missing node_id"
 CONTAINER_COUNT=$(echo "$CONTAINERS_JSON" | grep -o '"count":[0-9]*' | head -1 | cut -d: -f2)
 log "GET /debug/containers OK — $CONTAINER_COUNT containers on worker-1"
 
 log "Testing GET /debug/stats on worker-1..."
 STATS_JSON=$(control_plane_api_curl -sf "${DEBUG_PROXY}/stats" 2>&1) || fail "debug/stats request failed"
-echo "$STATS_JSON" | grep -q '"workload_count"' || fail "debug/stats missing workload_count"
+grep -q '"workload_count"' <<<"$STATS_JSON" || fail "debug/stats missing workload_count"
 log "GET /debug/stats OK"
 
 log "Testing GET /debug/images on worker-1..."
 IMAGES_JSON=$(control_plane_api_curl -sf "${DEBUG_PROXY}/images" 2>&1) || fail "debug/images request failed"
-echo "$IMAGES_JSON" | grep -q '"images"' || fail "debug/images missing images field"
+grep -q '"images"' <<<"$IMAGES_JSON" || fail "debug/images missing images field"
 log "GET /debug/images OK"
 
 log "Testing POST /debug/exec on worker-1..."
@@ -969,10 +972,13 @@ if [[ -n "$INSTANCE_ID" ]]; then
         EXEC_JSON=$(control_plane_api_curl -sf -X POST "${DEBUG_PROXY}/exec" \
             -H "Content-Type: application/json" \
             -d "{\"instance_id\":\"$WORKER1_INSTANCE\",\"args\":[\"/whoami\",\"-h\"]}" 2>&1) || fail "debug/exec request failed: $EXEC_JSON"
-        echo "$EXEC_JSON" | grep -q '"instance_id"' || fail "debug/exec missing instance_id"
+        grep -q '"instance_id"' <<<"$EXEC_JSON" || fail "debug/exec missing instance_id"
         EXEC_ERROR=$(echo "$EXEC_JSON" | jq -r '.error // empty')
         [[ -z "$EXEC_ERROR" ]] || fail "debug/exec in $WORKER1_INSTANCE failed: $EXEC_ERROR"
-        echo "$EXEC_JSON" | jq -r '.output // empty' | grep -qi "usage" || fail "debug/exec in $WORKER1_INSTANCE returned no usage output: $EXEC_JSON"
+        EXEC_OUTPUT=$(jq -r '.output // empty' <<<"$EXEC_JSON") \
+            || fail "debug/exec in $WORKER1_INSTANCE returned no usage output: $EXEC_JSON"
+        grep -qi "usage" <<<"$EXEC_OUTPUT" \
+            || fail "debug/exec in $WORKER1_INSTANCE returned no usage output: $EXEC_JSON"
         log "POST /debug/exec OK for instance $WORKER1_INSTANCE"
     else
         log "SKIP: no whoami-image instance on worker-1 — exec checks need the whoami workload"
@@ -986,7 +992,7 @@ log "Testing POST /debug/images/pull on worker-1 (image: ${PULL_REF})..."
 PULL_JSON=$(control_plane_api_curl -sf --max-time 60 -X POST "${DEBUG_PROXY}/images/pull" \
     -H "Content-Type: application/json" \
     -d "{\"image\":\"${PULL_REF}\"}" 2>&1) || fail "debug/images/pull request failed"
-echo "$PULL_JSON" | grep -q '"success":true' || fail "image pull did not succeed"
+grep -q '"success":true' <<<"$PULL_JSON" || fail "image pull did not succeed"
 log "POST /debug/images/pull OK — pulled ${PULL_REF} on worker-1"
 
 # M172: the cca commands themselves reach agents through the API proxy
@@ -994,17 +1000,18 @@ log "POST /debug/images/pull OK — pulled ${PULL_REF} on worker-1"
 if [[ -n "${WORKER1_INSTANCE:-}" ]]; then
     WORKER1_SERVICE=$(echo "$STATUS_JSON" | jq -r --arg id "$WORKER1_INSTANCE" '.instances[] | select(.id == $id) | .service')
     CLI_INSPECT=$(ssh_vm "$CTRL_NODE" "sudo /usr/local/bin/cca node-inspect $WORKER1_NODE_ID" 2>&1) || fail "cca node-inspect failed: $CLI_INSPECT"
-    echo "$CLI_INSPECT" | grep -q "$WORKER1_INSTANCE" || fail "cca node-inspect output does not list instance $WORKER1_INSTANCE: $CLI_INSPECT"
+    grep -q "$WORKER1_INSTANCE" <<<"$CLI_INSPECT" \
+        || fail "cca node-inspect output does not list instance $WORKER1_INSTANCE: $CLI_INSPECT"
     CLI_EXEC=$(ssh_vm "$CTRL_NODE" "sudo /usr/local/bin/cca exec $WORKER1_INSTANCE -- /whoami -h" 2>&1) || fail "cca exec failed: $CLI_EXEC"
-    echo "$CLI_EXEC" | grep -qi "usage" || fail "cca exec output has no usage text: $CLI_EXEC"
+    grep -qi "usage" <<<"$CLI_EXEC" || fail "cca exec output has no usage text: $CLI_EXEC"
     CLI_LOGS=$(ssh_vm "$CTRL_NODE" "sudo /usr/local/bin/cca logs ${WORKER1_SERVICE}-${WORKER1_INSTANCE} --tail 5" 2>&1) || fail "cca logs failed: $CLI_LOGS"
-    if echo "$CLI_LOGS" | grep -qiE "logs error|API error"; then
+    if grep -qiE "logs error|API error" <<<"$CLI_LOGS"; then
         fail "cca logs reported an error: $CLI_LOGS"
     fi
     log "cca node-inspect, exec and logs OK through the API proxy (instance $WORKER1_INSTANCE)"
 fi
 CLI_PULL=$(ssh_vm "$CTRL_NODE" "sudo /usr/local/bin/cca images pull $PULL_REF --node $WORKER1_NODE_ID" 2>&1) || fail "cca images pull failed: $CLI_PULL"
-echo "$CLI_PULL" | grep -q "OK" || fail "cca images pull did not report OK: $CLI_PULL"
+grep -q "OK" <<<"$CLI_PULL" || fail "cca images pull did not report OK: $CLI_PULL"
 log "cca images pull OK through the API proxy"
 
 log "Phase 69 E2E tests passed"
@@ -1133,16 +1140,24 @@ dump_dataplane() {
 # VIP $3 port $4. The eBPF map stores both in network byte order, read as
 # little-endian integers by bpftool.
 dataplane_has_vip_port() {
-    local vm="$1" backend="$2" vip="$3" port="$4"
+    local vm="$1" backend="$2" vip="$3" port="$4" dataplane_dump vip_rules
     case "$backend" in
-        nftables) ssh_vm "$vm" "sudo nft list map ip cca vip_dispatch 2>/dev/null" | grep -q "$vip \. tcp \. $port : goto" ;;
-        iptables) ssh_vm "$vm" "sudo iptables -t nat -L CCA_SERVICES -n 2>/dev/null" | grep "$vip" | grep -q "dpt:$port" ;;
+        nftables)
+            dataplane_dump=$(ssh_vm "$vm" "sudo nft list map ip cca vip_dispatch 2>/dev/null") || return
+            grep -q "$vip \. tcp \. $port : goto" <<<"$dataplane_dump"
+            ;;
+        iptables)
+            dataplane_dump=$(ssh_vm "$vm" "sudo iptables -t nat -L CCA_SERVICES -n 2>/dev/null") || return
+            vip_rules=$(grep "$vip" <<<"$dataplane_dump") || return
+            grep -q "dpt:$port" <<<"$vip_rules"
+            ;;
         ebpf)
             local octet1 octet2 octet3 octet4
             IFS=. read -r octet1 octet2 octet3 octet4 <<< "$vip"
             local vip_key=$(( (octet4 << 24) | (octet3 << 16) | (octet2 << 8) | octet1 ))
             local port_key=$(( ((port & 255) << 8) | (port >> 8) ))
-            ssh_vm "$vm" "sudo bpftool -j map dump name cca_services 2>/dev/null" | grep -q "\"vip_addr\":$vip_key,\"port\":$port_key,\"protocol\":6"
+            dataplane_dump=$(ssh_vm "$vm" "sudo bpftool -j map dump name cca_services 2>/dev/null") || return
+            grep -q "\"vip_addr\":$vip_key,\"port\":$port_key,\"protocol\":6" <<<"$dataplane_dump"
             ;;
         *) return 1 ;;
     esac
@@ -1211,7 +1226,7 @@ if [[ -n "$VIP_SERVICES" ]]; then
             vip_reachable=false
             for attempt in 1 2 3; do
                 nc_out=$(ssh_vm "$vm" "nc -zv -w5 $svc_vip $svc_port 2>&1" || true)
-                if echo "$nc_out" | grep -q "succeeded\|open"; then
+                if grep -q "succeeded\|open" <<<"$nc_out"; then
                     vip_reachable=true
                     break
                 fi
@@ -1290,7 +1305,7 @@ if [[ -n "$VIP_SERVICES" ]]; then
 
         HTTP_TESTED=$((HTTP_TESTED + 1))
         IS_FAST_START=false
-        if echo "$FAST_START_SERVICES" | grep -qw "$svc_name"; then
+        if grep -qw "$svc_name" <<<"$FAST_START_SERVICES"; then
             IS_FAST_START=true
         fi
 
@@ -1324,7 +1339,7 @@ if [[ -n "$VIP_SERVICES" ]]; then
                 fi
             done
             WHOAMI_BODY=$(ssh_vm "${WHOAMI_CHECK_NODE:-${VM_NAMES[0]}}" "curl -sf --connect-timeout 5 http://${svc_vip}:${svc_port}/ 2>/dev/null" || echo "")
-            if echo "$WHOAMI_BODY" | grep -qi "hostname"; then
+            if grep -qi "hostname" <<<"$WHOAMI_BODY"; then
                 log "  whoami response body contains hostname — container reachable"
             elif [[ -n "$WHOAMI_BODY" ]]; then
                 log "  whoami response body received (no hostname field): $(echo "$WHOAMI_BODY" | head -3)"
@@ -1366,7 +1381,7 @@ if [[ "$WHOAMI_DEPLOYED" == "true" ]]; then
 
     if [[ -n "$WHOAMI_VIP" && -n "$WHOAMI_PORT" ]]; then
         CROSS_NODE_BODY=$(ssh_vm "$WORKER2_NODE" "curl -sf --connect-timeout 10 http://${WHOAMI_VIP}:${WHOAMI_PORT}/ 2>/dev/null" || echo "")
-        if echo "$CROSS_NODE_BODY" | grep -qi "hostname"; then
+        if grep -qi "hostname" <<<"$CROSS_NODE_BODY"; then
             CROSS_NODE_HOST=$(echo "$CROSS_NODE_BODY" | grep -i "hostname" | head -1)
             log "  Cross-node response: $CROSS_NODE_HOST"
             log "Cross-node path assertion PASSED — $WORKER2_NODE reached container via VIP"
@@ -1490,7 +1505,7 @@ if [[ "$WHOAMI_DEPLOYED" == "true" && -n "$WHOAMI_VIP" && -n "$WHOAMI_PORT" ]] &
     FAILOVER_SUCCESS=false
     while [[ $SECONDS -lt $FAILOVER_DEADLINE ]]; do
         FAILOVER_BODY=$(ssh_vm "$WORKER2_NODE" "curl -sf --connect-timeout 2 --max-time 4 http://${WHOAMI_VIP}:${WHOAMI_PORT}/ 2>/dev/null" || echo "")
-        if echo "$FAILOVER_BODY" | grep -qi "hostname"; then
+        if grep -qi "hostname" <<<"$FAILOVER_BODY"; then
             if [[ $((SECONDS - FAILOVER_START)) -gt $NODE_STALENESS_SECONDS ]]; then
                 FAILOVER_STREAK=$((FAILOVER_STREAK + 1))
             fi
@@ -1776,7 +1791,7 @@ if [[ "$MULTIPORT_DEPLOYED" == "true" && -n "$MULTIPORT_PORT80_VIP" ]] && ! chec
 
     CROSS_NODE_SENDER=""
     for vm in "${VM_NAMES[@]}"; do
-        echo "$MULTIPORT_INSTANCE_NODES" | grep -qw "$vm" && continue
+        grep -qw "$vm" <<<"$MULTIPORT_INSTANCE_NODES" && continue
         if vm_has_active_agent "$vm"; then
             CROSS_NODE_SENDER="$vm"
             break
@@ -1795,11 +1810,11 @@ if [[ "$MULTIPORT_DEPLOYED" == "true" && -n "$MULTIPORT_PORT80_VIP" ]] && ! chec
         while [[ $SECONDS -lt $MULTIPORT_CROSS_DEADLINE ]]; do
             MULTIPORT_CROSS_ATTEMPTS=$((MULTIPORT_CROSS_ATTEMPTS + 1))
             MULTIPORT_CROSS_BODY=$(ssh_vm "$CROSS_NODE_SENDER" "curl -sf --connect-timeout 3 --max-time 5 http://${MULTIPORT_PORT80_VIP}:80/ 2>/dev/null" || echo "")
-            echo "$MULTIPORT_CROSS_BODY" | grep -qi "hostname" && break
+            grep -qi "hostname" <<<"$MULTIPORT_CROSS_BODY" && break
             sleep 2
         done
         log "  Cross-node attempts: $MULTIPORT_CROSS_ATTEMPTS (deadline ${MULTIPORT_CROSS_DEADLINE_SECONDS}s)"
-        if echo "$MULTIPORT_CROSS_BODY" | grep -qi "hostname"; then
+        if grep -qi "hostname" <<<"$MULTIPORT_CROSS_BODY"; then
             MULTIPORT_CROSS_HOST=$(echo "$MULTIPORT_CROSS_BODY" | grep -i "hostname" | head -1)
             log "  Cross-node response: $MULTIPORT_CROSS_HOST"
             log "Multi-port cross-node traffic PASSED"
@@ -1809,7 +1824,7 @@ if [[ "$MULTIPORT_DEPLOYED" == "true" && -n "$MULTIPORT_PORT80_VIP" ]] && ! chec
     else
         log "  Every agent node hosts a whoami-multiport backend — cross-node assertion not possible, validating from worker instead..."
         MULTIPORT_CTRL_BODY=$(ssh_vm "$WORKER2_NODE" "curl -sf --connect-timeout 10 http://${MULTIPORT_PORT80_VIP}:80/ 2>/dev/null" || echo "")
-        if echo "$MULTIPORT_CTRL_BODY" | grep -qi "hostname"; then
+        if grep -qi "hostname" <<<"$MULTIPORT_CTRL_BODY"; then
             log "  Response from $WORKER2_NODE: $(echo "$MULTIPORT_CTRL_BODY" | grep -i hostname | head -1)"
             log "Multi-port traffic PASSED (all-node placement, cross-node not testable)"
         else

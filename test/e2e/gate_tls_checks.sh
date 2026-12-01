@@ -102,8 +102,9 @@ gate_tls_all_certs_issued() {
 
 # gate_tls_https_ok succeeds when host answers 200 with a whoami body via node_ip.
 gate_tls_https_ok() {
-    local node_ip="$1" gate_host="$2"
-    gate_tls_curl "$node_ip" "$gate_host" --cacert "$GATE_TLS_CA" | grep -q "^Hostname:"
+    local node_ip="$1" gate_host="$2" https_body
+    https_body=$(gate_tls_curl "$node_ip" "$gate_host" --cacert "$GATE_TLS_CA") || return
+    grep -q "^Hostname:" <<<"$https_body"
 }
 
 # gate_tls_fingerprint_is succeeds when host currently serves the expected fingerprint.
@@ -152,10 +153,13 @@ gate_tls_check_identity() {
         -servername tls-auto.home.arpa -CAfile $GATE_TLS_CA 2>/dev/null; echo | openssl s_client \
         -connect ${GATE_TLS_NODE_IP}:${GATE_TLS_PORT} -servername tls-auto.home.arpa 2>/dev/null \
         | openssl x509 -noout -ext subjectAltName 2>/dev/null" 2>/dev/null || true)
-    echo "$s_client_output" | grep -q "Verify return code: 0" || fail "gate-tls T3: certificate does not verify against the cluster CA"
-    echo "$s_client_output" | grep -q "DNS:tls-auto.home.arpa" || fail "gate-tls T3: SAN does not contain tls-auto.home.arpa"
+    grep -q "Verify return code: 0" <<<"$s_client_output" \
+        || fail "gate-tls T3: certificate does not verify against the cluster CA"
+    grep -q "DNS:tls-auto.home.arpa" <<<"$s_client_output" \
+        || fail "gate-tls T3: SAN does not contain tls-auto.home.arpa"
     describe_output=$(ssh_vm "$CTRL_NODE" "sudo /usr/local/bin/cca describe gate tls-auto" 2>/dev/null || true)
-    echo "$describe_output" | grep -q "Host:  *tls-auto.home.arpa" || fail "gate-tls T3: describe gate does not show certificate host"
+    grep -q "Host:  *tls-auto.home.arpa" <<<"$describe_output" \
+        || fail "gate-tls T3: describe gate does not show certificate host"
     log "  T3 PASS: SAN = tls-auto.home.arpa, issued by cluster CA, matches describe"
 }
 
@@ -186,7 +190,7 @@ gate_tls_check_sticky() {
         https://tls-sticky.home.arpa/ | grep -i '^set-cookie:'; for i in \$(seq 1 10); do curl -s --max-time 5 \
         --cacert $GATE_TLS_CA --resolve tls-sticky.home.arpa:${GATE_TLS_PORT}:${GATE_TLS_NODE_IP} -b /tmp/gate-tls-jar \
         https://tls-sticky.home.arpa/ | grep '^Hostname:'; done | sort -u | sed 's/^/HOST /'" 2>/dev/null || true)
-    echo "$sticky_output" | grep -qi "set-cookie: __CCA_STICKY_tls-sticky=.*Secure" \
+    grep -qi "set-cookie: __CCA_STICKY_tls-sticky=.*Secure" <<<"$sticky_output" \
         || fail "gate-tls T7: expected Secure __CCA_STICKY_tls-sticky cookie, got: $(echo "$sticky_output" | head -1)"
     [[ "$(echo "$sticky_output" | grep -c '^HOST ')" -eq 1 ]] || fail "gate-tls T7: sticky requests reached more than one instance"
     log "  T7 PASS: Secure sticky cookie pins 10 requests to one instance"

@@ -234,7 +234,7 @@ finish_case_stream() {
 # background cca processes as that user, from one SSH session (sshd limits
 # parallel logins), each under timeout. Waits until cca streams counts them.
 start_case_held_streams() {
-  local index="$1" held_command held_as held_count token waited=0
+  local index="$1" held_command held_as held_count token waited=0 streams_output
   HELD_STREAMS_PID_FILE=""
   [[ "$(yq ".[$index].held_streams // {} | length" "$CASES_FILE")" -gt 0 ]] || return 0
   held_command=$(yq ".[$index].held_streams.command" "$CASES_FILE")
@@ -246,7 +246,8 @@ start_case_held_streams() {
   vmherd ssh "$CTRL_VM" -- "sudo bash -c 'rm -f $HELD_STREAMS_PID_FILE; for i in \$(seq $held_count); do \
 CCA_TOKEN=$token setsid timeout $HELD_STREAM_LIMIT_SECONDS $CCA $held_command </dev/null >/dev/null 2>&1 & \
 echo \$! >> $HELD_STREAMS_PID_FILE; done'" || fatal "could not start held streams"
-  until run_cca streams 2>/dev/null | grep -Eq "^user:$held_as +$held_count *\$"; do
+  until streams_output=$(run_cca streams 2>/dev/null) \
+    && grep -Eq "^user:$held_as +$held_count *\$" <<<"$streams_output"; do
     ((waited++ < HELD_STREAM_WAIT_SECONDS)) || fatal "server never counted $held_count streams of $held_as"
     sleep 1
   done

@@ -164,7 +164,7 @@ log "Check 3: cca-server API health"
 for index in "${!CTRL_NAMES[@]}"; do
     ctrl_ip="${CTRL_IPS[$index]}"
     ctrl_name="${CTRL_NAMES[$index]}"
-    if api_curl "$ctrl_ip" "/healthz" | grep -qi "ok\|healthy"; then
+    if healthz_output=$(api_curl "$ctrl_ip" "/healthz") && grep -qi "ok\|healthy" <<<"$healthz_output"; then
         pass "cca-server on $ctrl_name serves API"
     else
         fail "cca-server on $ctrl_name NOT responding"
@@ -299,7 +299,8 @@ if [[ -n "$WHOAMI_VIP" ]]; then
     pass "whoami VIP assigned: $WHOAMI_VIP"
     # VIP rules are installed by cca-agent, which runs only on workers.
     for vm_name in "${WORKER_NAMES[@]}"; do
-        if ssh_vm "$vm_name" "curl -sf --max-time 5 http://${WHOAMI_VIP}:80/" 2>/dev/null | grep -qi "hostname"; then
+        if vip_body=$(ssh_vm "$vm_name" "curl -sf --max-time 5 http://${WHOAMI_VIP}:80/" 2>/dev/null) \
+            && grep -qi "hostname" <<<"$vip_body"; then
             pass "VIP reachable from $vm_name"
         else
             fail "VIP NOT reachable from $vm_name"
@@ -368,7 +369,8 @@ else
     fi
 
     # Verify API still works on surviving nodes
-    if api_curl "$SURVIVOR_IP" "/healthz" 2>/dev/null | grep -qi "ok\|healthy"; then
+    if healthz_output=$(api_curl "$SURVIVOR_IP" "/healthz" 2>/dev/null) \
+        && grep -qi "ok\|healthy" <<<"$healthz_output"; then
         pass "API still healthy on $SURVIVOR_NAME after leader failover"
     else
         fail "API unhealthy on $SURVIVOR_NAME after leader failover"
@@ -385,7 +387,8 @@ else
     log "  Restarting cca-server on $LEADER_CTRL_NAME"
     ssh_vm "$LEADER_CTRL_NAME" "sudo systemctl start cca-server" 2>/dev/null
     sleep 5
-    if api_curl "${CTRL_IPS[$LEADER_CTRL_INDEX]}" "/healthz" 2>/dev/null | grep -qi "ok\|healthy"; then
+    if healthz_output=$(api_curl "${CTRL_IPS[$LEADER_CTRL_INDEX]}" "/healthz" 2>/dev/null) \
+        && grep -qi "ok\|healthy" <<<"$healthz_output"; then
         pass "$LEADER_CTRL_NAME rejoined cluster"
     else
         fail "$LEADER_CTRL_NAME did not rejoin after restart"
@@ -415,7 +418,9 @@ else
     for quorum_index in 0 1; do
         quorum_name="${CTRL_NAMES[$quorum_index]}"
         quorum_ip="${CTRL_IPS[$quorum_index]}"
-        if ssh_vm "$quorum_name" "sudo ETCDCTL_API=3 etcdctl --endpoints https://${quorum_ip}:2379 $(etcd_tls_flags) endpoint health" 2>/dev/null | grep -q "is healthy"; then
+        if etcd_health_output=$(ssh_vm "$quorum_name" \
+            "sudo ETCDCTL_API=3 etcdctl --endpoints https://${quorum_ip}:2379 $(etcd_tls_flags) endpoint health" \
+            2>/dev/null) && grep -q "is healthy" <<<"$etcd_health_output"; then
             QUORUM_OK=true
             break
         fi
@@ -429,7 +434,8 @@ else
     # Verify API still works on a surviving ctrl
     API_OK=false
     for api_index in 0 1; do
-        if api_curl "${CTRL_IPS[$api_index]}" "/healthz" 2>/dev/null | grep -qi "ok\|healthy"; then
+        if healthz_output=$(api_curl "${CTRL_IPS[$api_index]}" "/healthz" 2>/dev/null) \
+            && grep -qi "ok\|healthy" <<<"$healthz_output"; then
             API_OK=true
             break
         fi
@@ -446,7 +452,9 @@ else
     sleep 5
 
     # Verify it rejoins
-    if ssh_vm "$ETCD_VICTIM" "sudo ETCDCTL_API=3 etcdctl --endpoints https://${ETCD_VICTIM_IP}:2379 $(etcd_tls_flags) endpoint health" 2>/dev/null | grep -q "is healthy"; then
+    if etcd_health_output=$(ssh_vm "$ETCD_VICTIM" \
+        "sudo ETCDCTL_API=3 etcdctl --endpoints https://${ETCD_VICTIM_IP}:2379 $(etcd_tls_flags) endpoint health" \
+        2>/dev/null) && grep -q "is healthy" <<<"$etcd_health_output"; then
         pass "etcd member $ETCD_VICTIM rejoined cluster"
     else
         fail "etcd member $ETCD_VICTIM did not rejoin"
