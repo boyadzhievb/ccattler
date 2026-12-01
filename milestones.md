@@ -38,7 +38,7 @@ Found 2026-11-06 on the deploy cluster: uncached `GET /api/status` takes 17–21
   - moved to M182 — pre-existing: a `?all=true` status body is written to the 2s cache that plain requests read (`api/server.go` `handleStatus`), so `cca get` can briefly show stopped instances
   - moved to M182 — pre-existing: `/metrics` is unauthenticated, not rate-limited and builds the full status per scrape uncached; Networking, Volumes, CloudIdentities and Endpoints are not team-filtered; empty-valued keys such as `{svc}/resources/cpu` are discovered as services
 - [x] Found 2026-11-07 measuring etcd writes on the deploy cluster (60s window): ~89 changes/s, of which ~83/s were 6 `network/dns/hostname/*` keys deleted and re-created (put ≈ delete ≈ 49/s, 35 WAL fsyncs/s at 15ms, 645 reads/s, etcd never compacted, revision 174k for 744 keys). Cause: since M168 the network controller treated `network/dns/hostname/` (hostname-dns) and `network/dns/instance/` (stateful-dns) records as stale service DNS and deleted them; the owners re-created them → write livelock. Fixed: network controller skips those sub-namespaces; `TestDNSControllersConvergeWithoutDeletingEachOther` fails on the old code. Draft PR #13 (same issue, not compiling, and skipped hierarchical service DNS) superseded
-- [ ] Open from the same investigation: service DNS keys share `network/dns/` with the sub-namespaces, so a service named `hostname/x` collides (needs a `network/dns/service/` key migration); hierarchical services (`payments/checkout`) get no VIP or service DNS (`extractServiceExposedPorts` only parses `{name}/expose/{port}`); etcd has no auto-compaction; deploy VM disks live on the HDD
+- [ ] Open from the same investigation: etcd has no auto-compaction (verified 2026-12-01: nothing in cmd/cca or the Ansible roles sets it); deploy VM disks live on the HDD. (The service DNS key collision and the missing VIP/DNS for hierarchical services moved to M230 on 2026-12-01.)
 - [x] Independent review of e0f0647 (`code-reviewer`; approve, livelock fix correct and sufficient). Outcome:
   - fixed — status snapshot scanned `network/dns/` (required) but no section uses it → dropped (14 scans; it also pulled every hostname/instance DNS key)
   - fixed — `collectNetworkingStatusEntries` (`cmd/cca/command_server.go`) built an unused `dnsMapping` from `network/dns/` that would misread hostname/instance keys → removed
@@ -710,6 +710,24 @@ To be proposed as an OpenSpec change when work starts. Open questions for the pr
 - Check against the store too: a name applied later can collide with a service applied earlier, in another configuration
 - Long-term: move service fields under their own key level (`desired/service/{name}/spec/{field}` or an escaped name) so the key space cannot collide — a key migration, compare M175's `network/dns/service/` note
 - Existing clusters: a startup or lint listing of names that already collide
+
+**Moved here from M175 (2026-12-01), the same root, nested names in flat key spaces; verified on master at fb720a5:**
+- **Nested services get no VIP and no service DNS.** `extractServiceExposedPorts` (controllers/helpers.go:196)
+  reads `desired/service/{name}/expose/{port}` with the name as the first path segment only. For
+  `payments/checkout/expose/8080`, the second segment is `checkout`, so the port is skipped and the network
+  controller assigns no VIP or DNS.
+- **A service named `hostname/x` or `instance/x` would collide with the DNS sub-namespaces.**
+  - Service DNS keys share `network/dns/` with the `hostname/` and `instance/` records of other controllers.
+  - Master skips those two prefixes (`isControllerOwnedDNSKey`, controllers/network.go:163-177, e0f0647).
+  - Today the collision is hidden only because nested services get no DNS key at all (above). It becomes real
+    when they do.
+  - The fix is a key migration to `network/dns/service/{name}`.
+- The superseded branch `origin/fix/network-dns-ownership-loop` (2026-11-07) skipped every name with `/`. It hid
+  nested services' DNS instead of fixing it, so it is not the fix for this.
+- **Wanted, in addition to the questions above:**
+  - nested services get a VIP and service DNS like flat ones;
+  - service DNS keys move to `network/dns/service/`, so no service name can reach another controller's records;
+  - failing tests first.
 
 Note from M275 (2026-11-24): M275 moves the service key constructors out of `types/keys.go` into `types/keys_*.go`. The branch's `TestEveryServiceKeyConstructorUsesARegisteredRoot` parses `keys.go` only and requires at least 90 constructors, so after the rebase it fails until it parses every non-test file in `types`. Record that change as a decision in the change's `design.md`.
 
