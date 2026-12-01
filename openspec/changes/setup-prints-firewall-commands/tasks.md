@@ -4,7 +4,7 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
 
 ## 1. Verify first, then tests that fail
 
-- [ ] 1.1 Single-host verification (D3), by hand, with the user's OK for each host's revert or reset:
+- [x] 1.1 Single-host verification (D3), by hand, with the user's OK for each host's revert or reset:
   - **Rocky 9.8 with firewalld** (192.168.100.108): a single-host cluster from `cca init` and setup.sh, with the
     firewall step removed and firewalld running with nothing opened;
   - **Debian 13 with ufw** (192.168.100.103): the same, with ufw active.
@@ -140,7 +140,7 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
     10.100.0.2 from the whole cluster CIDR (cmd/cca/command_agent.go:197). Cross-node container traffic can't work
     there, so whether several nodes need masquerade or the `cca-vxlan0` route rules can't be answered on this
     setup. Reported to the user for a decision.
-- [ ] 3.3 Independent review: `code-reviewer` (correctness and a patterns review against design/Anti-pattern.md) and
+- [x] 3.3 Independent review: `code-reviewer` (correctness and a patterns review against design/Anti-pattern.md) and
   `security-audit`. At most two rounds; the main session stops after each and waits for the user's go. LOW
   findings are recorded, not fixed.
   Round 1 (2026-12-01, on d1e3648), stopped for the user's go:
@@ -177,7 +177,16 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
       lines, against the 4-line rule.
     - CR-L4: the etcd note repeats `'CCattler etcd clients'` and `proto tcp` (setup_script_firewall.go:324)
       instead of taking them from the 2379 entry.
-- [ ] 3.4 A full Deploy Testbed run that passes (job summary `full run`); record the run ID.
+  - **SA-M1 fixed** (user decision "do a", D6, 2026-12-01): 8874206 prints only `ufw route allow in on cca0`.
+    The test asserts the `out` rule is absent (red on 686a14e: `output prints "route allow out on cca0"`, then
+    green), and the guide says what the rule allows. I checked the commit. 3.1 was rerun clean.
+  - **No second round.** The user went straight to the closing run (3.4).
+  - **Stop hook (Codex), recorded only:** D5 still names `out on cca0`. D6 records that it replaces that part;
+    D5 is left as history.
+- [x] 3.4 A full Deploy Testbed run that passes (job summary `full run`); record the run ID.
+  Run 46633724210 on a100d22 (2026-12-01): success; RUN_KIND full, DEPLOY_OUTCOME and REPLAY_OUTCOME success;
+  gate TLS T1–T19 and `deploy-run:user-token-survives-restart` passed. The two caddy-sync SKIPs are the standing
+  M281 deferral.
 
 ## Workflow follow-up
 
