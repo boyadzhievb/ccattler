@@ -111,7 +111,7 @@ Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; deci
       check, even when the server has agent debug TLS (api/node_debug_proxy.go:145-149). Hardening only: no way was
       found for a non-root attacker to listen on the API host's loopback.
   - User go after round 1 (2026-12-01, "go"): no second round. The LOWs stay recorded.
-- [ ] 3.3 A full Deploy Testbed run on the final commit (job summary says `full run`). Its log shows both proxy lines
+- [x] 3.3 A full Deploy Testbed run on the final commit (job summary says `full run`). Its log shows both proxy lines
   of test/e2e/cluster_test.sh:992-1008: "cca node-inspect, exec and logs OK through the API proxy" and "cca images
   pull OK through the API proxy". Record the run ID.
   - Run 46702483401 (b8b2bb3, 2026-12-01) failed at step 4, "Install yq", before touching the cluster. It's a CI
@@ -173,6 +173,13 @@ Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; deci
         `$(... | head -1)` assignment under set -e: cluster_test.sh:946 (`CONTAINER_COUNT`), :1385
         (`CROSS_NODE_HOST`) and :1818 (`MULTIPORT_CROSS_HOST`). The other 16 are safe: remote, message arguments,
         `|| true`, or `head -n -1`.
+  - **Closing run: 46715842480 on f4f3093 (master), 2026-12-01, success in 11.5 minutes.**
+    - `run_kind=full`: workloads airflow, whoami, whoami-multiport and gate-tls; every check group on ("skipped check
+      groups: none"); the replay ran every case (no case filter).
+    - The deploy and replay steps both succeeded.
+    - Both proxy lines are in the log: "cca node-inspect, exec and logs OK through the API proxy (instance
+      0369456910)" and "cca images pull OK through the API proxy".
+    - The converted `cca agent debug` checks passed.
 
 ## Proposal review notes
 
