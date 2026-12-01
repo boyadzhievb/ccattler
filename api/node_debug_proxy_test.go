@@ -44,10 +44,15 @@ type debugProxyFixture struct {
 	agentCallCount int // agentCallCount counts requests that reached the stub agent.
 }
 
-// issueProxyTestKeyPair issues a CA-signed key pair for commonName.
-func issueProxyTestKeyPair(t *testing.T, certificateAuthority *security.CertificateAuthority, commonName string) tls.Certificate {
+// agentKeyPairIssuer issues the stub agent's serving key pair from the
+// fixture's one CA, so a test chooses the agent certificate's usage and name.
+type agentKeyPairIssuer func(certificateAuthority *security.CertificateAuthority) tls.Certificate
+
+// issueProxyTestKeyPair issues a CA-signed key pair for commonName with the
+// given usage and a 127.0.0.1 IP SAN.
+func issueProxyTestKeyPair(t *testing.T, certificateAuthority *security.CertificateAuthority, commonName string, usage security.CertificateUsage) tls.Certificate {
 	t.Helper()
-	issuedCertificate, issueError := certificateAuthority.IssueCertificate(security.IssueCertificateRequest{Usage: security.UsageServerAndClient,
+	issuedCertificate, issueError := certificateAuthority.IssueCertificate(security.IssueCertificateRequest{Usage: usage,
 		CommonName:  commonName,
 		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
 		TTL:         time.Hour,
@@ -62,10 +67,20 @@ func issueProxyTestKeyPair(t *testing.T, certificateAuthority *security.Certific
 	return keyPair
 }
 
-// newDebugProxyFixture starts a stub agent serving TLS as agentCommonName and
-// requiring a cluster-CA client certificate, and an API server whose client
-// TLS uses a "ccattler-server" certificate. node "worker-1" points at the stub.
+// newDebugProxyFixture starts the fixture with an agent certificate for
+// agentCommonName carrying ServerAuth and ClientAuth (the single-CA node.pem).
 func newDebugProxyFixture(t *testing.T, agentCommonName string) *debugProxyFixture {
+	t.Helper()
+	return newDebugProxyFixtureWithAgentKeyPair(t, func(certificateAuthority *security.CertificateAuthority) tls.Certificate {
+		return issueProxyTestKeyPair(t, certificateAuthority, agentCommonName, security.UsageServerAndClient)
+	})
+}
+
+// newDebugProxyFixtureWithAgentKeyPair starts a stub agent serving TLS with the
+// key pair agentKeyPair issues from the fixture's CA and requiring a cluster-CA
+// client certificate, and an API server whose client TLS uses a
+// "ccattler-server" certificate. Node "worker-1" points at the stub.
+func newDebugProxyFixtureWithAgentKeyPair(t *testing.T, agentKeyPair agentKeyPairIssuer) *debugProxyFixture {
 	t.Helper()
 	certificateAuthority, caError := security.NewCertificateAuthority(security.ClusterIdentityCertificateAuthority, 24*time.Hour)
 	if caError != nil {
@@ -89,7 +104,7 @@ func newDebugProxyFixture(t *testing.T, agentCommonName string) *debugProxyFixtu
 		_, _ = responseWriter.Write([]byte(`{"node_id":"worker-1"}`))
 	}))
 	stubAgent.TLS = &tls.Config{
-		Certificates: []tls.Certificate{issueProxyTestKeyPair(t, certificateAuthority, agentCommonName)},
+		Certificates: []tls.Certificate{agentKeyPair(certificateAuthority)},
 		ClientCAs:    clusterRoots,
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		MinVersion:   tls.VersionTLS13,
@@ -106,7 +121,7 @@ func newDebugProxyFixture(t *testing.T, agentCommonName string) *debugProxyFixtu
 	fixture.apiServer = NewServer(fixture.factStore)
 	fixture.apiServer.SetAPIAuthorizer(fixture.apiAuthorizer)
 	fixture.apiServer.SetAgentDebugClientTLS(&tls.Config{
-		Certificates: []tls.Certificate{issueProxyTestKeyPair(t, certificateAuthority, "ccattler-server")},
+		Certificates: []tls.Certificate{issueProxyTestKeyPair(t, certificateAuthority, "ccattler-server", security.UsageServerAndClient)},
 		RootCAs:      clusterRoots,
 		MinVersion:   tls.VersionTLS13,
 	})
@@ -195,6 +210,44 @@ func TestNodeDebugProxyRejectsAgentWithWrongNodeIdentity(t *testing.T) {
 	}
 }
 
+// TestNodeDebugProxyRefusesGateCertificateAsAgent: on a server without a gate
+// CA, a gate certificate for host "worker-1" (ServerAuth only, cluster CA) must
+// not pass as node worker-1's debug server (M282).
+func TestNodeDebugProxyRefusesGateCertificateAsAgent(t *testing.T) {
+	fixture := newDebugProxyFixtureWithAgentKeyPair(t, func(certificateAuthority *security.CertificateAuthority) tls.Certificate {
+		return issueProxyTestKeyPair(t, certificateAuthority, "worker-1", security.UsageServer)
+	})
+	fixture.apiAuthorizer.Grant("user:viewer", security.CapabilityNodeRead, security.ScopeCluster)
+
+	recorder := fixture.serveAs("viewer", http.MethodGet, "/api/node/debug/worker-1/containers")
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("gate certificate as worker-1's debug server: got HTTP %d, want 502: %s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), "no ClientAuth usage") {
+		t.Fatalf("502 body must name the missing ClientAuth usage, got %s", recorder.Body.String())
+	}
+	if fixture.agentCallCount != 0 {
+		t.Fatalf("request reached a server presenting a gate certificate %d times", fixture.agentCallCount)
+	}
+}
+
+// TestNodeDebugProxyAcceptsEnrolledNodeIdentity: an agent serving its enrolled
+// ClientAuth-only node identity certificate is reached through the proxy.
+func TestNodeDebugProxyAcceptsEnrolledNodeIdentity(t *testing.T) {
+	fixture := newDebugProxyFixtureWithAgentKeyPair(t, func(certificateAuthority *security.CertificateAuthority) tls.Certificate {
+		return enrolledNodeKeyPair(t, certificateAuthority, "worker-1")
+	})
+	fixture.apiAuthorizer.Grant("user:viewer", security.CapabilityNodeRead, security.ScopeCluster)
+
+	recorder := fixture.serveAs("viewer", http.MethodGet, "/api/node/debug/worker-1/containers")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("enrolled node identity as debug server: got HTTP %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if fixture.agentCallCount != 1 || fixture.lastObserved.path != "/debug/containers" {
+		t.Fatalf("agent calls %d, last path %q; want 1 call to /debug/containers", fixture.agentCallCount, fixture.lastObserved.path)
+	}
+}
+
 func TestNodeDebugProxyRejectsUnknownEndpointsAndMethods(t *testing.T) {
 	fixture := newDebugProxyFixture(t, "worker-1")
 	fixture.apiAuthorizer.GrantRole("user:admin", "cluster-admin")
@@ -240,10 +293,10 @@ func TestNodeDebugProxyReportsMissingDebugAddress(t *testing.T) {
 }
 
 // parsedTestCertificate issues a certificate for commonName with the given
-// TTL from certificateAuthority and returns it parsed.
-func parsedTestCertificate(t *testing.T, certificateAuthority *security.CertificateAuthority, commonName string, certificateTTL time.Duration) *x509.Certificate {
+// TTL and usage from certificateAuthority and returns it parsed.
+func parsedTestCertificate(t *testing.T, certificateAuthority *security.CertificateAuthority, commonName string, certificateTTL time.Duration, usage security.CertificateUsage) *x509.Certificate {
 	t.Helper()
-	issuedCertificate, issueError := certificateAuthority.IssueCertificate(security.IssueCertificateRequest{Usage: security.UsageServerAndClient, CommonName: commonName, TTL: certificateTTL})
+	issuedCertificate, issueError := certificateAuthority.IssueCertificate(security.IssueCertificateRequest{Usage: usage, CommonName: commonName, TTL: certificateTTL})
 	if issueError != nil {
 		t.Fatalf("issue certificate: %v", issueError)
 	}
@@ -255,20 +308,42 @@ func parsedTestCertificate(t *testing.T, certificateAuthority *security.Certific
 	return parsedCertificate
 }
 
-// enrolledNodeCertificate signs a CSR the way enrollment does (Flow 11), giving
-// a client-auth-only certificate with CN = nodeID.
-func enrolledNodeCertificate(t *testing.T, certificateAuthority *security.CertificateAuthority, nodeID string) *x509.Certificate {
+// enrolledNodeKeyPair signs a CSR the way enrollment does (Flow 11), giving a
+// client-auth-only key pair with CN = nodeID; its Leaf is set.
+func enrolledNodeKeyPair(t *testing.T, certificateAuthority *security.CertificateAuthority, nodeID string) tls.Certificate {
 	t.Helper()
-	nodeKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	csrDER, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: nodeID}}, nodeKey)
-	parsedCSR, _ := x509.ParseCertificateRequest(csrDER)
+	nodeKey, keyError := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if keyError != nil {
+		t.Fatalf("generate node key: %v", keyError)
+	}
+	csrDER, csrError := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: nodeID}}, nodeKey)
+	if csrError != nil {
+		t.Fatalf("create CSR: %v", csrError)
+	}
+	parsedCSR, parseCSRError := x509.ParseCertificateRequest(csrDER)
+	if parseCSRError != nil {
+		t.Fatalf("parse CSR: %v", parseCSRError)
+	}
 	signResponse, signError := certificateAuthority.SignCSR(security.SignCSRRequest{CSR: parsedCSR, TTL: time.Hour, CommonName: nodeID, DNSNames: []string{nodeID}})
 	if signError != nil {
 		t.Fatalf("sign CSR: %v", signError)
 	}
 	certificateBlock, _ := pem.Decode(signResponse.CertificatePEM)
-	parsedCertificate, _ := x509.ParseCertificate(certificateBlock.Bytes)
-	return parsedCertificate
+	if certificateBlock == nil {
+		t.Fatal("signed certificate is not PEM")
+	}
+	parsedCertificate, parseError := x509.ParseCertificate(certificateBlock.Bytes)
+	if parseError != nil {
+		t.Fatalf("parse signed certificate: %v", parseError)
+	}
+	return tls.Certificate{Certificate: [][]byte{certificateBlock.Bytes}, PrivateKey: nodeKey, Leaf: parsedCertificate}
+}
+
+// enrolledNodeCertificate returns the parsed certificate of an enrolled node
+// key pair (client-auth only, CN = nodeID).
+func enrolledNodeCertificate(t *testing.T, certificateAuthority *security.CertificateAuthority, nodeID string) *x509.Certificate {
+	t.Helper()
+	return enrolledNodeKeyPair(t, certificateAuthority, nodeID).Leaf
 }
 
 // TestVerifyNodeCertificate covers the custom check that replaces Go's default
@@ -287,17 +362,30 @@ func TestVerifyNodeCertificate(t *testing.T) {
 	if verifyError := verifyNodeCertificate([]*x509.Certificate{enrolledCertificate}, clusterRoots, "worker-1"); verifyError != nil {
 		t.Fatalf("an enrolled client-auth-only certificate for the node must be accepted: %v", verifyError)
 	}
+	// ServerAuth + ClientAuth, node's CN: the single-CA layout's node.pem.
+	singleCANodeCertificate := parsedTestCertificate(t, clusterAuthority, "worker-1", time.Hour, security.UsageServerAndClient)
+	if verifyError := verifyNodeCertificate([]*x509.Certificate{singleCANodeCertificate}, clusterRoots, "worker-1"); verifyError != nil {
+		t.Fatalf("ServerAuth + ClientAuth, node's CN: must be accepted: %v", verifyError)
+	}
 
 	rejectionCases := map[string][]*x509.Certificate{
 		"no certificate":       nil,
-		"foreign CA":           {parsedTestCertificate(t, foreignAuthority, "worker-1", time.Hour)},
-		"expired":              {parsedTestCertificate(t, clusterAuthority, "worker-1", -time.Hour)},
+		"foreign CA":           {parsedTestCertificate(t, foreignAuthority, "worker-1", time.Hour, security.UsageServerAndClient)},
+		"expired":              {parsedTestCertificate(t, clusterAuthority, "worker-1", -time.Hour, security.UsageServerAndClient)},
 		"another node's CN":    {enrolledNodeCertificate(t, clusterAuthority, "worker-2")},
-		"server identity's CN": {parsedTestCertificate(t, clusterAuthority, "ccattler-server", time.Hour)},
+		"server identity's CN": {parsedTestCertificate(t, clusterAuthority, "ccattler-server", time.Hour, security.UsageServerAndClient)},
 	}
 	for caseName, peerCertificates := range rejectionCases {
 		if verifyNodeCertificate(peerCertificates, clusterRoots, "worker-1") == nil {
 			t.Errorf("%s: certificate must be rejected", caseName)
 		}
+	}
+
+	// ServerAuth only, same CA: a gate certificate named like the node (M282).
+	gateCertificate := parsedTestCertificate(t, clusterAuthority, "worker-1", time.Hour, security.UsageServer)
+	wantGateError := `agent certificate for node "worker-1" has no ClientAuth usage; it is not a node identity certificate`
+	gateError := verifyNodeCertificate([]*x509.Certificate{gateCertificate}, clusterRoots, "worker-1")
+	if gateError == nil || gateError.Error() != wantGateError {
+		t.Errorf("ServerAuth only, same CA: got error %v, want %q", gateError, wantGateError)
 	}
 }
