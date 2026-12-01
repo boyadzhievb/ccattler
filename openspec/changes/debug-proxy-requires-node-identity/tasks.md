@@ -2,45 +2,112 @@
 
 Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; decisions in design.md.
 
+- **Files:** `api/node_debug_proxy.go`, `api/node_debug_proxy_test.go`, `design/runtime-invariant-flows.md`,
+  `design/graphs/CALL_GRAPH.md`, `design/graphs/PKI_GRAPH.md`, and this file (evidence). Nothing under `security/`
+  changes.
+- **Evidence:** each ticked task records its command and result, commit or run ID under its checkbox.
+- **Red first:** the tests of section 1 are committed before task 2.1, so the red run is on a real commit.
+
 ## 1. Tests that fail first
 
-- [ ] 1.1 `newDebugProxyFixture` gets the agent certificate's usage as a parameter (default ServerAuth + ClientAuth,
-  so existing tests are unchanged), plus a variant that signs the agent's certificate with `SignCSR`, as enrollment
-  does (design.md D3). Add `TestNodeDebugProxyRefusesGateCertificateAsAgent`: the stub agent presents a
-  `security.UsageServer` certificate with CommonName `worker-1` from the fixture's one CA; the request answers 502
-  and `agentCallCount` stays 0. Record it **failing** on the current code (it answers 200), with the command and
-  output.
-- [ ] 1.2 `TestVerifyNodeCertificate` gets the rejection case "ServerAuth only, same CA, node's CN" and the accept
-  case "ServerAuth + ClientAuth, node's CN" (the single-CA layout's `node.pem`). Record the rejection case
-  **failing** on the current code.
-- [ ] 1.3 Add `TestNodeDebugProxyAcceptsEnrolledNodeIdentity` (ClientAuth only, via `SignCSR`; answers 200 and
-  reaches the agent). It passes before and after the change; record that, since it guards the accepted case.
+- [ ] 1.1 Test helpers as in design.md D3. Add `TestNodeDebugProxyRefusesGateCertificateAsAgent`: the stub agent
+  presents a `security.UsageServer` certificate with CommonName `worker-1` from the fixture's one CA. A
+  `node.read` user's GET of `/api/node/debug/worker-1/containers` gets 502 with a body naming the missing ClientAuth
+  usage, and `agentCallCount` stays 0. Record it **failing** on the tests-only commit
+  (`go test ./api/ -run TestNodeDebugProxyRefusesGateCertificateAsAgent -count=1`: today 200).
+- [ ] 1.2 `TestVerifyNodeCertificate` gets two cases:
+  - the rejection case "ServerAuth only, same CA", which asserts the D1 check-1 error text;
+  - the accept case "ServerAuth + ClientAuth, node's CN" (the single-CA layout's `node.pem`).
+
+  Record the rejection case **failing** on the tests-only commit, and the accept case passing before and after.
+- [ ] 1.3 Add the new `TestNodeDebugProxyAcceptsEnrolledNodeIdentity`. The agent presents a ClientAuth-only
+  certificate from `enrolledNodeKeyPair`; the request answers 200 and reaches the agent. It passes before and after
+  the change; record both runs, since it guards the accepted case.
 
 ## 2. Implementation
 
-- [ ] 2.1 `verifyNodeCertificate` verifies the chain with `ExtKeyUsageClientAuth` and refuses a leaf whose
-  `ExtKeyUsage` lacks ClientAuth, with an error naming the missing usage (design.md D1). Update the doc comments
-  of `verifyNodeCertificate` and `buildNodePinnedTLSConfig`. Tasks 1.1–1.3 pass:
-  `go test ./api/ -run 'NodeDebugProxy|VerifyNodeCertificate' -count=1`.
-- [ ] 2.2 Docs: the Flow 24 line about the agent certificate check (design/runtime-invariant-flows.md), the Flow 24
-  call tree in design/graphs/CALL_GRAPH.md (`verifyNodeCertificate(chain → cluster CA, ClientAuth, CN == nodeID)`),
-  and the agent debug API row and its note in design/graphs/PKI_GRAPH.md §2. Verify with a grep for "any extended
-  key usage" in design/ (no hits left that describe the proxy).
+- [ ] 2.1 `verifyNodeCertificate` runs the three checks of design.md D1 in their order: the leaf ClientAuth check
+  with the exact error text, the chain verified with `ExtKeyUsageClientAuth`, then the CN check.
+  - Doc comments:
+    - `verifyNodeCertificate`: "checks that the leaf carries ClientAuth (a node identity certificate), that the
+      chain verifies against the cluster roots for that usage, and that the CN equals the node ID";
+    - `buildNodePinnedTLSConfig`: replace "any extended key usage is accepted because enrolled node certificates
+      are client-auth only" with "the agent serves its node identity certificate, so ClientAuth is required (M282)".
+  - Tasks 1.1–1.3 pass: `go test ./api/ -run 'NodeDebugProxy|VerifyNodeCertificate' -count=1`.
+- [ ] 2.2 Docs:
+  - Flow 24, design/runtime-invariant-flows.md: the line on the agent certificate check becomes "The API server
+    verifies the agent certificate against the cluster CA, requires the ClientAuth usage that node identity
+    certificates carry (gate certificates issued since M280 have ServerAuth only), and requires its CN to equal the
+    target node ID (M282). Hostname verification is not used because the address comes from the store."
+  - design/graphs/CALL_GRAPH.md: `verifyNodeCertificate(leaf ClientAuth, chain → cluster CA for ClientAuth,
+    CN == nodeID)`.
+  - design/graphs/PKI_GRAPH.md §2 note:
+    - "on new clusters they do not come from that CA" becomes "on servers with a gate CA (`--gate-ca-cert`) they do
+      not come from that CA";
+    - add "In the other direction, the API's debug proxy accepts an agent's serving certificate only with ClientAuth
+      and CN = node ID (M282)."
+  - Check: `grep -rn "any extended key usage\|ExtKeyUsageAny" design/ api/` finds no hit about the proxy.
 
 ## 3. Checks
 
-- [ ] 3.1 `gofmt -l api/` (empty), `golangci-lint run ./api/...` (0 issues), `go test ./api/ -race -count=1` (ok),
-  `go test ./security/ ./cmd/cca/ -count=1` (ok), and `openspec validate debug-proxy-requires-node-identity
-  --strict`.
+- [ ] 3.1 Run:
+  - `gofmt -l api/` (empty);
+  - `golangci-lint run ./api/...` (0 issues);
+  - `go test ./api/ -race -count=1` (ok);
+  - `go test ./... -count=1` (ok, nothing else affected);
+  - `openspec validate debug-proxy-requires-node-identity --strict` ("is valid").
 - [ ] 3.2 Independent review: `code-reviewer` (correctness, and a patterns review against design/Anti-pattern.md)
-  and `security-audit` (TLS and authentication change). The reviewer confirms the 1.1 and 1.2 tests fail on the base
-  commit. At most two rounds; the main session stops after each round and waits for the user's go. LOW findings are
-  recorded, not fixed.
-- [ ] 3.3 A full Deploy Testbed run on the final commit (job summary `full run`). Its proxy block
-  (test/e2e/cluster_test.sh:992-1008: `cca node-inspect`, `cca exec`, `cca logs`, `cca images pull` through the API
-  proxy) passes. Record the run ID.
+  and `security-audit` (TLS and authentication change).
+  - The reviewer confirms that the 1.1 test and the 1.2 rejection case fail on the tests-only commit.
+  - At most two rounds; the main session stops after each round and waits for the user's go.
+  - LOW findings (the reviewers' HIGH/MEDIUM/LOW scale) are recorded, not fixed.
+  - If HIGH or MEDIUM findings remain after round 2, stop and ask the user.
+- [ ] 3.3 A full Deploy Testbed run on the final commit (job summary says `full run`). Its log shows both proxy lines
+  of test/e2e/cluster_test.sh:992-1008: "cca node-inspect, exec and logs OK through the API proxy" and "cca images
+  pull OK through the API proxy". Record the run ID.
+
+## Proposal review notes
+
+- 2026-12-01, Codex stop-time check, recorded only (stop-hook findings never trigger work): "M282's requirement
+  overstates what option (A) guarantees." The same point came up as EGM C2 and was fixed there: the requirement now
+  says what the check verifies, and the residuals are in design.md Risks.
+- 2026-12-01, trial EGM review of the proposal at 66b6c32. It ran headless and uninterrupted through 5 stages and
+  11 reviewer runs: no blockers, 12 majors, 14 nits; 16 minutes, about $6.90. Reports in the session scratchpad
+  (egm/ws-m282/egm-reports/). Each finding was checked in the code before it was applied:
+  - **Applied:**
+    - C1: check order, exact error, message asserted; verified: every `Verify` error was wrapped as "not signed by
+      the cluster CA", api/node_debug_proxy.go:186.
+    - C2: requirement worded by what it checks.
+    - C3: also affected are servers without `--gate-ca-cert` and `cca server --tls`; verified:
+      server_cluster_cas.go:75-80, command_server.go:461-463.
+    - C4: single-CA `etcd.pem` named under Risks; verified: reserved IDs are only `ccattler-server` and
+      `cca-server`.
+    - C5: exact doc text, Flow 24 added, grep widened.
+    - C6, C17: fixture signatures.
+    - C7, C8: file list, evidence, red commit.
+    - C10: alternatives listed.
+    - C11: prior-art claim corrected.
+    - C12: stop after round 2.
+    - C13: both log lines required; verified: the block is skipped without `WORKER1_INSTANCE`,
+      cluster_test.sh:994.
+    - C14: "not breaking" narrowed; verified: the API checks client certificates with Go's ClientAuth check,
+      command_server.go:826, :861.
+    - C15, C16, C19, C22, C26.
+  - **Partly applied:**
+    - C9: a gate and M280's layout are defined in one sentence each.
+    - C20, C21, C24 and C25 (wording) were applied where they changed meaning; the rest are left.
+  - **Declined, as EGM's own Stage 8 also recommended:**
+    - reserving `etcd-*` node-ID prefixes (it changes enrollment and gains nothing);
+    - raw-x509 fixtures (check 1 plus the message assertion pin the leaf check);
+    - a residual scenario for pre-M280 gate certificates (M280's residual, already documented);
+    - a new PKI_GRAPH subsection;
+    - an agent-initiated tunnel (an M181 input);
+    - restructuring headings of the combined review file.
+  - **Refuted by EGM's own main context:** the API server certificate passing for a node named `ccattler-server`,
+    because that ID is reserved.
 
 ## Workflow follow-up
 
 - Release with `scripts/release.sh M282 <version>`, archive the change (syncing the cluster-pki spec, then
-  `openspec validate --specs --strict`), and move the milestone's checklist and row to milestones-archive.md.
+  `openspec validate --specs --strict`), and move the milestone's checklist and row from milestones.md to
+  milestones-archive.md.

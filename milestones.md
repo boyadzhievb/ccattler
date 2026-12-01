@@ -453,8 +453,9 @@ Found in the M280 security audit (SA-L5, PLAUSIBLE, pre-existing):
   - Reserving node IDs that equal gate hosts or `ccattler-server` is a further option.
 
 **Proposal (2026-12-01):** [openspec/changes/debug-proxy-requires-node-identity/](openspec/changes/debug-proxy-requires-node-identity/),
-fix option (A). `ccattler-server` is already a reserved node ID (security/enrollment.go:45). Waiting for the user's
-go; an EGM review of the proposal runs first (trial, user decision 2026-12-01).
+fix option (A). `ccattler-server` is already a reserved node ID (security/enrollment.go:45). A trial EGM review of
+the proposal ran (user decision 2026-12-01). Its findings were checked in the code, and the real ones were applied
+(recorded in the change's tasks.md). Waiting for the user's go.
 
 ### Phase 278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown (M278, bug)
 
