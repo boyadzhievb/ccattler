@@ -375,7 +375,7 @@ ingress, never to pods):
 
 To be proposed as an OpenSpec change.
 
-### Phase 282 — The Debug Proxy Accepts an Agent Certificate of Any Usage (M282, bug, to confirm first)
+### Phase 282 — The Debug Proxy Accepts an Agent Certificate of Any Usage (M282, bug, confirmed 2026-12-01)
 
 Found in the M280 security audit (SA-L5, PLAUSIBLE, pre-existing):
 - **The bug:** `api/node_debug_proxy.go:184` verifies the agent debug server's certificate with ExtKeyUsageAny. On
@@ -384,6 +384,37 @@ Found in the M280 security audit (SA-L5, PLAUSIBLE, pre-existing):
 - **First:** reproduce it.
 - **Then:** require a usage or identity that only agent debug servers have. Note that joined node certificates are
   ClientAuth only today.
+
+**Confirmed on 2026-12-01** (user: "yes, confirm it"):
+- **The code:** `verifyNodeCertificate` (api/node_debug_proxy.go:172-192) checks only the chain to the trusted roots
+  and `CN == node ID`, with `ExtKeyUsageAny`. The roots are the server's mTLS roots
+  (`buildMTLSClientTLSConfig`, cmd/cca/command_server.go:655): the cluster identity CA, or the single CA on the old
+  layout.
+- **Reproduced at unit level,** with a scratchpad test run through `go test -overlay`, never committed. Node
+  `app.example.com`; certificates for that name signed by one CA:
+  - node identity (ClientAuth): accepted, which is correct;
+  - gate certificate, ServerAuth only (old-layout gates today): **accepted**;
+  - gate certificate, ServerAuth + ClientAuth (before M280): **accepted**;
+  - gate certificate from the separate gate CA (the layout since M280): refused.
+- **Who is exposed:** clusters still on the single-CA layout (set up before M280 and never re-initialized), where
+  `resolveGateCertificateIssuer` still signs gate certificates with the cluster CA (PKI_GRAPH.md §1). Node IDs and
+  gate hosts are both lowercase DNS names (types/validate.go:41), so a node named `app.example.com` and a gate
+  for `app.example.com` collide.
+- **The attack needs no network position, which corrects the text above.** The proxy dials the address from
+  `observed/node/{id}/debug_address`. Until M181, any node's etcd client certificate can rewrite that fact
+  (PKI_GRAPH.md §3). So a compromised gate node, which holds the gate key, can point another node's debug address
+  at itself and present the gate certificate. The API server would then proxy that node's `cca exec` and
+  `cca logs` sessions to the attacker (Authorization headers are stripped).
+- **On the new layout:** only node identities and the API server identity (CN `ccattler-server`) chain to the
+  cluster identity CA. A node named `ccattler-server` would match the server's own certificate, but only the
+  server holds its key.
+- **Fix options for the proposal:**
+  - **(A)** Require ClientAuth and refuse a leaf that carries ServerAuth without ClientAuth. Cheap, and it closes
+    today's gate certificates. Pre-M280 gate certificates (both usages) pass until they expire (at most 90 days,
+    M280's accepted residual), and so does the old layout's control-plane `node.pem` (both usages).
+  - **(B)** A dedicated agent debug serving certificate with its own usage or identity, as Kubernetes does with
+    separate kubelet serving and client certificates (`--kubelet-certificate-authority`).
+  - Reserving node IDs that equal gate hosts or `ccattler-server` is a further option.
 
 ### Phase 278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown (M278, bug)
 
