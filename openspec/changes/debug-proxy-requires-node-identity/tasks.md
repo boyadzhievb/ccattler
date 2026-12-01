@@ -10,23 +10,35 @@ Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; deci
 
 ## 1. Tests that fail first
 
-- [ ] 1.1 Test helpers as in design.md D3. Add `TestNodeDebugProxyRefusesGateCertificateAsAgent`: the stub agent
+- [x] 1.1 Test helpers as in design.md D3. Add `TestNodeDebugProxyRefusesGateCertificateAsAgent`: the stub agent
   presents a `security.UsageServer` certificate with CommonName `worker-1` from the fixture's one CA. A
   `node.read` user's GET of `/api/node/debug/worker-1/containers` gets 502 with a body naming the missing ClientAuth
   usage, and `agentCallCount` stays 0. Record it **failing** on the tests-only commit
   (`go test ./api/ -run TestNodeDebugProxyRefusesGateCertificateAsAgent -count=1`: today 200).
-- [ ] 1.2 `TestVerifyNodeCertificate` gets two cases:
+  - Red on tests-only commit 58f3431: `go test ./api/ -run 'TestNodeDebugProxyRefusesGateCertificateAsAgent|TestVerifyNodeCertificate|TestNodeDebugProxyAcceptsEnrolledNodeIdentity' -count=1 -v`
+    → `node_debug_proxy_test.go:224: gate certificate as worker-1's debug server: got HTTP 200, want 502:
+    {"node_id":"worker-1"}`, `--- FAIL`. Green on 1918020.
+  - Fixture note: `newDebugProxyFixtureWithAgentKeyPair(t, agentKeyPair)` takes `agentKeyPair` as an
+    `agentKeyPairIssuer` (a function of the fixture's CA returning the `tls.Certificate`), because the fixture
+    creates its one CA itself; the names are D3's.
+- [x] 1.2 `TestVerifyNodeCertificate` gets two cases:
   - the rejection case "ServerAuth only, same CA", which asserts the D1 check-1 error text;
   - the accept case "ServerAuth + ClientAuth, node's CN" (the single-CA layout's `node.pem`).
 
   Record the rejection case **failing** on the tests-only commit, and the accept case passing before and after.
-- [ ] 1.3 Add the new `TestNodeDebugProxyAcceptsEnrolledNodeIdentity`. The agent presents a ClientAuth-only
+  - Red on 58f3431 (same command as 1.1): `node_debug_proxy_test.go:389: ServerAuth only, same CA: got error <nil>,
+    want "agent certificate for node \"worker-1\" has no ClientAuth usage; it is not a node identity certificate"`,
+    `--- FAIL: TestVerifyNodeCertificate`. The accept case runs first with `t.Fatalf`, so reaching line 389 shows it
+    passed on 58f3431; it passes on 1918020 (`--- PASS: TestVerifyNodeCertificate`).
+- [x] 1.3 Add the new `TestNodeDebugProxyAcceptsEnrolledNodeIdentity`. The agent presents a ClientAuth-only
   certificate from `enrolledNodeKeyPair`; the request answers 200 and reaches the agent. It passes before and after
   the change; record both runs, since it guards the accepted case.
+  - `--- PASS: TestNodeDebugProxyAcceptsEnrolledNodeIdentity` on 58f3431 (1.1 command) and on 1918020
+    (`go test ./api/ -run 'NodeDebugProxy|VerifyNodeCertificate' -count=1 -v`).
 
 ## 2. Implementation
 
-- [ ] 2.1 `verifyNodeCertificate` runs the three checks of design.md D1 in their order: the leaf ClientAuth check
+- [x] 2.1 `verifyNodeCertificate` runs the three checks of design.md D1 in their order: the leaf ClientAuth check
   with the exact error text, the chain verified with `ExtKeyUsageClientAuth`, then the CN check.
   - Doc comments:
     - `verifyNodeCertificate`: "checks that the leaf carries ClientAuth (a node identity certificate), that the
@@ -34,7 +46,9 @@ Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; deci
     - `buildNodePinnedTLSConfig`: replace "any extended key usage is accepted because enrolled node certificates
       are client-auth only" with "the agent serves its node identity certificate, so ClientAuth is required (M282)".
   - Tasks 1.1–1.3 pass: `go test ./api/ -run 'NodeDebugProxy|VerifyNodeCertificate' -count=1`.
-- [ ] 2.2 Docs:
+  - Done in 1918020 (api/node_debug_proxy.go: `slices.Contains` leaf check with the D1 text, then `Verify` with
+    `ExtKeyUsageClientAuth`, then CN; both doc comments as written). The command above: all 9 tests PASS, `ok`.
+- [x] 2.2 Docs:
   - Flow 24, design/runtime-invariant-flows.md: the line on the agent certificate check becomes "The API server
     verifies the agent certificate against the cluster CA, requires the ClientAuth usage that node identity
     certificates carry (gate certificates issued since M280 have ServerAuth only), and requires its CN to equal the
@@ -47,15 +61,19 @@ Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; deci
     - add "In the other direction, the API's debug proxy accepts an agent's serving certificate only with ClientAuth
       and CN = node ID (M282)."
   - Check: `grep -rn "any extended key usage\|ExtKeyUsageAny" design/ api/` finds no hit about the proxy.
+  - Done in 1918020 with the texts above. The grep finds no hit at all (exit 1).
 
 ## 3. Checks
 
-- [ ] 3.1 Run:
+- [x] 3.1 Run:
   - `gofmt -l api/` (empty);
   - `golangci-lint run ./api/...` (0 issues);
   - `go test ./api/ -race -count=1` (ok);
   - `go test ./... -count=1` (ok, nothing else affected);
   - `openspec validate debug-proxy-requires-node-identity --strict` ("is valid").
+  - On 1918020 (go1.26.11): `gofmt -l api/` empty; golangci-lint `0 issues.`; `go test ./api/ -race -count=1`
+    `ok ... 10.688s`; `go test ./... -count=1` exit 0, 20 packages `ok`, no FAIL; openspec validate
+    "Change 'debug-proxy-requires-node-identity' is valid".
 - [ ] 3.2 Independent review: `code-reviewer` (correctness, and a patterns review against design/Anti-pattern.md)
   and `security-audit` (TLS and authentication change).
   - The reviewer confirms that the 1.1 test and the 1.2 rejection case fail on the tests-only commit.
