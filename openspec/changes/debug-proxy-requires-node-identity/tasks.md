@@ -80,6 +80,36 @@ Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; deci
   - At most two rounds; the main session stops after each round and waits for the user's go.
   - LOW findings (the reviewers' HIGH/MEDIUM/LOW scale) are recorded, not fixed.
   - If HIGH or MEDIUM findings remain after round 2, stop and ask the user.
+
+  Round 1 (2026-12-01, on 9835a97), stopped for the user's go:
+  - **code-reviewer: APPROVE, no HIGH or MEDIUM.**
+    - D1 is implemented exactly (api/node_debug_proxy.go:173-196), and the 502 body carries the message.
+    - Red confirmed on 58f3431, exported with `git archive`: the 1.1 test fails at :224 (got 200), the 1.2 rejection
+      case at :389 (got nil), and 1.3 passes (scratchpad m282-red.log).
+    - Patterns review against design/Anti-pattern.md is clean; no test was weakened.
+    - The Codex adversarial review found nothing material.
+    - gofmt, lint and `-race` are clean.
+  - **security-audit: PASS, no HIGH or MEDIUM.**
+    - Roots never fall back to the system pool. `VerifyConnection` runs on every handshake, and there is no session
+      cache.
+    - An attacker's CA sent as an intermediate is refused.
+    - The 502 body leaks nothing secret.
+    - "Not breaking" holds for the certificates CCattler issues.
+    - Deleting the leaf check fails both new tests (scratchpad m282-audit-runs.txt).
+  - **LOW, recorded and not fixed (each checked in the code or in the audit's runs):**
+    - CR-L1: no test builds a leaf with no extended key usage, or with only `Any`. Check 1 refuses both (D1), but a
+      later change to the rejected deny rule would pass every test. Checked: no such case in
+      api/node_debug_proxy_test.go.
+    - SA-L1: no test catches check 2's `KeyUsages` reverted to `Any`. The mutant tree passes every proxy test. A
+      scratch test (a ServerAuth-only intermediate over a ClientAuth leaf) tells them apart. No impact today, because
+      no CCattler CA signs intermediates.
+    - SA-L2: the API server's own certificate (CN `ccattler-server`, both usages) passes as the debug server for
+      node ID `ccattler-server`. The proxy checks the node ID's form only (`types.ValidateNodeID`,
+      api/node_debug_proxy.go:70), not the reserved IDs. This is missing from design.md Risks. No impact: the API
+      serves no `/debug` routes, so the answer is 404, and the key's holder is already cluster-admin.
+    - SA-L3 (pre-existing, outside M282): an `http://` loopback debug address is still allowed without an identity
+      check, even when the server has agent debug TLS (api/node_debug_proxy.go:145-149). Hardening only: no way was
+      found for a non-root attacker to listen on the API host's loopback.
 - [ ] 3.3 A full Deploy Testbed run on the final commit (job summary says `full run`). Its log shows both proxy lines
   of test/e2e/cluster_test.sh:992-1008: "cca node-inspect, exec and logs OK through the API proxy" and "cca images
   pull OK through the API proxy". Record the run ID.
