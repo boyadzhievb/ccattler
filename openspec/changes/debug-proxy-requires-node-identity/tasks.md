@@ -145,6 +145,34 @@ Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; deci
       - A test in `go test ./...` refuses `| grep -q` in test/e2e scripts.
       - Then a new full Deploy Testbed run.
       - The 19 `| head` pipes are the same early-exit class; they are listed for the user, not changed here.
+    - Done (lead-developer, 2026-12-01):
+      - The count was 51 in six scripts, not 36: cluster_test.sh 28, gate_tls_checks.sh 5, placement_test.sh 2,
+        baremetal_ha_test.sh 8, vm-ha/ha_test.sh 7 and adversarial/run.sh 1. The coordinator extended the scope to
+        all six under this decision.
+      - Guard fd62964: `TestE2EScriptsHaveNoPipedGrepQuiet` (integration/e2e_script_pipes_test.go) lexes every
+        test/e2e/**/*.sh. It skips quoted remote scripts, comments and here-documents. `TestFindPipedQuietGrepsLexing`
+        (16 cases) covers the lexer.
+      - Red: the guard was written and run on the unfixed scripts before any fix (no stash, scratchpad
+        m282-guard-red.log) and gave `--- FAIL`, 51 hits. It was then committed alone.
+      - Fixes 230bd1e: here-strings. Where a producer was piped, its output is captured first and its status kept
+        (`if out=$(cmd) && grep ...`, `|| return`, `|| fail` with the same message). Messages and patterns are
+        unchanged.
+      - Left as is: cluster_test.sh's DNS check, `dig ... | grep -q .`. It is inside the ssh_vm string, so it runs
+        on the VM, without this shell's pipefail.
+      - Checks on 230bd1e:
+        - `go test ./integration/ -run 'TestE2EScriptsHaveNoPipedGrepQuiet|TestFindPipedQuietGrepsLexing'
+          -count=1 -v`: both PASS.
+        - `bash -n` on the six scripts: ok.
+        - `shellcheck -S warning`: no new warnings against HEAD.
+        - `gofmt -l integration/`: empty. golangci-lint: `0 issues.`
+        - `go test ./... -count=1`: exit 0, 20 packages `ok`.
+      - Local repro: the agent-debug check runs on a 200 KB output under `set -Eeuo pipefail` with SIGPIPE ignored,
+        200 times per form. The piped form failed 200 of 200 runs, the here-string form 0. The here-string form still
+        fails when CONTAINERS is missing.
+      - **Follow-up for the user (not changed):** 3 of the 19 `| head` pipes can fail the same way. Each is a
+        `$(... | head -1)` assignment under set -e: cluster_test.sh:946 (`CONTAINER_COUNT`), :1385
+        (`CROSS_NODE_HOST`) and :1818 (`MULTIPORT_CROSS_HOST`). The other 16 are safe: remote, message arguments,
+        `|| true`, or `head -n -1`.
 
 ## Proposal review notes
 
