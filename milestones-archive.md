@@ -2195,6 +2195,52 @@ Found in the M279 security audit (2026-11-24), verified in the code. Priority (u
 
 OpenSpec change: [`separate-cluster-cas`](openspec/changes/archive/2026-11-26-separate-cluster-cas/) (checklist in its `tasks.md`). Approved by the user 2026-11-25 ("do 2": go, full review rigor). Earlier wanted (to be designed): gate and other serving certificates without ClientAuth; etcd clients limited to a dedicated client CA or to known identities (etcd RBAC or a separate CA, compare Kubernetes, whose etcd trusts only its own etcd CA); a test that a gate certificate is refused by etcd and by the API. M279 limits who can reach 2379/tcp; that narrows the exposure but does not fix this. To be proposed as an OpenSpec change.
 
+### Phase 282 — The Debug Proxy Accepts an Agent Certificate of Any Usage (M282, bug, confirmed 2026-12-01)
+
+Found in the M280 security audit (SA-L5, PLAUSIBLE, pre-existing):
+- **The bug:** `api/node_debug_proxy.go:184` verifies the agent debug server's certificate with ExtKeyUsageAny. On
+  clusters from before M280, a gate certificate whose host equals a node ID could pass as that agent's debug server
+  for anyone with a network position between the server and the agent.
+- **First:** reproduce it.
+- **Then:** require a usage or identity that only agent debug servers have. Note that joined node certificates are
+  ClientAuth only today.
+
+**Confirmed on 2026-12-01** (user: "yes, confirm it"):
+- **The code:** `verifyNodeCertificate` (api/node_debug_proxy.go:172-192) checks only the chain to the trusted roots
+  and `CN == node ID`, with `ExtKeyUsageAny`. The roots are the server's mTLS roots
+  (`buildMTLSClientTLSConfig`, cmd/cca/command_server.go:655): the cluster identity CA, or the single CA on the old
+  layout.
+- **Reproduced at unit level,** with a scratchpad test run through `go test -overlay`, never committed. Node
+  `app.example.com`; certificates for that name signed by one CA:
+  - node identity (ClientAuth): accepted, which is correct;
+  - gate certificate, ServerAuth only (old-layout gates today): **accepted**;
+  - gate certificate, ServerAuth + ClientAuth (before M280): **accepted**;
+  - gate certificate from the separate gate CA (the layout since M280): refused.
+- **Who is exposed:** clusters still on the single-CA layout (set up before M280 and never re-initialized), where
+  `resolveGateCertificateIssuer` still signs gate certificates with the cluster CA (PKI_GRAPH.md §1). Node IDs and
+  gate hosts are both lowercase DNS names (types/validate.go:41), so a node named `app.example.com` and a gate
+  for `app.example.com` collide.
+- **The attack needs no network position, which corrects the text above.** The proxy dials the address from
+  `observed/node/{id}/debug_address`. Until M181, any node's etcd client certificate can rewrite that fact
+  (PKI_GRAPH.md §3). So a compromised gate node, which holds the gate key, can point another node's debug address
+  at itself and present the gate certificate. The API server would then proxy that node's `cca exec` and
+  `cca logs` sessions to the attacker (Authorization headers are stripped).
+- **On the new layout:** only node identities and the API server identity (CN `ccattler-server`) chain to the
+  cluster identity CA. A node named `ccattler-server` would match the server's own certificate, but only the
+  server holds its key.
+- **Fix options for the proposal:**
+  - **(A)** Require ClientAuth and refuse a leaf that carries ServerAuth without ClientAuth. Cheap, and it closes
+    today's gate certificates. Pre-M280 gate certificates (both usages) pass until they expire (at most 90 days,
+    M280's accepted residual), and so does the old layout's control-plane `node.pem` (both usages).
+  - **(B)** A dedicated agent debug serving certificate with its own usage or identity, as Kubernetes does with
+    separate kubelet serving and client certificates (`--kubelet-certificate-authority`).
+  - Reserving node IDs that equal gate hosts or `ccattler-server` is a further option.
+
+**Proposal (2026-12-01):** [openspec/changes/archive/2026-12-01-debug-proxy-requires-node-identity/](openspec/changes/archive/2026-12-01-debug-proxy-requires-node-identity/),
+fix option (A). `ccattler-server` is already a reserved node ID (security/enrollment.go:45). A trial EGM review of
+the proposal ran (user decision 2026-12-01). Its findings were checked in the code, and the real ones were applied
+(recorded in the change's tasks.md). **User go 2026-12-01**; the lead-developer applies it.
+
 ### Phase 283 — API Tokens Survive Restarts and Work on Every Replica (M283, security bug)
 
 Found during the M280 rework (CR-H1), 2026-11-25; confirmed in the code by the main session and by the user's review
@@ -2543,6 +2589,7 @@ OpenSpec change: [`t19-tls-alert-refusal`](openspec/changes/archive/2026-11-30-t
 | M275 — Fact Key Constructors Split by Subject | 275 | Refactor (requested 2026-11-24): the 2,634-line `types/keys.go` is split into one file per subject (services, scaling, rollout, placement, instances, nodes, network, volumes, routes, jobs, tenants, cloud, auth, secrets). `keys.go` keeps the layer prefixes and a map of the files. No key path or exported name changes. |
 | M279 — RHEL-Family Install Works | 279 | Bug fix (found 2026-11-24 following the guide on Rocky Linux 9.8): **security:** install.sh left `/usr/local/bin/cca` owned by the installing user in every earlier release, while systemd and `sudo cca` run it as root; it now installs it root:root 0755 (existing hosts: `sudo chown root:root /usr/local/bin/cca`). install.sh now only installs the binary, like kind and Homebrew: it checks the release checksum, installs `cca` root-owned, and on RHEL, AlmaLinux and Rocky restores its SELinux label; cluster prerequisites are in the guide. setup.sh writes and enables its own etcd unit when no package provides one, names real etcd sources, and resets the base unit's `EnvironmentFile`. New `cca init --etcd-client-cidr <cidr>` (repeatable or comma-separated; a network covering every address is refused): setup.sh opens the etcd client port 2379/tcp in firewalld or ufw only to those networks; without it the port stays closed and setup.sh prints the commands that open it. The agent finds distribution CNI plugins; the installation guide covers RHEL, AlmaLinux and Rocky 9 and 10 (containerd from Docker's repository, checksum-pinned etcd). |
 | M280 — Every Cluster-CA Certificate Is an etcd Root Client | 280 | Security fix (found in the M279 security audit, 2026-11-24): gate certificates were issued by the cluster CA with client authentication, and etcd and the API trusted every certificate from that CA, so a gate key was enough to read and write the whole fact store, and a gate named `ccattler-server` was cluster-admin. Gate certificates are now server-only in every cluster. New clusters made by `cca init` have three CAs (`cluster-identity-ca.pem`, `etcd-access-ca.pem`, `gate-https-ca.pem`) and one certificate per process, with self-explanatory file names and a description line in each file; etcd trusts only its own CA, and `cca join` gives each node its own etcd client certificate. Clients of TLS gates now trust `gate-https-ca.pem`. Clusters from earlier releases keep their files, `cca server` warns at every start that they share one CA, and gate certificates issued before the upgrade stay valid as client certificates for up to 90 days; re-initializing with `cca init` separates the CAs. Until M181 every accepted etcd client certificate still has full etcd access, and firewalling etcd's peer port 2380 is the operator's job (see the new port table in the installation guide). User tokens from `cca user token` do not yet survive a server restart (M283). |
+| M282 — The Debug Proxy Accepts an Agent Certificate of Any Usage | 282 | Bug fix (from the M280 security audit, confirmed 2026-12-01): when the API server proxied `cca exec`, `cca logs`, `cca node-inspect` and `cca images` to an agent, it accepted the agent's certificate with any usage. On servers that issue gate certificates from the cluster CA (clusters from before M280, servers without `--gate-ca-cert`, and `cca server --tls`), a gate certificate named like a node could therefore pass as that node's agent. The proxy now also requires the ClientAuth usage that node identity certificates carry and gate certificates don't, and its 502 answer says why. The e2e scripts no longer report a found match as a failure (a piped `grep -q` under pipefail), and a test keeps that pattern out. |
 | M283 — API Tokens Survive Restarts and Work on Every Replica | 283 | Security bug fix (found in the M280 rework, 2026-11-25): the API token signing key was created in memory at every server start, so every `cca user token` token died at a restart and worked only on the HA replica that minted it. The key now lives sealed in the keyring in etcd and is shared by every replica; it fails closed when lost; keys rotate by key ID, and tokens have a maximum lifetime (`cca server --max-user-token-ttl`, default 24h). The cluster's token issuer URL is stored at the first start (`--token-issuer-url`, else the first replica's listen address). Tokens issued before this release must be re-created once. Also in this release: M287, the deploy check T19 judges a TLS refusal by the peer certificate alert (`openssl s_client`, server verified) instead of curl's exit code, so timing no longer decides it; and CI: code pushes run the fast E2E check on testbed-100.77, while the Deploy Testbed runs only by hand. |
 | M284 — Concurrent First Start Can Refuse a Complete Keyring | 284 | Bug fix (found in M280 rework 3, 2026-11-25): when two control-plane replicas started for the first time at once, one could read the store between the other's keyring bootstrap and its own check, and refuse to start with a misleading "restore from backup" error. A replica now decides from one final scan of the keyring area, after the envelope areas, so it loads a keyring another replica has just created; a truly damaged keyring is still refused. |
 | M285 — The Rollout Determinism Test Reads the Wall Clock | 285 | Test bug fix (found in M280 rework 4, 2026-11-25): the determinism test left the rollout and warm-zero controllers on the real clock, so it could fail when two reconciles straddled a second. Both clocks are now frozen at one shared test time, and a guard test fails if any case leaves a controller's clock on the real clock. Test-only; no production code changed. |

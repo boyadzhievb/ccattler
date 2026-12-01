@@ -411,52 +411,6 @@ ingress, never to pods):
 
 To be proposed as an OpenSpec change.
 
-### Phase 282 — The Debug Proxy Accepts an Agent Certificate of Any Usage (M282, bug, confirmed 2026-12-01)
-
-Found in the M280 security audit (SA-L5, PLAUSIBLE, pre-existing):
-- **The bug:** `api/node_debug_proxy.go:184` verifies the agent debug server's certificate with ExtKeyUsageAny. On
-  clusters from before M280, a gate certificate whose host equals a node ID could pass as that agent's debug server
-  for anyone with a network position between the server and the agent.
-- **First:** reproduce it.
-- **Then:** require a usage or identity that only agent debug servers have. Note that joined node certificates are
-  ClientAuth only today.
-
-**Confirmed on 2026-12-01** (user: "yes, confirm it"):
-- **The code:** `verifyNodeCertificate` (api/node_debug_proxy.go:172-192) checks only the chain to the trusted roots
-  and `CN == node ID`, with `ExtKeyUsageAny`. The roots are the server's mTLS roots
-  (`buildMTLSClientTLSConfig`, cmd/cca/command_server.go:655): the cluster identity CA, or the single CA on the old
-  layout.
-- **Reproduced at unit level,** with a scratchpad test run through `go test -overlay`, never committed. Node
-  `app.example.com`; certificates for that name signed by one CA:
-  - node identity (ClientAuth): accepted, which is correct;
-  - gate certificate, ServerAuth only (old-layout gates today): **accepted**;
-  - gate certificate, ServerAuth + ClientAuth (before M280): **accepted**;
-  - gate certificate from the separate gate CA (the layout since M280): refused.
-- **Who is exposed:** clusters still on the single-CA layout (set up before M280 and never re-initialized), where
-  `resolveGateCertificateIssuer` still signs gate certificates with the cluster CA (PKI_GRAPH.md §1). Node IDs and
-  gate hosts are both lowercase DNS names (types/validate.go:41), so a node named `app.example.com` and a gate
-  for `app.example.com` collide.
-- **The attack needs no network position, which corrects the text above.** The proxy dials the address from
-  `observed/node/{id}/debug_address`. Until M181, any node's etcd client certificate can rewrite that fact
-  (PKI_GRAPH.md §3). So a compromised gate node, which holds the gate key, can point another node's debug address
-  at itself and present the gate certificate. The API server would then proxy that node's `cca exec` and
-  `cca logs` sessions to the attacker (Authorization headers are stripped).
-- **On the new layout:** only node identities and the API server identity (CN `ccattler-server`) chain to the
-  cluster identity CA. A node named `ccattler-server` would match the server's own certificate, but only the
-  server holds its key.
-- **Fix options for the proposal:**
-  - **(A)** Require ClientAuth and refuse a leaf that carries ServerAuth without ClientAuth. Cheap, and it closes
-    today's gate certificates. Pre-M280 gate certificates (both usages) pass until they expire (at most 90 days,
-    M280's accepted residual), and so does the old layout's control-plane `node.pem` (both usages).
-  - **(B)** A dedicated agent debug serving certificate with its own usage or identity, as Kubernetes does with
-    separate kubelet serving and client certificates (`--kubelet-certificate-authority`).
-  - Reserving node IDs that equal gate hosts or `ccattler-server` is a further option.
-
-**Proposal (2026-12-01):** [openspec/changes/debug-proxy-requires-node-identity/](openspec/changes/debug-proxy-requires-node-identity/),
-fix option (A). `ccattler-server` is already a reserved node ID (security/enrollment.go:45). A trial EGM review of
-the proposal ran (user decision 2026-12-01). Its findings were checked in the code, and the real ones were applied
-(recorded in the change's tasks.md). **User go 2026-12-01**; the lead-developer applies it.
-
 ### Phase 278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown (M278, bug)
 
 Found in the M267 round-9 review (2026-11-24), verified in the code (`agent/agent.go` `instanceIdentityChanges`). A state publish writes `observed/instance/{id}/ip` only when the IP resolved: `resolvePublishedContainerIP` returns `""` when the network provider fails to allocate, or when the runtime gives no or an invalid IP. Nothing deletes the old value. After a move, the target can then publish `running` with node = target while `ip` still holds the source's IP, so endpoints and the data plane send traffic to the source's address. That breaks the M267 rule "state, node and IP never split" (D4, Flow 35). It is rare in production, where the IP comes from nerdctl's `.NetworkSettings.IPAddress`.
@@ -1168,7 +1122,6 @@ earlier plan to run M281 right after M280 is withdrawn. M291 goes right after M2
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
-| M282 — The Debug Proxy Accepts an Agent Certificate of Any Usage | 282 | Bug fix (from the M280 security audit, confirmed 2026-12-01): when the API server proxied `cca exec`, `cca logs`, `cca node-inspect` and `cca images` to an agent, it accepted the agent's certificate with any usage. On servers that issue gate certificates from the cluster CA (clusters from before M280, servers without `--gate-ca-cert`, and `cca server --tls`), a gate certificate named like a node could therefore pass as that node's agent. The proxy now also requires the ClientAuth usage that node identity certificates carry and gate certificates don't, and its 502 answer says why. The e2e scripts no longer report a found match as a failure (a piped `grep -q` under pipefail), and a test keeps that pattern out. |
 | M291 — The Ansible Roles Open etcd and Other Ports in the Host Firewall | 291 | Bug fix (found by a trial EGM review of the M286 proposal, 2026-12-01): on hosts running ufw, the Ansible common role opened 2379/tcp (etcd clients), 9770/tcp, 4789/udp and the gate ports to any source, and it set the iptables FORWARD policy to ACCEPT on every host, though CCattler manages no host firewall. The fix is decided with the user in the proposal. |
 | M278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown | 278 | Bug fix (found in the M267 round-9 review, 2026-11-24): when an instance's IP could not be resolved, its state was published without an IP and the old value stayed, so after a move the target could show `running` with the source's IP and traffic went there. A serving state is now never published next to another node's IP. |
 | M230 — Hierarchical Service Names Overwrite Other Services | 230 | Bug fix (M217 security audit): a service named `web/image` or `web/instances` compiles its declaration to a key of service `web`, so applying it blanks `web`'s image or count. Names that collide with another service's keys are refused at apply. |
