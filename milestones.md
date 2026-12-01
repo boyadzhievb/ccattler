@@ -451,6 +451,10 @@ Found in the M280 security audit (SA-L5, PLAUSIBLE, pre-existing):
     separate kubelet serving and client certificates (`--kubelet-certificate-authority`).
   - Reserving node IDs that equal gate hosts or `ccattler-server` is a further option.
 
+**Proposal (2026-12-01):** [openspec/changes/debug-proxy-requires-node-identity/](openspec/changes/debug-proxy-requires-node-identity/),
+fix option (A). `ccattler-server` is already a reserved node ID (security/enrollment.go:45). Waiting for the user's
+go; an EGM review of the proposal runs first (trial, user decision 2026-12-01).
+
 ### Phase 278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown (M278, bug)
 
 Found in the M267 round-9 review (2026-11-24), verified in the code (`agent/agent.go` `instanceIdentityChanges`). A state publish writes `observed/instance/{id}/ip` only when the IP resolved: `resolvePublishedContainerIP` returns `""` when the network provider fails to allocate, or when the runtime gives no or an invalid IP. Nothing deletes the old value. After a move, the target can then publish `running` with node = target while `ip` still holds the source's IP, so endpoints and the data plane send traffic to the source's address. That breaks the M267 rule "state, node and IP never split" (D4, Flow 35). It is rare in production, where the IP comes from nerdctl's `.NetworkSettings.IPAddress`.
