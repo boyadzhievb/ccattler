@@ -304,6 +304,21 @@ ee43708); verified in the code and still on master. Milestone by user decision (
 To be proposed as an OpenSpec change. Next after M282 in the bugs-first queue (user decision 2026-12-01: "put it
 after m282").
 
+### Phase 292 — Push E2E Runs Show Green Without Testing (M292, testbed)
+
+Found on 2026-12-01. Milestone by user decision ("create milestone", focus on E2E and deployment).
+- **Seen:**
+  - e2e.yml's first step on y510p, "Skip next to the HA VM set", ends a push run while the HA VM set is up. The
+    cluster test step is skipped, and the run still reports success, in 12–46 seconds.
+  - Every push run from 2026-11-30 to f4f3093 (9 runs) did that. The last E2E that ran the cluster test was
+    42893527947 (1c5e42e, 2026-11-10).
+  - The HA set stays up by the user's choice; it is run by hand when needed.
+- **Why it matters:** a green E2E check reads as evidence, and these weren't.
+- **Wanted (decided in the proposal):** E2E really runs on push, or a run that skipped the cluster test never
+  shows as success, and the job summary says whether the cluster test ran.
+
+To be proposed as an OpenSpec change.
+
 ### Phase 288 — A Changed Service Command Never Reaches Running Instances (M288, bug)
 
 Found on 2026-11-30 during M286 task 1.1 (Rocky 9.8 test host .108, single-host cluster on binary m286-7be4d51).
@@ -1161,6 +1176,7 @@ earlier plan to run M281 right after M280 is withdrawn. M291 goes right after M2
 | M288 — A Changed Service Command Never Reaches Running Instances | 288 | Bug fix (found in M286 task 1.1, 2026-11-30): re-applying a service with a changed `command` updated the store, but running instances kept the old command until something else restarted them. A changed command now rolls out like the other configuration changes. |
 | M289 — Clusters Set Up by Hand Have No Overlay Between Nodes | 289 | Bug fix (found in M286 task 3.2, 2026-11-30): the agent units from `setup.sh` and the install guide never set `--network-mode vxlan`, so every agent ran in local mode on the whole cluster CIDR: two nodes gave out the same container IP and containers on different nodes could not reach each other. Agents now get their own node subnet and the VXLAN overlay. |
 | M290 — Cluster and VIP Ranges Are Never Checked for Overlap | 290 | Bug fix (found during M286, 2026-11-30): `--cluster-cidr` and `--vip-cidr` were never checked against each other or the host's networks, though both must not overlap. `cca init` now refuses an overlapping or unparsable range with a clear message. |
+| M292 — Push E2E Runs Show Green Without Testing | 292 | Testbed (found 2026-12-01): while the HA VM set was up on the E2E host, every push E2E run skipped the cluster test and still reported success; none ran it from 2026-11-10 to 2026-12-01. The fix is decided in the proposal. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
 | M281 — The Testbed Load Balancer Forwards to Gates | 281 | Testbed: HAProxy replaces Caddy on the testbed host and forwards TCP 80/443 unchanged to the gate nodes, as a cloud network load balancer would (user decision 2026-11-25), instead of reading routes, backends and overlay subnets from the API with a token. No API credential to renew and no internal network map outside the cluster. |
 | M276 — Security and Trust Proven by Evidence | 276 | Security and trust (requested 2026-11-24; M277 merged in): a user can check that CCattler is not malware without trusting the project: reproducible, signed releases with provenance and an SBOM verified by install.sh, no outbound connection except configured ones (egress check, air-gapped install), a documented host footprint with an install-then-uninstall test, hardened units, OpenSSF Scorecard and an "Is CCattler safe to try?" page. Then every threat in the threat model maps to a control and every control to a named test or deploy check. An exhaustive route × capability authorization matrix, fuzzing of untrusted input, govulncheck and gosec in CI, adversarial deploy checks (no plaintext secrets, no admin certificate from a join token, no workload access to the debug API), a hardening benchmark checked by `cca security-check` (like kube-bench), a public security model, a disclosure process (SECURITY.md, private reporting, advisories), then a published external audit. |
