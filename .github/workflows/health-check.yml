@@ -15,8 +15,12 @@ jobs:
       - name: Install vmherd
         run: |
           if ! command -v vmherd &>/dev/null; then
-            VMHERD_VERSION=$(curl -sS "https://api.github.com/repos/boyadzhievb/vmherd/releases/latest" | jq -r '.tag_name')
-            curl -sSL "https://github.com/boyadzhievb/vmherd/releases/download/${VMHERD_VERSION}/vmherd-${VMHERD_VERSION}-linux-amd64.tar.gz" -o /tmp/vmherd.tar.gz
+            # -f: an HTTP error fails the step instead of saving GitHub's error page (deploy run 46702483401)
+            VMHERD_VERSION=$(curl -fsS --retry 3 --retry-all-errors \
+              "https://api.github.com/repos/boyadzhievb/vmherd/releases/latest" | jq -r '.tag_name')
+            VMHERD_RELEASE_URL="https://github.com/boyadzhievb/vmherd/releases/download/${VMHERD_VERSION}"
+            curl -fsSL --retry 3 --retry-all-errors -o /tmp/vmherd.tar.gz \
+              "${VMHERD_RELEASE_URL}/vmherd-${VMHERD_VERSION}-linux-amd64.tar.gz"
             sudo tar xzf /tmp/vmherd.tar.gz -C /usr/local/bin/ vmherd
             sudo chmod +x /usr/local/bin/vmherd
           fi

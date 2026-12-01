@@ -90,7 +90,9 @@ jobs:
       - name: Install yq
         run: |
           YQ_VERSION="v4.44.1"
-          curl -sSL "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" -o /tmp/yq
+          # -f: an HTTP error fails the step instead of installing GitHub's error page as the binary (run 46702483401)
+          curl -fsSL --retry 3 --retry-all-errors \
+            "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" -o /tmp/yq
           sudo install -m 755 /tmp/yq /usr/local/bin/yq
           yq --version
 
@@ -109,8 +111,11 @@ jobs:
 
       - name: Install vmherd
         run: |
-          VMHERD_VERSION=$(curl -sS "https://api.github.com/repos/boyadzhievb/vmherd/releases/latest" | jq -r '.tag_name')
-          curl -sSL "https://github.com/boyadzhievb/vmherd/releases/download/${VMHERD_VERSION}/vmherd-${VMHERD_VERSION}-linux-amd64.tar.gz" -o /tmp/vmherd.tar.gz
+          VMHERD_VERSION=$(curl -fsS --retry 3 --retry-all-errors \
+            "https://api.github.com/repos/boyadzhievb/vmherd/releases/latest" | jq -r '.tag_name')
+          VMHERD_RELEASE_URL="https://github.com/boyadzhievb/vmherd/releases/download/${VMHERD_VERSION}"
+          curl -fsSL --retry 3 --retry-all-errors -o /tmp/vmherd.tar.gz \
+            "${VMHERD_RELEASE_URL}/vmherd-${VMHERD_VERSION}-linux-amd64.tar.gz"
           sudo tar xzf /tmp/vmherd.tar.gz -C /usr/local/bin/ vmherd
           sudo chmod +x /usr/local/bin/vmherd
           vmherd version
