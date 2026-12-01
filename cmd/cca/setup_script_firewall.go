@@ -149,8 +149,10 @@ var hostFirewallsInDetectionOrder = []hostFirewall{
 				source.address, listedPort.port, listedPort.protocol, listedPort.ruleComment)
 		},
 		forwardingRules: slices.Concat(
-			ufwRouteRules(network.ContainerBridgeInterface, containersForwardRuleComment, forwardingRuleNeededOnEveryHost),
-			ufwRouteRules("cca-vxlan0", vxlanForwardRuleComment, forwardingRuleNotNeededOnSingleHost),
+			// Only `in` on cca0: `out` would forward into containers from any source (design.md D6, SA-M1).
+			ufwRouteRules(network.ContainerBridgeInterface, []string{"in"}, containersForwardRuleComment,
+				forwardingRuleNeededOnEveryHost),
+			ufwRouteRules("cca-vxlan0", []string{"in", "out"}, vxlanForwardRuleComment, forwardingRuleNotNeededOnSingleHost),
 		),
 	},
 	{
@@ -170,10 +172,11 @@ var hostFirewallsInDetectionOrder = []hostFirewall{
 	},
 }
 
-// ufwRouteRules returns the ufw route rules that let traffic in and out on one interface, with one label.
-func ufwRouteRules(interfaceName string, ruleComment string, label forwardingRuleLabel) []printedForwardingRule {
+// ufwRouteRules returns the ufw route rules that let forwarded traffic through one
+// interface in the given directions ("in", "out"), with one label.
+func ufwRouteRules(interfaceName string, directions []string, ruleComment string, label forwardingRuleLabel) []printedForwardingRule {
 	var routeRules []printedForwardingRule
-	for _, direction := range []string{"in", "out"} {
+	for _, direction := range directions {
 		routeRules = append(routeRules, printedForwardingRule{
 			command: fmt.Sprintf("ufw route allow %s on %s comment '%s'", direction, interfaceName, ruleComment),
 			label:   label,

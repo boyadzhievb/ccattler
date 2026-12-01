@@ -198,7 +198,7 @@ expected: `setup.sh` (below) reconfigures it with TLS. On RHEL, AlmaLinux and Ro
 is the policy for containers. The quick install restores the SELinux label of `cca`, so systemd can run it.
 `setup.sh` changes no firewall rule: when firewalld (or ufw on Debian and Ubuntu) is active, it prints the commands
 that open the cluster's ports and runs none of them (since M286; M279's `setup.sh` opened them). Run them yourself;
-even a single host needs 53/udp and 53/tcp from the cluster CIDR, and on ufw the route rules on `cca0` (see
+even a single host needs 53/udp and 53/tcp from the cluster CIDR, and on ufw `ufw route allow in on cca0` (see
 [Ports and firewalling](#ports-and-firewalling)).
 
 ## Quick install
@@ -360,13 +360,15 @@ your own setup.
 It also prints forwarding rules, each labelled with what needs it (tested on a single host with Rocky 9 and firewalld,
 and Debian 13 and ufw):
 
-- **ufw: `ufw route allow in on cca0` and `ufw route allow out on cca0`: needed on every host.** ufw's packaged
-  forward policy is DROP, which blocks container egress and service VIPs even on a single host.
+- **ufw: `ufw route allow in on cca0`: needed on every host.** ufw's packaged forward policy is DROP, which blocks
+  container egress and service VIPs even on a single host. The rule allows forwarding from containers (egress and
+  VIPs); replies come back through ufw's established-connection rule. `setup.sh` does not print
+  `ufw route allow out on cca0`, which would forward traffic into containers from any source.
 - **ufw: the route rules on `cca-vxlan0`, and firewalld's masquerade: not needed on a single host.** firewalld needs
   no forwarding rule on a single host.
 
 **Hosts set up by an older release:** rerunning `setup.sh` removes nothing. Rules an older `setup.sh` added stay until
-you remove them. Check that the 53 rules and, on ufw, the `cca0` route rules are in place.
+you remove them. Check that the 53 rules and, on ufw, `ufw route allow in on cca0` are in place.
 
 Keep 2380 closed to everything but the etcd members: until M181, etcd's peer port trusts the etcd access CA, which
 also signs every worker's etcd client certificate, so a worker could reach it if the port is left open.
@@ -454,7 +456,7 @@ sudo firewall-cmd --reload
 ```
 
 If a worker runs firewalld or ufw itself, open the same host rules there: 53/udp and 53/tcp from the cluster CIDR,
-4789/udp from the other nodes, and on ufw the route rules on `cca0` (see [Ports and firewalling](#ports-and-firewalling)).
+4789/udp from the other nodes, and on ufw `ufw route allow in on cca0` (see [Ports and firewalling](#ports-and-firewalling)).
 
 Create a join token **on the control-plane host**. It works once, for this worker name, for 15 minutes:
 

@@ -361,6 +361,7 @@ const setupScriptTestClusterCIDR = "10.244.0.0/16"
 // active it prints that firewall's commands for every port it prints (15353/udp,
 // and 53 from the cluster CIDR, included) and the forwarding rules under their
 // labels from the task 1.1 evidence (design.md D5), and runs none of them (M286).
+// On cca0 only the ufw `route allow in` rule is printed; `out` must be absent (D6).
 func TestSetupScriptNeverChangesHostFirewall(t *testing.T) {
 	etcdClientNetworks := parseTestNetworks(t, "192.0.2.0/24")
 	testCases := []struct {
@@ -369,6 +370,7 @@ func TestSetupScriptNeverChangesHostFirewall(t *testing.T) {
 		omitTools            []string // the other firewall's fake is left off PATH
 		hostFirewallInactive bool     // both fakes are installed but report an inactive firewall
 		wantedPrintedText    []string // text the step must print; a multi-line entry pins a label to its rules
+		unwantedPrintedText  []string // text the step must not print
 	}{
 		{name: "firewalld", clusterCIDR: setupScriptTestClusterCIDR, omitTools: []string{"ufw"}, wantedPrintedText: []string{
 			`firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.0.2.0/24" port port="2379" protocol="tcp" accept'`,
@@ -389,10 +391,11 @@ func TestSetupScriptNeverChangesHostFirewall(t *testing.T) {
 			"ufw allow 4789/udp comment 'CCattler VXLAN'",
 			"  # needed on every host:\n" +
 				"  ufw route allow in on cca0 comment 'CCattler containers forward'\n" +
-				"  ufw route allow out on cca0 comment 'CCattler containers forward'\n",
-			"  # not needed on a single host:\n" +
+				"  # not needed on a single host:\n" +
 				"  ufw route allow in on cca-vxlan0 comment 'CCattler VXLAN forward'\n" +
 				"  ufw route allow out on cca-vxlan0 comment 'CCattler VXLAN forward'\n",
+		}, unwantedPrintedText: []string{
+			"route allow out on cca0", // design.md D6: forwarding into containers from any source (SA-M1)
 		}},
 		{name: "default cluster CIDR", omitTools: []string{"ufw"}, wantedPrintedText: []string{
 			`source address="` + network.DefaultClusterCIDR + `" port port="53" protocol="udp"`,
@@ -415,6 +418,11 @@ func TestSetupScriptNeverChangesHostFirewall(t *testing.T) {
 			for _, wantedText := range testCase.wantedPrintedText {
 				if !strings.Contains(stepRun.output, wantedText) {
 					t.Errorf("output lacks %q:\n%s", wantedText, stepRun.output)
+				}
+			}
+			for _, unwantedText := range testCase.unwantedPrintedText {
+				if strings.Contains(stepRun.output, unwantedText) {
+					t.Errorf("output prints %q:\n%s", unwantedText, stepRun.output)
 				}
 			}
 		})

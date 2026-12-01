@@ -90,6 +90,10 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
   Result (2026-11-30, after 2.2 and D5): `gofmt -l cmd/cca/ network/` empty; `golangci-lint run ./cmd/cca/...
   ./network/...` 0 issues; `go test -race -count=1 ./cmd/cca/ ./network/` ok; `go test ./integration/ -run
   TestDocCrossCheck` 5 PASS.
+  Rerun (2026-12-01, after D6): same four commands, the same results (0 issues, ok, ok, 5 PASS). D6 rework:
+  `TestSetupScriptNeverChangesHostFirewall/ufw` now asserts `route allow out on cca0` is absent (by decision D6,
+  not a weakening); red on 686a14e (`output prints "route allow out on cca0"`), green after `ufwRouteRules` took
+  the directions (cca0: `in` only; cca-vxlan0: `in`, `out`).
 - [ ] 3.2 By hand on the hosts from 1.1, with the new binary:
   - `install-host:m286-firewalld-rocky` and `install-host:m286-ufw-debian`: the firewall listing is identical
     before and after setup.sh; with the printed commands applied, the single-host cluster works.
