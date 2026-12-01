@@ -94,7 +94,7 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
   `TestSetupScriptNeverChangesHostFirewall/ufw` now asserts `route allow out on cca0` is absent (by decision D6,
   not a weakening); red on 686a14e (`output prints "route allow out on cca0"`), green after `ufwRouteRules` took
   the directions (cca0: `in` only; cca-vxlan0: `in`, `out`).
-- [ ] 3.2 By hand on the hosts from 1.1, with the new binary:
+- [x] 3.2 By hand on the hosts from 1.1, with the new binary:
   - `install-host:m286-firewalld-rocky` and `install-host:m286-ufw-debian`: the firewall listing is identical
     before and after setup.sh; with the printed commands applied, the single-host cluster works.
   - `install-host:m286-worker-dns`: the .108 control plane with only the printed commands applied, and the .103
@@ -129,6 +129,9 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
       steps A–E). Since then the firewall step only gained printed lines, and `TestSetupScriptNeverChangesHostFirewall`
       shows it still makes no state-changing call. Not rerun on c9e48d1 as a single host.
     - `install-host:m286-worker-dns`: met (above).
+    - User decision 2026-12-01 ("accept the evidence"): `install-host:m286-ufw-debian` stands on the
+      m286-7be4d51 run (1.1), with no single-host rerun on the final binary. D6 (only `in on cca0` printed) was
+      checked on the Debian worker (3.3).
   - **Side observation after the reboot, not M286:** `web` on rocky went `failed` while both nodes again gave out
     addresses from the same 10.100.0.x range. That fits M289 (no overlay; every node uses the whole cluster CIDR)
     and is left to it.
