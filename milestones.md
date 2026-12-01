@@ -260,6 +260,11 @@ Found on 2026-11-30 during M286. Milestone by user decision (2026-12-01).
     overlaps the other range, or that overlaps a network on the host's interfaces or routes, naming both ranges;
   - failing tests first;
   - the proposal decides with the user whether `cca init` also offers the next free range (Docker-style).
+- **Also closes a script injection found in the M286 review** (SA-L1 = CR-L1, LOW, operator input):
+  - An unparsable `--cluster-cidr` ends up in setup.sh as given. A value with a newline and `FIREWALL_COMMANDS`
+    ends the quoted heredoc, and the following text runs as root.
+  - The same flag also reaches the unit heredoc (cmd/cca/command_init.go:687), and so does `--vip-cidr` (:657).
+  - Refusing unparsable ranges covers both CIDR flags; the proposal also checks `--node-id`.
 
 To be proposed as an OpenSpec change.
 

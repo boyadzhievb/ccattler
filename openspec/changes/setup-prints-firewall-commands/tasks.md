@@ -136,6 +136,40 @@ Milestone M286. See proposal.md; requirements in specs/host-setup/spec.md.
 - [ ] 3.3 Independent review: `code-reviewer` (correctness and a patterns review against design/Anti-pattern.md) and
   `security-audit`. At most two rounds; the main session stops after each and waits for the user's go. LOW
   findings are recorded, not fixed.
+  Round 1 (2026-12-01, on d1e3648), stopped for the user's go:
+  - **code-reviewer: APPROVE, no HIGH or MEDIUM.**
+    - The four new tests fail on the base behaviour: a scratch worktree at HEAD with the base firewall step and
+      the base guide (scratchpad red_behavioural.sh/.out).
+    - gofmt, lint, `-race` and the doc cross-checks are clean.
+    - Codex returned one finding, kept as CR-L1.
+    - The base also had a firewalld detection bug: `grep -q running` matched `not running`. It is fixed by
+      `grep -qx running`.
+  - **security-audit: PASS, no HIGH.** setup.sh makes only read-only firewall calls, in all four firewall states,
+    checked with logging fake tools. 2379 is never printed for every source (S2 holds).
+  - **SA-M1 (MEDIUM), verified:** the printed `ufw route allow out on cca0` (setup_script_firewall.go:152,
+    `ufwRouteRules` gives in and out) has no source limit. CCattler's only nftables filter on container traffic
+    is the etcd block on input (network/nftables_dataplane.go:303-312), so any host that routes the cluster CIDR
+    through the node can reach every container port. The guide (website/installation.md:363) explains the rule
+    only as "egress and VIPs".
+    - Checked on the Debian worker (ufw_out_rule_check.sh): with `route allow out on cca0` removed, `egress_ip`,
+      `dns` and `vip_name` all stayed OK for 3 rounds. ufw's own RELATED,ESTABLISHED rule carries the replies.
+      The rule was then restored as printed.
+    - Pending the user's decision.
+  - **LOW, recorded and not fixed:**
+    - SA-L1 = CR-L1 (setup_script_firewall.go:193-200): an unparsable `--cluster-cidr` printed as given can end
+      the quoted heredoc and run as root in setup.sh. Reproduced (scratchpad poc_injection.sh). It is operator
+      input, and the same flag already went unchecked into the unit heredoc (command_init.go:687; `--vip-cidr`
+      at :657). M290 closes it.
+    - SA-L2: the old setup.sh also added ufw rules on hosts where ufw was inactive (the substring match). They
+      become live when ufw is enabled; the upgrade note could say so.
+    - SA-L3: design.md's failure table says "The guide says to manage one firewall", but the guide has no such
+      line.
+    - CR-L2: the literals `"2380"`, `"80"`, `"4789"` and `"cca-vxlan0"` (setup_script_firewall.go:103, 118, 119,
+      153) duplicate unexported constants. This is the lead-developer's recorded leftover.
+    - CR-L3: the doc comment of `TestSetupScriptNeverChangesHostFirewall` (setup_script_etcd_test.go:363-367) is 5
+      lines, against the 4-line rule.
+    - CR-L4: the etcd note repeats `'CCattler etcd clients'` and `proto tcp` (setup_script_firewall.go:324)
+      instead of taking them from the 2379 entry.
 - [ ] 3.4 A full Deploy Testbed run that passes (job summary `full run`); record the run ID.
 
 ## Workflow follow-up
