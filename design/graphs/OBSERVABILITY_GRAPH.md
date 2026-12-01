@@ -561,7 +561,7 @@ executeLogsCommand                                 cmd/cca/command_status.go:258
     ├── discoverInstancePlacement(id) → node
     ├── GET /api/node/debug/{node}/logs?instance=&tail=&since=&timestamps=&follow=&previous=
     │   (nodeDebugProxyURL, cmd/cca/command_node_inspect.go:116)
-    │   └── api handleNodeDebugProxy               api/node_debug_proxy.go:55
+    │   └── api handleNodeDebugProxy               api/node_debug_proxy.go:56
     │       (capability workload.read, cluster scope; forwards the query)
     │       └── agent handleDebugLogs               agent/debug_api.go:409
     │           ├── instance must match runtime.InstanceIDPattern, else 400 (M238 D7)

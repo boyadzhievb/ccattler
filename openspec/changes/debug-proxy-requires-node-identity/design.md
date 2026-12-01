@@ -113,3 +113,12 @@ Alternatives considered:
 ## Migration Plan
 
 None. The check takes effect when the API server restarts on the new binary. Rollback is the previous binary.
+
+## Decisions recorded during apply
+
+- 2026-12-01, lead-developer, for the user to confirm: D3's `newDebugProxyFixtureWithAgentKeyPair(t, agentKeyPair)`
+  can't work as written, because the fixture creates its own CA and a caller can't issue a key pair from it in
+  advance. The helper takes `agentKeyPairIssuer func(*security.CertificateAuthority) tls.Certificate` instead.
+  Names and behaviour are as in D3. Test-only; no requirement or decision changes.
+- 2026-12-01, main session: design/graphs/OBSERVABILITY_GRAPH.md:564 points at `handleNodeDebugProxy` on line 56.
+  The new `slices` import moved it. The file is outside the tasks' file list.
