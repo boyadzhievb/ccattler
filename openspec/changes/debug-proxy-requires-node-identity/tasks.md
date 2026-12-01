@@ -139,6 +139,12 @@ Milestone M282. See proposal.md; requirements in specs/cluster-pki/spec.md; deci
       gate_tls_checks.sh 5, placement_test.sh 2).
     - Earlier full runs passed this check (46633724210 and before). Not rerun until green; the fix is for the user
       to decide.
+    - **User decision 2026-12-01: option A.**
+      - Every piped `grep -q` in test/e2e becomes a here-string (or an output captured first), without weakening
+        any check: a producer failure that failed a check before still fails it.
+      - A test in `go test ./...` refuses `| grep -q` in test/e2e scripts.
+      - Then a new full Deploy Testbed run.
+      - The 19 `| head` pipes are the same early-exit class; they are listed for the user, not changed here.
 
 ## Proposal review notes
 
