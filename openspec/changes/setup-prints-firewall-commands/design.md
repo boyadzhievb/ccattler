@@ -95,3 +95,18 @@ The task 1.1 evidence is in tasks.md: Rocky 9.8 with firewalld and Debian 13 wit
   and E). Whether several nodes need them is decided by task 3.2 (the two-node check). If they aren't needed there
   either, removing them is a further decision for the user.
 - The spec's firewalld and ufw scenarios and the labelled-forwarding scenario are updated to match.
+
+### D6: Only `ufw route allow in on cca0` is printed (2026-12-01, user decision "do a" on review finding SA-M1)
+
+- **The finding:** security-audit SA-M1. `ufw route allow out on cca0` allows forwarding into containers from any
+  source. CCattler filters nothing on forwarded container traffic, so any host routing the cluster CIDR through the
+  node would reach every container port.
+- **The evidence it isn't needed:** on the Debian ufw worker, with only `route allow in on cca0` (and with the
+  `cca-vxlan0` rules), container egress, DNS and the VIP stayed OK for 3 rounds (tasks.md 3.3). Replies come back
+  through ufw's RELATED,ESTABLISHED rule.
+- **The change:**
+  - The printed ufw rules on `cca0` become the `in` rule only, still labelled "needed on every host".
+  - The guide says what that rule allows: forwarding from containers.
+  - The `cca-vxlan0` pair is unchanged (its several-node need waits for M289).
+- **The test:** `TestSetupScriptNeverChangesHostFirewall` stops expecting the `out` rule and asserts that it's
+  absent. That changes an assertion by decision; it doesn't weaken it.
