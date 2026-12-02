@@ -5,9 +5,15 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
 
 ## 1. Tests that fail first
 
-- [ ] 1.1 Add `TestAnsibleRolesNeverChangeHostFirewall` and `TestControlplaneRoleShowsSetupScriptOutput` in
+- [x] 1.1 Add `TestAnsibleRolesNeverChangeHostFirewall` and `TestControlplaneRoleShowsSetupScriptOutput` in
   `integration/` (design.md D3). Commit them alone and record both **failing** on today's roles
   (`go test ./integration/ -run 'TestAnsibleRoles|TestControlplaneRole' -count=1`).
+  - Added in `integration/ansible_firewall_test.go`, with `TestAnsibleFirewallGuardFindsNestedTasks` (in-memory
+    file: block/rescue/always and play pre_tasks/tasks are found; CCA_*/CNI-* chain clean-up, `nft delete table ip
+    cca` and `firewall-cmd --state` pass). Red on today's roles (2026-12-02), `FAIL`, the only hits:
+    `roles/common/tasks/main.yml: task "Allow VXLAN traffic through ufw" uses the ufw module`;
+    `... task "Set iptables FORWARD policy to ACCEPT for overlay routing" sets an iptables chain policy with the
+    iptables module`; `roles/controlplane/tasks/main.yml: task "Run setup script" does not register its result`.
 
 ## 2. Implementation
 
