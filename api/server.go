@@ -725,12 +725,26 @@ func (apiServer *Server) applyViaPolicyGate(responseWriter http.ResponseWriter, 
 		return
 	}
 	if !result.Allowed {
-		responseWriter.WriteHeader(limitCheck.refusalStatusOr(http.StatusForbidden))
+		responseWriter.WriteHeader(limitCheck.refusalStatusOr(policyGateDenialStatus(result.Stage)))
 		_ = json.NewEncoder(responseWriter).Encode(applyResponse{Error: result.Stage + ": " + result.Reason})
 		return
 	}
 	limitCheck.recordCommittedApprovals()
 	_ = json.NewEncoder(responseWriter).Encode(applyResponse{OK: true, FactsSet: len(result.Facts), Warnings: limitCheck.warnings})
+}
+
+// policyGateInputStages are the policy gate stages that refuse the
+// configuration itself rather than the principal.
+var policyGateInputStages = map[string]bool{"syntax": true, "schema": true}
+
+// policyGateDenialStatus answers a configuration the gate cannot parse or
+// compile with 400, as the direct path does (M230: an invalid service name is
+// refused the same on both paths); every other denial stays 403.
+func policyGateDenialStatus(denialStage string) int {
+	if policyGateInputStages[denialStage] {
+		return http.StatusBadRequest
+	}
+	return http.StatusForbidden
 }
 
 // applyDirect parses, compiles, and writes facts without policy evaluation.

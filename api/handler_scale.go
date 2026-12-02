@@ -60,9 +60,13 @@ func (apiServer *Server) handleScale(responseWriter http.ResponseWriter, request
 		writeJSONError(responseWriter, "service and non-negative instances required", http.StatusBadRequest)
 		return
 	}
-	if validateError := types.ValidateResourceName(body.Service); validateError != nil {
-		writeJSONError(responseWriter, validateError.Error(), http.StatusBadRequest)
-		return
+	// The service name rule of every write path (M230 D3) first, so a
+	// reserved segment is named; the resource name check stays as well.
+	for _, validateName := range []func(string) error{types.ValidateServiceName, types.ValidateResourceName} {
+		if validateError := validateName(body.Service); validateError != nil {
+			writeJSONError(responseWriter, validateError.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 
 	declaration, getError := apiServer.factStore.Get(request.Context(), types.KeyDesiredService(body.Service))

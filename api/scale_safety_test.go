@@ -328,15 +328,22 @@ func TestApplyAboveLimitNeedsApproval(t *testing.T) {
 		"instances": serviceConfiguration("web", aboveLimit),
 		"scale min": fmt.Sprintf("service web {\n  image nginx:1.28\n  scale {\n    horizontal {\n      min %d\n      max %d\n      target cpu = 60%%\n    }\n  }\n}\n", aboveLimit, aboveLimit),
 		"scale max": fmt.Sprintf("service web {\n  image nginx:1.28\n  scale {\n    horizontal {\n      min 1\n      max %d\n      target cpu = 60%%\n    }\n  }\n}\n", aboveLimit),
-		// Security audit finding: web/instances compiles its marker to web's count key.
+		// Security audit finding: web/instances compiled its marker to web's count
+		// key. Since M230 the name itself is refused before the limit check, so
+		// the refusal names web/instances instead of the count.
 		"count shadowed by web/instances": serviceConfiguration("web", aboveLimit) + serviceConfiguration("web/instances", 1),
 	}
+	refusalTextByCountSource := map[string]string{"count shadowed by web/instances": "web/instances"}
 	for applyPath, testServer := range newApplyLimitTestServers(t) {
 		for countSource, configuration := range configurations {
 			statusCode, body := applyAsUser(testServer.apiServer, "admin", configuration, 0)
-			if statusCode != http.StatusBadRequest || !strings.Contains(body, "web") || !strings.Contains(body, fmt.Sprint(aboveLimit)) {
-				t.Errorf("%s, %s %d without approval: HTTP %d %s, want 400 naming web and %d",
-					applyPath, countSource, aboveLimit, statusCode, body, aboveLimit)
+			refusalText := refusalTextByCountSource[countSource]
+			if refusalText == "" {
+				refusalText = fmt.Sprint(aboveLimit)
+			}
+			if statusCode != http.StatusBadRequest || !strings.Contains(body, "web") || !strings.Contains(body, refusalText) {
+				t.Errorf("%s, %s %d without approval: HTTP %d %s, want 400 naming web and %s",
+					applyPath, countSource, aboveLimit, statusCode, body, refusalText)
 			}
 			if marker, _ := testServer.factStore.Get(context.Background(), types.KeyDesiredService("web")); marker != nil && marker.Revision != 0 {
 				t.Errorf("%s, %s: refused apply wrote the declaration of web", applyPath, countSource)

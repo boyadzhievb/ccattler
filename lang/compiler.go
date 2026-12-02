@@ -277,6 +277,12 @@ func validateServiceDeclarationFields(serviceDecl ServiceDecl, sourceLines []str
 			SourceLine: sourceLineAt(sourceLines, serviceDecl.Line),
 		}
 	}
+	if nameError := types.ValidateServiceName(serviceDecl.Name); nameError != nil {
+		return &ParseError{ // the name rule of every write path (M230 D3)
+			Line: serviceDecl.Line, Message: nameError.Error(),
+			SourceLine: sourceLineAt(sourceLines, serviceDecl.Line),
+		}
+	}
 	if serviceDecl.Image == "" {
 		return &ParseError{
 			Line: serviceDecl.Line, Message: fmt.Sprintf("service %q requires an image", serviceDecl.Name),

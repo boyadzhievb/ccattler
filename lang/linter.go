@@ -26,6 +26,7 @@ type LintDiagnostic struct {
 // and invalid values — without writing anything to the fact store.
 func Lint(file *File) []LintDiagnostic {
 	var diagnostics []LintDiagnostic
+	diagnostics = append(diagnostics, lintServiceNames(file)...)
 	diagnostics = append(diagnostics, lintDuplicateNames(file)...)
 	diagnostics = append(diagnostics, lintMissingRequiredFields(file)...)
 	diagnostics = append(diagnostics, lintPortRanges(file)...)
@@ -33,6 +34,19 @@ func Lint(file *File) []LintDiagnostic {
 	diagnostics = append(diagnostics, lintTCPHealthWithoutExpose(file)...)
 	diagnostics = append(diagnostics, lintResourceValues(file)...)
 	diagnostics = append(diagnostics, ApplyTimeWarnings(file)...)
+	return diagnostics
+}
+
+// lintServiceNames reports, as an error, each service name apply would refuse,
+// with the same rule and message as the compiler (types.ValidateServiceName,
+// M230 D3).
+func lintServiceNames(file *File) []LintDiagnostic {
+	var diagnostics []LintDiagnostic
+	for _, serviceDecl := range file.Services {
+		if nameError := types.ValidateServiceName(serviceDecl.Name); nameError != nil {
+			diagnostics = append(diagnostics, LintDiagnostic{Severity: "error", Message: nameError.Error(), Line: serviceDecl.Line})
+		}
+	}
 	return diagnostics
 }
 

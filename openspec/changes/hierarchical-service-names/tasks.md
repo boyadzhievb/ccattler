@@ -61,9 +61,12 @@ M230. Every group lands its own tests and docs. Failing tests are recorded (comm
 
 ## 3. Write paths
 
-- [ ] 3.1 `lang.Compile` calls `ValidateServiceName` (covers apply through gate and direct, `--simulate`, `cca run`). Verify 0.1 passes
-- [ ] 3.2 `cca lint` and `cca apply --simulate`: `cmd/cca/TestLintAndSimulateRefuseServiceNameWithFieldRoot`
-- [ ] 3.3 Scale API: `api/TestScaleRefusesServiceNameWithFieldRoot`
+- [x] 3.1 `lang.Compile` calls `ValidateServiceName` (covers apply through gate and direct, `--simulate`, `cca run`). Verify 0.1 passes
+  - 2026-12-02: `validateServiceDeclarationFields` (lang/compiler.go) calls `types.ValidateServiceName`. `go test -count=1 ./lang -run TestCompileRefusesServiceNamesWithFieldRoots` → ok; `./api -run TestApplyRefusesServiceNameWithFieldRoot` → ok on both paths after the gate answers syntax/schema denials with 400 (design.md decision). Two M217 tests that compiled `big/instances`/`web/instances` adapted without dropping their assertion (design.md decision).
+- [x] 3.2 `cca lint` and `cca apply --simulate`: `cmd/cca/TestLintAndSimulateRefuseServiceNameWithFieldRoot`
+  - 2026-12-02: `lang.Lint` gets `lintServiceNames` (same rule and message); `--simulate` compiles through `lang.Compile`. Red with lang/compiler.go and lang/linter.go stashed: `cca lint …/names.cca: exit 0, output "…names.cca: ok"` and `cca apply --simulate …: exit 0`; passes after.
+- [x] 3.3 Scale API: `api/TestScaleRefusesServiceNameWithFieldRoot`
+  - 2026-12-02: `handleScale` runs `ValidateServiceName` before `ValidateResourceName` (kept). The test scales a stored legacy `web/image`: 400 naming `segment "image"`, counts unchanged. Red with api/handler_scale.go stashed: the 400 came from `ValidateResourceName` and did not name the segment (`answer {"error":"resource name \"web/image\" is invalid: …"} does not mention "segment \"image\""`); passes after. `go test -count=1 ./...`: only the group-4/4b tests fail (`TestApplyRefusedOverStoredNameCollision`, `TestServerReportsStoredInvalidServiceNames`, `TestNetworkControllerRemovesServiceDNSFacts`, `TestDNSServerResolvesNestedServiceName`); golangci-lint 0 issues.
 
 ## 4. Stored damage
 
