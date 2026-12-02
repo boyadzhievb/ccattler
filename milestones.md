@@ -286,6 +286,18 @@ Found on 2026-12-02 in the "Test" workflow, run 46867919549 on d28e802.
 
 To be proposed as an OpenSpec change.
 
+### Phase 295 — Stateful Per-Ordinal DNS Names Never Resolve (M295, bug)
+
+Found on 2026-12-02 while planning M230 group 4b; verified in the code.
+- **Seen:** the stateful DNS controller writes `network/dns/instance/{id}` = `{service}-{ordinal}.cca.local={ip}`
+  (controllers/stateful_dns.go:108, :131). No code reads those facts: the DNS server tries the service VIP, then
+  container hostnames (network/resolver.go:84, :94; NETWORK_GRAPH §4). NETWORK_GRAPH.md:828 says the DNS forwarder
+  reads them; it does not. So `db-0.cca.local` answers NXDOMAIN for every stateful service.
+- **Wanted (decided in the proposal):** per-ordinal names resolve, with a failing test first; the nested form
+  (`db-0.payments.cca.local`, D9 of M230) defined here; the graph corrected.
+
+User decision 2026-12-02 ("yes"): its own milestone, not part of M230. To be proposed as an OpenSpec change.
+
 ### Phase 294 — The Worker Role Exposes the Join Token in Ansible Output and the Process List (M294, bug)
 
 Found on 2026-12-02 by the M291 security audit (out of M291's scope); verified in the code.
@@ -1175,6 +1187,7 @@ earlier plan to run M281 right after M280 is withdrawn. M291 goes right after M2
 | M290 — Cluster and VIP Ranges Are Never Checked for Overlap | 290 | Bug fix (found during M286, 2026-11-30): `--cluster-cidr` and `--vip-cidr` were never checked against each other or the host's networks, though both must not overlap. `cca init` now refuses an overlapping or unparsable range with a clear message. |
 | M293 — Stateful Ordered-Startup Test Times Out Without a Code Change | 293 | Test bug (found 2026-12-02): `TestStatefulServiceThreeInstancesOrderedStartup` timed out waiting for the first stateful instance in a race run, on code that had just passed. The cause (the test or the stateful controller) is found and fixed. |
 | M294 — The Worker Role Exposes the Join Token in Ansible Output and the Process List | 294 | Bug fix (found by the M291 security audit, 2026-12-02): the Ansible worker role printed the worker's join token in verbose runs and passed it to `cca join` as a command argument, visible in the process list. The fix is decided with the user in the proposal. |
+| M295 — Stateful Per-Ordinal DNS Names Never Resolve | 295 | Bug fix (found 2026-12-02 during M230): stateful services' per-ordinal names like `db-0.cca.local` were written to the store but never served, so they answered NXDOMAIN. The fix is decided with the user in the proposal. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
 | M281 — The Testbed Load Balancer Forwards to Gates | 281 | Testbed: HAProxy replaces Caddy on the testbed host and forwards TCP 80/443 unchanged to the gate nodes, as a cloud network load balancer would (user decision 2026-11-25), instead of reading routes, backends and overlay subnets from the API with a token. No API credential to renew and no internal network map outside the cluster. |
 | M276 — Security and Trust Proven by Evidence | 276 | Security and trust (requested 2026-11-24; M277 merged in): a user can check that CCattler is not malware without trusting the project: reproducible, signed releases with provenance and an SBOM verified by install.sh, no outbound connection except configured ones (egress check, air-gapped install), a documented host footprint with an install-then-uninstall test, hardened units, OpenSSF Scorecard and an "Is CCattler safe to try?" page. Then every threat in the threat model maps to a control and every control to a named test or deploy check. An exhaustive route × capability authorization matrix, fuzzing of untrusted input, govulncheck and gosec in CI, adversarial deploy checks (no plaintext secrets, no admin certificate from a join token, no workload access to the debug API), a hardening benchmark checked by `cca security-check` (like kube-bench), a public security model, a disclosure process (SECURITY.md, private reporting, advisories), then a published external audit. |

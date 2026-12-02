@@ -181,3 +181,10 @@ No data migration. On upgrade the startup report lists any invalid stored names;
   never is). Without it, valid field paths ending in `/image` (a tag or config file named `image`:
   `desired/service/web/tag/image`) would be reported as invalid services `web/tag`, and D6 would then refuse every
   apply of `web`. Covered by `types/TestFindStoredServiceNameCollisions`.
+- **2026-12-02, user decision ("yes"): nested container hostnames in M230; per-ordinal stateful DNS split out.**
+  The runtime names a container `{service}-{id prefix}` (runtime/runtime.go:185), so `payments/db` gets the
+  hostname `payments/db-abc1234567`, and its hostname DNS record cannot be queried. In 4b, a nested service's
+  container hostname and its `network/dns/hostname/` record use D9's reversed form, `db-abc1234567.payments`
+  (runtime and `buildContainerHostname`, controllers/hostname_dns.go:57, stay in step); flat names are unchanged.
+  Per-ordinal stateful DNS (`network/dns/instance/`, `db-0.cca.local`) is written but never read, for flat services
+  too: it becomes its own bug milestone, M295, which also defines its nested form.
