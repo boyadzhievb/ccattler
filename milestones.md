@@ -286,6 +286,29 @@ Found on 2026-12-02 in the "Test" workflow, run 46867919549 on d28e802.
 
 To be proposed as an OpenSpec change.
 
+### Phase 294 — The Worker Role Exposes the Join Token in Ansible Output and the Process List (M294, bug)
+
+Found on 2026-12-02 by the M291 security audit (out of M291's scope); verified in the code.
+- **Seen, verified in the code:** `deploy/ansible/roles/worker/tasks/main.yml:20-37`:
+  - "Create join token for this worker" registers `cca token create`'s output, and "Extract token value from
+    output" keeps it in a fact. Neither task has `no_log`, so an `ansible-playbook -v` run prints the token
+    (e2e-ha.yml runs with `-v`, and the repository's Actions logs are public).
+  - "Join cluster via cca join" passes the token as a command argument, so other local users on the worker see it
+    in the process list while `cca join` runs.
+  - `cca join` accepts the token only as its second argument (`parseJoinCommandArgs`, cmd/cca/command_misc.go:186):
+    no file, stdin or environment option.
+- **What limits it:** the token is bound to the worker's node ID, lasts 15 minutes and is deleted at enrollment
+  (`commitEnrollment`, design/graphs/AUTHN_GRAPH.md "EnrollNode"). A leaked token matters while it is unused:
+  between creation and join, or for 15 minutes after a failed join. Then it can enroll that node ID with someone
+  else's key.
+- **Not checked:** whether any kept public log already shows a token (run 45442758269's log has no worker join
+  lines).
+- **Wanted (decided in the proposal):** the role never shows the token (`no_log` on the three tasks) and never puts
+  it in an argument, which needs a way for `cca join` to read it other than argv; a failing check first.
+
+In the bugs-first queue with the other open bugs (M288–M290, M293); its place there is the user's decision.
+To be proposed as an OpenSpec change.
+
 ### Phase 288 — A Changed Service Command Never Reaches Running Instances (M288, bug)
 
 Found on 2026-11-30 during M286 task 1.1 (Rocky 9.8 test host .108, single-host cluster on binary m286-7be4d51).
@@ -1152,6 +1175,7 @@ earlier plan to run M281 right after M280 is withdrawn. M291 goes right after M2
 | M289 — Clusters Set Up by Hand Have No Overlay Between Nodes | 289 | Bug fix (found in M286 task 3.2, 2026-11-30): the agent units from `setup.sh` and the install guide never set `--network-mode vxlan`, so every agent ran in local mode on the whole cluster CIDR: two nodes gave out the same container IP and containers on different nodes could not reach each other. Agents now get their own node subnet and the VXLAN overlay. |
 | M290 — Cluster and VIP Ranges Are Never Checked for Overlap | 290 | Bug fix (found during M286, 2026-11-30): `--cluster-cidr` and `--vip-cidr` were never checked against each other or the host's networks, though both must not overlap. `cca init` now refuses an overlapping or unparsable range with a clear message. |
 | M293 — Stateful Ordered-Startup Test Times Out Without a Code Change | 293 | Test bug (found 2026-12-02): `TestStatefulServiceThreeInstancesOrderedStartup` timed out waiting for the first stateful instance in a race run, on code that had just passed. The cause (the test or the stateful controller) is found and fixed. |
+| M294 — The Worker Role Exposes the Join Token in Ansible Output and the Process List | 294 | Bug fix (found by the M291 security audit, 2026-12-02): the Ansible worker role printed the worker's join token in verbose runs and passed it to `cca join` as a command argument, visible in the process list. The fix is decided with the user in the proposal. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
 | M281 — The Testbed Load Balancer Forwards to Gates | 281 | Testbed: HAProxy replaces Caddy on the testbed host and forwards TCP 80/443 unchanged to the gate nodes, as a cloud network load balancer would (user decision 2026-11-25), instead of reading routes, backends and overlay subnets from the API with a token. No API credential to renew and no internal network map outside the cluster. |
 | M276 — Security and Trust Proven by Evidence | 276 | Security and trust (requested 2026-11-24; M277 merged in): a user can check that CCattler is not malware without trusting the project: reproducible, signed releases with provenance and an SBOM verified by install.sh, no outbound connection except configured ones (egress check, air-gapped install), a documented host footprint with an install-then-uninstall test, hardened units, OpenSSF Scorecard and an "Is CCattler safe to try?" page. Then every threat in the threat model maps to a control and every control to a named test or deploy check. An exhaustive route × capability authorization matrix, fuzzing of untrusted input, govulncheck and gosec in CI, adversarial deploy checks (no plaintext secrets, no admin certificate from a join token, no workload access to the debug API), a hardening benchmark checked by `cca security-check` (like kube-bench), a public security model, a disclosure process (SECURITY.md, private reporting, advisories), then a published external audit. |
