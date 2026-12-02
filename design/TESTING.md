@@ -80,7 +80,7 @@ Three vmherd VMs (Debian cloud image) on testbed-100.77, attached to the host br
 - Images come from the `registry:2` container on testbed-100.77 (`192.168.100.77:5000`).
 - VMs stay running after a run (failed runs keep them for inspection); destroy with `cd test/e2e/vm-lan && vmherd destroy`.
 
-Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; runs on every code push and by hand; a push run is skipped while the HA set is up, see "HA cluster on testbed-100.77")
+Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; runs on every code push and by hand; every run runs the cluster test)
 
 ### Deploy cluster (libvirt VMs on m4800)
 
@@ -194,7 +194,7 @@ sudo systemctl start actions.runner.boyadzhievb-ccattler.y510p.service
 
 The HA servers listen on the host IP only: on a control-plane host use `CCA_API=<host ip>:9770 sudo -E cca …`.
 
-Since 2026-11-30, `e2e.yml` runs again on every code push (the fast check, whoami). While the HA set is up, a push run is skipped with a notice and never stops it; a manual `e2e.yml` run refuses to start next to it. `e2e-extended.yml` and `upgrade-test.yml` stay manual only.
+Since 2026-11-30, `e2e.yml` runs again on every code push (the fast check, whoami). `e2e-extended.yml` and `upgrade-test.yml` stay manual only.
 
 ## Root key rotation (runbook, M178)
 

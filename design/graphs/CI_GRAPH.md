@@ -25,7 +25,7 @@ Test levels, testbeds and check groups are explained in [TESTING.md](../TESTING.
 | `pages.yml` (website) | yes | — | yes | — | GitHub |
 | `release.yml` (release build and assets) | tag push | — | — | — | GitHub |
 | `dependency-review.yml`, `pr-quality.yml`, `pr-security.yml` | — | yes | — | — | GitHub |
-| **`e2e.yml`** (fast check: whoami on the LAN cluster) | **yes**, code changes only; skipped while the HA set is up | — | yes | — | **y510p** |
+| **`e2e.yml`** (fast check: whoami on the LAN cluster) | **yes**, code changes only | — | yes | — | **y510p** |
 | `e2e-extended.yml` | — | — | yes | — | y510p |
 | `e2e-ha.yml` (HA checks on `vm-ha-lan`) | — | — | yes | — | y510p |
 | `upgrade-test.yml` (`cluster_test.sh --upgrade`) | — | — | yes | — | y510p |
@@ -39,7 +39,7 @@ Pushes of only those files start no cluster run.
 
 ```
 git push ──► GitHub-hosted: test, auth, security, aws-emulator, codeql, trivy, install, pages
-        └──► y510p: e2e.yml fast check (whoami, LAN cluster)    ← skipped while the HA set is up
+        └──► y510p: e2e.yml fast check (whoami, LAN cluster)
 
 by hand ──► m4800: deploy-testbed.yml full run   ← the run that closes a milestone (job summary "full run")
         ──► y510p: e2e-ha.yml / upgrade-test.yml / e2e-extended.yml as needed
