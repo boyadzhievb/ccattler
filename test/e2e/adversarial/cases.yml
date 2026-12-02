@@ -194,6 +194,32 @@
       expect_exit: 0
       must_not_contain: ["adv-scale-bound"]
 
+# --- M230: service names (spec service-naming) ---
+
+- name: apply-reserved-service-segment
+  description: "M230: a nested name whose segment is a service field (adv-reserved/image) is refused naming it, and the apply writes nothing"
+  identity: adv-writer
+  files:
+    # instances 0: nothing runs even if the refusal regresses.
+    - path: /tmp/adv-reserved-segment.cca
+      content: |
+        service adv-reserved {
+            image nginx:1.27
+            instances 0
+        }
+        service adv-reserved/image {
+            image nginx:1.27
+            instances 0
+        }
+  steps:
+    - command: "apply /tmp/adv-reserved-segment.cca"
+      expect_exit: 1
+      must_contain: ["adv-reserved/image", "is reserved"]
+    - command: "get services"
+      as: adv-admin
+      expect_exit: 0
+      must_not_contain: ["adv-reserved"]
+
 # --- Authorization: role escalation ---
 
 - name: reader-cannot-grant-roles
