@@ -53,6 +53,19 @@ a delete. The publish budget in `preparePublishChangesWithHostPorts` (100 − 2 
 
 ## Decisions recorded during apply
 
+- **2026-12-02, user decision ("yes", option A) on review round 1's HIGH 1 — D1 is narrowed.** An empty IP can mean
+  "not known": the production agent (containerd, no network provider) adopts running containers after an unclean
+  restart with no IP (runtime/containerd.go:207, only `Start` fills `containerCNIStates`, :462). So:
+  - only a publish right after this agent **started** the container (the start path, which a move target always
+    takes) deletes `ip` and `network/allocation` when it resolved no IP: a fresh start that yields no IP has none;
+  - every other publish (running path, adopted containers, non-running states) never deletes them; it puts a
+    resolved IP as before;
+  - accepted gap: a target agent that crashes between starting the container and its first publish adopts it on
+    the running path, so the source's IP can survive there until the container restarts. Recovering the IP on
+    adoption (option C) is left for its own milestone; option B (compare the stored node) was not chosen.
+  - The spec requirement and the failure table follow this; the sweep test keeps its move cases, and a new test
+    covers an adopted container that reports no IP.
+
 - **2026-12-02, main session — test fixtures that inject an IP the agent never resolves.** With D1 the next
   publish deletes such an IP, so fixtures must let the agent resolve its own IP; no requirement or assertion changes.
   `TestAgentReportsHealthy`/`Unhealthy` (agent/agent_test.go) give the agent `staticNetworkProvider{127.0.0.1}`

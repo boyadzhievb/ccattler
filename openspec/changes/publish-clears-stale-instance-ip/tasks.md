@@ -94,6 +94,18 @@ decision.
   - L4: receiver `failingProvider` doesn't match its type `failingAllocationNetworkProvider`
     (agent/instance_write_audit_test.go:91).
 
+- **User decision 2026-12-02 ("yes"): option A** (design.md "Decisions recorded during apply"). Rework 1 below.
+
+## Rework 1 (option A)
+
+- [ ] R1.1 Add `TestAdoptedInstanceWithUnknownIPKeepsPublishedIP` (spec scenario "An adopted container whose IP
+  the agent does not know") and record it **failing** on ea3cc7c.
+- [ ] R1.2 Only the publish right after this agent started the container deletes `ip` and `network/allocation`
+  without an IP; every other publish only puts a resolved IP. R1.1, the sweep (including `move target, no IP`) and
+  `TestPublishWithoutIPWritesNoIPKeys` pass. Update Flow 35, INSTANCE_LIFECYCLE_GRAPH.md and CALL_GRAPH.md.
+- [ ] R1.3 Recheck the fixture changes of 48f1503 (agent_test.go, the resilience helper): keep them only if still
+  needed, and record which. gofmt, golangci-lint, `go test ./... -count=1`, `openspec validate --strict`.
+
 ## Review notes
 
 - 2026-12-02, Codex stop-time check, recorded only (stop-hook findings never trigger work): "the integration
