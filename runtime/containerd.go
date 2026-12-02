@@ -30,6 +30,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 
 	"github.com/boyadzhievb/ccattler/logging"
+	"github.com/boyadzhievb/ccattler/types"
 )
 
 // containerdNamespace is the containerd namespace used for all CCattler workloads.
@@ -433,7 +434,7 @@ func (containerdRuntime *ContainerdRuntime) Start(ctx context.Context, spec Spec
 		}
 		assignedIP = extractIPFromCNIResult(cniResult)
 		if spec.ServiceName != "" && assignedIP != "" && assignedIP != spec.IP {
-			containerHostname := buildUniqueContainerHostname(spec.ServiceName, spec.ID)
+			containerHostname := types.ContainerHostname(spec.ServiceName, spec.ID)
 			hostsContent := generateHostsFile(containerHostname, assignedIP)
 			hostsHostPath := filepath.Join(ContainerdLogBaseDir, spec.ID, "config", "hosts")
 			_ = os.WriteFile(hostsHostPath, []byte(hostsContent), 0644) // #nosec G306
@@ -558,7 +559,7 @@ func (containerdRuntime *ContainerdRuntime) buildOCISpecOptions(spec Spec, netns
 	var bindMounts []specs.Mount
 
 	if spec.ServiceName != "" {
-		containerHostname := buildUniqueContainerHostname(spec.ServiceName, spec.ID)
+		containerHostname := types.ContainerHostname(spec.ServiceName, spec.ID)
 		ociOptions = append(ociOptions, oci.WithHostname(containerHostname))
 		bindMounts = append(bindMounts, writeContainerHostsFile(spec.ID, containerHostname, spec.IP))
 	}

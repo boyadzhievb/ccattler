@@ -130,7 +130,7 @@ func TestHostnameDNSControllerInterface(t *testing.T) {
 // TestBuildContainerHostnameTruncatesLongID verifies that the hostname
 // builder truncates long instance IDs to 10 characters.
 func TestBuildContainerHostnameTruncatesLongID(t *testing.T) {
-	hostname := buildContainerHostname("worker", "abcdef1234567890")
+	hostname := types.ContainerHostname("worker", "abcdef1234567890")
 	expected := "worker-abcdef1234"
 	if hostname != expected {
 		t.Errorf("got %q, want %q", hostname, expected)
@@ -140,9 +140,29 @@ func TestBuildContainerHostnameTruncatesLongID(t *testing.T) {
 // TestBuildContainerHostnameShortID verifies that short instance IDs are used
 // as-is without padding.
 func TestBuildContainerHostnameShortID(t *testing.T) {
-	hostname := buildContainerHostname("web", "abc")
+	hostname := types.ContainerHostname("web", "abc")
 	expected := "web-abc"
 	if hostname != expected {
 		t.Errorf("got %q, want %q", hostname, expected)
 	}
+}
+
+// TestHostnameDNSNestedServiceUsesReversedHostname: the hostname record of a
+// nested service's instance uses the container hostname's D9 form,
+// db-abc1234567.payments for payments/db; flat names are unchanged (M230 4b).
+func TestHostnameDNSNestedServiceUsesReversedHostname(t *testing.T) {
+	facts := buildFacts(
+		kv(types.KeyObservedInstanceService("abc1234567xyz"), "payments/db"),
+		kv(types.KeyObservedInstanceState("abc1234567xyz"), "running"),
+		kv(types.KeyObservedInstanceIP("abc1234567xyz"), "10.100.1.7"),
+	)
+	changes, reconcileErr := NewHostnameDNSController().Reconcile(context.Background(), facts)
+	if reconcileErr != nil {
+		t.Fatal(reconcileErr)
+	}
+	if len(changes) != 1 {
+		t.Fatalf("expected 1 DNS change, got %d: %+v", len(changes), changes)
+	}
+	assertChangeKey(t, changes[0], types.KeyNetworkDNSHostname("db-abc1234567.payments"))
+	assertChangeValue(t, changes[0], "10.100.1.7")
 }

@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/boyadzhievb/ccattler/logging"
+	"github.com/boyadzhievb/ccattler/types"
 )
 
 // DefaultDNSDomain is the DNS suffix used for service discovery. Queries for
@@ -131,11 +132,14 @@ func (dnsServer *DNSServer) handleDNSQuery(ctx context.Context, connection *net.
 		dnsServer.sendNXDomainResponse(connection, remoteAddress, transactionID, queryPacket[12:queryNameEndOffset+4])
 		return
 	}
-	serviceName := queryNameLower[:len(queryNameLower)-len(domainSuffix)]
+	nameBelowDomain := queryNameLower[:len(queryNameLower)-len(domainSuffix)]
+	// checkout.payments → service payments/checkout (D9); a miss falls back
+	// to the container hostname record under the name as queried.
+	serviceName := types.ServiceNameFromDNSName(nameBelowDomain)
 
 	virtualIP, err := dnsServer.resolver.ResolveVIP(ctx, serviceName)
 	if err != nil || virtualIP == "" {
-		virtualIP, err = dnsServer.resolver.ResolveHostname(ctx, serviceName)
+		virtualIP, err = dnsServer.resolver.ResolveHostname(ctx, nameBelowDomain)
 		if err != nil || virtualIP == "" {
 			dnsServer.sendNXDomainResponse(connection, remoteAddress, transactionID, queryPacket[12:queryNameEndOffset+4])
 			return

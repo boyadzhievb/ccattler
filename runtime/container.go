@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/boyadzhievb/ccattler/logging"
+	"github.com/boyadzhievb/ccattler/types"
 )
 
 var validImageReferencePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$`)
@@ -273,7 +274,7 @@ func (containerRuntime *ContainerRuntime) buildRunArguments(spec Spec, container
 			args = append(args, "--ip", spec.IP)
 		}
 		if spec.ServiceName != "" {
-			args = append(args, "--hostname", buildUniqueContainerHostname(spec.ServiceName, spec.ID))
+			args = append(args, "--hostname", types.ContainerHostname(spec.ServiceName, spec.ID))
 		}
 	}
 

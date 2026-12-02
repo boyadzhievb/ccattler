@@ -81,8 +81,12 @@ M230. Every group lands its own tests and docs. Failing tests are recorded (comm
 
 ## 4b. Service discovery (D9, D10)
 
-- [ ] 4b.1 `extractServiceExposedPorts` through the splitter; the network controller assigns nested services a VIP. Verify `TestNetworkControllerAssignsVIPToNestedService`
-- [ ] 4b.2 DNS server maps reversed labels to the service name (D9). Verify `TestDNSServerResolvesNestedServiceName`
+- [x] 4b.1 `extractServiceExposedPorts` through the splitter; the network controller assigns nested services a VIP. Verify `TestNetworkControllerAssignsVIPToNestedService`
+  - 2026-12-02: done in task 2.2 (89a8016, `extractServiceExposedPorts` through `splitServiceFieldKey`); red since faa7d90, green since 89a8016. `go test -count=1 -race ./controllers -run TestNetworkControllerAssignsVIPToNestedService` → ok.
+- [x] 4b.2 DNS server maps reversed labels to the service name (D9). Verify `TestDNSServerResolvesNestedServiceName`
+  - 2026-12-02: `types.ServiceDNSName` / `ServiceNameFromDNSName` (types/service_dns_names.go); `DNSServer.handleDNSQuery` resolves the VIP of the reversed name, then the hostname record under the name as queried. `TestDNSServerResolvesNestedServiceName` (red since faa7d90: `checkout.payments.cca.local answered "", want VIP 10.200.0.2`) → ok.
+  - User decision 2026-12-02 (nested container hostnames): `types.ContainerHostname` replaces the two copies (`runtime.buildUniqueContainerHostname`, `controllers.buildContainerHostname`), so runtime and hostname-DNS controller cannot drift; nested `payments/db` → `db-abc1234567.payments`, flat unchanged. Tests written first and red: `runtime/TestBuildRunArgumentsNestedServiceHostname` (`args "… --hostname payments/db-abc1234567 postgres:16", want --hostname db-abc1234567.payments`), `controllers/TestHostnameDNSNestedServiceUsesReversedHostname` (`got "network/dns/hostname/payments/db-abc1234567", want "network/dns/hostname/db-abc1234567.payments"`); both pass now. `network/TestDNSServerResolvesNestedContainerHostname` passed before the change too (the hostname lookup already took the queried name) and still passes; `types/TestServiceDNSNamesRoundTrip` new.
+  - Found, not fixed (outside the decision): the container name is `{service}-{id}` (runtime/container.go `buildContainerName`, runtime/containerd.go `buildContainerName`), so `payments/db-…` holds a `/`, which containerd and nerdctl container names do not allow; a nested service may not start on the container runtimes at all. Reported to the main session.
 - [ ] 4b.3 The network controller stops writing `network/dns/{service}` and deletes the old ones; `KeyNetworkDNS`, `ScanNetworkDNS`, `isControllerOwnedDNSKey` removed when unused; ownership entry narrowed. Verify `TestNetworkControllerRemovesServiceDNSFacts`; change budget on 500 services
 - [ ] 4b.4 Docs: `design/networking.md` (VIP and DNS for nested names, no service DNS fact), NETWORK_GRAPH.md, design/key-ownership-matrix.md
 

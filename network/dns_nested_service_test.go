@@ -55,3 +55,18 @@ func TestDNSServerResolvesNestedServiceName(t *testing.T) {
 		t.Errorf("x.checkout.payments.cca.local: RCODE %d answer %q, want NXDOMAIN without an answer", responseCode, answeredIP)
 	}
 }
+
+// TestDNSServerResolvesNestedContainerHostname: a nested service's container
+// hostname record (db-abc1234567.payments for payments/db) is answered by the
+// DNS server after the VIP lookup misses (M230 4b, user decision 2026-12-02).
+func TestDNSServerResolvesNestedContainerHostname(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serverAddress := startTestDNSServer(t, ctx, map[string]string{
+		types.KeyNetworkVIPService("payments"):                "10.200.0.1",
+		types.KeyNetworkDNSHostname("db-abc1234567.payments"): "10.100.1.7",
+	})
+	if _, answeredIP := queryDNSAnswer(t, serverAddress, 0xC230, "db-abc1234567.payments.cca.local"); answeredIP != "10.100.1.7" {
+		t.Errorf("db-abc1234567.payments.cca.local answered %q, want 10.100.1.7", answeredIP)
+	}
+}

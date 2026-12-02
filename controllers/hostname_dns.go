@@ -12,10 +12,6 @@ import (
 	"github.com/boyadzhievb/ccattler/types"
 )
 
-// containerHostnameIDLength matches runtime.containerHostnameIDLength — the
-// number of instance ID characters appended to form a unique container hostname.
-const containerHostnameIDLength = 10
-
 // HostnameDNSController creates per-instance hostname DNS entries for all
 // running containers. Each running instance with an IP gets a DNS entry
 // mapping its container hostname ("{service}-{idPrefix}.cca.local") to its
@@ -49,17 +45,6 @@ func (hostnameDNSController *HostnameDNSController) Reconcile(_ context.Context,
 	existingHostnameDNS := parseExistingHostnameDNSEntries(facts)
 	desiredHostnameDNS := buildDesiredHostnameDNSEntries(instanceFields)
 	return computeHostnameDNSDiffChanges(desiredHostnameDNS, existingHostnameDNS), nil
-}
-
-// buildContainerHostname replicates runtime.buildUniqueContainerHostname to
-// compute the same hostname the containerd/nerdctl runtime assigns to the
-// container's kernel hostname.
-func buildContainerHostname(serviceName string, instanceID string) string {
-	idSuffix := instanceID
-	if len(idSuffix) > containerHostnameIDLength {
-		idSuffix = idSuffix[:containerHostnameIDLength]
-	}
-	return serviceName + "-" + idSuffix
 }
 
 // parseExistingHostnameDNSEntries scans hostname DNS facts and returns a map
@@ -98,7 +83,7 @@ func buildDesiredHostnameDNSEntries(instanceFields map[string]map[string]string)
 		if instanceIP == "" {
 			continue
 		}
-		containerHostname := buildContainerHostname(serviceName, instanceID)
+		containerHostname := types.ContainerHostname(serviceName, instanceID) // the hostname the runtime assigns
 		desiredDNS[containerHostname] = instanceIP
 	}
 	return desiredDNS
