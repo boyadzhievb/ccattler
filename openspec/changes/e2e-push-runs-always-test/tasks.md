@@ -79,8 +79,17 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
     already there in bbc3f96. Same class as CR-L2: the guard knows the step only by its name.
   - The Codex stop-time check during round 2 repeated CR-L2; recorded only.
   - User go after round 2 (2026-12-02, "go"): the review is closed. The LOWs stay recorded.
-- [ ] 3.3 The first code push after the change: its `e2e.yml` run executes "Run e2e cluster test" (not skipped).
+- [x] 3.3 The first code push after the change: its `e2e.yml` run executes "Run e2e cluster test" (not skipped).
   Record the run ID and the step result.
+  - Run 46857414173 on 3ce3331 (push, 2026-12-02, 11 minutes): "Run e2e cluster test" **executed** and failed, and
+    the run is red. The M292 requirement holds: the run tested and didn't report success.
+  - **The failure is a testbed fault, not M292 or the product.** "FAIL: No convergence progress for 120s — stuck at
+    0/2". Both workers couldn't pull `192.168.100.77:5000/whoami:latest`: "dial tcp 192.168.100.77:5000: connect:
+    no route to host".
+  - The E2E host doesn't answer at .77 at all: from m4800, `ping` loses 100% and `ip neigh` shows
+    `192.168.100.77 FAILED`.
+  - The VMs .50–.52 were deployed and reached each other. To be fixed in the infrastructure (the host's LAN
+    address); the user has the host.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
 
 ## Proposal review notes
