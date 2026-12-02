@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.104.0-beta <Badge type="tip" text="latest" /> {#v1-104-0-beta}
+## v1.105.0-beta <Badge type="tip" text="latest" /> {#v1-105-0-beta}
+
+**2026-12-02** — Push E2E Runs Show Green Without Testing.
+
+- **Push E2E Runs Show Green Without Testing** (M292) — Testbed (found 2026-12-01): push E2E runs could skip the cluster test and still report success, and none ran it from 2026-11-10 to 2026-12-01. Every E2E run now runs the cluster test, a run that can't fails red, and a test refuses any way of skipping it again.
+
+---
+
+## v1.104.0-beta {#v1-104-0-beta}
 
 **2026-12-01** — The Debug Proxy Accepts an Agent Certificate of Any Usage.
 

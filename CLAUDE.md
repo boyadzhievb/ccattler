@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M282 — The Debug Proxy Accepts an Agent Certificate of Any Usage (v1.104.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M292 — Push E2E Runs Show Green Without Testing (v1.105.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 
