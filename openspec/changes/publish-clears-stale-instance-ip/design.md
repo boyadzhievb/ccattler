@@ -50,3 +50,12 @@ a delete. The publish budget in `preparePublishChangesWithHostPorts` (100 − 2 
 | Runtime gives an invalid IP | same as no IP: `ip` deleted |
 | Process runtime | never had `ip`; the delete is dropped as a no-op |
 | A source still in an old cycle | its publish fails the placement compare (unchanged, M267 R2-1) |
+
+## Decisions recorded during apply
+
+- **2026-12-02, main session — test fixtures that inject an IP the agent never resolves.** With D1 the next
+  publish deletes such an IP, so fixtures must let the agent resolve its own IP; no requirement or assertion changes.
+  `TestAgentReportsHealthy`/`Unhealthy` (agent/agent_test.go) give the agent `staticNetworkProvider{127.0.0.1}`
+  instead of writing `ip`; `TestNetworkPartition_EndpointStaleness` (integration/ha_resilience_test.go, option b:
+  only this test changes) uses `helperSetupResilienceClusterWithNetworkProvider` with a `SimulatorNetworkProvider`
+  and no longer writes `ip` itself.

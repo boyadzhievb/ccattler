@@ -11,6 +11,7 @@ import (
 	"github.com/boyadzhievb/ccattler/agent"
 	"github.com/boyadzhievb/ccattler/chaos"
 	"github.com/boyadzhievb/ccattler/controllers"
+	"github.com/boyadzhievb/ccattler/network"
 	"github.com/boyadzhievb/ccattler/runtime"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
@@ -43,6 +44,14 @@ type resilienceCluster struct {
 // the shared MemoryStore directly. The controller runner has its own
 // cancellable context for restart testing.
 func helperSetupResilienceCluster(t *testing.T) *resilienceCluster {
+	t.Helper()
+	return helperSetupResilienceClusterWithNetworkProvider(t, nil)
+}
+
+// helperSetupResilienceClusterWithNetworkProvider is helperSetupResilienceCluster
+// with networkProvider set on every agent (nil: none), so each agent resolves
+// and publishes its instances' own IPs (M278).
+func helperSetupResilienceClusterWithNetworkProvider(t *testing.T, networkProvider network.NetworkProvider) *resilienceCluster {
 	t.Helper()
 
 	factStore := store.NewMemoryStore()
@@ -77,6 +86,9 @@ func helperSetupResilienceCluster(t *testing.T) *resilienceCluster {
 		nodeAgent := agent.New(nodeID, partitionedStore, simulatorRuntime)
 		nodeAgent.SetInterval(50 * time.Millisecond)
 		nodeAgent.SetHeartbeatInterval(100 * time.Millisecond)
+		if networkProvider != nil {
+			nodeAgent.SetNetworkProvider(networkProvider)
+		}
 		go nodeAgent.Run(nodeContext)
 	}
 

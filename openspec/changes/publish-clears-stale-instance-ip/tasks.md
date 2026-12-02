@@ -45,9 +45,9 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
 
 ## 3. Checks
 
-- [ ] 3.1 `gofmt -l agent/` (empty), `golangci-lint run ./agent/...` (0 issues), `go test ./... -count=1` (ok),
+- [x] 3.1 `gofmt -l agent/` (empty), `golangci-lint run ./agent/...` (0 issues), `go test ./... -count=1` (ok),
   `openspec validate publish-clears-stale-instance-ip --strict` (valid).
-  - Open (one check failed). `gofmt -l agent/` → empty; `golangci-lint run ./agent/...` → `0 issues.`;
+  - First pass (684f7e9), one check failed: `gofmt -l agent/` → empty; `golangci-lint run ./agent/...` → `0 issues.`;
     `go vet ./agent/` → ok; `openspec validate publish-clears-stale-instance-ip --strict` → valid.
     `go test ./... -count=1` → 19 packages ok, **FAIL integration**: `--- FAIL: TestNetworkPartition_EndpointStaleness`
     `ha_resilience_test.go:463: timed out waiting for: endpoints created`. Not rerun to green. Cause (from the code):
@@ -57,6 +57,14 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
     Before M278 the injected IPs persisted. One classification run each, alone: passes on b4aaa2a and on the change.
     Production has no other `ip` writer (`types.WriteInstance` is test-only). Fixture fix not made: it is in another
     package (`helperSetupResilienceCluster`, 12 callers); waiting for the main session's decision.
+  - Decision (main session, 2026-12-02): the fixture injected an IP the agent never resolves; option (b), only this
+    test changes. `helperSetupResilienceClusterWithNetworkProvider` (integration/resilience_test.go; the old helper
+    calls it with nil, so the other 11 callers are unchanged) gives this test's agents a shared
+    `SimulatorNetworkProvider`; the test's own `ip` Puts are removed. Assertions unchanged (none compares IPs).
+  - Second pass: `go test ./integration/ -run TestNetworkPartition_EndpointStaleness -count=1` → ok (once);
+    `go test ./... -count=1` → 20 packages ok, no FAIL; `gofmt -l integration/ agent/` → empty;
+    `golangci-lint run ./integration/... ./agent/...` → `0 issues.`;
+    `openspec validate publish-clears-stale-instance-ip --strict` → valid.
 - [ ] 3.2 Independent review: `code-reviewer` (correctness and a patterns review against design/Anti-pattern.md,
   each finding recorded as fixed or rejected). At most two rounds; the main session stops after each round and waits
   for the user's go. LOW findings are recorded, not fixed.
