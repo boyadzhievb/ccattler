@@ -71,6 +71,35 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
 - [ ] 3.3 The push E2E run after the change passes. Record the run ID.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
 
+## Review round 1 (2026-12-02, on 48f1503)
+
+code-reviewer: **CHANGES REQUESTED** (one HIGH; Codex found the same one independently). Stopped for the user's
+decision.
+- Red confirmed on b4aaa2a: only `move_target,_no_IP` (2 and 130 ports) fails; on 48f1503 the agent tests, the
+  sweep and `TestNetworkPartition_EndpointStaleness` pass. No test was weakened. Op budget (deletes counted at
+  agent/agent.go:1047, still at most 4 identity ops), `dropNoOpChanges`, concurrent writers, docs and patterns: fine.
+- **HIGH 1, checked in the code by the main session.** "No IP" also means "IP not known": the production agent runs
+  containerd (cmd/cca/command_agent.go:68) with no network provider (only `cca run` sets one,
+  cmd/cca/command_run.go:173, :417). `ContainerdRuntime` keeps a container's IP only in memory
+  (`containerCNIStates`, filled by `Start`, runtime/containerd.go:462); after an unclean agent restart `List` adopts
+  the running containers with an empty IP (:207). The next running publish now deletes their still-valid `ip`:
+  probes stop (agent/probes.go:145, :549), endpoints fall back to host ports or vanish, DNAT falls back. Before M278
+  the IP stayed. The e2e agent-restart check stops containers gracefully, so no run covers it. The proposal's
+  "rare in production (nerdctl…)" and the design's failure table missed this.
+- **LOW, recorded and not fixed:**
+  - L1: the spec scenario "The target resolves its own IP" never stores the source's `network/allocation`.
+  - L2: the sweep's source IP (`moveSourceIP`, 10.100.1.2) equals what a fresh provider on node-2 allocates.
+  - L3: non-running publishes (pulling, backoff, failed, pending, waiting for secrets) also delete `ip`; correct,
+    but not in the design's failure table.
+  - L4: receiver `failingProvider` doesn't match its type `failingAllocationNetworkProvider`
+    (agent/instance_write_audit_test.go:91).
+
+## Review notes
+
+- 2026-12-02, Codex stop-time check, recorded only (stop-hook findings never trigger work): "the integration
+  fixture shares one network provider across all agents, so moved instances may keep the source node's IP"
+  (`helperSetupResilienceClusterWithNetworkProvider`, test-only). Not verified; review round 1 is running.
+
 ## Workflow follow-up
 
 - Release with `scripts/release.sh M278 <version>`, archive the change (syncing the instance-rebalancing spec, then
