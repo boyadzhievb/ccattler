@@ -50,6 +50,15 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
     `if:`, and an `exit 0` inside the cluster-test step's own `run:`. The reviewer's mutations: both pass the test
     (scratchpad m292-review-round1.txt). Checked: the test reads only the step's `if:` and the steps before it
     (integration/e2e_workflow_test.go).
+    - **Fixed in f111ddd** (user go 2026-12-02, apply decision in design.md). The shared checker
+      `findClusterTestSkipProblems` now also refuses a job-level `if:` and an `exit 0` in the step's own `run:`.
+      `go test ./integration/ -run TestE2EWorkflow -count=1 -v`: `TestE2EWorkflowAlwaysRunsClusterTest` PASS and
+      `TestE2EWorkflowGuardCatchesSkips` PASS (5 cases: e2e.yml shape passes; job-level if, in-step exit 0, step
+      if, renamed step each refused). The reviewer's mutate.sh on the f111ddd test: job-if and in-step-exit0 now
+      caught; step-if, step-if-false, step-renamed, earlier-exit0 still caught; baseline-green passes;
+      continue-on-error not caught (CR-L2, recorded only). Results: scratchpad m292-crm2-mutations.txt. Checks:
+      gofmt empty, golangci-lint 0 issues, `go test ./integration/` ok, `go test ./... -count=1` exit 0 (20 ok),
+      openspec validate --strict valid.
   - **LOW, recorded and not fixed:**
     - CR-L1: an `exit 0` in an earlier step doesn't skip later steps in GitHub Actions. That check guards nothing
       and could wrongly fail a harmless step.
