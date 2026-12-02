@@ -139,7 +139,7 @@ runConnectionProbe(ctx, stepDefinition, serviceName)         :310
 │       │       └── net.DefaultResolver (system DNS)
 │       │
 │       └── resolver.LookupHost(ctx, hostname)
-│           └── CCattler DNS resolves from network/dns/{svc}
+│           └── CCattler DNS resolves from network/vip/service/{svc} (labels reversed, M230 D9/D10)
 │               → IP from NetworkController VIP allocation
 │               → first resolved IP replaces hostname
 │

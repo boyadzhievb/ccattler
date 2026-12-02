@@ -526,28 +526,26 @@ EvictionController.Reconcile(ctx, facts)                     :81
 ### network (controllers/network.go)
 
 ```
-NetworkController.Reconcile(ctx, facts)                      :88
-├── collectServicesWithEndpointsFromFacts(facts)             :151
-│   └── scans endpoint/service/ → set of service names
-├── collectExistingVIPAllocations(facts)                     :165
+NetworkController.Reconcile(ctx, facts)                      :86
+├── extractServiceExposedPorts(facts)                        [shared helper]
+├── collectDefinedServiceNamesFromFacts(facts)               :215
+│   └── reads desired/service/ keys (types.SplitServiceFactKey)
+├── collectExistingVIPAllocations(facts)                     :137
 │   └── reads network/vip/service/{svc}, network/vip/service/{svc}/port
-├── collectExistingDNSMappings(facts)                        :183
-│   └── reads network/dns/{svc} (not hostname/ or instance/ sub-namespaces)
-├── collectDefinedServiceNamesFromFacts(facts)               :210
-│   └── reads desired/service/ root markers
-├── determineNextVIPFourthOctet(existingVIPs)                :193
+├── determineNextVIPFourthOctet(existingVIPs)                :196
 │
-├── FOR EACH service with endpoints but no VIP:
+├── FOR EACH service with an exposed port but no VIP:
 │   ├── PUT network/vip/service/{svc} = "10.200.0.{N}"
-│   ├── PUT network/vip/service/{svc}/port = portNumber
-│   └── PUT network/dns/{svc} = "10.200.0.{N}"
+│   └── PUT network/vip/service/{svc}/port = portNumber
 │
-└── buildStaleVIPAndDNSRemovalChanges(vips, dns, defined)    :226
-    └── DELETE stale VIPs and DNS for removed services
+├── buildStaleVIPRemovalChanges(vips, defined)               :229
+│   └── DELETE stale VIPs for removed services
+└── buildLegacyServiceDNSDeletions(facts)                    :181
+    └── DELETE pre-M230 network/dns/{svc} (not hostname/ or instance/), ≤ 30 per cycle (D10)
 ```
 
-**Watch:** `endpoint/service/`, `desired/service/`, `network/vip/service/`, `network/dns/`
-**Writes:** `network/vip/service/{svc}`, `network/vip/service/{svc}/port`, `network/dns/{svc}`
+**Watch:** `desired/service/`, `network/vip/service/`, `network/dns/`
+**Writes:** `network/vip/service/{svc}`, `network/vip/service/{svc}/port`; deletes pre-M230 `network/dns/{svc}`
 
 ---
 
@@ -738,8 +736,8 @@ T+200ms   Agent (node): reads placement/node/{nodeID}/, finds new instances
 T+250ms   endpoint: reads observed/instance/ (running + IP)
           → writes endpoint/service/{svc}/{id}/{port}
 
-T+300ms   network: reads endpoint/ + desired/service/
-          → writes network/vip/service/{name}, network/dns/{name}
+T+300ms   network: reads desired/service/ + network/vip/
+          → writes network/vip/service/{name} (DNS resolves it; M230 D10)
 
 T+300ms   route: reads endpoint/ + desired/route/
           → writes derived/route/{name}/backends

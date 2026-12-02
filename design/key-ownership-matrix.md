@@ -14,7 +14,7 @@ Each controller may only write keys under its declared output prefixes. The runn
 | EndpointController | `endpoint` | `endpoint/` |
 | FailureController | `failure` | `observed/instance/`, `derived/instance/`, `derived/crash-loop/` |
 | NodeFailureController | `node-failure` | `observed/node/`, `observed/instance/` |
-| NetworkController | `network` | `network/vip/`, `network/dns/` |
+| NetworkController | `network` | `network/vip/`, `network/dns/` (only deletes pre-M230 `network/dns/{service}` facts, M230 D10) |
 | AutoscaleController | `autoscale` | `intent/autoscaler/` |
 | RolloutController | `rollout` | `observed/instance/`, `derived/service/`, `desired/service/` |
 | StorageController | `storage` | `observed/volume/` |
@@ -55,6 +55,7 @@ Some prefixes have multiple writers. These are intentional and documented:
 | `derived/service/` | WarmZeroController, RolloutController | Disjoint sub-prefixes: warm-zero writes `activation/`, rollout writes `rollout/` |
 | `derived/instance/` | FailureController, InitController | Disjoint sub-prefixes: failure writes `controller_stopped`, `drain_since`, `drain_readiness`, `node_failure`; init writes `init/phase` |
 | `derived/crash-loop/` | FailureController | Sole writer — per-service crash-loop backoff and circuit breaker counters |
+| `network/dns/` | NetworkController, HostnameDNSController, StatefulDNSController | Disjoint: hostname-dns writes `hostname/`, stateful-dns writes `instance/`; network only deletes the pre-M230 service facts outside both (M230 D10) |
 | `desired/service/` | DSL compiler, RolloutController, API server | Rollout writes only `desired/service/{svc}/image` during rollback — this is an intentional cross-layer write |
 
 ## Key Prefix Taxonomy

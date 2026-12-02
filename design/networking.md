@@ -51,13 +51,15 @@ Each service with exposed ports gets a stable virtual IP from the VIP CIDR (defa
 
 1. Watches `desired/service/{name}/expose/{port}` for services with exposed ports
 2. Allocates the next free VIP from the pool
-3. Writes `network/vip/{service}` and `network/dns/{service}` facts
+3. Writes `network/vip/service/{service}` and `network/vip/service/{service}/port` facts (DNS resolves the VIP key; no service DNS fact since M230)
 
 This ensures DNS resolves immediately after `cca apply`, so init containers can discover dependencies (e.g. `metadata-db`) before backend containers are running. Endpoints attach to the VIP later via the eBPF/nftables data plane when containers start.
 
 The `NftablesDataPlane` (`network/nftables_dataplane.go`) programs DNAT rules on each node so that traffic to a VIP is forwarded to backend container endpoints. The `cca0` dummy interface holds VIP addresses so the kernel accepts traffic destined for them.
 
-DNS: the built-in DNS server (`network/dns.go`) resolves `<service>.cca.local` to the service's VIP by reading `network/vip/{service}` facts from the store.
+DNS: the built-in DNS server (`network/dns.go`) resolves `<service>.cca.local` to the service's VIP by reading the `network/vip/service/{service}` fact; there is no separate service DNS fact (M230 D10; the network controller deletes the `network/dns/{service}` facts older releases wrote, at most 30 per cycle, and never touches the `hostname/` and `instance/` sub-namespaces).
+
+Nested service names (M230 D9): a name's segments become DNS labels in reverse order, most specific first, so `payments/checkout` is `checkout.payments.cca.local` and `a/b/c` is `c.b.a.cca.local`. Its VIP key is `network/vip/service/payments/checkout`. A container's hostname uses the same form (`types.ContainerHostname`): `web-abc1234567` for a flat service, `db-abc1234567.payments` for `payments/db`; the hostname-dns controller records it under `network/dns/hostname/{hostname}`, and the DNS server tries it when no VIP matches. Per-ordinal names of stateful services (`network/dns/instance/`) are not resolved yet (M295).
 
 ### Layer 3: Physical Node Network
 
@@ -265,9 +267,9 @@ Additions for M122 are marked with `[M122]`.
 network/node/{node-id}/subnet           [M122] → "10.100.X.0/24"  (subnet allocation)
 observed/node/{node-id}/advertise_address          → "192.168.1.10"   (physical IP)
 observed/instance/{id}/ip                          → "10.100.1.2"     (container IP)
-network/vip/{service}                              → "10.200.0.1"     (service VIP)
-network/vip/{service}/port                         → "80"             (VIP port)
-network/dns/{service}                              → "10.200.0.1"     (DNS → VIP mapping)
+network/vip/service/{service}                      → "10.200.0.1"     (service VIP; DNS answers from it)
+network/vip/service/{service}/port                 → "80"             (VIP port)
+network/dns/hostname/{hostname}                    → "10.100.1.2"     (container hostname, e.g. db-abc1234567.payments)
 endpoint/service/{name}/{instance-id}              → "10.100.1.2:8080" (endpoint)
 endpoint/service/{name}/{instance-id}/{port}       → "10.100.1.2:8080" (multi-port endpoint)
 ```

@@ -8,58 +8,48 @@ source files. Load this file instead.
 
 ## 1. NetworkController (controllers/network.go)
 
-### NetworkController.Reconcile :88
+### NetworkController.Reconcile :86
 ```
 NetworkController.Reconcile(ctx, facts)
-├── collectServicesWithEndpointsFromFacts(facts)               :151
-│   └── store.FactsWithPrefix(facts, ScanEndpoints)
+├── extractServiceExposedPorts(facts)                          [shared helper; splitServiceFieldKey, M230]
+│   └── returns map[serviceName][]int (nested names included)
+├── collectDefinedServiceNamesFromFacts(facts)                 :215
+│   └── store.FactsWithPrefix(facts, ScanDesiredServices) → types.SplitServiceFactKey
 │       └── returns map[serviceName]bool
-├── extractServiceExposedPorts(facts)                          [shared helper]
-│   └── returns map[serviceName][]int
-├── collectDefinedServiceNamesFromFacts(facts)                 :210
-│   └── store.FactsWithPrefix(facts, ScanDesiredServices)
-│       └── returns map[serviceName]bool
-├── collectExistingVIPAllocations(facts)                       :165
-│   └── store.FactsWithPrefix(facts, ScanNetworkVIPs)
+├── collectExistingVIPAllocations(facts)                       :137
+│   └── store.FactsWithPrefix(facts, ScanNetworkVIPs) → types.SplitServiceVIPKey
 │       └── returns (existingVIPs map[svc]vipAddr, existingVIPPorts map[svc]port)
-├── collectExistingDNSMappings(facts)                          :183
-│   └── store.FactsWithPrefix(facts, ScanNetworkDNS)
-│       ├── skips isControllerOwnedDNSKey (:171): network/dns/hostname/ (hostname-dns),
-│       │   network/dns/instance/ (stateful-dns) — never deleted as stale service DNS
-│       └── returns map[serviceName]vipAddr
-├── determineNextVIPFourthOctet(existingVIPs)                  :193
+├── determineNextVIPFourthOctet(existingVIPs)                  :196
 │   └── scans existing VIP addresses → returns next available fourth octet
 │
-├── FOR EACH service with endpoints (sorted):
-│   ├── skip if no exposed ports
+├── FOR EACH service with an exposed port (sorted):
 │   ├── IF no existing VIP:
 │   │   └── allocate VIP → groupedChanges("vip-create/{svc}"):
 │   │       ├── PUT network/vip/service/{name}       = "{vipAddress}"
-│   │       ├── PUT network/vip/service/{name}/port  = "{port}"
-│   │       └── PUT network/dns/{name}               = "{vipAddress}"
+│   │       └── PUT network/vip/service/{name}/port  = "{port}"
+│   │       (no service DNS fact since M230 D10: DNS resolves the VIP key)
 │   └── ELSE: skip (VIP persists through zero-endpoint windows)
 │
-└── buildStaleVIPAndDNSRemovalChanges(existingVIPs, existingDNS, definedServiceNames)  :226
-    ├── FOR EACH existing VIP (sorted):
-    │   └── IF service definition deleted:
-    │       └── groupedChanges("vip-remove/{svc}"):
-    │           ├── DELETE network/vip/service/{name}
-    │           ├── DELETE network/vip/service/{name}/port
-    │           └── DELETE network/dns/{name}
-    └── FOR EACH existing DNS (sorted):
-        └── IF service definition deleted AND no VIP:
-            └── DELETE network/dns/{name}
+├── buildStaleVIPRemovalChanges(existingVIPs, definedServiceNames)  :229
+│   └── FOR EACH existing VIP (sorted) whose service definition is deleted:
+│       └── groupedChanges("vip-remove/{svc}"):
+│           ├── DELETE network/vip/service/{name}
+│           └── DELETE network/vip/service/{name}/port
+└── buildLegacyServiceDNSDeletions(facts)                      :181
+    └── store.FactsWithPrefix(facts, ScanNetworkDNS), key order, ≤ legacyServiceDNSDeletesPerCycle (30)
+        ├── skips isControllerOwnedDNSKey (:163): network/dns/hostname/ (hostname-dns),
+        │   network/dns/instance/ (stateful-dns)
+        └── DELETE network/dns/{name} written before M230 (D10); none left after a few cycles
 ```
 
 ### Store keys (NetworkController)
 
 | Key Pattern | Op | Purpose |
 |---|---|---|
-| `network/vip/service/{name}` | Write | VIP address for service |
+| `network/vip/service/{name}` | Write | VIP address for service; DNS resolves it directly |
 | `network/vip/service/{name}/port` | Write | Exposed port for VIP |
-| `network/dns/{name}` | Write | DNS name → VIP mapping |
-| `network/dns/hostname/{hostname}` | Write | Container hostname → overlay IP (HostnameDNSController) |
-| `endpoint/service/{name}/*` | Read | Detect services with endpoints |
+| `network/dns/{name}` | Delete | Pre-M230 service DNS fact, deleted (D10) |
+| `network/dns/hostname/{hostname}` | — | Container hostname → overlay IP (HostnameDNSController; never touched here) |
 | `desired/service/{name}/*` | Read | Detect defined services, exposed ports |
 
 ---
@@ -186,20 +176,21 @@ DNSServer.Start(ctx)                                           [blocks, goroutin
 ├── goroutine: <-ctx.Done() → close connection
 └── loop: ReadFromUDP → go handleDNSQuery
 
-DNSServer.handleDNSQuery(ctx, conn, addr, packet)             :104
-├── parseDNSQuestionName(packet, 12)                           :156
+DNSServer.handleDNSQuery(ctx, conn, addr, packet)             :107
+├── parseDNSQuestionName(packet, 12)                           :190
 │   └── extracts dotted domain name from DNS wire format
-├── strip ".{domain}" suffix → serviceName
+├── strip ".{domain}" suffix → nameBelowDomain
 ├── IF not in domain:
-│   └── sendNXDomainResponse(conn, addr, txid, question)       :141
+│   └── sendNXDomainResponse(conn, addr, txid, question)       :160
+├── types.ServiceNameFromDNSName(nameBelowDomain)              [labels reversed, D9: checkout.payments → payments/checkout]
 ├── resolver.ResolveVIP(ctx, serviceName)
 │   └── StoreBackedResolver.ResolveVIP                         [see §6]
 ├── IF VIP not found:
-│   ├── resolver.ResolveHostname(ctx, serviceName)
+│   ├── resolver.ResolveHostname(ctx, nameBelowDomain)         [as queried: web-abc1234567, db-abc1234567.payments]
 │   │   └── StoreBackedResolver.ResolveHostname                [per-instance hostname DNS]
 │   └── IF hostname not found:
 │       └── sendNXDomainResponse
-└── buildDNSARecordResponse(txid, question, ipv4)              :179
+└── buildDNSARecordResponse(txid, question, ipv4)              :213
     └── constructs A record: name pointer, type A, TTL=30s, 4-byte IP
     └── WriteToUDP(response, addr)
 ```
@@ -824,8 +815,9 @@ it connected to. The `bpf_skb_ct_lookup` direction check enforces this.
 |---|---|---|---|
 | `network/vip/service/{name}` | NetworkController | DataPlaneReconciler, DNSServer, StoreBackedResolver | Service VIP address |
 | `network/vip/service/{name}/port` | NetworkController | DataPlaneReconciler | VIP exposed port |
-| `network/dns/{name}` | NetworkController | DNS subsystem | Service DNS → VIP |
-| `network/dns/instance/{id}` | StatefulDNSController | DNS Forwarder | Per-instance DNS |
+| `network/dns/{name}` | none (NetworkController deletes pre-M230 ones, D10) | — | Removed: DNS resolves `network/vip/service/{name}` |
+| `network/dns/hostname/{hostname}` | HostnameDNSController (`types.ContainerHostname`, nested: `db-{id}.payments`) | DNSServer (after the VIP miss) | Container hostname → IP |
+| `network/dns/instance/{id}` | StatefulDNSController | none: no DNS path reads it (M295) | Per-instance DNS |
 | `network/node/{nodeID}/subnet` | VXLANReconciler | VXLANReconciler (peers) | Node /24 subnet |
 | `endpoint/service/{svc}/{id}/{port}` | EndpointController | NetworkController, DataPlaneReconciler, NetworkPolicyController, StoreBackedResolver | Backend endpoint |
 | `policy/network/{name}` | Compiler | NetworkPolicyController | Identity policy rules |
