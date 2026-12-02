@@ -6,6 +6,7 @@ package controllers
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -290,5 +291,26 @@ func TestCloudLBPostCommitWritesPerPortHash(testHandle *testing.T) {
 	_, legacyErr := factStore.Get(ctx, types.KeyDerivedCloudLBAppliedHash("web"))
 	if legacyErr == nil {
 		testHandle.Fatal("expected legacy per-service applied hash to NOT be written")
+	}
+}
+
+// TestCloudLBEndpointBackendsFindTheirNode checks that a backend parsed from
+// a real endpoint key (endpoint/service/{name}/{instance}/{port}) gets its
+// instance's node, for a flat and a nested service (M230 task 2.2).
+func TestCloudLBEndpointBackendsFindTheirNode(testHandle *testing.T) {
+	facts := []store.Fact{
+		{Key: types.KeyEndpoint("payments", "inst-1", 8080), Value: []byte("10.0.0.1:8080")},
+		{Key: types.KeyEndpoint("payments/checkout", "inst-2", 8080), Value: []byte("10.0.0.2:8080")},
+		{Key: types.KeyObservedInstanceNode("inst-1"), Value: []byte("node-1")},
+		{Key: types.KeyObservedInstanceNode("inst-2"), Value: []byte("node-2")},
+	}
+	slices.SortFunc(facts, func(left store.Fact, right store.Fact) int { return strings.Compare(left.Key, right.Key) })
+
+	backendsByService := extractServiceEndpointBackends(facts)
+	for serviceName, wantNodeID := range map[string]string{"payments": "node-1", "payments/checkout": "node-2"} {
+		backends := backendsByService[serviceName]
+		if len(backends) != 1 || backends[0].nodeID != wantNodeID {
+			testHandle.Errorf("service %s backends = %+v, want one backend on %s", serviceName, backends, wantNodeID)
+		}
 	}
 }

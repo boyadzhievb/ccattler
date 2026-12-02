@@ -189,3 +189,25 @@ func TestResolveHostnameReturnsErrorForUnknown(t *testing.T) {
 		t.Error("expected error for unknown hostname")
 	}
 }
+
+// TestResolveEndpointsKeepsNestedServiceEndpointsApart checks that resolving
+// payments does not return payments/checkout's endpoints, which share its
+// endpoint key prefix, and the other way round (M230 task 2.3).
+func TestResolveEndpointsKeepsNestedServiceEndpointsApart(t *testing.T) {
+	factStore := store.NewMemoryStore()
+	defer factStore.Close()
+	ctx := context.Background()
+	factStore.Put(ctx, types.KeyEndpoint("payments", "parent-1", 8080), []byte("10.100.1.2:8080"))
+	factStore.Put(ctx, types.KeyEndpoint("payments/checkout", "child-1", 8080), []byte("10.100.1.3:8080"))
+
+	storeBackedResolver := NewStoreBackedResolver(factStore)
+	for serviceName, wantInstanceID := range map[string]string{"payments": "parent-1", "payments/checkout": "child-1"} {
+		resolvedEndpoints, resolveError := storeBackedResolver.ResolveEndpoints(ctx, serviceName)
+		if resolveError != nil {
+			t.Fatal(resolveError)
+		}
+		if len(resolvedEndpoints) != 1 || resolvedEndpoints[0].InstanceID != wantInstanceID {
+			t.Errorf("ResolveEndpoints(%s) = %+v, want only instance %s", serviceName, resolvedEndpoints, wantInstanceID)
+		}
+	}
+}
