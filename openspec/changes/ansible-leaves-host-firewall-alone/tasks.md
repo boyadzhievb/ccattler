@@ -47,6 +47,11 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
 - [ ] 3.3 The first push E2E run after the change passes, with its deploy through the changed roles. Record the run ID.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
 
+## Review notes
+
+- 2026-12-02, Codex stop-time check, recorded only (stop-hook findings never trigger work): the ha-controlplane
+  role (deploy/ansible/roles/ha-controlplane/tasks/main.yml:30) also runs setup.sh without showing its output.
+
 ## Workflow follow-up
 
 - Release with `scripts/release.sh M291 <version>`, archive the change (syncing the host-setup spec, then
