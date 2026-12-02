@@ -95,6 +95,30 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
     - HA control-plane role gap: recorded, not fixed (user decision).
     - Checks: `gofmt -l integration/` empty; `golangci-lint run ./integration/...` 0 issues; `go test ./integration/
       -count=1` ok; `go test ./... -count=1` all ok; `openspec validate … --strict` valid.
+
+  Round 2 (2026-12-02, on 2a28985, the last round). code-reviewer: **CHANGES REQUESTED** (one MEDIUM).
+  security-audit: **PASS**. Stopped for the user's decision (a MEDIUM remains after round 2).
+  - CR-M2, SA-M1 and the CR-M1 docs are confirmed fixed.
+    - The mutations on a `git archive` export are caught.
+    - The red run of the new test on e19c33b fails in the 7 new forms. The real roles give no false positives.
+    - security-audit checked with ufw 0.36.2's own parser that `ufw delete allow 2379/tcp` removes the old
+      commented rule.
+    - The worker paragraph covers the full "needed on every host" set.
+    - Codex found nothing.
+  - **CR-R2-M1 (MEDIUM), checked.** design.md's apply record (:64-65) says "the failure table's first row now
+    covers the control-plane host only", but the row (:47) was not changed (the rework's design.md diff only
+    adds the record). The fix is one line: reword the row, or correct the record.
+  - **LOW, recorded and not fixed:**
+    - CR-R2-L1: DEPLOYMENT.md links `installation.md#_2-worker-hosts`, the site's slug. On GitHub the slug is
+      `#2-worker-hosts`, so the anchor doesn't resolve there.
+    - CR-R2-L2 = SA-R2-L3: the upgrade note says to delete the old rules and then apply setup.sh's commands. But
+      setup.sh doesn't rerun on an update, workers never run it, and it prints no gate ports. Deleting first can
+      cut traffic or gate clients; the new rules should go in before the old ones come out. The note also says
+      443 where the role used `proxy_tls_port`.
+    - CR-R2-L3 = SA-R2-L1: guard forms still missed: a backtick ``echo `ufw …` ``, `args: {argv: …}`, `ufw&&` and
+      `ufw>`.
+    - SA-R2-L2: false positives possible on `/etc/default/ufw`, `systemctl is-active ufw` and `test -x
+      /usr/sbin/ufw`. None is in the tree.
 - [ ] 3.3 The first push E2E run after the change passes, with its deploy through the changed roles. Record the run ID.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
 
