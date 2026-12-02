@@ -73,7 +73,10 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
     round. Main-session check on 725748e: `go test ./agent/ -run
     'TestPublishRuleHoldsWhenAnyWriteFails|TestAdoptedInstanceWithUnknownIPKeepsPublishedIP' -count=1` → ok. LOWs
     stay recorded.
-- [ ] 3.3 The push E2E run after the change passes. Record the run ID.
+- [x] 3.3 The push E2E run after the change passes. Record the run ID.
+  - Push run 46951182215 on 0a45220 (2026-12-02 19:23-19:27 UTC): **success**. "Run e2e cluster test" ran and
+    ended `All checks passed` / `TEST PASSED` (cross-node VIP path, backend churn, node failure); PLAY RECAP
+    `failed=0 unreachable=0` on all three VMs. Test, CodeQL, Trivy and Pages on 0a45220 passed too.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
 
 ## Review round 1 (2026-12-02, on 48f1503)
