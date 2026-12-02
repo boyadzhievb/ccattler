@@ -1,42 +1,85 @@
 # Proposal
 
-Implements M230 (Phase 230, Hierarchical Service Names Overwrite Other Services) from `milestones.md`, a bug found by the M217 security audit (2026-11-16). Option A, decided with the user 2026-11-16; cleanup of existing damage is M206's job (option 2).
+Implements **M230 — Hierarchical Service Names Overwrite Other Services** (Phase 230 in `milestones.md`), a bug
+found by the M217 security audit (2026-11-16). Option A was decided with the user on 2026-11-16 (cleanup of
+existing damage is M206's job, option 2). Revised on 2026-12-02 (user: "yes", restart on master from the 2026-11-16
+proposal, not a rebase of the old branch): it now also covers the two items moved here from M175 on 2026-12-01,
+nested services' VIP and DNS, and the service DNS keys.
 
 ## Why
 
-Service facts live at `desired/service/{name}/{field}`, and a service name may contain `/` (`payments/checkout`, the team is the first segment). So the declaration of `web/image` is the same key as service `web`'s image: applying both leaves `web`'s image empty (verified: the compiled facts write `desired/service/web/image` twice, `"good:1"` then `""`). Any `workload.create` holder can damage a service that shares the prefix, and the code that reads keys back uses four different rules to split name from field, so the same key means different services to different controllers.
+Service facts live at `desired/service/{name}/{field}`, and a service name may contain `/` (`payments/checkout`,
+the team is the first segment). So the declaration of `web/image` is the same key as service `web`'s image:
+applying both leaves `web`'s image empty (verified: the compiled facts write `desired/service/web/image` twice,
+`"good:1"` then `""`). Any `workload.create` holder can damage a service that shares the prefix. The code that reads
+keys back uses four different rules to split name from field, so the same key means different services to
+different controllers.
+
+The same flat layout hurts nested services in the network key spaces (verified on master 2026-12-02):
+- **Nested services get no VIP and no DNS.** `extractServiceExposedPorts` (controllers/helpers.go:196) takes the
+  first path segment as the name, so `desired/service/payments/checkout/expose/8080` is skipped.
+- **The VIP keys collide the same way.** A service named `payments/port` would own
+  `network/vip/service/payments/port`, which is service `payments`'s VIP port key (types/keys_network.go:29-36).
+- **The DNS server can't name a nested service.** It strips `.cca.local` and looks up
+  `network/vip/service/{name}` (network/resolver.go:84). A DNS label can't hold `/`, and a quoted DSL name may
+  contain any character (lang/parser.go:2429), so no query reaches `payments/checkout`.
+- **`network/dns/{service}` is written and never read.** Only the network controller writes it, and reads it back
+  only to delete stale entries (controllers/network.go:184). Nothing resolves through it. A service named
+  `hostname/x` or `instance/x` would also land in the other controllers' DNS records (masked today by
+  `isControllerOwnedDNSKey`, controllers/network.go:163-177).
 
 ## What Changes
 
-- **Name rule**: the first segment of a service name is never checked; no later segment may equal a reserved top-level service field root (`image`, `instances`, `resources`, `scale`, `placement`, …). `payments/checkout`, `frontend/web`, `payments/checkout/api` stay valid; `web/image`, `web/instances`, `payments/checkout/image` are refused at every write boundary (configuration apply and `--simulate`, `cca lint`, the scale API).
-- **One root list, one splitter** in `types`: field roots are the top-level attribute roots of every service key constructor (desired, effective, intent, derived), not every final segment, so `payments/cpu` stays a valid name. Every reader of service fact keys splits through one left-to-right function; the three hand-written field lists, the search-from-the-end rule and the map-order-dependent `splitServiceFactKey` go away.
-- **Declaration markers**: a service counts as declared only by its empty-valued root marker, not by any key at that path (today a `web` image fact makes `web/image` look declared).
-- **Behaviour change**: hierarchical services now get their instance counts, autoscaling and scale policy through the intent resolver, which today splits at the first `/` and ignores them.
-- **Existing collisions**: `cca server` reports at startup every stored service name that breaks the rule, with the colliding key and the valid service it may have damaged. Applies that would write such a colliding key are refused, so nothing deepens the damage. No store key migration, no automatic cleanup.
-- **M206 requirement** (added to the roadmap, not built here): pruning must be able to remove an invalid legacy service while restoring or keeping the facts of the surviving one, in either declaration order, with an explicit removal shown in `cca diff`.
-- **Docs and graphs**: `design/etcd-schema.md` (layout, roots, rule), `design/multi-tenancy.md`, and a call graph section listing every reader that infers a service name and field from a fact key.
+- **Name rule.** Every segment of a service name is a DNS label (lowercase letters, digits and `-`, no dots), and
+  no segment after the first may equal a reserved segment: a service field root (`image`, `instances`, `scale`,
+  `placement`, …) or a per-service sub-key of another key space keyed by service name (`port` in
+  `network/vip/service/`). `payments/checkout`, `frontend/web`, `payments/checkout/api` stay valid; `web/image`,
+  `web/instances`, `payments/port` are refused at every write boundary (configuration apply and `--simulate`,
+  `cca lint`, the scale API).
+- **One root list, one splitter** in `types`. Roots are the top-level attribute roots of every service key
+  constructor (desired, effective, intent, derived, observed), not every final segment, so `payments/cpu` stays a
+  valid name. Every reader of service-keyed facts splits through one function: left to right for service facts,
+  and from the end for keys whose name is followed by a fixed number of segments (`endpoint/service/{name}/{id}/{port}`).
+  The hand-written field lists, the search-from-the-end rule and the map-order-dependent `splitServiceFactKey` go.
+- **Declaration markers.** A service counts as declared only by its empty-valued root marker.
+- **Nested services get a VIP and DNS** like flat ones. The DNS name of `payments/checkout` is
+  `checkout.payments.cca.local` (DNS order, most specific first, like Kubernetes' `svc.namespace`). The mapping is
+  one to one because segments hold no dots.
+- **`network/dns/{service}` is removed** (recommended over the milestone's "move to `network/dns/service/`"):
+  nothing reads it, so moving it would keep a dead fact. The network controller stops writing it and deletes the
+  existing ones once; `hostname/` and `instance/` records stay with their controllers.
+- **Behaviour change:** hierarchical services now get their instance counts, autoscaling and scale policy through
+  the intent resolver, which today splits at the first `/` and ignores them.
+- **Existing collisions.** `cca server` reports at startup every stored service name that breaks the rule, with
+  the colliding key and the service it may have damaged. Applies that would write such a colliding key are refused.
+  No automatic cleanup.
+- **M206 requirement** (roadmap only): pruning must remove an invalid legacy service while keeping or restoring the
+  surviving service's facts, in either declaration order, shown explicitly in `cca diff`.
+- **Docs and graphs:** Flow 32 in design/runtime-invariant-flows.md, `design/etcd-schema.md`, `design/networking.md`,
+  `design/multi-tenancy.md`, NETWORK_GRAPH.md, and a service-key reader inventory graph.
 
-Out of scope:
-
-- Removing or renaming an existing invalid service (M206, see above). A general `cca service remove` needs resource ownership, deletion authorization, controller-driven stopping and exact fact attribution; it is not rushed in as a shortcut.
-- Option B, a separate key level for fields (`desired/service/{name}/spec/{field}` or escaped names) with a store migration: a possible future milestone.
-- Name collisions of other hierarchical entities (volumes, routes): this change covers service keys only; other entities keep the generic first-slash splitter, documented as distinct.
-- `/api/scale` refusing hierarchical names (`types.ValidateResourceName` forbids `/`): unchanged here, recorded as a follow-up.
+**Out of scope:**
+- Removing or renaming an existing invalid service (M206).
+- Option B, a separate key level for fields (`desired/service/{name}/spec/{field}`) with a store migration.
+- Other hierarchical entities (volumes, routes, secrets) keep their own splitters.
+- `/api/scale` accepting hierarchical names (`ValidateResourceName` forbids `/`): a follow-up.
 
 ## Comparison
 
 | System | How a name and its attributes are kept apart |
 |---|---|
-| Kubernetes | One object per key (`/registry/{resource}/{namespace}/{name}`); attributes live inside the stored object, never in the key. Names are DNS labels without `/`. |
-| Consul | One catalog entry per service definition; the KV store is free-form and leaves layout to the user. |
+| Kubernetes | One object per key (`/registry/{resource}/{namespace}/{name}`); attributes live inside the object. Names are DNS labels; a service's DNS name is `svc.namespace.svc.cluster.local`. |
+| Consul | One catalog entry per service; names are DNS labels; the KV store leaves layout to the user. |
 | etcd convention | Keys are opaque; the application must make its layout unambiguous. |
-| CCattler (this change) | Keeps the flat per-field layout and hierarchical names, and makes the layout unambiguous by rule: a reserved field root can never appear inside a name, so the first one after the first segment always starts the field. |
+| CCattler (this change) | Keeps the flat per-field layout and hierarchical names; a reserved segment can never appear inside a name, so the first one after the first segment always starts the field; segments are DNS labels, so a nested name has one DNS name. |
 
 ## Capabilities
 
 ### New Capabilities
 
-- `service-naming`: which service names are valid, how a service fact key is split into service name and field, what declares a service, and how names stored before this rule are reported and protected.
+- `service-naming`: valid service names, how a service-keyed fact is split into name and field, what declares a
+  service, and how names stored before the rule are reported and protected.
+- `service-discovery`: every declared service with exposed ports, flat or nested, gets a VIP and a DNS name.
 
 ### Modified Capabilities
 
@@ -44,7 +87,18 @@ Out of scope:
 
 ## Impact
 
-- `types` (field roots, name validation, the shared splitter), `lang` (compile-time name check), `cmd/cca` (`cca lint`, apply `--simulate`, startup report in `cca server`), `api` (apply refusal on colliding keys).
-- Every reader of service fact keys: `controllers/` (helpers, intent, autoscale, drain, warmzero, rollout, eviction, network, cloud_*, credential_broker, stateful_*), `scheduler/scheduler.go`, `api/status.go`, `api/handler_gc.go`, `tenant/` (scoped_query, fair_scheduler, quota, garbage_collector, lifecycle), `security/` (fact_authorizer, secret_delivery). The inventory is design task 1.
-- Docs: `design/etcd-schema.md`, `design/multi-tenancy.md`, `design/runtime-invariant-flows.md` (new flow), call graph section; `milestones.md` M206 requirement.
-- Users: a configuration with a service name like `web/image` that used to apply is now refused; clusters that already hold one get a startup report.
+- `types` (roots, name validation, splitter), `lang` (compile-time check), `cmd/cca` (`cca lint`, `--simulate`,
+  startup report), `api` (apply refusal), `controllers/network.go` and helpers (ports, VIP, DNS facts), `network/`
+  (DNS name mapping), and every reader of service-keyed facts (36 non-test files reference a service prefix; task
+  2.1 classifies them).
+- Users: a configuration with a name like `web/image`, `payments/port` or a segment with a dot or capital letter is
+  refused; clusters that already hold one get a startup report. Nested services become reachable by VIP and DNS.
+
+## Proof
+
+- Failing tests first, for each requirement (named in the specs), recorded red on master.
+- `go test ./...`, lint, an M214 replay case (an apply with `web/image` is refused), the push E2E run, and a full
+  Deploy Testbed run whose server log shows the startup scan found no invalid names.
+- A by-hand check on the deploy cluster: a nested service gets a VIP and resolves as `checkout.payments.cca.local`.
+- Review: `code-reviewer` and `security-audit` (any `workload.create` holder could damage another service). At most
+  two rounds.

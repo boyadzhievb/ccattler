@@ -4,9 +4,12 @@
 
 See proposal.md (Why) and the two delta specs for the required behaviour. The end-to-end chain is a new Flow 32 in `design/runtime-invariant-flows.md` ("Service Names and Fact Keys"), written as task 1.1; this document explains the choices behind it.
 
-Current state, verified in code (2026-11-16):
+Revised 2026-12-02 (user decision: restart on master from this design, reusing the 2026-11-16 branch
+`m230-hierarchical-service-names` only as reference; D8-D10 added for the items moved from M175).
 
-- 97 service key constructors in `types/keys.go` across `desired/`, `effective/`, `intent/user/`, `intent/autoscaler/` and `derived/` service prefixes; their first field segments form about 34 roots (`scale` 17 constructors, `placement` 10, `probe` 9, `rollout` 8, `init` 6, `resources` 6, …).
+Current state, verified in code (2026-11-16; constructor count and files rechecked on master 2026-12-02):
+
+- 116 `Key*Service*` constructors, split by M275 across `types/keys_*.go` (keys_service.go, keys_service_scale.go, keys_rollout.go, keys_placement.go, keys_probe.go, keys_network.go, …); their first field segments form the roots (about 34 on 2026-11-16, recounted in task 1.2).
 - Four splitting rules for service keys:
   - `tenant/scoped_query.go` `extractServiceNameFromPath`: 19 hand-listed fields, searched from the end.
   - `tenant/fair_scheduler.go` `extractServiceNameAndField`: 19 hand-listed suffixes, searched from the start.
@@ -30,7 +33,7 @@ Current state, verified in code (2026-11-16):
 ## Decisions
 
 ### D1. Field roots are registered once, in `types`, and a test reads the constructors
-`types` gets one set of service field roots (the first field segment of every service key). A test parses `types/keys.go` with `go/parser`, finds every `Key*Service*` constructor, takes the literal format string after `service/%s/`, and fails when its first segment is not registered. Dynamic suffixes (`expose/%d`, `tag/%s`, `volume/%s`, `placement/…`) are covered because only the literal root before the first `%` matters.
+`types` gets one set of service field roots (the first field segment of every service key). A test parses every non-test file of package `types` (since M275 the constructors are split across `types/keys_*.go`) with `go/parser`, finds every `Key*Service*` constructor, takes the literal format string after `service/%s/`, and fails when its first segment is not registered. Dynamic suffixes (`expose/%d`, `tag/%s`, `volume/%s`, `placement/…`) are covered because only the literal root before the first `%` matters.
 Alternative: a hand-kept list only — rejected, it is how the current three lists went stale (they miss `command`, `connection`, `probe`, `rollout`, …).
 
 ### D2. One splitter, left to right, first segment exempt
@@ -54,6 +57,47 @@ Alternative: refuse the whole cluster's applies while any invalid name exists �
 ### D7. Migrate readers by package, behind the round-trip test
 Every reader classified in task 2.1 as splitting a service key moves to D2. The round-trip test (flat, 2- and 3-segment names, markers, every root, nested and dynamic paths, every prefix family) and a cross-reader test with overlapping names (`payments`, `payments/checkout`) guard the migration. The intent resolver's count collection moves too, which turns on counts for hierarchical services (spec service-scaling).
 
+### D8. Name segments are DNS labels; `port` is reserved too
+`ValidateServiceName` also requires every segment to match a DNS label (`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`, the
+same per-label form as node IDs, types/validate.go:41), so a nested name maps to exactly one DNS name (D9). The
+reserved set is the field roots plus the per-service sub-keys of the other key spaces keyed by service name: today
+only `port` (`network/vip/service/{name}/port`). A test lists every constructor whose path holds a service name
+(endpoint, VIP, DNS) and fails when its suffix after the name is not reserved or split from the end. Checked
+2026-12-02: every service name in the repository's `.cca` files, docs and tests already fits.
+Alternative: escape `/` in the network keys. Rejected: a second naming scheme for the same service.
+
+### D9. Nested services get their ports, VIP and DNS through the splitter
+`extractServiceExposedPorts` uses `SplitServiceFactKey`, so `payments/checkout/expose/8080` belongs to
+`payments/checkout`. The VIP keys already take the full name. The DNS server maps a query name under the cluster
+domain to a service name by reversing its labels (`checkout.payments` → `payments/checkout`), then resolves the VIP
+as today (network/resolver.go:84). Hostname records keep their lookup after the VIP miss (NETWORK_GRAPH §4).
+Alternative: same order (`payments.checkout.cca.local`). Rejected: DNS puts the most specific label first, and
+Kubernetes' `svc.namespace` reads the same way.
+
+### D10. `network/dns/{service}` is removed, not moved
+No reader resolves through it (only the network controller writes it and scans it for stale entries,
+controllers/network.go:76, :184). Moving it to `network/dns/service/` would keep a fact nobody reads, against the
+no-dead-code rule. The network controller stops writing it and deletes every `network/dns/{x}` that is not under
+`hostname/` or `instance/` (the existing stale-delete loop, now deleting all of them); after one cycle on an
+upgraded cluster none is left. `KeyNetworkDNS`, `ScanNetworkDNS` and `isControllerOwnedDNSKey` go once nothing uses
+them; the topological-sort ownership entry (controllers/topological_sort.go:94) narrows to what the network
+controller still writes. Writers of `network/dns/`: the network controller (service, removed here), the
+hostname-DNS and stateful-DNS controllers (their own sub-namespaces, one writer each).
+Alternative: the milestone's move to `network/dns/service/{name}`. Rejected for the reason above; recorded for the
+user's decision in the proposal.
+
+## Store keys, writers and change budget
+
+| Key | Writers | Fencing |
+|---|---|---|
+| `desired/service/{name}/…` | `cca apply` (compiled facts) | apply is one writer per configuration; the name rule and D6 refuse colliding keys |
+| `network/vip/service/{name}`, `…/port` | network controller | single writer (leader) |
+| `network/dns/{name}` (removed) | network controller only deletes | single writer; other controllers' sub-namespaces are skipped |
+| `endpoint/service/{name}/…` | endpoint controller | single writer |
+
+The network controller's output per cycle grows by at most one delete per old service DNS fact, once; the runner's
+change budget and the etcd transaction limit are checked in task 2.2 against a store with 500 services.
+
 ## Risks / Trade-offs
 
 - [A cluster with a service named e.g. `team/scale` stops accepting that configuration] → reported by name at startup and in the apply error; the user renames. Expected rare in a beta; the startup report on the deploy testbed shows whether any exist.
@@ -61,10 +105,14 @@ Every reader classified in task 2.1 as splitting a service key moves to D2. The 
 - [Hierarchical services suddenly get autoscaling and quota] → intended (spec), but listed as a behaviour change in the changelog row.
 - [D5 misses a service without an image fact] → the compiler refuses a service without an image, so only hand-written facts could lack one; acceptable.
 - [The D6 scan adds a `desired/service/` scan per apply] → one prefix scan, small next to compile; measured in task 4.2.
+- [A stored name with a dot or capital letter (a quoted DSL name) stops applying] → the startup report (D5) lists it
+  like a reserved-segment name; none exists in the repository's examples.
+- [Removing `network/dns/{service}` breaks an external reader] → none in the repository (checked 2026-12-02:
+  scripts, Ansible, docs only describe it); design/networking.md is updated.
 
 ## Migration Plan
 
-No data migration. On upgrade the startup report lists any invalid stored names; applies touching them are refused until M206 provides removal. Rollback: the previous binary resumes the old splitting rules; no facts were rewritten.
+No data migration. On upgrade the startup report lists any invalid stored names; applies touching them are refused until M206 provides removal. The network controller deletes the old `network/dns/{service}` facts on its first cycle (D10). Rollback: the previous binary resumes the old splitting rules and rewrites its DNS facts on its first cycle; no other facts were rewritten.
 
 ## Follow-ups
 

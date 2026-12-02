@@ -728,6 +728,12 @@ To be proposed as an OpenSpec change when work starts. Open questions for the pr
   - service DNS keys move to `network/dns/service/`, so no service name can reach another controller's records;
   - failing tests first.
 
+**Proposal revised (2026-12-02):** [openspec/changes/hierarchical-service-names/](openspec/changes/hierarchical-service-names/).
+User decision 2026-12-02 ("yes"): restart on master from the 2026-11-16 proposal (option A); the branch
+`m230-hierarchical-service-names` is reference only, never rebased. Added: name segments are DNS labels and `port`
+is reserved (VIP keys collide too); nested services get a VIP and the DNS name `checkout.payments.cca.local`;
+`network/dns/{service}` is removed rather than moved (nothing reads it). Waiting for the user's go.
+
 Note from M275 (2026-11-24): M275 moves the service key constructors out of `types/keys.go` into `types/keys_*.go`. The branch's `TestEveryServiceKeyConstructorUsesARegisteredRoot` parses `keys.go` only and requires at least 90 constructors, so after the rebase it fails until it parses every non-test file in `types`. Record that change as a decision in the change's `design.md`.
 
 ### Phase 218 — CLI Remote Correctness (M218)

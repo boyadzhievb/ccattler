@@ -6,18 +6,26 @@ Defines which service names are valid, how a service fact key is split into its 
 
 ## ADDED Requirements
 
-### Requirement: Service names never contain a field root
-A service name SHALL be refused when any segment after its first equals a reserved service field root. The first segment (the team or root name) is never checked. Field roots are the top-level attribute roots of service fact keys, so a name segment such as `cpu` or `path` that is only a nested field part stays valid.
+### Requirement: Service names never contain a reserved segment
+A service name SHALL be refused when any segment is not a DNS label (lowercase letters, digits and `-`, no dot), or
+when any segment after its first equals a reserved segment: a service field root, or a per-service sub-key of
+another key space keyed by service name (`port`). The first segment is never checked against reserved segments.
+Field roots are the top-level attribute roots of service fact keys, so `cpu` or `path` stays valid.
 
 #### Scenario: Valid hierarchical names
 - **WHEN** a configuration declares `payments/checkout`, `frontend/web`, `payments/checkout/api`, `payments/cpu` and a flat `image`
 - **THEN** it compiles and applies
 - Test: `types/TestValidateServiceNameFieldRoots`, `lang/TestCompileRefusesServiceNamesWithFieldRoots`
 
-#### Scenario: Name with a field root
-- **WHEN** a configuration declares `web/image`, `web/instances` or `payments/checkout/image`
+#### Scenario: Name with a reserved segment
+- **WHEN** a configuration declares `web/image`, `web/instances`, `payments/checkout/image` or `payments/port`
 - **THEN** compile fails naming the service and the reserved segment, and no fact is written
 - Test: `lang/TestCompileRefusesServiceNamesWithFieldRoots`, `api/TestApplyRefusesServiceNameWithFieldRoot`
+
+#### Scenario: Name segment that is not a DNS label
+- **WHEN** a configuration declares `"payments/check.out"`, `"Payments/checkout"` or `"payments/check out"`
+- **THEN** compile fails naming the service and the segment, and no fact is written
+- Test: `types/TestValidateServiceNameFieldRoots`, `lang/TestCompileRefusesServiceNamesWithFieldRoots`
 
 ### Requirement: Every write path checks the name
 Every path that creates or changes a service SHALL apply the same name rule: configuration apply through the API (policy gate and direct), `cca apply --simulate`, `cca lint`, and the scale API.
@@ -33,7 +41,7 @@ Every path that creates or changes a service SHALL apply the same name rule: con
 - Test: `api/TestScaleRefusesServiceNameWithFieldRoot`
 
 ### Requirement: One fact key belongs to one service
-A service fact key SHALL be split the same way by every reader: after the key prefix, the first segment belongs to the name; the first later segment that is a field root starts the field; without one, the key is the service's declaration marker. This SHALL hold for desired, effective, intent and derived service keys.
+Every reader SHALL split a service-keyed fact the same way, through one shared function: after the prefix, the first segment belongs to the name, and the first later field root starts the field (none: the declaration marker). Keys with a fixed number of segments after the name (endpoint, VIP port) SHALL be split from the end.
 
 #### Scenario: Hierarchical name and nested field
 - **WHEN** the keys `desired/service/payments/checkout/image`, `effective/service/payments/checkout/resources/cpu` and `desired/service/payments/checkout` are split
@@ -44,6 +52,11 @@ A service fact key SHALL be split the same way by every reader: after the key pr
 - **WHEN** services `payments` and `payments/checkout` are both declared and `desired/service/payments/checkout/image` is read by any controller, the scheduler, the status API or the tenant code
 - **THEN** it is always `payments/checkout`'s image, never `payments`' field `checkout/image`
 - Test: `types/TestSplitServiceFactKeyRoundTrip`, `controllers/TestServiceKeyReadersAgreeOnOverlappingNames`
+
+#### Scenario: Endpoint and VIP keys of a nested service
+- **WHEN** `endpoint/service/payments/checkout/payments-checkout-1/8080` and `network/vip/service/payments/checkout/port` are split
+- **THEN** both belong to `payments/checkout` (instance `payments-checkout-1`, port 8080; the VIP port key)
+- Test: `types/TestSplitServiceFactKeyRoundTrip`
 
 #### Scenario: A new key without a registered root
 - **WHEN** a service key constructor is added whose first field segment is not a registered field root
