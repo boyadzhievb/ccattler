@@ -134,11 +134,41 @@ decision.
     `0 issues.`; `go test ./... -count=1` → 20 packages ok, no FAIL; `go test ./agent/ -count=1 -race` → ok;
     `openspec validate publish-clears-stale-instance-ip --strict` → valid.
 
+## Review round 2 (2026-12-02, on 81f35df, the last round)
+
+code-reviewer: **CHANGES REQUESTED** (one HIGH; Codex found the same one). Stopped for the user's decision.
+- Round 1's HIGH is closed: `keepUnresolvedIP` behaves as before M278 (checked against 60b8504); `clearUnresolvedIP`
+  is passed only at agent/agent.go:979; every restart goes through `runtime.Start` (:946). R1.1 fails on 0b5a459
+  and passes on 81f35df; `move target, no IP` passes; no test removed or weakened; integration/ equals 684f7e9 and
+  `TestNetworkPartition_EndpointStaleness` passes. Patterns clean.
+- **HIGH 1 (round 2), checked in the code by the main session.** A start publish that does not commit keeps only
+  its start facts (`uncommittedStartFacts`, agent/agent.go:982); the retry runs `publishRunningInstance` (:2296),
+  which always keeps an unknown IP. A move target with no IP whose start publish hits one store error or a lost
+  compare (e.g. the source's `markMovedInstancePending` landing between the target's Get and Txn) then publishes
+  `running` on node-2 beside node-1's `ip` and `network/allocation`. The reviewer reproduced it on a copy of
+  81f35df ("fail write 1", "lose compare of write 1", "fail state read 2"). The sweep runs one cycle, so it misses
+  it. This is the Codex stop note below. Suggested fix (reviewer and Codex): while `uncommittedStartFacts[id]`
+  exists (only when this process started the container), the running publish uses `clearUnresolvedIP`; plus a
+  second-cycle retry case in the sweep.
+- **LOW, recorded and not fixed:**
+  - R2-L1: no test shows the start path drops a delete of a missing `ip`/`network/allocation`;
+    `TestPublishWithoutIPWritesNoIPKeys` runs through the keep path (the reviewer made the start path always append
+    both deletes and `go test ./agent/` still passed).
+  - R2-L2: stale docs: design.md failure row "invalid IP → ip deleted" (only on the start path now);
+    `publishInstanceStateToStore` named where it is now `publishInstanceStateWithIPHandling`: agent/agent.go:472,
+    CALL_GRAPH.md:309, :486, DATA_PLANE_GRAPH.md:396-397.
+  - R2-L3 (untested): a transient empty IP from containerd `Status` right after a start deletes the IP for one
+    cycle; the next running publish puts it back.
+
 ## Review notes
 
 - 2026-12-02, Codex stop-time check, recorded only (stop-hook findings never trigger work): "the integration
   fixture shares one network provider across all agents, so moved instances may keep the source node's IP"
   (`helperSetupResilienceClusterWithNetworkProvider`, test-only). Not verified; review round 1 is running.
+  Moot since rework 1: that helper was removed (the fixture is back to 684f7e9).
+- 2026-12-02, Codex stop-time check after rework 1, recorded only: "a failed start publish loses the clear-IP
+  policy on retry" (a start publish that does not commit is retried by the running path, which keeps an unknown
+  IP). Not verified by the main session; review round 2 is running.
 
 ## Workflow follow-up
 
