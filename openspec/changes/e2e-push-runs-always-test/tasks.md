@@ -37,6 +37,24 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
 - [ ] 3.2 Independent review: `code-reviewer` (correctness, and a patterns review against design/Anti-pattern.md).
   At most two rounds; the main session stops after each round and waits for the user's go. LOW findings are
   recorded, not fixed.
+
+  Round 1 (2026-12-02, on f1e82b1): **CHANGES REQUESTED**, no bugs in the workflow change. Stopped for the user's go.
+  - Red confirmed on 0c2e0b0 (exported with `git archive`): the step "has an if: … ha_guard …" and the skip
+    step "writes a skip output". gofmt, lint and `go test ./integration/` are clean. The patterns review is clean.
+  - Codex: one finding merged into CR-L2. One rejected: docs-only pushes don't run E2E, as the spec's "Docs-only
+    push" scenario says.
+  - **CR-M1 (MEDIUM), rejected by user decision.** Checked: test/e2e/cluster_test.sh:505 runs `vmherd up -q`
+    unconditionally, so a push run now starts the LAN VMs whatever else runs on the host. The suggested refusal
+    step would bring HA back into e2e.yml, which the user's decision of 2026-12-02 ("remove HA!") excludes.
+  - **CR-M2 (MEDIUM), checked, to fix after the user's go.** The guard misses two ways to skip the test: a job-level
+    `if:`, and an `exit 0` inside the cluster-test step's own `run:`. The reviewer's mutations: both pass the test
+    (scratchpad m292-review-round1.txt). Checked: the test reads only the step's `if:` and the steps before it
+    (integration/e2e_workflow_test.go).
+  - **LOW, recorded and not fixed:**
+    - CR-L1: an `exit 0` in an earlier step doesn't skip later steps in GitHub Actions. That check guards nothing
+      and could wrongly fail a harmless step.
+    - CR-L2 (also the Codex stop-hook note): `continue-on-error: true` on the step, or a step keeping the name but
+      not calling cluster_test.sh, passes the guard.
 - [ ] 3.3 The first code push after the change: its `e2e.yml` run executes "Run e2e cluster test" (not skipped).
   Record the run ID and the step result.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
