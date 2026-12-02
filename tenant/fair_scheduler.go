@@ -163,9 +163,8 @@ func (fairScheduler *FairScheduler) computeTenantCPU(ctx context.Context, tenant
 	serviceExists := make(map[string]bool)
 
 	for _, fact := range serviceFacts {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		serviceName, fieldSuffix := extractServiceNameAndField(relativePath)
-		if serviceName == "" {
+		serviceName, fieldSuffix, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices)
+		if !isServiceKey {
 			continue
 		}
 
@@ -193,31 +192,6 @@ func (fairScheduler *FairScheduler) computeTenantCPU(ctx context.Context, tenant
 		totalCPU += serviceCPU[serviceName] * serviceInstances[serviceName]
 	}
 	return totalCPU
-}
-
-// extractServiceNameAndField splits a relative path from the service scan prefix
-// into a service name and field suffix. Handles hierarchical names with slashes
-// by matching known field suffixes from the end.
-func extractServiceNameAndField(relativePath string) (string, string) {
-	knownSuffixes := []string{
-		"/resources/cpu", "/resources/memory",
-		"/scale/horizontal/", "/scale/vertical/",
-		"/placement/architecture", "/placement/zone",
-		"/update/max_unavailable", "/update/max_extra", "/update/progress_deadline", "/update/min_healthy_time",
-		"/health/method", "/health/path", "/health/interval",
-		"/config/env/", "/config/file/",
-		"/secret/", "/volume/", "/expose/",
-		"/quota/instances",
-		"/instances", "/image", "/owner",
-	}
-
-	for _, suffix := range knownSuffixes {
-		if idx := strings.Index(relativePath, suffix); idx > 0 {
-			return relativePath[:idx], relativePath[idx+1:]
-		}
-	}
-
-	return relativePath, ""
 }
 
 // countTenantInstances counts active instances for services owned by the tenant.

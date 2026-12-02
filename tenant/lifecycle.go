@@ -185,22 +185,18 @@ func (lifecycle *TenantLifecycle) deleteOwnedServices(ctx context.Context, tenan
 
 	// Find all keys belonging to services owned by this tenant.
 	keysToDelete := make([]string, 0)
+	serviceNames := make(map[string]bool)
 	for _, fact := range serviceFacts {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		serviceName, _ := extractServiceNameAndField(relativePath)
+		serviceName, _, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices)
+		if !isServiceKey {
+			continue
+		}
 		owner, err := lifecycle.registry.ResolveTenantForService(ctx, serviceName)
 		if err != nil || owner != tenantName {
 			continue
 		}
 		keysToDelete = append(keysToDelete, fact.Key)
-	}
-
-	// Also delete effective and intent facts for these services.
-	serviceNames := make(map[string]bool)
-	for _, key := range keysToDelete {
-		relativePath := strings.TrimPrefix(key, types.ScanDesiredServices)
-		serviceName, _ := extractServiceNameAndField(relativePath)
-		serviceNames[serviceName] = true
+		serviceNames[serviceName] = true // its effective and intent facts go too
 	}
 
 	count := len(serviceNames)
@@ -274,8 +270,7 @@ func (lifecycle *TenantLifecycle) deleteExports(ctx context.Context, tenantName 
 		if string(fact.Value) == tenantName {
 			count++
 		}
-		relativePath := strings.TrimPrefix(fact.Key, types.PrefixExport)
-		serviceName := strings.SplitN(relativePath, "/allow/", 2)[0]
+		serviceName, _, _ := types.SplitServiceKeyAtSubKey(fact.Key, types.PrefixExport)
 		owner := ExtractTenantFromName(serviceName)
 		if owner == tenantName {
 			if deleteError := lifecycle.factStore.Delete(ctx, fact.Key); deleteError != nil {
@@ -336,5 +331,3 @@ func (lifecycle *TenantLifecycle) deleteObservedUsageFacts(ctx context.Context, 
 		logging.Default().Error("failed to delete observed volumes usage", "tenant", tenantName, "error", deleteError.Error())
 	}
 }
-
-// extractServiceNameAndField is imported from fair_scheduler.go (same package).

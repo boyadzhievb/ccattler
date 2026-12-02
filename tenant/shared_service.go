@@ -149,14 +149,14 @@ func (manager *SharedServiceManager) ListExportedServices(ctx context.Context) (
 		return nil, err
 	}
 
-	// Collect unique exported service names (skip /allow/ sub-keys).
+	// Collect unique exported service names from the export markers (no
+	// allow/ sub-key), split at the reserved sub-key segment (M230).
 	serviceNames := make(map[string]string)
 	for _, fact := range exportFacts {
-		relativePath := strings.TrimPrefix(fact.Key, types.PrefixExport)
-		if strings.Contains(relativePath, "/allow/") {
-			continue
+		serviceName, subKeyPath, isServiceKey := types.SplitServiceKeyAtSubKey(fact.Key, types.PrefixExport)
+		if isServiceKey && subKeyPath == "" {
+			serviceNames[serviceName] = string(fact.Value)
 		}
-		serviceNames[relativePath] = string(fact.Value)
 	}
 
 	exports := make([]ExportedService, 0, len(serviceNames))

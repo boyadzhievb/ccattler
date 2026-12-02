@@ -170,17 +170,9 @@ func (registry *TenantRegistry) ListServicesForTenant(ctx context.Context, tenan
 
 	serviceNames := make(map[string]bool)
 	for _, fact := range allServiceFacts {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		parts := strings.SplitN(relativePath, "/", 2)
-		serviceName := parts[0]
-		if len(parts) == 2 && strings.Contains(parts[0], "") {
-			fullServicePath := strings.TrimPrefix(fact.Key, types.PrefixDesired+"/service/")
-			pathParts := strings.Split(fullServicePath, "/")
-			if len(pathParts) >= 2 {
-				serviceName = pathParts[0] + "/" + pathParts[1]
-			}
+		if serviceName, _, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices); isServiceKey {
+			serviceNames[serviceName] = true
 		}
-		serviceNames[serviceName] = true
 	}
 
 	var ownedServices []string

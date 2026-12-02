@@ -303,3 +303,52 @@ func TestGarbageCollectorIncludesInfraFacts(t *testing.T) {
 		t.Error("secret namespace should be deleted")
 	}
 }
+
+// TestGarbageCollectorKeepsOtherTenantsOverlappingServiceKeys checks that a
+// service's collected facts never include another tenant's service whose name
+// shares its text prefix (payments/webapp) or nests under it (payments/web/v2)
+// (M230 task 2.4).
+func TestGarbageCollectorKeepsOtherTenantsOverlappingServiceKeys(t *testing.T) {
+	memoryStore := store.NewMemoryStore()
+	defer memoryStore.Close()
+	ctx := context.Background()
+	garbageCollector := NewGarbageCollector(memoryStore, NewTenantRegistry(memoryStore))
+
+	memoryStore.Put(ctx, types.KeyDesiredTenant("payments"), []byte(""))
+	memoryStore.Put(ctx, types.KeyDesiredTenantState("payments"), []byte("active"))
+	ownedService := "payments/web"
+	foreignServices := []string{"payments/webapp", "payments/web/v2"}
+	for _, serviceName := range append([]string{ownedService}, foreignServices...) {
+		memoryStore.Put(ctx, types.KeyDesiredService(serviceName), []byte(""))
+		memoryStore.Put(ctx, types.KeyEffectiveServiceInstances(serviceName), []byte("1"))
+		memoryStore.Put(ctx, types.KeyEndpoint(serviceName, "inst-"+serviceName, 8080), []byte("10.0.1.4:8080"))
+		memoryStore.Put(ctx, types.KeyObservedInstanceService("inst-"+serviceName), []byte(serviceName))
+	}
+	for _, serviceName := range foreignServices {
+		memoryStore.Put(ctx, types.KeyDesiredServiceOwner(serviceName), []byte("platform"))
+	}
+
+	resourceLevels, collectError := garbageCollector.CollectTenantResources(ctx, "payments")
+	if collectError != nil {
+		t.Fatalf("collect: %v", collectError)
+	}
+	collectedOwnedService := false
+	for _, level := range resourceLevels {
+		for _, node := range level {
+			collectedOwnedService = collectedOwnedService || (node.resourceType == "service" && node.resourceName == ownedService)
+			for _, factKey := range node.factKeys {
+				for _, foreignService := range foreignServices {
+					foreignKeys := []string{types.KeyEffectiveServiceInstances(foreignService), types.KeyEndpoint(foreignService, "inst-"+foreignService, 8080)}
+					for _, foreignKey := range foreignKeys {
+						if factKey == foreignKey {
+							t.Errorf("%s %s collects %s of the platform service %s", node.resourceType, node.resourceName, factKey, foreignService)
+						}
+					}
+				}
+			}
+		}
+	}
+	if !collectedOwnedService {
+		t.Errorf("service %s was not collected", ownedService)
+	}
+}

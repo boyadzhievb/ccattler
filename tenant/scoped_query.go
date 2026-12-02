@@ -97,9 +97,7 @@ func IsFactVisibleToTeams(factKey string, teamNames []string) bool {
 // ownership via hierarchical name. Other fact prefixes (nodes, cluster-level)
 // are visible to all tenants since they represent shared infrastructure.
 func isFactVisibleToTenant(factKey string, tenantName string) bool {
-	if strings.HasPrefix(factKey, types.PrefixDesired+"/service/") {
-		servicePath := strings.TrimPrefix(factKey, types.PrefixDesired+"/service/")
-		serviceName := extractServiceNameFromPath(servicePath)
+	if serviceName, _, isServiceKey := types.SplitServiceFactKey(factKey, types.ScanDesiredServices); isServiceKey {
 		return ExtractTenantFromName(serviceName) == tenantName
 	}
 
@@ -108,32 +106,4 @@ func isFactVisibleToTenant(factKey string, tenantName string) bool {
 	}
 
 	return true
-}
-
-// extractServiceNameFromPath extracts the service name from a fact key path.
-// For hierarchical names like "payments/checkout/image", returns "payments/checkout".
-// For flat names like "web/image", returns "web".
-func extractServiceNameFromPath(servicePath string) string {
-	pathSegments := strings.Split(servicePath, "/")
-	knownServiceFields := map[string]bool{
-		"image": true, "instances": true, "port": true, "owner": true,
-		"cpu": true, "memory": true, "health": true, "config": true,
-		"secret": true, "scale": true, "placement": true, "update": true,
-		"init": true, "startup": true, "liveness": true, "readiness": true,
-		"cloud_identity": true, "external_port": true, "volume": true,
-	}
-
-	for segmentIndex := len(pathSegments) - 1; segmentIndex >= 1; segmentIndex-- {
-		if knownServiceFields[pathSegments[segmentIndex]] {
-			return strings.Join(pathSegments[:segmentIndex], "/")
-		}
-	}
-
-	if len(pathSegments) >= 2 {
-		return pathSegments[0] + "/" + pathSegments[1]
-	}
-	if len(pathSegments) >= 1 {
-		return pathSegments[0]
-	}
-	return servicePath
 }

@@ -233,13 +233,10 @@ func (admission *QuotaAdmission) computeTenantCPUUsage(ctx context.Context, tena
 	serviceInstances := make(map[string]int)
 
 	for _, fact := range serviceFacts {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		parts := strings.SplitN(relativePath, "/", 2)
-		if len(parts) != 2 {
+		serviceName, fieldName, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices)
+		if !isServiceKey || fieldName == "" {
 			continue
 		}
-		serviceName := parts[0]
-		fieldName := parts[1]
 
 		switch fieldName {
 		case "image":

@@ -147,6 +147,26 @@ func (garbageCollector *GarbageCollector) discoverTenantRootKeys(ctx context.Con
 	}}
 }
 
+// garbageCollectedServicePrefixes are the service fact families collected
+// with a service besides its desired facts.
+var garbageCollectedServicePrefixes = []string{types.ScanEffectiveServices, types.ScanIntentUserServices,
+	types.ScanIntentAutoscalerServices, types.ScanDerivedServices, types.ScanObservedServices}
+
+// collectServiceFactKeys returns the keys under servicePrefix that belong to
+// serviceName by types.SplitServiceFactKey: the scan of {prefix}{name} also
+// returns other services sharing the text prefix (web, webapp) and nested
+// services (payments/checkout), which must survive (M230).
+func (garbageCollector *GarbageCollector) collectServiceFactKeys(ctx context.Context, servicePrefix string, serviceName string) []string {
+	scannedFacts, _ := garbageCollector.factStore.Scan(ctx, servicePrefix+serviceName)
+	var serviceFactKeys []string
+	for _, fact := range scannedFacts {
+		if factServiceName, _, isServiceKey := types.SplitServiceFactKey(fact.Key, servicePrefix); isServiceKey && factServiceName == serviceName {
+			serviceFactKeys = append(serviceFactKeys, fact.Key)
+		}
+	}
+	return serviceFactKeys
+}
+
 // discoverDirectChildren finds services and volumes owned by the tenant.
 func (garbageCollector *GarbageCollector) discoverDirectChildren(ctx context.Context, tenantName string) []resourceNode {
 	var children []resourceNode
@@ -155,8 +175,10 @@ func (garbageCollector *GarbageCollector) discoverDirectChildren(ctx context.Con
 	serviceFacts, _ := garbageCollector.factStore.Scan(ctx, types.ScanDesiredServices)
 	serviceKeysMap := make(map[string][]string)
 	for _, fact := range serviceFacts {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		serviceName, _ := extractServiceNameAndField(relativePath)
+		serviceName, _, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices)
+		if !isServiceKey {
+			continue
+		}
 		owner, ownerError := garbageCollector.registry.ResolveTenantForService(ctx, serviceName)
 		if ownerError != nil || owner != tenantName {
 			continue
@@ -165,26 +187,9 @@ func (garbageCollector *GarbageCollector) discoverDirectChildren(ctx context.Con
 	}
 
 	for serviceName, factKeys := range serviceKeysMap {
-		// Also collect effective and intent facts for this service.
-		effectiveFacts, _ := garbageCollector.factStore.Scan(ctx, types.ScanEffectiveServices+serviceName)
-		for _, fact := range effectiveFacts {
-			factKeys = append(factKeys, fact.Key)
-		}
-		intentUserFacts, _ := garbageCollector.factStore.Scan(ctx, types.ScanIntentUserServices+serviceName)
-		for _, fact := range intentUserFacts {
-			factKeys = append(factKeys, fact.Key)
-		}
-		intentAutoFacts, _ := garbageCollector.factStore.Scan(ctx, types.ScanIntentAutoscalerServices+serviceName)
-		for _, fact := range intentAutoFacts {
-			factKeys = append(factKeys, fact.Key)
-		}
-		derivedFacts, _ := garbageCollector.factStore.Scan(ctx, types.ScanDerivedServices+serviceName)
-		for _, fact := range derivedFacts {
-			factKeys = append(factKeys, fact.Key)
-		}
-		observedFacts, _ := garbageCollector.factStore.Scan(ctx, types.ScanObservedServices+serviceName)
-		for _, fact := range observedFacts {
-			factKeys = append(factKeys, fact.Key)
+		// Also collect effective, intent, derived and observed facts for this service.
+		for _, servicePrefix := range garbageCollectedServicePrefixes {
+			factKeys = append(factKeys, garbageCollector.collectServiceFactKeys(ctx, servicePrefix, serviceName)...)
 		}
 
 		children = append(children, resourceNode{
@@ -266,17 +271,19 @@ func (garbageCollector *GarbageCollector) discoverInstances(ctx context.Context,
 func (garbageCollector *GarbageCollector) discoverLeafResources(ctx context.Context, serviceNames map[string]bool, instanceIDs map[string]bool) []resourceNode {
 	var leaves []resourceNode
 
-	// Endpoints: endpoint/service/{serviceName}/{instanceID}/{port}
-	// Service names may contain slashes (e.g., "payments/checkout"), so we
-	// match each endpoint key against known service names by prefix.
+	// Endpoints: endpoint/service/{serviceName}/{instanceID}/{port}. The
+	// prefix scan also returns nested services' endpoints, so each key is
+	// split from the end and kept only for its own service (M230).
 	for serviceName := range serviceNames {
 		serviceEndpointPrefix := types.ScanEndpoints + serviceName + "/"
 		endpointFacts, _ := garbageCollector.factStore.Scan(ctx, serviceEndpointPrefix)
-		if len(endpointFacts) > 0 {
-			factKeys := make([]string, len(endpointFacts))
-			for index, fact := range endpointFacts {
-				factKeys[index] = fact.Key
+		var factKeys []string
+		for _, fact := range endpointFacts {
+			if endpointServiceName, _, _, isEndpointKey := types.SplitServiceEndpointKey(fact.Key); isEndpointKey && endpointServiceName == serviceName {
+				factKeys = append(factKeys, fact.Key)
 			}
+		}
+		if len(factKeys) > 0 {
 			leaves = append(leaves, resourceNode{
 				resourceType: "endpoint",
 				resourceName: serviceName,
