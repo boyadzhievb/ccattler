@@ -13,7 +13,6 @@ import (
 	"github.com/boyadzhievb/ccattler/agent"
 	"github.com/boyadzhievb/ccattler/chaos"
 	"github.com/boyadzhievb/ccattler/controllers"
-	"github.com/boyadzhievb/ccattler/network"
 	"github.com/boyadzhievb/ccattler/runtime"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
@@ -441,9 +440,7 @@ func TestSplitBrainHeal(testHandle *testing.T) {
 // their endpoints. After healing, replacement instances get new endpoints.
 func TestNetworkPartition_EndpointStaleness(testHandle *testing.T) {
 	testHandle.Parallel()
-	// Each agent allocates and publishes its instances' own IPs (M278: an IP
-	// the agent did not resolve is deleted by its next publish).
-	cluster := helperSetupResilienceClusterWithNetworkProvider(testHandle, network.NewSimulatorNetworkProvider())
+	cluster := helperSetupResilienceCluster(testHandle)
 	ctx := context.Background()
 
 	cluster.factStore.Put(ctx, types.KeyDesiredServiceExpose("web", 8080), []byte("8080"))
@@ -455,6 +452,13 @@ func TestNetworkPartition_EndpointStaleness(testHandle *testing.T) {
 	waitFor(testHandle, 15*time.Second, "6 running web instances", func() bool {
 		return helperCountRunningInstances(ctx, cluster.factStore, "web") == 6
 	})
+
+	allInstances, _ := types.ListInstances(ctx, cluster.factStore)
+	for _, instance := range allInstances {
+		if instance.Service == "web" && instance.State == types.InstanceRunning {
+			cluster.factStore.Put(ctx, types.KeyObservedInstanceIP(instance.ID), []byte("10.0.1."+instance.ID[:1]))
+		}
+	}
 
 	waitFor(testHandle, 15*time.Second, "endpoints created", func() bool {
 		endpoints, _ := cluster.factStore.Scan(ctx, types.ScanEndpoints)

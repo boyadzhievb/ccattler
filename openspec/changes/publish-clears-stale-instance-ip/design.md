@@ -72,3 +72,8 @@ a delete. The publish budget in `preparePublishChangesWithHostPorts` (100 − 2 
   instead of writing `ip`; `TestNetworkPartition_EndpointStaleness` (integration/ha_resilience_test.go, option b:
   only this test changes) uses `helperSetupResilienceClusterWithNetworkProvider` with a `SimulatorNetworkProvider`
   and no longer writes `ip` itself.
+
+- **2026-12-02, rework 1 (R1.3) — the resilience fixture change is undone.** Under option A only the start path
+  deletes an unresolved IP, and `TestNetworkPartition_EndpointStaleness` writes `ip` after its instances run, so its
+  original fixture holds again: `integration/` is back as before 48f1503. The `staticNetworkProvider` change in
+  agent/agent_test.go stays: those tests write `ip` before the agent starts the container.

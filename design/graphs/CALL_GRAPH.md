@@ -171,7 +171,7 @@ reconcileDesiredInstance(instanceInfo)
     ├── retryBridgeAttachmentIfNeeded
     ├── executeLifecycleHook(post_start)
     ├── runtime.Status → get IP
-    └── publishInstanceStateToStore(state, ip, host ports, start facts) — ONE guarded transaction (M267 3e):
+    └── publishInstanceStateWithIPHandling(state, ip, clearUnresolvedIP, host ports, start facts) — ONE guarded transaction (M267 3e; no resolved IP → DELETE ip, allocation, M278):
         host ports (hostPortChangesIfSupported; overflow beyond the limit first, after publishing starting, else no
         publish, 3g R6-1, 3h R7-1),
         started_at (M241 D10), DELETE probe/readiness (M241 B4), image, config-hash, status "running"
@@ -259,10 +259,10 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | Key Pattern | Where Written |
 |---|---|
 | `observed/instance/{id}/state` | publishInstanceStateToStore (by CAS via publishInstanceStateUnlessStopped, M241 2i.1); `stopped` by publishRemovedInstanceState, `pending` by markMovedInstancePending |
-| `observed/instance/{id}/service`, `/ip`, marker | publishInstanceStateToStore (guarded publish transaction, when changed, M267 3c.6) |
+| `observed/instance/{id}/service`, `/ip`, marker | publishInstanceStateWithIPHandling (guarded publish transaction, when changed, M267 3c.6; `ip` DELETE only right after a start without an IP, M278) |
 | `observed/instance/{id}/node` | publishInstanceStateUnlessStopped (same transaction as the state, M267 D4); read by markMovedInstancePending |
 | `observed/instance/{id}/created-at` | createInstanceCreatedAtOnce (create-only, placementGuard) |
-| `network/allocation/{id}` | publishInstanceStateToStore (with a network provider; guarded publish transaction); DELETE by releaseStaleInstanceNetwork → instanceFactWriter.deleteUnlessPlacedElsewhere |
+| `network/allocation/{id}` | publishInstanceStateWithIPHandling (with a network provider; guarded publish transaction; DELETE right after a start without a provider IP, M278); DELETE by releaseStaleInstanceNetwork → instanceFactWriter.deleteUnlessPlacedElsewhere |
 | `observed/instance/{id}/image`, `/config-hash` | instanceImageChange / instanceConfigHashChange in the start publish (startInstanceAndPublishState), the failed publish, or instanceFacts.writeGuarded (process start failure) |
 | `observed/instance/{id}/started_at` | start publish of startInstanceAndPublishState (every start; read by the rollout controller, M241 D10) |
 | `observed/instance/{id}/hostport/{port}` | hostPortChanges in the start publish and the running-path publish (same transaction; beyond the limit, preparePublishChangesWithHostPorts writes them first after a `starting` publish, 3g R6-1, 3h R7-1) |
@@ -294,15 +294,16 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `runInitCommand` | `executeInitStep` (if exec type) |
 | `buildRuntimeSpecForInstance` | `reconcileDesiredInstance` |
 | `startInstanceAndPublishState` | `reconcileDesiredInstance` |
-| `publishInstanceStateToStore` | `executeReconciliationCycle` (if running), `startInstanceAndPublishState`, `handleInstanceStartError`, `beginCrashLoopWait`, `recordSecretDeliveryWait`, pull paths; returns true when committed, and the status reason, last exit and secret-wait status follow only then (M267 R3-S2) |
-| `publishInstanceStateUnlessStopped` | `publishInstanceStateToStore` (CAS on the state and on the scanned `placement/node/{self}/{id}` revision, node in the same transaction; never over another component's stopped, M241 2i.1, M267 D4, R2-1) |
-| `resolvePublishedContainerIP` | `publishInstanceStateToStore` (before any write, M267 3c.6) |
+| `publishInstanceStateToStore` | (keepUnresolvedIP → publishInstanceStateWithIPHandling, M278) `executeReconciliationCycle` (if running), `handleInstanceStartError`, `beginCrashLoopWait`, `recordSecretDeliveryWait`, pull paths; returns true when committed, and the status reason, last exit and secret-wait status follow only then (M267 R3-S2) |
+| `publishInstanceStateWithIPHandling` | `publishInstanceStateToStore` (keepUnresolvedIP), `startInstanceAndPublishState` (clearUnresolvedIP: just started here, so no resolved IP deletes ip and allocation, M278) |
+| `publishInstanceStateUnlessStopped` | `publishInstanceStateWithIPHandling` (CAS on the state and on the scanned `placement/node/{self}/{id}` revision, node in the same transaction; never over another component's stopped, M241 2i.1, M267 D4, R2-1) |
+| `resolvePublishedContainerIP` | `publishInstanceStateWithIPHandling` (before any write, M267 3c.6) |
 | `placementGuard` | `publishInstanceStateUnlessStopped`, `instanceFactWriter.writeGuarded`, `createInstanceCreatedAtOnce` (placement_guard.go; M267 R2-1, R3-S1, 3e) |
 | `instanceFactWriter.writeGuarded` | every agent write of observed/instance/{id}/* outside a publish: `Agent.instanceFacts`, `ProbeScheduler.instanceFacts` (probe states, health, progress put and delete), `NodeReporter.instanceFacts` (telemetry); split into transactions of at most `maxInstanceFactChangesPerTransaction` (100); `preparePublishChangesWithHostPorts` (host ports beyond the publish's room, 3g R6-1); returns whether every chunk committed |
-| `preparePublishChangesWithHostPorts` | `publishInstanceStateToStore` (M267 3g R6-1; `starting` first with marker, service, ip, allocation and readiness deleted, 3h R7-1, 3i R8-1; the final publish leaves out what that committed, 3j S1) |
-| `instanceIdentityChanges` | `publishInstanceStateToStore` (marker, service, ip, allocation: put, or delete without an IP; M267 3i, M278) |
+| `preparePublishChangesWithHostPorts` | `publishInstanceStateWithIPHandling` (M267 3g R6-1; `starting` first with marker, service, ip, allocation and readiness deleted, 3h R7-1, 3i R8-1; the final publish leaves out what that committed, 3j S1) |
+| `instanceIdentityChanges` | `publishInstanceStateWithIPHandling` (marker, service, ip, allocation: put; without an IP deleted only under clearUnresolvedIP; M267 3i, M278) |
 | `cleanupStaleUncommittedStartFacts` | `executeReconciliationCycle` (agent, after cleanupStaleCrashLoopBackoffs; M267 3g R6-4) |
-| `dropNoOpChanges` | `publishInstanceStateToStore`, `instanceFactWriter.writeGuarded`, `instanceFactWriter.deleteUnlessPlacedElsewhere` (unchanged puts and missing deletes dropped, M266) |
+| `dropNoOpChanges` | `publishInstanceStateWithIPHandling`, `instanceFactWriter.writeGuarded`, `instanceFactWriter.deleteUnlessPlacedElsewhere` (unchanged puts and missing deletes dropped, M266) |
 | `instanceFactWriter.deleteUnlessPlacedElsewhere` | `teardownStaleInstance` (pull status), `releaseStaleInstanceNetwork` (allocation), pull-backoff sweep in `executeReconciliationCycle`, `clearLeftSecretDeliveryWait` (M267 3e) |
 | `instanceFactWriter.currentPlacement` | `reportWorkloadTelemetry` (M267 3e) |
 | `createInstanceCreatedAtOnce` | `publishInstanceStateToStore` (after a commit) |

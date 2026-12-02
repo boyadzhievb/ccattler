@@ -107,11 +107,32 @@ decision.
     `go test ./agent/ -run TestAdoptedInstanceWithUnknownIPKeepsPublishedIP -count=1` →
     `instance_write_audit_test.go:838: observed/instance/web-1/ip = "" after the adopted container's publish, want
     10.100.1.7 kept (the IP is unknown, not gone)` and the same for `network/allocation/web-1`.
-- [ ] R1.2 Only the publish right after this agent started the container deletes `ip` and `network/allocation`
+- [x] R1.2 Only the publish right after this agent started the container deletes `ip` and `network/allocation`
   without an IP; every other publish only puts a resolved IP. R1.1, the sweep (including `move target, no IP`) and
   `TestPublishWithoutIPWritesNoIPKeys` pass. Update Flow 35, INSTANCE_LIFECYCLE_GRAPH.md and CALL_GRAPH.md.
-- [ ] R1.3 Recheck the fixture changes of 48f1503 (agent_test.go, the resilience helper): keep them only if still
+  - Done (agent/agent.go): typed enum `unresolvedIPHandling` (`keepUnresolvedIP`, `clearUnresolvedIP`);
+    `publishInstanceStateWithIPHandling` is the publish; `publishInstanceStateToStore` keeps its signature and passes
+    `keepUnresolvedIP` (its 7 other callers unchanged); only `startInstanceAndPublishState` calls
+    `publishInstanceStateWithIPHandling(..., clearUnresolvedIP, ...)`. The intermediate `starting` publish carries the
+    same identity facts, so it follows the start path's handling. `instanceIdentityChanges` emits a delete only under
+    `clearUnresolvedIP`. `go test ./agent/ -run 'TestAdoptedInstanceWithUnknownIPKeepsPublishedIP|
+    TestPublishRuleHoldsWhenAnyWriteFails|TestPublishWithoutIPWritesNoIPKeys|TestAgentReports' -count=1 -v` → all
+    PASS (every sweep subtest, `move target, no IP` included). Docs: Flow 35 (start-path delete, other publishes
+    never delete, the accepted gap), INSTANCE_LIFECYCLE_GRAPH.md (start-path call, running path, reverse index),
+    CALL_GRAPH.md (start tree, key writers, new `publishInstanceStateWithIPHandling` row, callers moved).
+- [x] R1.3 Recheck the fixture changes of 48f1503 (agent_test.go, the resilience helper): keep them only if still
   needed, and record which. gofmt, golangci-lint, `go test ./... -count=1`, `openspec validate --strict`.
+  - agent/agent_test.go `staticNetworkProvider` (684f7e9): **kept, still needed.** Those tests write `ip` before
+    the agent starts the container; the start path now clears an IP it did not resolve. Checked by reverting the
+    hunk once: `TestAgentReportsHealthy`/`Unhealthy` time out (agent_test.go:320, :353); restored.
+  - integration resilience fixture (48f1503): **reverted, no longer needed.** The test writes `ip` after its
+    instances run, so only running-path publishes (`keepUnresolvedIP`) touch it. With the files back as in
+    684f7e9: `go test ./integration/ -run TestNetworkPartition_EndpointStaleness -count=1` → ok (once). Removing it
+    also drops `helperSetupResilienceClusterWithNetworkProvider` (it would otherwise have only one caller) and the
+    shared provider of the Codex stop note.
+  - Checks: `gofmt -l agent/ integration/` → empty; `golangci-lint run ./agent/... ./integration/...` →
+    `0 issues.`; `go test ./... -count=1` → 20 packages ok, no FAIL; `go test ./agent/ -count=1 -race` → ok;
+    `openspec validate publish-clears-stale-instance-ip --strict` → valid.
 
 ## Review notes
 

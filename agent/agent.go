@@ -975,7 +975,9 @@ func (nodeAgent *Agent) startInstanceAndPublishState(ctx context.Context, instan
 	if observedState == types.InstanceRunning {
 		startFacts = append(startFacts, statusReasonChange(instanceInfo.id, "running"))
 	}
-	if nodeAgent.publishInstanceStateToStore(ctx, instanceInfo, observedState, runtimeIP, nodeAgent.hostPortChangesIfSupported(instanceInfo.id), startFacts...) {
+	// Just started here: no resolved IP means none, so a move's source IP is cleared (M278).
+	if nodeAgent.publishInstanceStateWithIPHandling(ctx, instanceInfo, observedState, runtimeIP, clearUnresolvedIP,
+		nodeAgent.hostPortChangesIfSupported(instanceInfo.id), startFacts...) {
 		delete(nodeAgent.uncommittedStartFacts, instanceInfo.id)
 	} else {
 		nodeAgent.uncommittedStartFacts[instanceInfo.id] = startFacts
@@ -2217,14 +2219,34 @@ func (nodeAgent *Agent) publishInstanceStateUnlessStopped(ctx context.Context, i
 	return true
 }
 
-// publishInstanceStateToStore writes marker, service, state, node, IP, network
-// allocation, hostPortChanges and the caller's sameCycleFacts (status, start
-// facts) in one transaction guarded by the stop and the scanned placement (M267
-// R2-1, 3c.6, 3e, 3g); created-at is create-only. Returns true when committed.
+// unresolvedIPHandling is what a state publish that resolved no IP does with
+// observed/instance/{id}/ip and network/allocation/{id} (M278, option A).
+type unresolvedIPHandling int
+
+const (
+	// keepUnresolvedIP leaves both keys: the IP may only be unknown (an adopted
+	// container after an agent restart), so it is never deleted.
+	keepUnresolvedIP unresolvedIPHandling = iota
+	// clearUnresolvedIP deletes them: this agent has just started the container,
+	// so no resolved IP means it has none (a move's source IP must not stay).
+	clearUnresolvedIP
+)
+
+// publishInstanceStateToStore publishes with keepUnresolvedIP: every publish
+// except the one right after this agent started the container (M278).
 func (nodeAgent *Agent) publishInstanceStateToStore(ctx context.Context, instanceInfo placedInstanceInfo, state types.InstanceState, runtimeIP string,
 	hostPortChanges []store.Op, sameCycleFacts ...store.Op) bool {
+	return nodeAgent.publishInstanceStateWithIPHandling(ctx, instanceInfo, state, runtimeIP, keepUnresolvedIP, hostPortChanges, sameCycleFacts...)
+}
+
+// publishInstanceStateWithIPHandling writes marker, service, state, node, IP
+// (no IP: per ipHandling), network allocation, hostPortChanges and sameCycleFacts
+// in one transaction guarded by the stop and the scanned placement (M267 R2-1,
+// 3c.6, 3e, 3g); created-at is create-only. Returns true when committed.
+func (nodeAgent *Agent) publishInstanceStateWithIPHandling(ctx context.Context, instanceInfo placedInstanceInfo, state types.InstanceState, runtimeIP string,
+	ipHandling unresolvedIPHandling, hostPortChanges []store.Op, sameCycleFacts ...store.Op) bool {
 	publishedContainerIP, ipFromNetworkProvider := nodeAgent.resolvePublishedContainerIP(ctx, instanceInfo.id, runtimeIP)
-	identityFacts := dropNoOpChanges(ctx, nodeAgent.store, instanceIdentityChanges(instanceInfo, publishedContainerIP, ipFromNetworkProvider))
+	identityFacts := dropNoOpChanges(ctx, nodeAgent.store, instanceIdentityChanges(instanceInfo, publishedContainerIP, ipFromNetworkProvider, ipHandling))
 	publishChanges, hostPortsWritten := nodeAgent.preparePublishChangesWithHostPorts(ctx, instanceInfo, hostPortChanges, identityFacts,
 		dropNoOpChanges(ctx, nodeAgent.store, sameCycleFacts))
 	if !hostPortsWritten {
@@ -2239,24 +2261,29 @@ func (nodeAgent *Agent) publishInstanceStateToStore(ctx context.Context, instanc
 }
 
 // instanceIdentityChanges returns what every state publish (the intermediate
-// starting one too) carries: puts of the marker and service; the IP put, else
-// deleted; network/allocation/{id} put with a provider IP, else deleted, so no
-// other node's IP stays (3c.6, 3i, M278 D1).
-func instanceIdentityChanges(instanceInfo placedInstanceInfo, publishedContainerIP string, ipFromNetworkProvider bool) []store.Op {
-	ipChange := store.Op{Type: store.OpDelete, Key: types.KeyObservedInstanceIP(instanceInfo.id)}
-	if publishedContainerIP != "" {
-		ipChange = store.Op{Type: store.OpPut, Key: ipChange.Key, Value: []byte(publishedContainerIP)}
-	}
-	allocationChange := store.Op{Type: store.OpDelete, Key: types.KeyNetworkAllocation(instanceInfo.id)}
-	if ipFromNetworkProvider {
-		allocationChange = store.Op{Type: store.OpPut, Key: allocationChange.Key, Value: []byte(publishedContainerIP)}
-	}
-	return []store.Op{
+// starting one too) carries: marker and service puts, the IP put and
+// network/allocation/{id} put with a provider IP; without one, each is deleted
+// only under clearUnresolvedIP (3c.6, 3i, M278).
+func instanceIdentityChanges(instanceInfo placedInstanceInfo, publishedContainerIP string, ipFromNetworkProvider bool,
+	ipHandling unresolvedIPHandling) []store.Op {
+	identityChanges := []store.Op{
 		{Type: store.OpPut, Key: types.KeyObservedInstance(instanceInfo.id), Value: []byte("")},
 		{Type: store.OpPut, Key: types.KeyObservedInstanceService(instanceInfo.id), Value: []byte(instanceInfo.service)},
-		ipChange,
-		allocationChange,
 	}
+	ipKey, allocationKey := types.KeyObservedInstanceIP(instanceInfo.id), types.KeyNetworkAllocation(instanceInfo.id)
+	switch {
+	case publishedContainerIP != "":
+		identityChanges = append(identityChanges, store.Op{Type: store.OpPut, Key: ipKey, Value: []byte(publishedContainerIP)})
+	case ipHandling == clearUnresolvedIP:
+		identityChanges = append(identityChanges, store.Op{Type: store.OpDelete, Key: ipKey})
+	}
+	switch {
+	case ipFromNetworkProvider:
+		identityChanges = append(identityChanges, store.Op{Type: store.OpPut, Key: allocationKey, Value: []byte(publishedContainerIP)})
+	case ipHandling == clearUnresolvedIP:
+		identityChanges = append(identityChanges, store.Op{Type: store.OpDelete, Key: allocationKey})
+	}
+	return identityChanges
 }
 
 // publishRunningInstance publishes a running container's state with its host
