@@ -132,7 +132,14 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
     13:01 on y510p, NetworkManager had reactivated `br1` (the .77 address fix), which detached the running VMs'
     `vnet1800`-`vnet1802`. Fixed on the host (`ip link set vnetN master br1`), then the failed job was rerun.
   - The other push checks on 4b75709 passed: Test 46914753925, CodeQL, Trivy, Pages.
-- [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
+- [x] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
+  - Deploy Testbed run 46932733808 (workflow_dispatch, 2026-12-02 17:18-17:29 UTC) on 4b75709, the last code
+    commit (4f309c4 only records 3.3 here): **success**, a full run. The summary step resolved `RUN_KIND: full`,
+    workloads airflow,whoami,whoami-multiport,gate-tls, `SKIP_CHECKS` empty (none), adversarial replay on with
+    all cases, deploy and replay outcomes `success`. The deploy step ended `All checks passed` / `TEST PASSED`,
+    with PLAY RECAP `failed=0 unreachable=0` on cca-deploy-ctrl and both workers. The common role ran no ufw or
+    FORWARD-policy task, and the controlplane role ran "Show setup script output". Replay: `32 passed, 0 failed,
+    0 skipped`.
 
 ## Review notes
 
