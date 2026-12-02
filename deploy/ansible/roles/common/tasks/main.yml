@@ -103,25 +103,8 @@
     - net.ipv6.conf.default.disable_ipv6
   ignore_errors: true
 
-- name: Allow VXLAN traffic through ufw
-  ufw:
-    rule: allow
-    port: "{{ item.port }}"
-    proto: "{{ item.proto }}"
-    comment: "{{ item.comment }}"
-  loop:
-    - { port: "4789", proto: "udp", comment: "CCattler VXLAN" }
-    - { port: "9770", proto: "tcp", comment: "CCattler API" }
-    - { port: "2379", proto: "tcp", comment: "etcd client" }
-    - { port: "{{ proxy_port | default(8080) }}", proto: "tcp", comment: "CCattler gate HTTP proxy" }
-    - { port: "{{ proxy_tls_port | default(443) }}", proto: "tcp", comment: "CCattler gate HTTPS proxy" }
-  when: ansible_facts.services is defined and ansible_facts.services.get('ufw.service', {}).get('state') == 'running'
-  ignore_errors: true
-
-- name: Set iptables FORWARD policy to ACCEPT for overlay routing
-  iptables:
-    chain: FORWARD
-    policy: ACCEPT
+# The roles change no host firewall (M291, user decision 2026-12-02): setup.sh
+# prints the commands for the active firewall; the controlplane run shows them.
 
 # Chains are absent on fresh nodes; only an existing chain is flushed and deleted,
 # so the task succeeds instead of failing and being ignored.

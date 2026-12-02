@@ -17,18 +17,30 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
 
 ## 2. Implementation
 
-- [ ] 2.1 `deploy/ansible/roles/common/tasks/main.yml`: remove "Allow VXLAN traffic through ufw" and "Set iptables
+- [x] 2.1 `deploy/ansible/roles/common/tasks/main.yml`: remove "Allow VXLAN traffic through ufw" and "Set iptables
   FORWARD policy to ACCEPT for overlay routing" (D1). `deploy/ansible/roles/controlplane/tasks/main.yml`: register
   the setup.sh result and print its `stdout_lines` with `debug` when it ran (D2). 1.1 passes;
   `ansible-playbook --syntax-check` on the playbooks that use the roles passes.
-- [ ] 2.2 deploy/DEPLOYMENT.md: the common role's step 5 drops "VXLAN firewall rules"; a note says the roles change
+  - Both tasks removed (a comment points to setup.sh's printed commands). "Run setup script" registers
+    `setup_script_run`; "Show setup script output (firewall commands to apply)" runs `debug: var:
+    setup_script_run.stdout_lines` with `when: setup_script_run is changed` (skipped when the `creates:` guard
+    skips setup.sh). `go test ./integration/ -run 'TestAnsible|TestControlplaneRole' -count=1 -v`: all 3 PASS.
+    `ansible-playbook -i localhost, --syntax-check` on site.yml, ha-deploy.yml, demo-deploy.yml, test-deploy.yml,
+    baremetal-deploy.yml, rotate-root-key.yml and baremetal-reset.yml: rc=0 each (only "could not match host
+    pattern" warnings from the localhost inventory).
+- [x] 2.2 deploy/DEPLOYMENT.md: the common role's step 5 drops "VXLAN firewall rules"; a note says the roles change
   no host firewall, the controlplane run shows setup.sh's printed commands, and the guide's port table lists every
   port.
+  - Step 5 now "Enables IP forwarding and `br_netfilter`"; the note after the common list says the roles change no
+    host firewall (only CCA_*/`cca` table/CNI-* clean-up), the controlplane run shows setup.sh's commands, links
+    website/installation.md#ports-and-firewalling, and has the upgrade note (D: Migration Plan).
 
 ## 3. Checks
 
-- [ ] 3.1 `gofmt -l integration/` (empty), `golangci-lint run ./integration/...` (0 issues), `go test ./... -count=1`
+- [x] 3.1 `gofmt -l integration/` (empty), `golangci-lint run ./integration/...` (0 issues), `go test ./... -count=1`
   (ok), `openspec validate ansible-leaves-host-firewall-alone --strict` (valid).
+  - 2026-12-02 on the 2.1/2.2 tree: gofmt empty; golangci-lint `0 issues.`; `go test ./... -count=1` every package
+    ok, no FAIL; openspec validate: "Change 'ansible-leaves-host-firewall-alone' is valid".
 - [ ] 3.2 Independent review: `code-reviewer` (correctness and a patterns review against design/Anti-pattern.md) and
   `security-audit`. At most two rounds; the main session stops after each round and waits for the user's go. LOW
   findings are recorded, not fixed.

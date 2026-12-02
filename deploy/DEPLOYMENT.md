@@ -125,11 +125,19 @@ Stops all CCattler services, removes PKI, etcd data, containers, VXLAN interface
 2. Cross-compiles `cca` binary from Go source
 3. Starts local Docker registry (if `insecure_registry` is set)
 4. Disables `systemd-resolved`, sets up `dnsmasq` with upstream DNS and `cca.local` forwarding
-5. Enables IP forwarding, `br_netfilter`, VXLAN firewall rules
+5. Enables IP forwarding and `br_netfilter`
 6. Installs containerd and CNI plugins (bridge, VXLAN, etc.)
 7. Configures containerd `hosts.toml` for insecure registry
 8. Copies `cca` binary to `/usr/local/bin/cca`
 9. Creates CCattler directories (`/etc/ccattler`, `/var/lib/ccattler`, `/var/log/ccattler`)
+
+**The roles change no host firewall** (M291): no ufw or firewalld rule and no iptables chain policy. They only clear
+CCattler's own chains (`CCA_*`, the `cca` nftables table) and stale `CNI-*` chains. When ufw or firewalld is active,
+`setup.sh` prints the exact commands for it, and the controlplane run shows that output (the task "Show setup script
+output"); apply them yourself. The guide's port table
+([Ports and firewalling](../website/installation.md#ports-and-firewalling)) lists every port and who must reach it.
+**Upgrading from an earlier release:** the roles no longer open ports in ufw or set the FORWARD policy; rules they
+added before stay on existing hosts, and a new host with ufw active needs the printed commands applied.
 
 ### controlplane
 1. Runs `cca init` to generate PKI, etcd TLS config, and systemd units

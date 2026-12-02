@@ -17,6 +17,14 @@
   command: /tmp/cca-init/setup.sh
   args:
     creates: "{{ cca_cert_dir }}/{{ cca_pki.cluster_ca }}"
+  register: setup_script_run
+
+# setup.sh prints the firewall commands for the active firewall; the roles
+# apply none (M291). Shown only when setup.sh ran, so a rerun stays quiet.
+- name: Show setup script output (firewall commands to apply)
+  debug:
+    var: setup_script_run.stdout_lines
+  when: setup_script_run is changed
 
 # setup.sh copies the keys into place; the copies cca init left would outlive
 # a root key rotation (M178 review). setup.sh stays as the creates: guard.
