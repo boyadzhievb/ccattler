@@ -90,6 +90,12 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
     `192.168.100.77 FAILED`.
   - The VMs .50–.52 were deployed and reached each other. To be fixed in the infrastructure (the host's LAN
     address); the user has the host.
+  - Cause, from the host's journal (provided by the user):
+    - On 2026-11-22 at 19:44 NetworkManager restarted DHCP on `br1`, and the router gave out 192.168.100.102.
+    - The renewals changed from every 30 seconds to hourly at the same moment.
+    - .77 was not reserved or static.
+  - Fixed 2026-12-02 by the user: .77 is back. From m4800: ping OK, the same MAC (4a:c6:0a:52:49:33), and
+    `http://192.168.100.77:5000/v2/` answers 200.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
 
 ## Proposal review notes
