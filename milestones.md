@@ -959,6 +959,14 @@ Split from M179 on 2026-11-12; scheduled right after M179 (number chosen so noth
 
 ### Phase 180 — HA Correctness (M180)
 
+**HA is tested in dedicated sessions** (user decision 2026-12-02): the hardware can't run the HA set at the same
+time as E2E and the deploy testbed. HA items wait here for such a session and are never mixed into E2E or deploy
+work.
+
+- [ ] (from the M291 review, 2026-12-02) The ha-controlplane role runs setup.sh twice without showing its output
+  (deploy/ansible/roles/ha-controlplane/tasks/main.yml:31, :189). Since M291 the roles open no firewall ports, so
+  an HA host with ufw active gets neither rules nor the printed commands. The controlplane role shows them (M291
+  D2).
 - [ ] Leader election on an etcd lease (`GrantLease` exists) instead of wall-clock timestamps
 - [ ] Leader key revision compared in every controller transaction (fencing)
 - [ ] Multi-prefix controller scans read at one pinned revision — **scheduled as M265** (2026-11-23; same item, found again in the M262 testbed check)
