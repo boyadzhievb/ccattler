@@ -126,3 +126,12 @@ No data migration. On upgrade the startup report lists any invalid stored names;
   `observed/metric/service/{name}/{metric}` (`KeyObservedMetric`), a service-keyed family D8 did not list. Its name is
   followed by exactly one dynamic segment, so it is split from the end like the endpoint keys (spec: "Keys with a
   fixed number of segments after the name SHALL be split from the end"); no segment is added to the reserved set.
+  Confirmed by the main session 2026-12-02: within the approved spec text, no user decision needed.
+- 2026-12-02, main session (applying D8's approved rule; the D8 list "today only `port`" was incomplete):
+  `allow` and `uses` are reserved too. `export/{service}` (marker) and `export/{service}/allow/{tenant}`, and
+  `import/{consumer}/uses/{service}` (types/keys_tenant.go:104-128) are keyed by service name, so a service named
+  `payments/allow/t1` has the export marker `export/payments/allow/t1`, the key of `payments` allowing tenant `t1`.
+  The registration test covers every family whose path holds a service name, not only `service/%s` paths.
+- 2026-12-02, main session: `TestDNSControllersConvergeWithoutDeletingEachOther` (controllers/network_test.go)
+  expects `network/dns/worker`; task 4b.3 changes its expectation to D10 (no service DNS fact; the hostname and
+  instance records still converge). This follows the approved service-discovery requirement, not a weakened check.
