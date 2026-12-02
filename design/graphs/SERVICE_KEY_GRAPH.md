@@ -172,3 +172,25 @@ Verification (task 2.1): `grep -nE 'strings\.(Split|SplitN|Index|Cut|TrimPrefix|
 over these files finds no service-key split outside `types/service_names.go`; every remaining
 match parses node, instance, volume, tenant, cloud identity or DNS keys, or a field path
 already returned by a splitter.
+
+---
+
+## 4. Stored invalid names (D5, D6; types/stored_service_names.go)
+
+```
+types.FindStoredServiceNameCollisions(desiredServiceFacts)          scan of desired/service/
+├── candidate = desired/service/{candidate}/image whose key desired/service/{candidate} exists (any value, D4)
+└── describeServiceNameCollision(candidate)                          first reserved segment after the first
+    ├── field root R    → colliding key desired/service/{damaged}/{R}
+    └── port/allow/uses → network/vip/service/{damaged}/port, export/{damaged}/allow, import/{damaged}/uses
+StoredServiceNameCollision.Covers(factKey)                           colliding key or a key under it
+
+cca server startup (executeServerCommand, after the store connects)
+└── reportStoredInvalidServiceNames (cmd/cca/stored_service_names.go)
+    └── logger.Warn: service, reserved_segment, colliding_key, possibly_damaged_service; server keeps running
+
+apply, both paths (applyViaPolicyGate via EvaluateAndCommit hook, applyDirect)
+└── applyInstanceLimitCheck.inspect (api/handler_scale.go)
+    └── Server.refuseStoredNameCollisions (api/stored_service_names.go)   one Scan(ScanDesiredServices) per apply
+        └── any compiled key Covered → 400 naming the stored name, colliding key and damaged service; scan error → 500
+```

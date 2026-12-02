@@ -177,11 +177,15 @@ type applyInstanceLimitCheck struct {
 	approvedServices []lang.ServiceInstanceCount // approvedServices went through on a cluster.admin approval; audited after commit.
 }
 
-// inspect checks every compiled service's largest count; the first refusal
-// stops the apply (lang.ServiceInstanceCountsFromFacts sorts by name). An
-// accepted apply also warns for images that were rolled back (M241 D9) and
+// inspect first refuses an apply over a stored invalid name (M230 D6), then
+// checks every compiled service's largest count; the first refusal stops the
+// apply (lang.ServiceInstanceCountsFromFacts sorts by name). An accepted apply also warns for images that were rolled back (M241 D9) and
 // for a max_extra that stateful and per-node services ignore (D14).
 func (limitCheck *applyInstanceLimitCheck) inspect(facts []lang.Fact) error {
+	if refusalStatus, collisionError := limitCheck.apiServer.refuseStoredNameCollisions(limitCheck.requestContext, facts); collisionError != nil {
+		limitCheck.refusalStatus = refusalStatus
+		return collisionError
+	}
 	for _, serviceCount := range lang.ServiceInstanceCountsFromFacts(facts) {
 		countCheck := limitCheck.apiServer.checkInstanceCountApproval(limitCheck.requestContext,
 			"apply", serviceCount.ServiceName, serviceCount.InstanceCount, limitCheck.approvedCount, applyApprovalHint)

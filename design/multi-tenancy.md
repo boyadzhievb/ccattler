@@ -25,6 +25,30 @@ Filesystem-style paths instead of namespace prefixes:
 
 Tenant owns its subtree — `/payments/*` is naturally isolated.
 
+### The name rule (M230)
+
+A service name is stored in its fact keys (`desired/service/payments/checkout/image`), so a segment of the name may
+not look like a key segment. Every segment is a DNS label, and no segment after the first may be a reserved segment:
+a service field root (`image`, `instances`, `config`, …) or a per-service sub-key (`port`, `allow`, `uses`). So
+`payments/checkout/api` and `payments/cpu` are valid, while `web/image` is refused, because its keys would be the keys
+of `web`. The first segment is never checked, so a flat service named `image` stays valid. Apply (both paths),
+`cca apply --simulate`, `cca lint` and the scale API all refuse such a name. Rules and tests:
+[service-naming spec](../openspec/changes/hierarchical-service-names/specs/service-naming/spec.md) (moves to
+`openspec/specs/service-naming/` when M230 is archived); how keys are split: Flow 32 in
+[runtime-invariant-flows.md](runtime-invariant-flows.md) and [SERVICE_KEY_GRAPH.md](graphs/SERVICE_KEY_GRAPH.md).
+
+**Names stored before the rule.** A store may still hold such a name from an older release (for example `web` and
+`web/image`, which share `desired/service/web/image`, whichever was applied last wins its value). The server does not
+reinterpret those facts. Instead:
+
+- At startup, `cca server` logs a warning per invalid name, with fields `service` (`web/image`), `reserved_segment`
+  (`image`), `colliding_key` (`desired/service/web/image`) and `possibly_damaged_service` (`web`), and keeps running.
+- An apply that would write the colliding key, or a key under it, is refused with the same details (HTTP 400), so
+  the damage cannot grow; applies of unrelated services go on as before.
+- Removing the invalid service comes with M206 (Apply Ownership & Prune: pruning removes it and keeps or restores the
+  surviving service's facts); until then an operator sees the warning at every start and the refusal for the
+  affected service.
+
 ## Resource Quotas
 
 Attached to tenants, not namespaces:

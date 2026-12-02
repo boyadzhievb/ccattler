@@ -173,3 +173,8 @@ No data migration. On upgrade the startup report lists any invalid stored names;
   `api/TestApplyAboveLimitNeedsApproval` the case "count shadowed by web/instances" still requires 400 naming web and
   nothing written, but the refusal names `web/instances` instead of the count 700: the name check runs before the
   limit check. The bypass stays closed, earlier.
+- 2026-12-02 (lead-developer, task 4.1; to be confirmed by the user): the D5 scan also requires the candidate's
+  declaration key `desired/service/{candidate}` to exist, with any value (D4: its value may be overwritten, the key
+  never is). Without it, valid field paths ending in `/image` (a tag or config file named `image`:
+  `desired/service/web/tag/image`) would be reported as invalid services `web/tag`, and D6 would then refuse every
+  apply of `web`. Covered by `types/TestFindStoredServiceNameCollisions`.

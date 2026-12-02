@@ -331,6 +331,7 @@ func executeServerCommand(parsedConfig serverCommandConfig) {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	reportStoredInvalidServiceNames(ctx, factStore, logging.Default())
 
 	rbacAuthorizer, auditLog, authorizedStore := initializeAuthorizationLayer(factStore)
 
