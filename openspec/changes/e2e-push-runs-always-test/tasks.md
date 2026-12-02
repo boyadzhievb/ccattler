@@ -96,7 +96,12 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
     - .77 was not reserved or static.
   - Fixed 2026-12-02 by the user: .77 is back. From m4800: ping OK, the same MAC (4a:c6:0a:52:49:33), and
     `http://192.168.100.77:5000/v2/` answers 200.
-- [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
+- [x] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
+  - Run 46871984163 on d28e802 (2026-12-02), success in 11 minutes.
+    - `run_kind=full`: workloads airflow, whoami, whoami-multiport and gate-tls; "skipped check groups: none";
+      the replay ran every case. The deploy and replay steps succeeded.
+  - Unit tests: Test run 46857414252 on 3ce3331 (all M292 code) passed. Test run 46867919549 on d28e802 (only a
+    tasks.md change since then) failed on an unrelated test bug, recorded as M293.
 
 ## Proposal review notes
 
