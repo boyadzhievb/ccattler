@@ -321,6 +321,24 @@ Found on 2026-12-01. Milestone by user decision ("create milestone", focus on E2
 User decision 2026-12-02 ("remove HA!"): the skip goes, and every E2E run runs the cluster test. **User go
 2026-12-02**; the lead-developer applies it.
 
+### Phase 293 — Stateful Ordered-Startup Test Times Out Without a Code Change (M293, test bug)
+
+Found on 2026-12-02 in the "Test" workflow, run 46867919549 on d28e802.
+- **Seen:** `TestStatefulServiceThreeInstancesOrderedStartup` (integration/stateful_test.go:59) timed out after 50 s
+  waiting for "postgres-0 created". It is a race-detector run: `waitFor` scales 5 s by 5 for race and by 2 for CI.
+- **Same code passed:** the only change since 3ce3331, whose Test run 46857414252 passed, is a tasks.md edit. So
+  it failed without a code change, and by the CLAUDE.md rule that makes it a test bug, not to be rerun until green.
+  It's the only Test failure among the last 30 runs.
+- **Not yet known:**
+  - whether the test is wrong (it uses `t.Parallel()`; the job log interleaves other tests' "postgres" output, with
+    random IDs);
+  - or whether the stateful controller sometimes never creates instance 0, which would be an intermittent product
+    defect.
+- **Wanted:** find which; a reliable reproduction (`go test -race -count=N -run …`) before any fix; never weaken the
+  wait.
+
+To be proposed as an OpenSpec change.
+
 ### Phase 288 — A Changed Service Command Never Reaches Running Instances (M288, bug)
 
 Found on 2026-11-30 during M286 task 1.1 (Rocky 9.8 test host .108, single-host cluster on binary m286-7be4d51).
@@ -1180,6 +1198,7 @@ earlier plan to run M281 right after M280 is withdrawn. M291 goes right after M2
 | M288 — A Changed Service Command Never Reaches Running Instances | 288 | Bug fix (found in M286 task 1.1, 2026-11-30): re-applying a service with a changed `command` updated the store, but running instances kept the old command until something else restarted them. A changed command now rolls out like the other configuration changes. |
 | M289 — Clusters Set Up by Hand Have No Overlay Between Nodes | 289 | Bug fix (found in M286 task 3.2, 2026-11-30): the agent units from `setup.sh` and the install guide never set `--network-mode vxlan`, so every agent ran in local mode on the whole cluster CIDR: two nodes gave out the same container IP and containers on different nodes could not reach each other. Agents now get their own node subnet and the VXLAN overlay. |
 | M290 — Cluster and VIP Ranges Are Never Checked for Overlap | 290 | Bug fix (found during M286, 2026-11-30): `--cluster-cidr` and `--vip-cidr` were never checked against each other or the host's networks, though both must not overlap. `cca init` now refuses an overlapping or unparsable range with a clear message. |
+| M293 — Stateful Ordered-Startup Test Times Out Without a Code Change | 293 | Test bug (found 2026-12-02): `TestStatefulServiceThreeInstancesOrderedStartup` timed out waiting for the first stateful instance in a race run, on code that had just passed. The cause (the test or the stateful controller) is found and fixed. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
 | M281 — The Testbed Load Balancer Forwards to Gates | 281 | Testbed: HAProxy replaces Caddy on the testbed host and forwards TCP 80/443 unchanged to the gate nodes, as a cloud network load balancer would (user decision 2026-11-25), instead of reading routes, backends and overlay subnets from the API with a token. No API credential to renew and no internal network map outside the cluster. |
 | M276 — Security and Trust Proven by Evidence | 276 | Security and trust (requested 2026-11-24; M277 merged in): a user can check that CCattler is not malware without trusting the project: reproducible, signed releases with provenance and an SBOM verified by install.sh, no outbound connection except configured ones (egress check, air-gapped install), a documented host footprint with an install-then-uninstall test, hardened units, OpenSSF Scorecard and an "Is CCattler safe to try?" page. Then every threat in the threat model maps to a control and every control to a named test or deploy check. An exhaustive route × capability authorization matrix, fuzzing of untrusted input, govulncheck and gosec in CI, adversarial deploy checks (no plaintext secrets, no admin certificate from a join token, no workload access to the debug API), a hardening benchmark checked by `cca security-check` (like kube-bench), a public security model, a disclosure process (SECURITY.md, private reporting, advisories), then a published external audit. |
