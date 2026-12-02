@@ -310,10 +310,12 @@ func TestAgentReportsHealthy(t *testing.T) {
 	factStore.Put(ctx, types.KeyDesiredServiceHealthPath("web"), []byte("/health"))
 	factStore.Put(ctx, types.KeyDesiredServiceExpose("web", port), []byte(""))
 
-	// Place instance and pre-set its IP so health checks have a target.
+	// Place the instance; the agent resolves its IP (127.0.0.1) itself, so the
+	// publish keeps it and health checks have a target (M278: an IP the agent
+	// did not resolve is deleted).
 	types.WriteInstance(ctx, factStore, types.Instance{ID: "eee", Service: "web", State: types.InstancePending})
 	types.WritePlacement(ctx, factStore, types.Placement{InstanceID: "eee", NodeID: "node-1"})
-	factStore.Put(ctx, types.KeyObservedInstanceIP("eee"), []byte("127.0.0.1"))
+	nodeAgent.SetNetworkProvider(&staticNetworkProvider{allocatedIP: "127.0.0.1"})
 
 	go nodeAgent.Run(ctx)
 
@@ -346,7 +348,7 @@ func TestAgentReportsUnhealthy(t *testing.T) {
 
 	types.WriteInstance(ctx, factStore, types.Instance{ID: "fff", Service: "web", State: types.InstancePending})
 	types.WritePlacement(ctx, factStore, types.Placement{InstanceID: "fff", NodeID: "node-1"})
-	factStore.Put(ctx, types.KeyObservedInstanceIP("fff"), []byte("127.0.0.1"))
+	nodeAgent.SetNetworkProvider(&staticNetworkProvider{allocatedIP: "127.0.0.1"}) // the agent's own IP, kept by the publish (M278)
 
 	go nodeAgent.Run(ctx)
 

@@ -2238,21 +2238,25 @@ func (nodeAgent *Agent) publishInstanceStateToStore(ctx context.Context, instanc
 	return true
 }
 
-// instanceIdentityChanges returns the puts of the instance's marker, service,
-// published IP and (from a network provider) network/allocation/{id}: what
-// every state publish, the intermediate starting one too, carries (3c.6, 3i).
+// instanceIdentityChanges returns what every state publish (the intermediate
+// starting one too) carries: puts of the marker and service; the IP put, else
+// deleted; network/allocation/{id} put with a provider IP, else deleted, so no
+// other node's IP stays (3c.6, 3i, M278 D1).
 func instanceIdentityChanges(instanceInfo placedInstanceInfo, publishedContainerIP string, ipFromNetworkProvider bool) []store.Op {
-	identityChanges := []store.Op{
+	ipChange := store.Op{Type: store.OpDelete, Key: types.KeyObservedInstanceIP(instanceInfo.id)}
+	if publishedContainerIP != "" {
+		ipChange = store.Op{Type: store.OpPut, Key: ipChange.Key, Value: []byte(publishedContainerIP)}
+	}
+	allocationChange := store.Op{Type: store.OpDelete, Key: types.KeyNetworkAllocation(instanceInfo.id)}
+	if ipFromNetworkProvider {
+		allocationChange = store.Op{Type: store.OpPut, Key: allocationChange.Key, Value: []byte(publishedContainerIP)}
+	}
+	return []store.Op{
 		{Type: store.OpPut, Key: types.KeyObservedInstance(instanceInfo.id), Value: []byte("")},
 		{Type: store.OpPut, Key: types.KeyObservedInstanceService(instanceInfo.id), Value: []byte(instanceInfo.service)},
+		ipChange,
+		allocationChange,
 	}
-	if publishedContainerIP != "" {
-		identityChanges = append(identityChanges, store.Op{Type: store.OpPut, Key: types.KeyObservedInstanceIP(instanceInfo.id), Value: []byte(publishedContainerIP)})
-	}
-	if ipFromNetworkProvider {
-		identityChanges = append(identityChanges, store.Op{Type: store.OpPut, Key: types.KeyNetworkAllocation(instanceInfo.id), Value: []byte(publishedContainerIP)})
-	}
-	return identityChanges
 }
 
 // publishRunningInstance publishes a running container's state with its host
