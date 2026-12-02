@@ -301,8 +301,11 @@ ee43708); verified in the code and still on master. Milestone by user decision (
 - **Wanted:** a failing check first (no role changes the host firewall unless the operator opts in), and a full
   Deploy Testbed run plus an E2E run on the changed roles.
 
-To be proposed as an OpenSpec change. Next after M282 in the bugs-first queue (user decision 2026-12-01: "put it
-after m282").
+Next after M282 in the bugs-first queue (user decision 2026-12-01: "put it after m282").
+
+**Proposal (2026-12-02):** [openspec/changes/ansible-leaves-host-firewall-alone/](openspec/changes/ansible-leaves-host-firewall-alone/).
+User decision 2026-12-02 ("do a"): the roles stop changing the firewall, like setup.sh. Both tasks change nothing
+on the deploy and E2E testbeds today (runs 46715842480, 46857414173). Waiting for the user's go.
 
 ### Phase 293 — Stateful Ordered-Startup Test Times Out Without a Code Change (M293, test bug)
 
