@@ -34,7 +34,7 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
   - Evidence (2026-12-02, working tree on 0c2e0b0 + 2.1/2.2): `gofmt -l integration/` empty; golangci-lint `0
     issues.`; `go test ./... -count=1` exit 0 (20 packages ok, no FAIL); openspec `Change
     'e2e-push-runs-always-test' is valid`.
-- [ ] 3.2 Independent review: `code-reviewer` (correctness, and a patterns review against design/Anti-pattern.md).
+- [x] 3.2 Independent review: `code-reviewer` (correctness, and a patterns review against design/Anti-pattern.md).
   At most two rounds; the main session stops after each round and waits for the user's go. LOW findings are
   recorded, not fixed.
 
@@ -78,6 +78,7 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
     step of that name hides a conditional real one. Checked: the loop returns on the first name match. It was
     already there in bbc3f96. Same class as CR-L2: the guard knows the step only by its name.
   - The Codex stop-time check during round 2 repeated CR-L2; recorded only.
+  - User go after round 2 (2026-12-02, "go"): the review is closed. The LOWs stay recorded.
 - [ ] 3.3 The first code push after the change: its `e2e.yml` run executes "Run e2e cluster test" (not skipped).
   Record the run ID and the step result.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
