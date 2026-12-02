@@ -286,11 +286,10 @@ type externalServiceConfig struct {
 func extractExternalServicePorts(facts []store.Fact) map[string]externalServiceConfig {
 	externalServices := make(map[string]externalServiceConfig)
 	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		relativePath := strings.TrimPrefix(factEntry.Key, types.ScanDesiredServices)
-		pathParts := strings.Split(relativePath, "/")
-		if len(pathParts) >= 4 && pathParts[1] == "expose" && pathParts[3] == "external" {
-			serviceName := pathParts[0]
-			port, parseError := strconv.Atoi(pathParts[2])
+		serviceName, fieldPath, _ := splitServiceFieldKey(factEntry.Key, types.ScanDesiredServices)
+		fieldParts := strings.Split(fieldPath, "/")
+		if len(fieldParts) >= 3 && fieldParts[0] == "expose" && fieldParts[2] == "external" {
+			port, parseError := strconv.Atoi(fieldParts[1])
 			if parseError != nil {
 				continue
 			}
@@ -324,8 +323,8 @@ func extractServiceEndpointBackends(facts []store.Fact) map[string][]endpointBac
 	instanceNodes := collectStringValuesBySuffix(facts, types.ScanObservedInstances, "node")
 
 	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanEndpoints) {
-		serviceName, instanceID, hasSuffix := splitFactKeyIntoEntityAndSuffix(factEntry.Key, types.ScanEndpoints)
-		if !hasSuffix {
+		serviceName, instanceID, _, isEndpointKey := types.SplitServiceEndpointKey(factEntry.Key)
+		if !isEndpointKey {
 			continue
 		}
 
@@ -374,10 +373,23 @@ func buildLoadBalancerBackends(endpoints []endpointBackend, nodeAddresses map[st
 	return backends
 }
 
+// observedLoadBalancerFieldSegmentCount is the number of segments after the
+// service name in observed/cloud/loadbalancer/{name}/{address|state}, split
+// from the end (M230 Flow 32).
+const observedLoadBalancerFieldSegmentCount = 1
+
 // extractExistingLoadBalancers returns a map of service name to external
 // address for all load balancers currently tracked in the store.
 func extractExistingLoadBalancers(facts []store.Fact) map[string]string {
-	return collectStringValuesBySuffix(facts, types.ScanObservedCloudLoadBalancers, "address")
+	existingAddresses := make(map[string]string)
+	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanObservedCloudLoadBalancers) {
+		serviceName, trailingSegments, isServiceKey := types.SplitServiceKeyFromEnd(factEntry.Key,
+			types.ScanObservedCloudLoadBalancers, observedLoadBalancerFieldSegmentCount)
+		if isServiceKey && trailingSegments[0] == "address" {
+			existingAddresses[serviceName] = string(factEntry.Value)
+		}
+	}
+	return existingAddresses
 }
 
 // extractPendingEnsureKeysByService returns a map of service names to their
@@ -411,7 +423,7 @@ func deletePerPortAppliedHashes(ctx context.Context, factStore store.StateStore,
 		return
 	}
 	for _, factEntry := range derivedFacts {
-		entityName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(factEntry.Key, types.ScanDerivedCloudLoadBalancers)
+		entityName, suffix, hasSuffix := types.SplitServiceKeyAtSubKey(factEntry.Key, types.ScanDerivedCloudLoadBalancers)
 		if !hasSuffix || entityName != serviceName {
 			continue
 		}
@@ -430,7 +442,7 @@ func deletePerPortAppliedHashes(ctx context.Context, factStore store.StateStore,
 func collectPerPortAppliedConfigHashes(facts []store.Fact, scanPrefix string) map[string]string {
 	perPortHashes := make(map[string]string)
 	for _, factEntry := range store.FactsWithPrefix(facts, scanPrefix) {
-		entityName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(factEntry.Key, scanPrefix)
+		entityName, suffix, hasSuffix := types.SplitServiceKeyAtSubKey(factEntry.Key, scanPrefix)
 		if !hasSuffix {
 			continue
 		}
@@ -462,8 +474,8 @@ func computeLoadBalancerConfigHash(serviceName string, servicePort int, serviceP
 func extractEndpointAddressesPerService(facts []store.Fact) map[string][]string {
 	addressesByService := make(map[string][]string)
 	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanEndpoints) {
-		serviceName, _, hasSuffix := splitFactKeyIntoEntityAndSuffix(factEntry.Key, types.ScanEndpoints)
-		if !hasSuffix {
+		serviceName, _, _, isEndpointKey := types.SplitServiceEndpointKey(factEntry.Key)
+		if !isEndpointKey {
 			continue
 		}
 		addressesByService[serviceName] = append(addressesByService[serviceName], string(factEntry.Value))

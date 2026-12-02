@@ -334,10 +334,7 @@ func classifyWatchEventAsSemanticEvent(watchEvent store.Event) (string, string, 
 		return "node." + factValue, "node/" + nodeID, fmt.Sprintf("node %s is now %s", nodeID, factValue)
 	}
 
-	effectivePrefix := types.PrefixEffective + "/service/"
-	if strings.HasPrefix(factKey, effectivePrefix) && strings.HasSuffix(factKey, "/instances") {
-		serviceName := strings.TrimPrefix(factKey, effectivePrefix)
-		serviceName = strings.TrimSuffix(serviceName, "/instances")
+	if serviceName, fieldPath, _ := splitServiceFieldKey(factKey, types.ScanEffectiveServices); fieldPath == "instances" {
 		return "service.scaled", "service/" + serviceName, fmt.Sprintf("service %s scaled to %s instances", serviceName, factValue)
 	}
 

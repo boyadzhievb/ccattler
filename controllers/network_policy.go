@@ -151,13 +151,10 @@ func buildServiceEndpointMapFromFacts(facts []store.Fact) map[string][]serviceEn
 // parseEndpointFact extracts the service name, instance ID, and IP address
 // from a single endpoint fact. Returns empty strings if the fact is malformed.
 func parseEndpointFact(fact store.Fact) (string, string, string) {
-	relativePath := strings.TrimPrefix(fact.Key, types.ScanEndpoints)
-	pathParts := strings.SplitN(relativePath, "/", 3)
-	if len(pathParts) < 2 {
+	serviceName, instanceID, _, isEndpointKey := types.SplitServiceEndpointKey(fact.Key)
+	if !isEndpointKey {
 		return "", "", ""
 	}
-	serviceName := pathParts[0]
-	instanceID := pathParts[1]
 	ipAddress := extractIPFromEndpointValue(string(fact.Value))
 	return serviceName, instanceID, ipAddress
 }
@@ -295,7 +292,7 @@ func collectExistingDerivedNetworkRules(facts []store.Fact) map[string]map[int]s
 // parseDerivedNetworkRuleKey extracts the nodeID and rule index from a
 // derived/network/rule/{nodeID}/{index} key.
 func parseDerivedNetworkRuleKey(factKey string) (string, int, bool) {
-	nodeID, indexString, hasSuffix := splitFactKeyIntoEntityAndSuffix(factKey, types.ScanDerivedNetworkRules)
+	nodeID, indexString, hasSuffix := splitEntityFactKeyAtFirstSlash(factKey, types.ScanDerivedNetworkRules)
 	if !hasSuffix {
 		return "", 0, false
 	}

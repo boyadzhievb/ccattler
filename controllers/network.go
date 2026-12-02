@@ -146,12 +146,13 @@ func collectExistingVIPAllocations(facts []store.Fact) (existingVIPs map[string]
 	existingVIPs = make(map[string]string)
 	existingVIPPorts = make(map[string]string)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanNetworkVIPs) {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanNetworkVIPs)
-		pathParts := strings.Split(relativePath, "/")
-		if len(pathParts) == 1 {
-			existingVIPs[pathParts[0]] = string(fact.Value)
-		} else if len(pathParts) == 2 && pathParts[1] == "port" {
-			existingVIPPorts[pathParts[0]] = string(fact.Value)
+		serviceName, isPortKey, isVIPKey := types.SplitServiceVIPKey(fact.Key)
+		switch {
+		case !isVIPKey:
+		case isPortKey:
+			existingVIPPorts[serviceName] = string(fact.Value)
+		default:
+			existingVIPs[serviceName] = string(fact.Value)
 		}
 	}
 	return existingVIPs, existingVIPPorts
@@ -210,12 +211,12 @@ func determineNextVIPFourthOctet(existingVIPs map[string]string) int {
 // collectDefinedServiceNamesFromFacts extracts the set of service names
 // that still have a desired/service/ definition. Used to distinguish
 // "service temporarily has zero endpoints" from "service was deleted".
+// Names come from types.SplitServiceFactKey, so a nested service is defined
+// by its own keys and never by its parent's (M230).
 func collectDefinedServiceNamesFromFacts(facts []store.Fact) map[string]bool {
 	definedServiceNames := make(map[string]bool)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		serviceName := strings.SplitN(relativePath, "/", 2)[0]
-		if serviceName != "" {
+		if serviceName, _, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices); isServiceKey {
 			definedServiceNames[serviceName] = true
 		}
 	}

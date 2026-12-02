@@ -28,6 +28,9 @@ var serviceFieldRoots = map[string]bool{
 	"resources": true, "rollout": true, "scale": true, "secret": true,
 	"stateful": true, "tag": true, "termination_grace_period": true,
 	"update": true, "volume": true,
+	// quota has no constructor: desired/service/{name}/quota/instances is read
+	// by the intent resolver and the fair scheduler (M230 task 2.1 inventory).
+	"quota": true,
 }
 
 // Per-service sub-keys of the other key spaces keyed by service name (D8 and
@@ -90,6 +93,25 @@ func ValidateServiceName(serviceName string) error {
 // field; no root means the declaration marker (empty field path). isServiceKey
 // is false outside the prefix or when a name segment is empty (D2).
 func SplitServiceFactKey(factKey string, servicePrefix string) (serviceName string, fieldPath string, isServiceKey bool) {
+	return splitServiceKeyAtFirstBoundary(factKey, servicePrefix, isServiceFieldRoot)
+}
+
+// isServiceFieldRoot reports whether a key segment is a service field root.
+func isServiceFieldRoot(keySegment string) bool {
+	return serviceFieldRoots[keySegment]
+}
+
+// isServiceSubKeySegment reports whether a key segment can never be part of a
+// valid service name after its first segment: reserved, or not a DNS label.
+func isServiceSubKeySegment(keySegment string) bool {
+	return reservedServiceNameSegments[keySegment] || !serviceNameSegmentPattern.MatchString(keySegment)
+}
+
+// splitServiceKeyAtFirstBoundary strips servicePrefix and splits the rest at
+// the first segment after the first for which isBoundary holds; the part
+// before it is the name, the rest the field or sub-key path ("" without one).
+// False outside the prefix or when a name segment is empty.
+func splitServiceKeyAtFirstBoundary(factKey string, servicePrefix string, isBoundary func(string) bool) (string, string, bool) {
 	relativePath, hasPrefix := strings.CutPrefix(factKey, servicePrefix)
 	if !hasPrefix || relativePath == "" {
 		return "", "", false
@@ -97,7 +119,7 @@ func SplitServiceFactKey(factKey string, servicePrefix string) (serviceName stri
 	keySegments := strings.Split(relativePath, serviceNameSeparator)
 	nameSegmentCount := len(keySegments)
 	for segmentIndex := 1; segmentIndex < len(keySegments); segmentIndex++ {
-		if serviceFieldRoots[keySegments[segmentIndex]] {
+		if isBoundary(keySegments[segmentIndex]) {
 			nameSegmentCount = segmentIndex
 			break
 		}
@@ -137,6 +159,29 @@ func SplitServiceVIPKey(factKey string) (serviceName string, isPortKey bool, isS
 	}
 	serviceName, _, isServiceKey = SplitServiceKeyFromEnd(factKey, ScanNetworkVIPs, 0)
 	return serviceName, false, isServiceKey
+}
+
+// endpointTrailingSegmentCount is the number of segments after the service
+// name in endpoint/service/{name}/{instance}/{port}.
+const endpointTrailingSegmentCount = 2
+
+// SplitServiceEndpointKey splits an endpoint key, endpoint/service/{name}/
+// {instance}/{port}, from the end into service name, instance ID and port
+// text; false for any other key.
+func SplitServiceEndpointKey(factKey string) (serviceName string, instanceID string, portText string, isEndpointKey bool) {
+	serviceName, trailingSegments, isEndpointKey := SplitServiceKeyFromEnd(factKey, ScanEndpoints, endpointTrailingSegmentCount)
+	if !isEndpointKey {
+		return "", "", "", false
+	}
+	return serviceName, trailingSegments[0], trailingSegments[1], true
+}
+
+// SplitServiceKeyAtSubKey splits a key of a family whose service name is
+// followed by a per-service sub-key (export/{name}/allow/{tenant},
+// import/{consumer}/uses/{name}, derived/cloud/loadbalancer/{name}/applied_hash):
+// the first later segment that is reserved or not a DNS label starts the sub-key.
+func SplitServiceKeyAtSubKey(factKey string, servicePrefix string) (serviceName string, subKeyPath string, isServiceKey bool) {
+	return splitServiceKeyAtFirstBoundary(factKey, servicePrefix, isServiceSubKeySegment)
 }
 
 // allSegmentsNonEmpty reports whether no segment of a split key is empty.

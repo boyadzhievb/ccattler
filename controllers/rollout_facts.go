@@ -167,7 +167,7 @@ func extractRolloutClusterFacts(facts []store.Fact) rolloutClusterFacts {
 		rolloutFields:      extractRolloutFields(facts),
 		disruptionBudgets:  extractRolloutDisruptionBudgets(facts),
 		desiredCounts:      extractDesiredInstanceCounts(facts),
-		effectiveCounts:    collectIntValuesBySuffix(facts, types.ScanEffectiveServices, "instances"),
+		effectiveCounts:    collectServiceIntValuesByField(facts, types.ScanEffectiveServices, "instances"),
 		pausedServices:     extractRolloutPausedServices(facts),
 		readinessProbed:    extractReadinessProbedServices(facts),
 		workloadKinds:      extractWorkloadKinds(facts),
@@ -218,7 +218,7 @@ func (clusterFacts rolloutClusterFacts) buildServiceInput(serviceName string, no
 
 // extractDesiredImages returns a map of service name to desired container image.
 func extractDesiredImages(facts []store.Fact) map[string]string {
-	return collectStringValuesBySuffix(facts, types.ScanDesiredServices, "image")
+	return collectServiceStringValuesByField(facts, types.ScanDesiredServices, "image")
 }
 
 // extractedUpdatePolicy holds parsed update strategy from facts.
@@ -241,7 +241,7 @@ func newDefaultUpdatePolicy() extractedUpdatePolicy {
 func extractUpdatePolicies(facts []store.Fact) map[string]extractedUpdatePolicy {
 	policies := make(map[string]extractedUpdatePolicy)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanDesiredServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
 		if !hasSuffix {
 			continue
 		}
@@ -342,7 +342,7 @@ func extractReadinessProbedServices(facts []store.Fact) map[string]bool {
 	readinessProbePrefix := "probe/" + string(types.ProbeReadiness) + "/"
 	probedServices := make(map[string]bool)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanDesiredServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
 		if hasSuffix && strings.HasPrefix(suffix, readinessProbePrefix) {
 			probedServices[serviceName] = true
 		}
@@ -362,7 +362,7 @@ type rolloutDisruptionBudget struct {
 func extractRolloutDisruptionBudgets(facts []store.Fact) map[string]rolloutDisruptionBudget {
 	budgets := make(map[string]rolloutDisruptionBudget)
 	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(factEntry.Key, types.ScanDesiredServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(factEntry.Key, types.ScanDesiredServices)
 		if !hasSuffix {
 			continue
 		}
@@ -393,7 +393,7 @@ func extractRolloutDisruptionBudgets(facts []store.Fact) map[string]rolloutDisru
 // extractDesiredInstanceCounts scans desired service facts and returns the
 // desired instance count per service.
 func extractDesiredInstanceCounts(facts []store.Fact) map[string]int {
-	return collectIntValuesBySuffix(facts, types.ScanDesiredServices, "instances")
+	return collectServiceIntValuesByField(facts, types.ScanDesiredServices, "instances")
 }
 
 // extractRolloutFields returns the rollout bookkeeping facts per service
@@ -401,7 +401,7 @@ func extractDesiredInstanceCounts(facts []store.Fact) map[string]int {
 func extractRolloutFields(facts []store.Fact) map[string]map[string]string {
 	fieldsByService := make(map[string]map[string]string)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDerivedServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanDerivedServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanDerivedServices)
 		if !hasSuffix || !strings.HasPrefix(suffix, "rollout/") {
 			continue
 		}
@@ -422,8 +422,8 @@ func extractRolloutFields(facts []store.Fact) map[string]map[string]string {
 // lookup of a missing service gives "", which ResolveRolloutPacing treats as
 // stateless).
 func extractWorkloadKinds(facts []store.Fact) map[string]types.WorkloadKind {
-	statefulServices := collectStringValuesBySuffix(facts, types.ScanEffectiveServices, "stateful")
-	placementModes := collectStringValuesBySuffix(facts, types.ScanEffectiveServices, "placement_mode")
+	statefulServices := collectServiceStringValuesByField(facts, types.ScanEffectiveServices, "stateful")
+	placementModes := collectServiceStringValuesByField(facts, types.ScanEffectiveServices, "placement_mode")
 	workloadKinds := make(map[string]types.WorkloadKind)
 	for _, kindFacts := range []map[string]string{statefulServices, placementModes} {
 		for serviceName := range kindFacts {
@@ -437,7 +437,7 @@ func extractWorkloadKinds(facts []store.Fact) map[string]types.WorkloadKind {
 func extractRolloutPausedServices(facts []store.Fact) map[string]bool {
 	paused := make(map[string]bool)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanDesiredServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
 		if !hasSuffix || suffix != "rollout/paused" {
 			continue
 		}

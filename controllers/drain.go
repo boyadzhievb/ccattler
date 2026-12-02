@@ -160,7 +160,7 @@ func (drainController *DrainController) evictInstancesFromNode(
 func parseDrainingNodes(facts []store.Fact) map[string]bool {
 	drainingNodeSet := make(map[string]bool)
 	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanObservedNodes) {
-		nodeID, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(factEntry.Key, types.ScanObservedNodes)
+		nodeID, suffix, hasSuffix := splitEntityFactKeyAtFirstSlash(factEntry.Key, types.ScanObservedNodes)
 		if hasSuffix && suffix == "state" {
 			if string(factEntry.Value) == string(types.NodeDraining) {
 				drainingNodeSet[nodeID] = true
@@ -224,7 +224,7 @@ type disruptionBudget struct {
 func parseDisruptionBudgets(facts []store.Fact) map[string]disruptionBudget {
 	budgetsByService := make(map[string]disruptionBudget)
 	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(factEntry.Key, types.ScanDesiredServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(factEntry.Key, types.ScanDesiredServices)
 		if !hasSuffix {
 			continue
 		}
@@ -277,7 +277,7 @@ func countGlobalActiveInstancesByService(
 // parseDesiredInstanceCounts scans desired service facts and returns the
 // desired instance count for each service.
 func parseDesiredInstanceCounts(facts []store.Fact) map[string]int {
-	return collectIntValuesBySuffix(facts, types.ScanDesiredServices, "instances")
+	return collectServiceIntValuesByField(facts, types.ScanDesiredServices, "instances")
 }
 
 // canEvictUnderDisruptionBudget checks whether evicting one more instance of

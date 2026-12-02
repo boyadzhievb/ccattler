@@ -91,13 +91,17 @@ func (intentResolverController *IntentResolverController) Reconcile(_ context.Co
 	return changes, nil
 }
 
-// collectDeclaredServiceKeys returns the set of desired/service/ keys, so a
-// name is declared when its exact marker key types.KeyDesiredService is in it
-// (hierarchical names such as payments/checkout included).
+// collectDeclaredServiceKeys returns the set of declaration marker keys: a
+// desired/service/{name} key that types.SplitServiceFactKey reads as a marker
+// and whose value is empty, so another service's field fact at the same path
+// never declares a service (M230 D4). Hierarchical names are included.
 func collectDeclaredServiceKeys(facts []store.Fact) map[string]bool {
 	declaredServiceKeys := make(map[string]bool)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		declaredServiceKeys[fact.Key] = true
+		_, fieldPath, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices)
+		if isServiceKey && fieldPath == "" && len(fact.Value) == 0 {
+			declaredServiceKeys[fact.Key] = true
+		}
 	}
 	return declaredServiceKeys
 }
@@ -243,7 +247,7 @@ func deleteEffectiveResourcesWithoutIntent(
 // extractIntentCounts scans facts under the given intent prefix and returns
 // a map of service name to desired instance count for that intent layer.
 func extractIntentCounts(facts []store.Fact, prefix string) map[string]int {
-	return collectIntValuesBySuffix(facts, prefix, "instances")
+	return collectServiceIntValuesByField(facts, prefix, "instances")
 }
 
 // scalePolicyBounds holds the min/max instance counts from a service's
@@ -258,7 +262,7 @@ type scalePolicyBounds struct {
 func extractPolicyBounds(facts []store.Fact) map[string]scalePolicyBounds {
 	bounds := make(map[string]scalePolicyBounds)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanDesiredServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
 		if !hasSuffix {
 			continue
 		}
@@ -289,12 +293,12 @@ func extractPolicyBounds(facts []store.Fact) map[string]scalePolicyBounds {
 // extractEffectiveCounts scans effective service facts and returns the
 // current effective instance count for each service.
 func extractEffectiveCounts(facts []store.Fact) map[string]int {
-	return collectIntValuesBySuffix(facts, types.ScanEffectiveServices, "instances")
+	return collectServiceIntValuesByField(facts, types.ScanEffectiveServices, "instances")
 }
 
 // extractQuotaCeilings scans desired service facts for instance quota ceilings.
 func extractQuotaCeilings(facts []store.Fact) map[string]int {
-	return collectIntValuesBySuffix(facts, types.ScanDesiredServices, "quota/instances")
+	return collectServiceIntValuesByField(facts, types.ScanDesiredServices, "quota/instances")
 }
 
 // extractAutoscalerRecommendations returns the autoscaler's non-empty CPU and
@@ -328,7 +332,7 @@ func collectServiceResourceValues(facts []store.Fact, servicePrefix string) map[
 func extractDesiredPlacementModes(facts []store.Fact) map[string]string {
 	modes := make(map[string]string)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanDesiredServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
 		if !hasSuffix || suffix != "placement/mode" {
 			continue
 		}
@@ -342,7 +346,7 @@ func extractDesiredPlacementModes(facts []store.Fact) map[string]string {
 func extractEffectivePlacementModes(facts []store.Fact) map[string]string {
 	modes := make(map[string]string)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanEffectiveServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanEffectiveServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanEffectiveServices)
 		if !hasSuffix || suffix != "placement_mode" {
 			continue
 		}
@@ -356,7 +360,7 @@ func extractEffectivePlacementModes(facts []store.Fact) map[string]string {
 func countAliveNodesFromFacts(facts []store.Fact) int {
 	aliveCount := 0
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanObservedNodes) {
-		_, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanObservedNodes)
+		_, suffix, hasSuffix := splitEntityFactKeyAtFirstSlash(fact.Key, types.ScanObservedNodes)
 		if hasSuffix && suffix == "state" && string(fact.Value) == string(types.NodeAlive) {
 			aliveCount++
 		}

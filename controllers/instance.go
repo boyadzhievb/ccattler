@@ -320,7 +320,7 @@ func parseEffectiveServiceFacts(facts []store.Fact) (map[string]int, map[string]
 	perNodeServices := make(map[string]bool)
 
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanEffectiveServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanEffectiveServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanEffectiveServices)
 		if !hasSuffix {
 			continue
 		}
@@ -361,7 +361,7 @@ func countOldImageInstances(activeIDs []string, fieldsByInstanceID map[string]ma
 func extractSurgeAllowances(facts []store.Fact) map[string]int {
 	allowances := make(map[string]int)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDerivedServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanDerivedServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanDerivedServices)
 		if !hasSuffix || suffix != "rollout/surge_allowance" {
 			continue
 		}

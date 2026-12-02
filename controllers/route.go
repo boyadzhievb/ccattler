@@ -122,14 +122,11 @@ func collectServiceBackendsFromEndpoints(facts []store.Fact) map[string][]routeB
 	serviceBackendSet := make(map[backendKey]int)
 
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanEndpoints) {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanEndpoints)
-		// after trimming ScanEndpoints (endpoint/service/), relative is {serviceName}/{instanceID}/{port}
-		pathParts := strings.SplitN(relativePath, "/", 3)
-		if len(pathParts) < 3 {
+		serviceName, _, portText, isEndpointKey := types.SplitServiceEndpointKey(fact.Key)
+		if !isEndpointKey {
 			continue
 		}
-		serviceName := pathParts[0]
-		containerPort := parsePortValue(pathParts[2])
+		containerPort := parsePortValue(portText)
 		backendAddress := string(fact.Value)
 		if backendAddress == "" {
 			continue

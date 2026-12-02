@@ -283,13 +283,10 @@ func parseCloudIdentities(facts []store.Fact) map[string]security.CloudIdentityC
 func parseServiceCloudBindings(facts []store.Fact) map[string][]string {
 	bindings := make(map[string][]string)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		remainder := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		if cloudIdentityIndex := strings.Index(remainder, "/cloud_identity/"); cloudIdentityIndex > 0 {
-			serviceName := remainder[:cloudIdentityIndex]
-			identityPart := remainder[cloudIdentityIndex+len("/cloud_identity/"):]
-			if !strings.Contains(identityPart, "/") {
-				bindings[serviceName] = appendUnique(bindings[serviceName], identityPart)
-			}
+		serviceName, fieldPath, _ := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
+		if identityPart, isCloudIdentity := strings.CutPrefix(fieldPath, "cloud_identity/"); isCloudIdentity && identityPart != "" &&
+			!strings.Contains(identityPart, "/") {
+			bindings[serviceName] = appendUnique(bindings[serviceName], identityPart)
 		}
 	}
 	return bindings
@@ -301,7 +298,7 @@ func parseInstanceServiceAndRunState(facts []store.Fact) (map[string]string, map
 	instanceServices := make(map[string]string)
 	runningInstances := make(map[string]bool)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanObservedInstances) {
-		instanceID, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanObservedInstances)
+		instanceID, suffix, hasSuffix := splitEntityFactKeyAtFirstSlash(fact.Key, types.ScanObservedInstances)
 		if !hasSuffix {
 			continue
 		}

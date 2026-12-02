@@ -81,7 +81,7 @@ func TestCloudLBSkipsEnsureWhenConfigUnchanged(testHandle *testing.T) {
 	factStore.Put(ctx, types.KeyObservedCloudLoadBalancerAddress("web"), []byte("1.2.3.4"))
 
 	// Set up an endpoint for the service.
-	factStore.Put(ctx, types.ScanEndpoints+"web/inst-1", []byte("10.0.0.1:8080"))
+	factStore.Put(ctx, types.KeyEndpoint("web", "inst-1", 8080), []byte("10.0.0.1:8080"))
 
 	// Compute and store the per-port applied hash matching the current configuration.
 	configHash := computeLoadBalancerConfigHash("web", 443, "http", []string{"10.0.0.1:8080"})
@@ -154,7 +154,7 @@ func TestCloudLBPostCommitUpdatesBackends(testHandle *testing.T) {
 	pendingJSON, _ := json.Marshal(pendingOp)
 	factStore.Put(ctx, types.KeyDerivedCloudLBPendingOperation("web"), pendingJSON)
 
-	factStore.Put(ctx, types.ScanEndpoints+"web/inst-1", []byte("10.0.0.1:8080"))
+	factStore.Put(ctx, types.KeyEndpoint("web", "inst-1", 8080), []byte("10.0.0.1:8080"))
 	factStore.Put(ctx, strings.TrimSuffix(types.ScanObservedInstances, "/")+"/inst-1/node", []byte("node-1"))
 	factStore.Put(ctx, strings.TrimSuffix(types.ScanObservedNodes, "/")+"/node-1/address", []byte("192.168.1.10"))
 
@@ -221,7 +221,7 @@ func TestCloudLBMultiPortSkipsMatchedPortOnly(testHandle *testing.T) {
 
 	factStore.Put(ctx, types.KeyDesiredServiceExposeExternal("web", 80), []byte("http"))
 	factStore.Put(ctx, types.KeyDesiredServiceExposeExternal("web", 443), []byte("http"))
-	factStore.Put(ctx, types.ScanEndpoints+"web/inst-1", []byte("10.0.0.1:8080"))
+	factStore.Put(ctx, types.KeyEndpoint("web", "inst-1", 8080), []byte("10.0.0.1:8080"))
 
 	// Store a matching per-port hash for port 80 only.
 	hashForPort80 := computeLoadBalancerConfigHash("web", 80, "http", []string{"10.0.0.1:8080"})
@@ -270,7 +270,7 @@ func TestCloudLBPostCommitWritesPerPortHash(testHandle *testing.T) {
 	}
 	pendingJSON, _ := json.Marshal(pendingOp)
 	factStore.Put(ctx, types.KeyDerivedCloudLBPendingOperationForPort("web", 443), pendingJSON)
-	factStore.Put(ctx, types.ScanEndpoints+"web/inst-1", []byte("10.0.0.1:8080"))
+	factStore.Put(ctx, types.KeyEndpoint("web", "inst-1", 8080), []byte("10.0.0.1:8080"))
 
 	executeError := loadBalancerController.ExecutePostCommitOperations(ctx)
 	if executeError != nil {

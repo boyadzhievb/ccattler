@@ -79,21 +79,14 @@ func (initController *InitController) Reconcile(ctx context.Context, facts []sto
 // init steps by scanning for init step marker keys.
 func (initController *InitController) countDesiredInitSteps(facts []store.Fact) map[string]int {
 	serviceStepCounts := make(map[string]int)
-	initPrefix := "/init/"
 
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		initIndex := strings.Index(fact.Key, initPrefix)
-		if initIndex < 0 {
+		serviceName, fieldPath, _ := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
+		stepIndex, isInitField := strings.CutPrefix(fieldPath, "init/")
+		if !isInitField || stepIndex == "" || strings.Contains(stepIndex, "/") {
 			continue
 		}
-
-		afterInit := fact.Key[initIndex+len(initPrefix):]
-		if strings.Contains(afterInit, "/") {
-			continue
-		}
-
-		servicePart := fact.Key[len(types.ScanDesiredServices):initIndex]
-		serviceStepCounts[servicePart]++
+		serviceStepCounts[serviceName]++
 	}
 
 	return serviceStepCounts

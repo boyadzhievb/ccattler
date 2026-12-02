@@ -4,6 +4,7 @@
 package controllers
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/boyadzhievb/ccattler/store"
@@ -47,58 +48,27 @@ func TestCollectResourceQuantitiesReadEffectiveFirst(t *testing.T) {
 	}
 }
 
-func TestSplitServiceFactKeyHierarchical(t *testing.T) {
-	knownServiceNames := map[string]bool{
-		"payments/checkout": true,
-		"payments/database": true,
-		"frontend/web":      true,
-	}
-	prefix := types.ScanDesiredServices
-
-	testCases := []struct {
-		factKey      string
-		wantName     string
-		wantSuffix   string
-		wantHasParts bool
-	}{
-		{prefix + "payments/checkout/image", "payments/checkout", "image", true},
-		{prefix + "payments/checkout/instances", "payments/checkout", "instances", true},
-		{prefix + "payments/checkout/scale/horizontal/min", "payments/checkout", "scale/horizontal/min", true},
-		{prefix + "payments/database/image", "payments/database", "image", true},
-		{prefix + "frontend/web/instances", "frontend/web", "instances", true},
-		{prefix + "payments/checkout", "", "", false},
-	}
-
-	for _, testCase := range testCases {
-		gotName, gotSuffix, gotHasParts := splitServiceFactKey(testCase.factKey, prefix, knownServiceNames)
-		if gotName != testCase.wantName || gotSuffix != testCase.wantSuffix || gotHasParts != testCase.wantHasParts {
-			t.Errorf("splitServiceFactKey(%q): got (%q, %q, %v), want (%q, %q, %v)",
-				testCase.factKey, gotName, gotSuffix, gotHasParts,
-				testCase.wantName, testCase.wantSuffix, testCase.wantHasParts)
-		}
-	}
-}
-
-func TestDiscoverServiceNamesFromFacts(t *testing.T) {
-	prefix := types.ScanDesiredServices
+// TestCollectServiceValuesByFieldHierarchical: the service variants of the
+// value collectors split by types.SplitServiceFactKey (M230 D2), so a nested
+// service's field is never read as a field of its parent.
+func TestCollectServiceValuesByFieldHierarchical(t *testing.T) {
 	facts := []store.Fact{
-		{Key: prefix + "payments/checkout", Value: []byte("")},
-		{Key: prefix + "payments/checkout/image", Value: []byte("checkout:v1")},
-		{Key: prefix + "payments/checkout/instances", Value: []byte("2")},
-		{Key: prefix + "payments/database", Value: []byte("")},
-		{Key: prefix + "payments/database/image", Value: []byte("postgres:16")},
-		{Key: prefix + "api", Value: []byte("")},
-		{Key: prefix + "api/image", Value: []byte("my-api:v3")},
+		{Key: types.KeyDesiredService("payments"), Value: []byte("")},
+		{Key: types.KeyDesiredServiceInstances("payments"), Value: []byte("2")},
+		{Key: types.KeyDesiredServiceImage("payments"), Value: []byte("pay:1")},
+		{Key: types.KeyDesiredService("payments/checkout"), Value: []byte("")},
+		{Key: types.KeyDesiredServiceInstances("payments/checkout"), Value: []byte("3")},
+		{Key: types.KeyDesiredServiceImage("payments/checkout"), Value: []byte("checkout:1")},
+		{Key: types.KeyDesiredServiceInstances("payments/checkout/api"), Value: []byte("4")},
 	}
-
-	serviceNames := discoverServiceNamesFromFacts(facts, prefix)
-
-	if len(serviceNames) != 3 {
-		t.Fatalf("expected 3 service names, got %d: %v", len(serviceNames), serviceNames)
+	store.SortFacts(facts)
+	instanceCounts := collectServiceIntValuesByField(facts, types.ScanDesiredServices, "instances")
+	wantCounts := map[string]int{"payments": 2, "payments/checkout": 3, "payments/checkout/api": 4}
+	if !maps.Equal(instanceCounts, wantCounts) {
+		t.Errorf("instance counts = %v, want %v", instanceCounts, wantCounts)
 	}
-	for _, expectedName := range []string{"payments/checkout", "payments/database", "api"} {
-		if !serviceNames[expectedName] {
-			t.Errorf("missing service name %q", expectedName)
-		}
+	images := collectServiceStringValuesByField(facts, types.ScanDesiredServices, "image")
+	if wantImages := map[string]string{"payments": "pay:1", "payments/checkout": "checkout:1"}; !maps.Equal(images, wantImages) {
+		t.Errorf("images = %v, want %v", images, wantImages)
 	}
 }

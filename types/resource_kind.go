@@ -6,7 +6,6 @@ package types
 import (
 	"cmp"
 	"slices"
-	"strings"
 
 	"github.com/boyadzhievb/ccattler/store"
 )
@@ -91,15 +90,15 @@ func SortedServiceResourceKeys[Value any](values map[ServiceResourceKey]Value) [
 }
 
 // SplitServiceResourceKey returns the service and kind of a
-// {prefix}{svc}/resources/{kind} key, matching the key suffix so hierarchical
-// names (team/web) work (M243 B5); false for any other key.
+// {prefix}{svc}/resources/{kind} key, split by SplitServiceFactKey so
+// hierarchical names (team/web) work (M243 B5, M230); false for any other key.
 func SplitServiceResourceKey(factKey string, prefix string) (ServiceResourceKey, bool) {
-	relativePath, hasPrefix := strings.CutPrefix(factKey, prefix)
-	if !hasPrefix {
+	serviceName, fieldPath, isServiceKey := SplitServiceFactKey(factKey, prefix)
+	if !isServiceKey {
 		return ServiceResourceKey{}, false
 	}
 	for _, spec := range resourceKindSpecs {
-		if serviceName, matched := strings.CutSuffix(relativePath, spec.RequestKeySuffix); matched && serviceName != "" {
+		if "/"+fieldPath == spec.RequestKeySuffix {
 			return ServiceResourceKey{ServiceName: serviceName, Kind: spec.Kind}, true
 		}
 	}

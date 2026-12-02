@@ -71,10 +71,9 @@ func (endpointController *EndpointController) Reconcile(_ context.Context, facts
 func detectServicesWithReadinessProbe(facts []store.Fact) map[string]bool {
 	serviceHasReadinessProbe := make(map[string]bool)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		pathParts := strings.Split(relativePath, "/")
-		if len(pathParts) == 4 && pathParts[1] == "probe" && pathParts[2] == string(types.ProbeReadiness) && pathParts[3] == "method" {
-			serviceHasReadinessProbe[pathParts[0]] = true
+		serviceName, fieldPath, _ := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
+		if fieldPath == "probe/"+string(types.ProbeReadiness)+"/method" {
+			serviceHasReadinessProbe[serviceName] = true
 		}
 	}
 	return serviceHasReadinessProbe

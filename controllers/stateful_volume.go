@@ -84,11 +84,10 @@ type volumeMountBinding struct {
 func parseServiceVolumeMountsWithPaths(facts []store.Fact) map[string][]volumeMountBinding {
 	mounts := make(map[string][]volumeMountBinding)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		pathParts := strings.Split(relativePath, "/")
-		if len(pathParts) == 3 && pathParts[1] == "volume" {
-			serviceName := pathParts[0]
-			volumeName := pathParts[2]
+		serviceName, fieldPath, _ := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
+		fieldParts := strings.Split(fieldPath, "/")
+		if len(fieldParts) == 2 && fieldParts[0] == "volume" {
+			volumeName := fieldParts[1]
 			mounts[serviceName] = append(mounts[serviceName], volumeMountBinding{
 				volumeName: volumeName,
 				mountPath:  string(fact.Value),
@@ -108,7 +107,7 @@ func parseServiceVolumeMountsWithPaths(facts []store.Fact) map[string][]volumeMo
 func parseVolumeTemplates(facts []store.Fact) map[string]volumeTemplate {
 	templates := make(map[string]volumeTemplate)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredVolumes) {
-		volumeName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanDesiredVolumes)
+		volumeName, suffix, hasSuffix := splitEntityFactKeyAtFirstSlash(fact.Key, types.ScanDesiredVolumes)
 		if !hasSuffix {
 			continue
 		}

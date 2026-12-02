@@ -102,7 +102,7 @@ func extractNodeProviderAndStates(facts []store.Fact) (map[string]string, map[st
 	nodeToProviderInstance := make(map[string]string)
 	nodeStates := make(map[string]string)
 	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanObservedNodes) {
-		nodeID, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(factEntry.Key, types.ScanObservedNodes)
+		nodeID, suffix, hasSuffix := splitEntityFactKeyAtFirstSlash(factEntry.Key, types.ScanObservedNodes)
 		if !hasSuffix {
 			continue
 		}

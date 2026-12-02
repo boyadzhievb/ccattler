@@ -359,20 +359,7 @@ func extractInstanceStates(facts []store.Fact) map[string]string {
 // extractServiceQoSClasses reads derived/service/{name}/qos_class facts and
 // returns a map of serviceName → QoS class string.
 func extractServiceQoSClasses(facts []store.Fact) map[string]string {
-	classes := make(map[string]string)
-	prefix := "derived/service/"
-	suffix := "/qos_class"
-	for _, fact := range facts {
-		if !strings.HasPrefix(fact.Key, prefix) || !strings.HasSuffix(fact.Key, suffix) {
-			continue
-		}
-		serviceName := extractMiddleSegment(fact.Key, prefix, suffix)
-		if serviceName == "" {
-			continue
-		}
-		classes[serviceName] = string(fact.Value)
-	}
-	return classes
+	return collectServiceStringValuesByField(facts, types.ScanDerivedServices, "qos_class")
 }
 
 // evictionUnreadableRequestConsequence is logged with an unreadable memory request.
@@ -428,17 +415,8 @@ func extractMiddleSegment(key string, prefix string, suffix string) string {
 // facts and returns a map of serviceName → priority integer (0–1000).
 func extractServicePrioritiesFromFacts(facts []store.Fact) map[string]int {
 	priorities := make(map[string]int)
-	prefix := "effective/service/"
-	suffix := "/priority"
-	for _, fact := range facts {
-		if !strings.HasPrefix(fact.Key, prefix) || !strings.HasSuffix(fact.Key, suffix) {
-			continue
-		}
-		serviceName := extractMiddleSegment(fact.Key, prefix, suffix)
-		if serviceName == "" {
-			continue
-		}
-		parsedValue, parseError := strconv.Atoi(string(fact.Value))
+	for serviceName, rawPriority := range collectServiceStringValuesByField(facts, types.ScanEffectiveServices, "priority") {
+		parsedValue, parseError := strconv.Atoi(rawPriority)
 		if parseError != nil {
 			continue
 		}

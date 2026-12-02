@@ -6,7 +6,6 @@ package controllers
 import (
 	"context"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/boyadzhievb/ccattler/store"
@@ -123,7 +122,7 @@ func extractWarmZeroConfigs(facts []store.Fact) map[string]warmZeroConfig {
 	minValues := make(map[string]int)
 
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanDesiredServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
 		if !hasSuffix {
 			continue
 		}
@@ -155,7 +154,7 @@ func extractWarmZeroConfigs(facts []store.Fact) map[string]warmZeroConfig {
 }
 
 func extractActivationStates(facts []store.Fact) map[string]string {
-	return collectStringValuesBySuffix(facts, types.ScanDerivedServices, "activation/state")
+	return collectServiceStringValuesByField(facts, types.ScanDerivedServices, "activation/state")
 }
 
 func countRunningInstancesPerService(facts []store.Fact) map[string]int {
@@ -163,7 +162,7 @@ func countRunningInstancesPerService(facts []store.Fact) map[string]int {
 	runningInstances := make(map[string]bool)
 
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanObservedInstances) {
-		instanceID, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanObservedInstances)
+		instanceID, suffix, hasSuffix := splitEntityFactKeyAtFirstSlash(fact.Key, types.ScanObservedInstances)
 		if !hasSuffix {
 			continue
 		}
@@ -186,13 +185,13 @@ func countRunningInstancesPerService(facts []store.Fact) map[string]int {
 	return counts
 }
 
+// countEndpointsPerService counts endpoint facts by service name, split from
+// the end so nested services count their own endpoints (M230).
 func countEndpointsPerService(facts []store.Fact) map[string]int {
 	counts := make(map[string]int)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanEndpoints) {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanEndpoints)
-		parts := strings.SplitN(relativePath, "/", 2)
-		if len(parts) >= 1 {
-			counts[parts[0]]++
+		if serviceName, _, _, isEndpointKey := types.SplitServiceEndpointKey(fact.Key); isEndpointKey {
+			counts[serviceName]++
 		}
 	}
 	return counts
@@ -201,7 +200,7 @@ func countEndpointsPerService(facts []store.Fact) map[string]int {
 func extractLastRequestTimes(facts []store.Fact) map[string]time.Time {
 	times := make(map[string]time.Time)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanObservedServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanObservedServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanObservedServices)
 		if hasSuffix && suffix == "last_request_time" {
 			millis, parseError := strconv.ParseInt(string(fact.Value), 10, 64)
 			if parseError == nil {

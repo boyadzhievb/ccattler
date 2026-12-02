@@ -600,7 +600,7 @@ type stabilizationConfig struct {
 func extractStabilizationWindows(facts []store.Fact) map[string]*stabilizationConfig {
 	windows := make(map[string]*stabilizationConfig)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanDesiredServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
 		if !hasSuffix {
 			continue
 		}
@@ -642,7 +642,7 @@ func extractScalePolicies(facts []store.Fact) map[string]*extractedScalePolicy {
 	policies := make(map[string]*extractedScalePolicy)
 
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanDesiredServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
 		if !hasSuffix {
 			continue
 		}
@@ -692,7 +692,7 @@ func extractScalePolicies(facts []store.Fact) map[string]*extractedScalePolicy {
 func extractEventTargets(facts []store.Fact) map[string]map[string]int {
 	targets := make(map[string]map[string]int)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanDesiredServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
 		if !hasSuffix {
 			continue
 		}
@@ -733,7 +733,7 @@ func normalizeHHMM(raw string) string {
 func extractScheduleRules(facts []store.Fact) map[string]*extractedScheduleRule {
 	rules := make(map[string]*extractedScheduleRule)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, suffix, hasSuffix := splitFactKeyIntoEntityAndSuffix(fact.Key, types.ScanDesiredServices)
+		serviceName, suffix, hasSuffix := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
 		if !hasSuffix {
 			continue
 		}
@@ -831,18 +831,18 @@ func (bounds verticalResourceBounds) inWholeMebibytes() verticalResourceBounds {
 	return verticalResourceBounds{minimum: minimumMebibytes, maximum: maximumMebibytes, unreadable: bounds.unreadable}
 }
 
-// verticalBoundKeySegment is the path between a service name and its vertical
-// bounds: desired/service/{svc}/scale/vertical/{cpu|memory}/{min|max}.
-const verticalBoundKeySegment = "/scale/vertical/"
+// verticalBoundFieldPrefix is the field path before a vertical bound:
+// desired/service/{svc}/scale/vertical/{cpu|memory}/{min|max}.
+const verticalBoundFieldPrefix = "scale/vertical/"
 
 // extractVerticalBoundsByResource returns the vertical bounds of every
-// declared resource, keyed by service and kind. The name is found by the
-// /scale/vertical/ segment, so hierarchical names (team/web) work (B5).
+// declared resource, keyed by service and kind. Keys are split by
+// types.SplitServiceFactKey, so hierarchical names (team/web) work (B5, M230).
 func extractVerticalBoundsByResource(facts []store.Fact) map[types.ServiceResourceKey]verticalResourceBounds {
 	boundsByResource := make(map[types.ServiceResourceKey]verticalResourceBounds)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		serviceName, boundPath, isVerticalBound := strings.Cut(relativePath, verticalBoundKeySegment)
+		serviceName, fieldPath, _ := splitServiceFieldKey(fact.Key, types.ScanDesiredServices)
+		boundPath, isVerticalBound := strings.CutPrefix(fieldPath, verticalBoundFieldPrefix)
 		kindName, boundName, hasBoundName := strings.Cut(boundPath, "/")
 		resourceKind, knownKind := types.ParseResourceKind(kindName)
 		if !isVerticalBound || !hasBoundName || !knownKind {

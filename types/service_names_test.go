@@ -306,13 +306,13 @@ func TestSplitServiceKeyFromEndRoundTrip(t *testing.T) {
 	metricPrefix := PrefixObserved + "/metric/service/"
 	for _, serviceName := range roundTripServiceNames {
 		endpointKey := KeyEndpoint(serviceName, "payments-checkout-1", 8080)
-		gotName, trailingSegments, isServiceKey := SplitServiceKeyFromEnd(endpointKey, ScanEndpoints, 2)
-		if !isServiceKey || gotName != serviceName || !slices.Equal(trailingSegments, []string{"payments-checkout-1", "8080"}) {
-			t.Errorf("SplitServiceKeyFromEnd(%q) = (%q, %v, %v), want (%q, [payments-checkout-1 8080], true)",
-				endpointKey, gotName, trailingSegments, isServiceKey, serviceName)
+		gotName, instanceID, portText, isServiceKey := SplitServiceEndpointKey(endpointKey)
+		if !isServiceKey || gotName != serviceName || instanceID != "payments-checkout-1" || portText != "8080" {
+			t.Errorf("SplitServiceEndpointKey(%q) = (%q, %q, %q, %v), want (%q, payments-checkout-1, 8080, true)",
+				endpointKey, gotName, instanceID, portText, isServiceKey, serviceName)
 		}
 		metricKey := KeyObservedMetric(serviceName, "cpu")
-		gotName, trailingSegments, isServiceKey = SplitServiceKeyFromEnd(metricKey, metricPrefix, 1)
+		gotName, trailingSegments, isServiceKey := SplitServiceKeyFromEnd(metricKey, metricPrefix, 1)
 		if !isServiceKey || gotName != serviceName || !slices.Equal(trailingSegments, []string{"cpu"}) {
 			t.Errorf("SplitServiceKeyFromEnd(%q) = (%q, %v, %v), want (%q, [cpu], true)",
 				metricKey, gotName, trailingSegments, isServiceKey, serviceName)
@@ -326,13 +326,39 @@ func TestSplitServiceKeyFromEndRoundTrip(t *testing.T) {
 		}
 	}
 	for _, notEndpointKey := range []string{ScanEndpoints + "web/8080", ScanEndpoints + "web//8080", "desired/service/web/a/8080"} {
-		if _, _, isServiceKey := SplitServiceKeyFromEnd(notEndpointKey, ScanEndpoints, 2); isServiceKey {
-			t.Errorf("SplitServiceKeyFromEnd(%q) accepted a key that is not an endpoint key", notEndpointKey)
+		if _, _, _, isServiceKey := SplitServiceEndpointKey(notEndpointKey); isServiceKey {
+			t.Errorf("SplitServiceEndpointKey(%q) accepted a key that is not an endpoint key", notEndpointKey)
 		}
 	}
 	for _, notVIPKey := range []string{ScanNetworkVIPs, ScanNetworkVIPs + "web//port", "network/dns/web"} {
 		if _, _, isVIPKey := SplitServiceVIPKey(notVIPKey); isVIPKey {
 			t.Errorf("SplitServiceVIPKey(%q) accepted a key that is not a VIP key", notVIPKey)
+		}
+	}
+}
+
+// TestSplitServiceKeyAtSubKeyRoundTrip: export, import and derived cloud load
+// balancer keys split at their per-service sub-key, reserved (allow, uses) or
+// not a DNS label (applied_hash), for every round-trip name (D8 decisions).
+func TestSplitServiceKeyAtSubKeyRoundTrip(t *testing.T) {
+	for _, serviceName := range roundTripServiceNames {
+		subKeyCases := []struct {
+			factKey        string // key built by its constructor
+			servicePrefix  string // the family's scan prefix
+			wantSubKeyPath string // the expected path after the name
+		}{
+			{KeyExportService(serviceName), PrefixExport, ""},
+			{KeyExportServiceAllowTenant(serviceName, "team-a"), PrefixExport, "allow/team-a"},
+			{KeyImportService(serviceName, "payments/checkout"), PrefixImport, "uses/payments/checkout"},
+			{KeyDerivedCloudLBAppliedHashForPort(serviceName, 443), ScanDerivedCloudLoadBalancers, "applied_hash/443"},
+			{KeyDerivedCloudLBPendingOperation(serviceName), ScanDerivedCloudLoadBalancers, "pending_operation"},
+		}
+		for _, subKeyCase := range subKeyCases {
+			gotName, gotSubKeyPath, isServiceKey := SplitServiceKeyAtSubKey(subKeyCase.factKey, subKeyCase.servicePrefix)
+			if !isServiceKey || gotName != serviceName || gotSubKeyPath != subKeyCase.wantSubKeyPath {
+				t.Errorf("SplitServiceKeyAtSubKey(%q) = (%q, %q, %v), want (%q, %q, true)",
+					subKeyCase.factKey, gotName, gotSubKeyPath, isServiceKey, serviceName, subKeyCase.wantSubKeyPath)
+			}
 		}
 	}
 }
