@@ -74,9 +74,9 @@ func TestNetworkControllerAllocatesVIPForServiceWithEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Expect 3 changes: VIP address, VIP port, DNS record.
-	if len(changes) != 3 {
-		t.Fatalf("expected 3 changes, got %d", len(changes))
+	// Expect 2 changes: VIP address and VIP port (no service DNS fact, M230 D10).
+	if len(changes) != 2 {
+		t.Fatalf("expected 2 changes, got %d", len(changes))
 	}
 
 	helperApplyChangesToStore(ctx, factStore, changes)
@@ -90,9 +90,18 @@ func TestNetworkControllerAllocatesVIPForServiceWithEndpoints(t *testing.T) {
 	}
 }
 
-// TestNetworkControllerCreatesDNSRecordForService verifies that the controller
-// creates a DNS mapping from service name to VIP.
-func TestNetworkControllerCreatesDNSRecordForService(t *testing.T) {
+// assertNoServiceDNSFact fails the test when network/dns/{service} exists:
+// since M230 (D10) DNS resolves the VIP key and no service DNS fact is kept.
+func assertNoServiceDNSFact(t *testing.T, factStore store.StateStore, serviceName string) {
+	t.Helper()
+	if dnsFact, _ := factStore.Get(context.Background(), legacyServiceDNSKey(serviceName)); dnsFact != nil {
+		t.Errorf("service DNS fact %s = %q exists; DNS resolves the VIP key", legacyServiceDNSKey(serviceName), dnsFact.Value)
+	}
+}
+
+// TestNetworkControllerServiceResolvesThroughVIPOnly verifies that a service
+// gets the VIP its DNS name resolves to, and no separate DNS fact (D10).
+func TestNetworkControllerServiceResolvesThroughVIPOnly(t *testing.T) {
 	factStore := store.NewMemoryStore()
 	defer factStore.Close()
 	ctx := context.Background()
@@ -103,14 +112,10 @@ func TestNetworkControllerCreatesDNSRecordForService(t *testing.T) {
 	changes, _ := helperReconcileNetworkController(ctx, factStore, networkController)
 	helperApplyChangesToStore(ctx, factStore, changes)
 
-	dnsFact, err := factStore.Get(ctx, types.KeyNetworkDNS("web"))
-	if err != nil {
-		t.Fatal("DNS record should exist")
+	if _, err := factStore.Get(ctx, types.KeyNetworkVIPService("web")); err != nil {
+		t.Fatal("VIP should exist")
 	}
-	vipFact, _ := factStore.Get(ctx, types.KeyNetworkVIPService("web"))
-	if string(dnsFact.Value) != string(vipFact.Value) {
-		t.Errorf("DNS = %s, VIP = %s, they should match", dnsFact.Value, vipFact.Value)
-	}
+	assertNoServiceDNSFact(t, factStore, "web")
 }
 
 // TestNetworkControllerMultipleServicesGetDifferentVIPs verifies that each
@@ -149,8 +154,8 @@ func TestNetworkControllerAllocatesVIPFromDesiredState(t *testing.T) {
 	networkController := NewNetworkController()
 	changes, _ := helperReconcileNetworkController(ctx, factStore, networkController)
 
-	if len(changes) != 3 {
-		t.Fatalf("expected 3 changes (VIP + port + DNS) for service with exposed port, got %d", len(changes))
+	if len(changes) != 2 {
+		t.Fatalf("expected 2 changes (VIP + port) for service with exposed port, got %d", len(changes))
 	}
 
 	helperApplyChangesToStore(ctx, factStore, changes)
@@ -163,13 +168,7 @@ func TestNetworkControllerAllocatesVIPFromDesiredState(t *testing.T) {
 		t.Errorf("VIP = %s, want prefix 10.200.0.", vipFact.Value)
 	}
 
-	dnsFact, err := factStore.Get(ctx, types.KeyNetworkDNS("web"))
-	if err != nil {
-		t.Fatal("DNS should exist for service defined with exposed port, even without endpoints")
-	}
-	if string(dnsFact.Value) != string(vipFact.Value) {
-		t.Errorf("DNS = %s, VIP = %s, they should match", dnsFact.Value, vipFact.Value)
-	}
+	assertNoServiceDNSFact(t, factStore, "web")
 }
 
 // TestNetworkControllerNoVIPWithoutExposedPort verifies that a service with
@@ -221,13 +220,10 @@ func TestNetworkControllerPreservesVIPWhenEndpointsDisappear(t *testing.T) {
 	if string(currentVIP.Value) != string(originalVIP.Value) {
 		t.Errorf("VIP address changed: %s -> %s", originalVIP.Value, currentVIP.Value)
 	}
-	_, err = factStore.Get(ctx, types.KeyNetworkDNS("web"))
-	if err != nil {
-		t.Fatal("DNS should persist when endpoints disappear but service definition exists")
-	}
+	assertNoServiceDNSFact(t, factStore, "web")
 }
 
-// TestNetworkControllerRemovesVIPWhenServiceDeleted verifies that VIP and DNS
+// TestNetworkControllerRemovesVIPWhenServiceDeleted verifies that VIP
 // facts are cleaned up when the service definition itself is removed, not just
 // when endpoints disappear.
 func TestNetworkControllerRemovesVIPWhenServiceDeleted(t *testing.T) {
@@ -256,10 +252,7 @@ func TestNetworkControllerRemovesVIPWhenServiceDeleted(t *testing.T) {
 	if err == nil {
 		t.Error("VIP should be deleted after service definition removed")
 	}
-	_, err = factStore.Get(ctx, types.KeyNetworkDNS("web"))
-	if err == nil {
-		t.Error("DNS should be deleted after service definition removed")
-	}
+	assertNoServiceDNSFact(t, factStore, "web")
 }
 
 // TestNetworkControllerVIPIsStableAcrossReconciliations verifies that
@@ -329,7 +322,7 @@ func TestNetworkControllerIdempotentNoDoubleChanges(t *testing.T) {
 		helperApplyChangesToStore(ctx, factStore, changes)
 	}
 
-	// Should have exactly one VIP and one DNS record.
+	// Should have exactly one VIP and no service DNS record (D10).
 	vipFacts, _ := factStore.Scan(ctx, types.ScanNetworkVIPs)
 	// VIP key + VIP port key = 2 facts
 	if len(vipFacts) != 2 {
@@ -337,8 +330,8 @@ func TestNetworkControllerIdempotentNoDoubleChanges(t *testing.T) {
 	}
 
 	dnsFacts, _ := factStore.Scan(ctx, types.ScanNetworkDNS)
-	if len(dnsFacts) != 1 {
-		t.Errorf("expected 1 DNS fact, got %d", len(dnsFacts))
+	if len(dnsFacts) != 0 {
+		t.Errorf("expected no service DNS fact (D10), got %d", len(dnsFacts))
 	}
 }
 
@@ -457,8 +450,9 @@ func TestDNSControllersConvergeWithoutDeletingEachOther(t *testing.T) {
 	if !converged {
 		t.Fatalf("DNS controllers still proposing changes after %d rounds (write livelock)", maximumConvergenceRounds)
 	}
+	assertNoServiceDNSFact(t, factStore, "worker") // M230 D10: worker.cca.local resolves the VIP key
 	for _, expectedKey := range []string{
-		types.KeyNetworkDNS("worker"),
+		types.KeyNetworkVIPService("worker"),
 		types.KeyNetworkDNSHostname("worker-abcdef1234"),
 		types.KeyNetworkDNSInstance("postgres-0"),
 	} {

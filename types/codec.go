@@ -448,16 +448,13 @@ func ReadServiceVIP(ctx context.Context, stateStore store.StateStore, serviceNam
 }
 
 // DeleteServiceVIP removes all VIP-related facts for a service (the VIP
-// address, port, and DNS mapping).
+// address and port; service DNS resolves the VIP key, M230 D10).
 func DeleteServiceVIP(ctx context.Context, stateStore store.StateStore, serviceName string) error {
 	if deleteError := stateStore.Delete(ctx, KeyNetworkVIPService(serviceName)); deleteError != nil {
 		logging.Default().Error("failed to delete service VIP", "service", serviceName, "error", deleteError.Error())
 	}
 	if deleteError := stateStore.Delete(ctx, KeyNetworkVIPServicePort(serviceName)); deleteError != nil {
 		logging.Default().Error("failed to delete service VIP port", "service", serviceName, "error", deleteError.Error())
-	}
-	if deleteError := stateStore.Delete(ctx, KeyNetworkDNS(serviceName)); deleteError != nil {
-		logging.Default().Error("failed to delete service DNS", "service", serviceName, "error", deleteError.Error())
 	}
 	return nil
 }

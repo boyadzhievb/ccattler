@@ -91,7 +91,7 @@ func controllerOutputPrefixes() map[string][]string {
 		"endpoint":             {"endpoint/"},
 		"failure":              {"observed/instance/", "derived/instance/", "derived/crash-loop/"},
 		"node-failure":         {"observed/node/", "derived/instance/"},
-		"network":              {"network/vip/", "network/dns/"},
+		"network":              {"network/vip/", "network/dns/"}, // network/dns/: only deletes pre-M230 service DNS facts (D10)
 		"autoscale":            {"intent/autoscaler/"},
 		"rollout":              {"observed/instance/", "derived/service/", "desired/service/"},
 		"storage":              {"observed/volume/", "derived/volume/"},

@@ -36,12 +36,6 @@ func KeyNetworkVIPServicePort(serviceName string) string {
 	return fmt.Sprintf("%s/vip/service/%s/port", PrefixNetwork, serviceName)
 }
 
-// KeyNetworkDNS returns the store path for a service's DNS name-to-VIP mapping.
-// Path: network/dns/{serviceName}
-func KeyNetworkDNS(serviceName string) string {
-	return fmt.Sprintf("%s/dns/%s", PrefixNetwork, serviceName)
-}
-
 // KeyNetworkDNSInstance returns the store path for a per-instance DNS name
 // used by stateful services. The name resolves to the instance's IP address
 // (e.g. "postgres-0.cca.local" → "10.0.1.4").

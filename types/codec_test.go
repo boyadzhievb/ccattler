@@ -355,7 +355,6 @@ func TestKeyPaths(t *testing.T) {
 		{KeyNetworkAllocation("a8f31"), "network/allocation/a8f31"},
 		{KeyNetworkVIPService("web"), "network/vip/service/web"},
 		{KeyNetworkVIPServicePort("web"), "network/vip/service/web/port"},
-		{KeyNetworkDNS("web"), "network/dns/web"},
 	}
 	for _, tt := range tests {
 		if tt.got != tt.want {
@@ -396,13 +395,12 @@ func TestServiceVIPRoundTrip(t *testing.T) {
 }
 
 // TestServiceVIPDeleteRemovesAllFacts verifies that DeleteServiceVIP removes
-// the VIP address, port, and DNS mapping facts.
+// the VIP address and port facts (no service DNS fact since M230 D10).
 func TestServiceVIPDeleteRemovesAllFacts(t *testing.T) {
 	stateStore := store.NewMemoryStore()
 	defer stateStore.Close()
 
 	WriteServiceVIP(ctx, stateStore, ServiceVIP{Service: "web", VIP: "10.200.0.1", Port: 8080})
-	stateStore.Put(ctx, KeyNetworkDNS("web"), []byte("10.200.0.1"))
 
 	DeleteServiceVIP(ctx, stateStore, "web")
 
@@ -413,10 +411,6 @@ func TestServiceVIPDeleteRemovesAllFacts(t *testing.T) {
 	_, err = stateStore.Get(ctx, KeyNetworkVIPServicePort("web"))
 	if err != store.ErrKeyNotFound {
 		t.Errorf("VIP port should be deleted, got err: %v", err)
-	}
-	_, err = stateStore.Get(ctx, KeyNetworkDNS("web"))
-	if err != store.ErrKeyNotFound {
-		t.Errorf("DNS should be deleted, got err: %v", err)
 	}
 }
 

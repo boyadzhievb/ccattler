@@ -68,7 +68,7 @@ func (networkController *NetworkController) Name() string { return "network" }
 
 // Watch returns the fact prefixes the network controller monitors: desired
 // services (for exposed port info), existing VIPs (to avoid re-allocation),
-// and DNS mappings (for staleness detection).
+// and network/dns/ (to delete the service DNS facts of releases before M230).
 func (networkController *NetworkController) Watch() []string {
 	return []string{
 		types.ScanDesiredServices,
@@ -77,18 +77,16 @@ func (networkController *NetworkController) Watch() []string {
 	}
 }
 
-// Reconcile examines desired service port configurations and existing
-// VIP/DNS facts, then emits changes to create missing VIPs and DNS records
-// for services that declare an exposed port, and remove VIPs and DNS records
-// for services whose definition has been deleted. VIPs are allocated when the
-// service is defined, not when endpoints appear — this ensures DNS resolves
-// immediately so init containers can discover dependencies before backends
-// are ready.
+// Reconcile examines desired service port configurations and existing VIP
+// facts, then emits changes to create missing VIPs for services that declare
+// an exposed port, remove VIPs of deleted services, and delete pre-M230
+// service DNS facts (D10: DNS resolves the VIP key directly). VIPs are
+// allocated when the service is defined, not when endpoints appear, so DNS
+// resolves before backends are ready.
 func (networkController *NetworkController) Reconcile(_ context.Context, facts []store.Fact) ([]Change, error) {
 	servicePorts := extractServiceExposedPorts(facts)
 	definedServiceNames := collectDefinedServiceNamesFromFacts(facts)
 	existingVIPs, _ := collectExistingVIPAllocations(facts)
-	existingDNS := collectExistingDNSMappings(facts)
 	nextVIPFourthOctet := determineNextVIPFourthOctet(existingVIPs)
 
 	var changes []Change
@@ -125,18 +123,12 @@ func (networkController *NetworkController) Reconcile(_ context.Context, facts [
 					Key:   types.KeyNetworkVIPServicePort(serviceName),
 					Value: []byte(strconv.Itoa(exposedPort)),
 				},
-				Change{
-					Type:  store.OpPut,
-					Key:   types.KeyNetworkDNS(serviceName),
-					Value: []byte(vipAddress),
-				},
 			)...)
 		}
 	}
 
-	staleRemovalChanges := buildStaleVIPAndDNSRemovalChanges(existingVIPs, existingDNS, definedServiceNames)
-	changes = append(changes, staleRemovalChanges...)
-
+	changes = append(changes, buildStaleVIPRemovalChanges(existingVIPs, definedServiceNames)...)
+	changes = append(changes, buildLegacyServiceDNSDeletions(facts)...)
 	return changes, nil
 }
 
@@ -177,19 +169,26 @@ func isControllerOwnedDNSKey(factKey string) bool {
 	return false
 }
 
-// collectExistingDNSMappings scans service DNS facts and returns a map of
-// service names to their VIP addresses, skipping the hostname and
+// legacyServiceDNSDeletesPerCycle caps the pre-M230 service DNS deletions of
+// one cycle, keeping the controller under MaxTransactionChanges; the deletes
+// re-trigger the watch, so the rest go in the next cycles.
+const legacyServiceDNSDeletesPerCycle = MaxTransactionChanges / 2
+
+// buildLegacyServiceDNSDeletions deletes the network/dns/{service} facts
+// releases before M230 wrote (D10), in key order and at most
+// legacyServiceDNSDeletesPerCycle per cycle, never touching the hostname and
 // stateful-instance sub-namespaces owned by other controllers.
-func collectExistingDNSMappings(facts []store.Fact) map[string]string {
-	existingDNS := make(map[string]string)
+func buildLegacyServiceDNSDeletions(facts []store.Fact) []Change {
+	var deletions []Change
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanNetworkDNS) {
-		if isControllerOwnedDNSKey(fact.Key) {
-			continue
+		if len(deletions) == legacyServiceDNSDeletesPerCycle {
+			break
 		}
-		serviceName := strings.TrimPrefix(fact.Key, types.ScanNetworkDNS)
-		existingDNS[serviceName] = string(fact.Value)
+		if !isControllerOwnedDNSKey(fact.Key) {
+			deletions = append(deletions, Change{Type: store.OpDelete, Key: fact.Key})
+		}
 	}
-	return existingDNS
+	return deletions
 }
 
 // determineNextVIPFourthOctet finds the highest fourth-octet value among
@@ -223,11 +222,11 @@ func collectDefinedServiceNamesFromFacts(facts []store.Fact) map[string]bool {
 	return definedServiceNames
 }
 
-// buildStaleVIPAndDNSRemovalChanges generates Delete changes for VIPs and
-// DNS records belonging to services whose definition has been deleted. VIPs
-// are NOT removed for services that temporarily have zero endpoints (e.g.
-// during node failure recovery) — only when the service itself is gone.
-func buildStaleVIPAndDNSRemovalChanges(existingVIPs map[string]string, existingDNS map[string]string, definedServiceNames map[string]bool) []Change {
+// buildStaleVIPRemovalChanges generates Delete changes for the VIPs of
+// services whose definition has been deleted. VIPs are NOT removed for
+// services that temporarily have zero endpoints (e.g. during node failure
+// recovery) — only when the service itself is gone.
+func buildStaleVIPRemovalChanges(existingVIPs map[string]string, definedServiceNames map[string]bool) []Change {
 	var changes []Change
 
 	sortedVIPNames := make([]string, 0, len(existingVIPs))
@@ -240,33 +239,10 @@ func buildStaleVIPAndDNSRemovalChanges(existingVIPs map[string]string, existingD
 		if !definedServiceNames[serviceName] {
 			logging.Default().Info("removing VIP for deleted service",
 				"service", serviceName, "vip", existingVIPs[serviceName])
-			removalChanges := groupedChanges("vip-remove/"+serviceName,
+			changes = append(changes, groupedChanges("vip-remove/"+serviceName,
 				Change{Type: store.OpDelete, Key: types.KeyNetworkVIPService(serviceName)},
 				Change{Type: store.OpDelete, Key: types.KeyNetworkVIPServicePort(serviceName)},
-			)
-			if existingDNS[serviceName] != "" {
-				removalChanges = append(removalChanges, Change{
-					Type:  store.OpDelete,
-					Key:   types.KeyNetworkDNS(serviceName),
-					Group: "vip-remove/" + serviceName,
-				})
-			}
-			changes = append(changes, removalChanges...)
-		}
-	}
-
-	sortedDNSNames := make([]string, 0, len(existingDNS))
-	for serviceName := range existingDNS {
-		sortedDNSNames = append(sortedDNSNames, serviceName)
-	}
-	sort.Strings(sortedDNSNames)
-
-	for _, serviceName := range sortedDNSNames {
-		if !definedServiceNames[serviceName] && existingVIPs[serviceName] == "" {
-			changes = append(changes, Change{
-				Type: store.OpDelete,
-				Key:  types.KeyNetworkDNS(serviceName),
-			})
+			)...)
 		}
 	}
 	return changes

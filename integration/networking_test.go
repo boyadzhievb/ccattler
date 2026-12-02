@@ -180,8 +180,8 @@ func TestEndpointsReflectAllocatedIPs(t *testing.T) {
 	}
 }
 
-// TestServiceGetsVIPAndDNS verifies that the NetworkController creates VIP
-// and DNS facts for a service with running instances and an exposed port.
+// TestServiceGetsVIPAndDNS verifies that the NetworkController creates the VIP
+// facts DNS resolves for a service with running instances and an exposed port.
 func TestServiceGetsVIPAndDNS(t *testing.T) {
 	t.Parallel()
 	factStore, ctx, _, _ := helperSetupNetworkingCluster(t)
@@ -195,19 +195,12 @@ func TestServiceGetsVIPAndDNS(t *testing.T) {
 		return err == nil && strings.HasPrefix(string(vipFact.Value), "10.200.0.")
 	})
 
-	waitFor(t, 5*time.Second, "DNS record created for web", func() bool {
-		dnsFact, err := factStore.Get(ctx, types.KeyNetworkDNS("web"))
-		return err == nil && strings.HasPrefix(string(dnsFact.Value), "10.200.0.")
-	})
-
-	waitFor(t, 5*time.Second, "VIP port set and VIP matches DNS", func() bool {
-		vipFact, vipErr := factStore.Get(ctx, types.KeyNetworkVIPService("web"))
-		dnsFact, dnsErr := factStore.Get(ctx, types.KeyNetworkDNS("web"))
+	// DNS resolves web.cca.local from the VIP key itself; no service DNS
+	// fact is written (M230 D10).
+	waitFor(t, 5*time.Second, "VIP port set and no service DNS fact", func() bool {
 		portFact, portErr := factStore.Get(ctx, types.KeyNetworkVIPServicePort("web"))
-		if vipErr != nil || dnsErr != nil || portErr != nil {
-			return false
-		}
-		return string(vipFact.Value) == string(dnsFact.Value) && string(portFact.Value) == "8080"
+		dnsFact, _ := factStore.Get(ctx, types.ScanNetworkDNS+"web")
+		return portErr == nil && string(portFact.Value) == "8080" && dnsFact == nil
 	})
 }
 

@@ -5,6 +5,7 @@ package controllers
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -128,5 +129,57 @@ func TestNetworkControllerRemovesServiceDNSFacts(t *testing.T) {
 		if recordFact, _ := factStore.Get(ctx, recordKey); recordFact == nil || string(recordFact.Value) != expectedValue {
 			t.Errorf("%s changed: got %v, want %q", recordKey, recordFact, expectedValue)
 		}
+	}
+}
+
+// changeBudgetServiceCount is the store size the D10 cleanup is checked on.
+const changeBudgetServiceCount = 500
+
+// TestNetworkControllerLegacyDNSCleanupKeepsChangeBudget: an upgraded store
+// with 500 services, each with a VIP and a pre-M230 service DNS fact. Every
+// cycle stays within MaxTransactionChanges, the VIPs are untouched, and all
+// service DNS facts are gone after ceil(500 / per-cycle cap) cycles (task 4b.3).
+func TestNetworkControllerLegacyDNSCleanupKeepsChangeBudget(t *testing.T) {
+	ctx := context.Background()
+	factStore := store.NewMemoryStore()
+	defer factStore.Close()
+	seedFacts := make(map[string]string, changeBudgetServiceCount*5)
+	for serviceIndex := 0; serviceIndex < changeBudgetServiceCount; serviceIndex++ {
+		serviceName := fmt.Sprintf("team%d/svc%d", serviceIndex%10, serviceIndex)
+		vipAddress := fmt.Sprintf("10.200.%d.%d", serviceIndex/250, serviceIndex%250+1)
+		seedFacts[types.KeyDesiredService(serviceName)] = ""
+		seedFacts[types.KeyDesiredServiceExpose(serviceName, 8080)] = ""
+		seedFacts[types.KeyNetworkVIPService(serviceName)] = vipAddress
+		seedFacts[types.KeyNetworkVIPServicePort(serviceName)] = "8080"
+		seedFacts[legacyServiceDNSKey(serviceName)] = vipAddress
+	}
+	seedNetworkFacts(t, factStore, seedFacts)
+
+	maximumCycles := (changeBudgetServiceCount+legacyServiceDNSDeletesPerCycle-1)/legacyServiceDNSDeletesPerCycle + 1
+	networkController := NewNetworkController()
+	cycleCount := 0
+	for ; cycleCount < maximumCycles; cycleCount++ {
+		changes, reconcileError := helperReconcileNetworkController(ctx, factStore, networkController)
+		if reconcileError != nil {
+			t.Fatal(reconcileError)
+		}
+		if len(changes) > MaxTransactionChanges {
+			t.Fatalf("cycle %d proposes %d changes, over MaxTransactionChanges %d", cycleCount, len(changes), MaxTransactionChanges)
+		}
+		for _, change := range changes {
+			if change.Type != store.OpDelete || !strings.HasPrefix(change.Key, types.ScanNetworkDNS) {
+				t.Fatalf("cycle %d proposes %v %s; only service DNS deletions expected", cycleCount, change.Type, change.Key)
+			}
+		}
+		if len(changes) == 0 {
+			break
+		}
+		helperApplyChangesToStore(ctx, factStore, changes)
+	}
+	if remainingDNSFacts, _ := factStore.Scan(ctx, types.ScanNetworkDNS); len(remainingDNSFacts) != 0 || cycleCount == maximumCycles {
+		t.Errorf("after %d cycles %d service DNS facts remain (limit %d cycles)", cycleCount, len(remainingDNSFacts), maximumCycles)
+	}
+	if vipFacts, _ := factStore.Scan(ctx, types.ScanNetworkVIPs); len(vipFacts) != 2*changeBudgetServiceCount {
+		t.Errorf("%d VIP facts after cleanup, want %d", len(vipFacts), 2*changeBudgetServiceCount)
 	}
 }

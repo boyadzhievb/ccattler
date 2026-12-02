@@ -374,19 +374,10 @@ func TestInvariantIdempotentReconciliation(t *testing.T) {
 		return false
 	})
 
-	// Also wait for DNS mapping to be created for the service.
-	waitFor(t, 5*time.Second, "DNS mapping created for stable service", func() bool {
-		dnsFacts, _ := cluster.factStore.Scan(backgroundContext, types.ScanNetworkDNS)
-		for _, dnsFact := range dnsFacts {
-			if strings.Contains(dnsFact.Key, "stable") {
-				return true
-			}
-		}
-		return false
-	})
+	// No service DNS mapping is written since M230 (D10): DNS resolves the VIP.
 
 	// Allow extra time for any trailing reconciliation cycles to settle
-	// after VIP and DNS creation.
+	// after VIP creation.
 	time.Sleep(300 * time.Millisecond)
 
 	// Stop the controller runner and agents to prevent background writes

@@ -123,7 +123,8 @@ const (
 	// ScanNetworkVIPs scans all service virtual IP assignments.
 	ScanNetworkVIPs = PrefixNetwork + "/vip/service/"
 
-	// ScanNetworkDNS scans all service-name-to-VIP DNS mappings.
+	// ScanNetworkDNS scans network/dns/: the hostname and stateful-instance
+	// records, and pre-M230 service DNS facts the network controller deletes (D10).
 	ScanNetworkDNS = PrefixNetwork + "/dns/"
 
 	// ScanDesiredVolumes scans all desired volume declarations.
