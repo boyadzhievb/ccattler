@@ -122,7 +122,16 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
   - CR-R2-M1 fixed after the user's go (2026-12-02, "go"), by the main session, as a docs-only change to the
     design: the failure table's first row now names setup.sh's output for the control-plane host and the guide
     for workers. Recorded in design.md. The review is closed after round 2, and the LOWs stay recorded.
-- [ ] 3.3 The first push E2E run after the change passes, with its deploy through the changed roles. Record the run ID.
+- [x] 3.3 The first push E2E run after the change passes, with its deploy through the changed roles. Record the run ID.
+  - Push run 46914753908 on 4b75709, attempt 2 (2026-12-02 16:24-16:28 UTC): **success**. "Run e2e cluster test"
+    ran (about 4 min) and ended `All checks passed` / `TEST PASSED`; PLAY RECAP `failed=0 unreachable=0` on
+    cca-lan-ctrl and both workers. The common role ran no ufw or FORWARD-policy task. "Run setup script" was
+    `changed`, and "Show setup script output (firewall commands to apply)" printed setup.sh's lines, including
+    "Host firewall (setup.sh changes no firewall rule)" and the 2379/tcp ufw/firewalld rules (D2 in a real run).
+  - Attempt 1 failed as a testbed fault, before Ansible: `vmherd up` hit an SSH timeout on all three VMs. At
+    13:01 on y510p, NetworkManager had reactivated `br1` (the .77 address fix), which detached the running VMs'
+    `vnet1800`-`vnet1802`. Fixed on the host (`ip link set vnetN master br1`), then the failed job was rerun.
+  - The other push checks on 4b75709 passed: Test 46914753925, CodeQL, Trivy, Pages.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
 
 ## Review notes
