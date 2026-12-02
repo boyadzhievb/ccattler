@@ -157,3 +157,8 @@ No data migration. On upgrade the startup report lists any invalid stored names;
   It matches `/secret/`, `/cloud_identity/` and `/image_pull_secret` anywhere in a `desired/service/` key, needs no
   name, and is stricter (fail-closed) than a split would be; a split would only lower requirements for keys no valid
   name can produce.
+- 2026-12-02, main session: the four lead-developer records above (metric and load-balancer keys split from the end,
+  `quota` as a root, the three defects fixed by the migration, the fact authorizer left as is) apply the approved
+  spec ("every reader SHALL split a service-keyed fact the same way, through one shared function") and are
+  confirmed without a new user decision. The defect fixes (a) and (b) still need red evidence: a test on realistic
+  keys that fails on the pre-migration code (tasks 2.2/2.3 notes).
