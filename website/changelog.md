@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.105.0-beta <Badge type="tip" text="latest" /> {#v1-105-0-beta}
+## v1.106.0-beta <Badge type="tip" text="latest" /> {#v1-106-0-beta}
+
+**2026-12-02** — The Ansible Roles Open etcd and Other Ports in the Host Firewall.
+
+- **The Ansible Roles Open etcd and Other Ports in the Host Firewall** (M291) — Bug fix (found by a trial EGM review of the M286 proposal, 2026-12-01): on hosts running ufw, the Ansible common role opened 2379/tcp (etcd clients), 9770/tcp, 4789/udp and the gate ports to any source, and it set the iptables FORWARD policy to ACCEPT on every host, though CCattler manages no host firewall. The roles now change no host firewall: the ufw and FORWARD-policy tasks are gone, the controlplane run shows the firewall commands setup.sh prints, and a test fails if a role touches the host firewall again. The deploy guide names the rules earlier releases left on upgraded hosts and how to remove them.
+
+---
+
+## v1.105.0-beta {#v1-105-0-beta}
 
 **2026-12-02** — Push E2E Runs Show Green Without Testing.
 
