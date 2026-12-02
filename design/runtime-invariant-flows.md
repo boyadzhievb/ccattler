@@ -1667,6 +1667,73 @@ caller today (dead code, M217 Phase 217 note).
 
 Spec: `openspec/specs/service-scaling` (change archived as `openspec/changes/archive/2026-11-16-scale-api-safety`).
 
+## Flow 32: Service Names and Fact Keys (M230)
+
+**Problem**: service facts are `desired/service/{name}/{field}` and a name may
+contain `/`, so the declaration of `web/image` is the same key as service
+`web`'s image. Applying both left `web`'s image empty (M217 security audit),
+and the code that splits keys back used four different rules (field lists from
+the end and from the start, the first `/`, and a map of known names whose
+iteration order decided between `payments` and `payments/checkout`). The same
+layout hid nested services from the network controller (no VIP, no DNS), and a
+service named `payments/port` would own `payments`' VIP port key.
+
+**Invariant**: every service-keyed fact belongs to exactly one service, and
+every reader agrees which. Hierarchical names stay a first-class feature and
+get counts, a VIP and a DNS name like flat ones.
+
+```
+name rule (types.ValidateServiceName):
+  every segment          a DNS label: lowercase letters, digits, '-', ≤63 chars
+  first segment          never checked against the reserved set
+                         (team or flat name; "image" is a valid flat name)
+  every later segment    not reserved: a service field root, or "port"
+                         (the per-service sub-key of network/vip/service/{name})
+
+field roots: the first field segment of every service key constructor in
+package types; one set in types/service_names.go, kept complete by
+types/TestEveryServiceKeyConstructorUsesARegisteredRoot (a new constructor with
+an unregistered root, or a new service-keyed family, fails the build's tests)
+
+split left to right (types.SplitServiceFactKey), for desired/, effective/,
+observed/, intent/user/, intent/autoscaler/ and derived/ service prefixes:
+  strip prefix → keep first segment → first later segment that is a root
+  starts the field path → no root: declaration marker
+
+split from the end (types.SplitServiceKeyFromEnd, SplitServiceVIPKey), for
+families whose name is followed by a fixed number of segments:
+  endpoint/service/{name}/{instance}/{port}     two trailing segments
+  observed/metric/service/{name}/{metric}       one trailing segment
+  network/vip/service/{name}[/port]             "port" last → port key
+
+declared service = marker desired/service/{name} with an empty value
+  (a non-empty value there is another service's field fact)
+
+write paths that check the name:
+  lang.Compile          apply via policy gate and direct, cca apply --simulate,
+                        cca run, cca lint
+  POST /api/scale       (also refuses "/" through ValidateResourceName)
+
+names stored before the rule (cca server startup, every apply):
+  scan desired/service/*/image keys (every compiled service has one; markers
+  can be overwritten) → candidate names that break the rule
+  startup  → log each: invalid name, colliding key desired/service/{prefix}/{root},
+             possibly damaged service {prefix}; keep running
+  apply    → a compiled key equal to a colliding key or under the invalid
+             name's subtree → 400 naming both; nothing written
+  never    → silently reattribute the invalid service's facts
+  removal  → M206 (prune that restores the surviving service's facts)
+
+discovery (network controller, DNS server):
+  exposed ports through the splitter → nested services get a VIP
+  DNS name = segments reversed under the domain:
+    payments/checkout → checkout.payments.cca.local   (one to one: no dots in segments)
+  no network/dns/{service} fact: the DNS server resolves through the VIP key;
+  old ones are deleted once, hostname/ and instance/ records are left alone
+```
+
+Spec: `service-naming`, `service-discovery` (change `hierarchical-service-names` until archived).
+
 ## Checklist for New Features
 
 When adding a new feature that touches the runtime:

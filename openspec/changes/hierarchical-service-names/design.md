@@ -119,3 +119,10 @@ No data migration. On upgrade the startup report lists any invalid stored names;
 - M206 must deliver removal of an invalid legacy service that restores or keeps the surviving service's facts in either declaration order, shown explicitly in `cca diff` (requirement added to M206 in task 6.3).
 - `/api/scale` refuses hierarchical names (`ValidateResourceName`); allowing them is a separate decision.
 - Option B (a separate key level for fields) if the root list proves too restrictive.
+
+## Decisions recorded during apply
+
+- 2026-12-02 (lead-developer, task 1.2; to be confirmed by the user): the D8 constructor check also covers
+  `observed/metric/service/{name}/{metric}` (`KeyObservedMetric`), a service-keyed family D8 did not list. Its name is
+  followed by exactly one dynamic segment, so it is split from the end like the endpoint keys (spec: "Keys with a
+  fixed number of segments after the name SHALL be split from the end"); no segment is added to the reserved set.

@@ -35,10 +35,15 @@ func ValidateResourceName(resourceName string) error {
 	return nil
 }
 
+// dnsLabelExpression matches one lowercase DNS label (RFC 1123): letters,
+// digits and '-', at most 63 characters, no '-' at either end. Shared by node
+// IDs and service name segments (M230 D8).
+const dnsLabelExpression = `[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?`
+
 // validNodeIDPattern matches node IDs: a lowercase DNS name of one or more
 // labels separated by dots. Node IDs become store key segments and the mTLS
 // principal "node:<id>", so slashes and other separators are rejected.
-var validNodeIDPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
+var validNodeIDPattern = regexp.MustCompile(`^` + dnsLabelExpression + `(\.` + dnsLabelExpression + `)*$`)
 
 // ValidateNodeID checks that a node ID is a lowercase DNS name of at most
 // MaxResourceNameLength characters. Use this before issuing a node identity
