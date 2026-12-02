@@ -318,8 +318,8 @@ Found on 2026-12-01. Milestone by user decision ("create milestone", focus on E2
   shows as success, and the job summary says whether the cluster test ran.
 
 **Proposal (2026-12-02):** [openspec/changes/e2e-push-runs-always-test/](openspec/changes/e2e-push-runs-always-test/).
-User decision 2026-12-02 ("remove HA!"): the skip goes, and every E2E run runs the cluster test. Waiting for the
-user's go.
+User decision 2026-12-02 ("remove HA!"): the skip goes, and every E2E run runs the cluster test. **User go
+2026-12-02**; the lead-developer applies it.
 
 ### Phase 288 — A Changed Service Command Never Reaches Running Instances (M288, bug)
 
