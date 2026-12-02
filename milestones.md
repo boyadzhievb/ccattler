@@ -304,23 +304,6 @@ ee43708); verified in the code and still on master. Milestone by user decision (
 To be proposed as an OpenSpec change. Next after M282 in the bugs-first queue (user decision 2026-12-01: "put it
 after m282").
 
-### Phase 292 — Push E2E Runs Show Green Without Testing (M292, testbed)
-
-Found on 2026-12-01. Milestone by user decision ("create milestone", focus on E2E and deployment).
-- **Seen:**
-  - e2e.yml's first step on y510p, "Skip next to the HA VM set", ends a push run while the HA VM set is up. The
-    cluster test step is skipped, and the run still reports success, in 12–46 seconds.
-  - Every push run from 2026-11-30 to f4f3093 (9 runs) did that. The last E2E that ran the cluster test was
-    42893527947 (1c5e42e, 2026-11-10).
-  - The HA set stays up by the user's choice; it is run by hand when needed.
-- **Why it matters:** a green E2E check reads as evidence, and these weren't.
-- **Wanted (decided in the proposal):** E2E really runs on push, or a run that skipped the cluster test never
-  shows as success, and the job summary says whether the cluster test ran.
-
-**Proposal (2026-12-02):** [openspec/changes/e2e-push-runs-always-test/](openspec/changes/e2e-push-runs-always-test/).
-User decision 2026-12-02 ("remove HA!"): the skip goes, and every E2E run runs the cluster test. **User go
-2026-12-02**; the lead-developer applies it.
-
 ### Phase 293 — Stateful Ordered-Startup Test Times Out Without a Code Change (M293, test bug)
 
 Found on 2026-12-02 in the "Test" workflow, run 46867919549 on d28e802.
@@ -1176,7 +1159,6 @@ earlier plan to run M281 right after M280 is withdrawn. M291 goes right after M2
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
-| M292 — Push E2E Runs Show Green Without Testing | 292 | Testbed (found 2026-12-01): push E2E runs could skip the cluster test and still report success, and none ran it from 2026-11-10 to 2026-12-01. Every E2E run now runs the cluster test, a run that can't fails red, and a test refuses any way of skipping it again. |
 | M291 — The Ansible Roles Open etcd and Other Ports in the Host Firewall | 291 | Bug fix (found by a trial EGM review of the M286 proposal, 2026-12-01): on hosts running ufw, the Ansible common role opened 2379/tcp (etcd clients), 9770/tcp, 4789/udp and the gate ports to any source, and it set the iptables FORWARD policy to ACCEPT on every host, though CCattler manages no host firewall. The fix is decided with the user in the proposal. |
 | M278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown | 278 | Bug fix (found in the M267 round-9 review, 2026-11-24): when an instance's IP could not be resolved, its state was published without an IP and the old value stayed, so after a move the target could show `running` with the source's IP and traffic went there. A serving state is now never published next to another node's IP. |
 | M230 — Hierarchical Service Names Overwrite Other Services | 230 | Bug fix (M217 security audit): a service named `web/image` or `web/instances` compiles its declaration to a key of service `web`, so applying it blanks `web`'s image or count. Names that collide with another service's keys are refused at apply. |

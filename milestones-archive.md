@@ -2388,6 +2388,28 @@ Found in Deploy Testbed run 45995761994 (2026-11-27, on 91c9e1e, an M283 iterati
 
 OpenSpec change: [`t19-tls-alert-refusal`](openspec/changes/archive/2026-11-30-t19-tls-alert-refusal/). Approved by the user 2026-11-30 ("go").
 
+### Phase 292 — Push E2E Runs Show Green Without Testing (M292, testbed)
+
+Found on 2026-12-01. Milestone by user decision ("create milestone", focus on E2E and deployment).
+- **Seen:**
+  - e2e.yml's first step on y510p, "Skip next to the HA VM set", ends a push run while the HA VM set is up. The
+    cluster test step is skipped, and the run still reports success, in 12–46 seconds.
+  - Every push run from 2026-11-30 to f4f3093 (9 runs) did that. The last E2E that ran the cluster test was
+    42893527947 (1c5e42e, 2026-11-10).
+  - The HA set stays up by the user's choice; it is run by hand when needed.
+- **Why it matters:** a green E2E check reads as evidence, and these weren't.
+- **Wanted (decided in the proposal):** E2E really runs on push, or a run that skipped the cluster test never
+  shows as success, and the job summary says whether the cluster test ran.
+
+**Proposal (2026-12-02):** [openspec/changes/archive/2026-12-02-e2e-push-runs-always-test/](openspec/changes/archive/2026-12-02-e2e-push-runs-always-test/).
+User decision 2026-12-02 ("remove HA!"): the skip goes, and every E2E run runs the cluster test. **User go
+2026-12-02**; the lead-developer applied it.
+- **Released as v1.105.0-beta (2026-12-02).**
+  - Closing run: 46871984163 (full).
+  - Push E2E 46857414173 ran the cluster test. It failed red on a testbed fault, the host's DHCP address, which
+    the user fixed.
+  - Review: 2 rounds; the record is in the archived tasks.md.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
@@ -2595,5 +2617,6 @@ OpenSpec change: [`t19-tls-alert-refusal`](openspec/changes/archive/2026-11-30-t
 | M285 — The Rollout Determinism Test Reads the Wall Clock | 285 | Test bug fix (found in M280 rework 4, 2026-11-25): the determinism test left the rollout and warm-zero controllers on the real clock, so it could fail when two reconciles straddled a second. Both clocks are now frozen at one shared test time, and a guard test fails if any case leaves a controller's clock on the real clock. Test-only; no production code changed. |
 | M286 — setup.sh Stops Editing the Host Firewall | 286 | Bug fix (found after M280, 2026-11-26): `setup.sh` from `cca init` changed firewalld and ufw itself and missed 15353/udp, so worker DNS failed on multi-node clusters with a host firewall. It now changes no firewall rule and prints the exact commands for every port the cluster needs, from one port list checked against the guide's table (kubeadm model: firewalling is the operator's job). The list gains 53/udp and 53/tcp from the cluster CIDR, because containers resolve names through the agent on their own node and both firewalls blocked that even on a single host; ufw hosts also need `ufw route allow in on cca0`. Each forwarding rule says when it is needed. Detection no longer mistakes an inactive ufw or a stopped firewalld for an active one. Upgrade note: rules an older `setup.sh` added stay until you remove them. |
 | M287 — T19 Judges a TLS Refusal by curl's Exit Code | 287 | Test bug fix (found 2026-11-27, run 45995761994): the deploy check T19 failed when etcd's TLS refusal reached curl during send (exit 55) instead of receive (exit 56). T19 now recognizes the refusal by the TLS alert itself, so timing no longer decides the result. |
+| M292 — Push E2E Runs Show Green Without Testing | 292 | Testbed (found 2026-12-01): push E2E runs could skip the cluster test and still report success, and none ran it from 2026-11-10 to 2026-12-01. Every E2E run now runs the cluster test, a run that can't fails red, and a test refuses any way of skipping it again. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.
