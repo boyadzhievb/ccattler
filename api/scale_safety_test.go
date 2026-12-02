@@ -332,6 +332,9 @@ func TestApplyAboveLimitNeedsApproval(t *testing.T) {
 		// key. Since M230 the name itself is refused before the limit check, so
 		// the refusal names web/instances instead of the count.
 		"count shadowed by web/instances": serviceConfiguration("web", aboveLimit) + serviceConfiguration("web/instances", 1),
+		// The M217 count rule with a name the M230 rule accepts: web's count
+		// next to a nested web/checkout of 1 is still seen and refused.
+		"count next to nested web/checkout": serviceConfiguration("web", aboveLimit) + serviceConfiguration("web/checkout", 1),
 	}
 	refusalTextByCountSource := map[string]string{"count shadowed by web/instances": "web/instances"}
 	for applyPath, testServer := range newApplyLimitTestServers(t) {

@@ -162,7 +162,7 @@ No data migration. On upgrade the startup report lists any invalid stored names;
   spec ("every reader SHALL split a service-keyed fact the same way, through one shared function") and are
   confirmed without a new user decision. The defect fixes (a) and (b) still need red evidence: a test on realistic
   keys that fails on the pre-migration code (tasks 2.2/2.3 notes).
-- 2026-12-02 (lead-developer, task 3.1; to be confirmed by the user): the policy gate answers a configuration it
+- 2026-12-02 (lead-developer, task 3.1; confirmed by the main session 2026-12-02): the policy gate answers a configuration it
   cannot parse or compile (stages `syntax`, `schema`) with 400 instead of 403, as the direct path already did.
   `api/TestApplyRefusesServiceNameWithFieldRoot` requires the same 400 on both apply paths; other gate denials
   (authorization, quota, security policy) stay 403.
@@ -173,7 +173,10 @@ No data migration. On upgrade the startup report lists any invalid stored names;
   `api/TestApplyAboveLimitNeedsApproval` the case "count shadowed by web/instances" still requires 400 naming web and
   nothing written, but the refusal names `web/instances` instead of the count 700: the name check runs before the
   limit check. The bypass stays closed, earlier.
-- 2026-12-02 (lead-developer, task 4.1; to be confirmed by the user): the D5 scan also requires the candidate's
+  Main session 2026-12-02: count check kept with a valid name. The `web/instances` case stays as an extra
+  assertion, and the new case "count next to nested web/checkout" (`web` at 700 beside `web/checkout` at 1) requires
+  400 naming web and 700 with nothing written on both apply paths, so the M217 count rule is still proven on the api path.
+- 2026-12-02 (lead-developer, task 4.1; confirmed by the main session 2026-12-02): the D5 scan also requires the candidate's
   declaration key `desired/service/{candidate}` to exist, with any value (D4: its value may be overwritten, the key
   never is). Without it, valid field paths ending in `/image` (a tag or config file named `image`:
   `desired/service/web/tag/image`) would be reported as invalid services `web/tag`, and D6 would then refuse every

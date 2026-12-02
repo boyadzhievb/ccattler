@@ -63,6 +63,7 @@ M230. Every group lands its own tests and docs. Failing tests are recorded (comm
 
 - [x] 3.1 `lang.Compile` calls `ValidateServiceName` (covers apply through gate and direct, `--simulate`, `cca run`). Verify 0.1 passes
   - 2026-12-02: `validateServiceDeclarationFields` (lang/compiler.go) calls `types.ValidateServiceName`. `go test -count=1 ./lang -run TestCompileRefusesServiceNamesWithFieldRoots` → ok; `./api -run TestApplyRefusesServiceNameWithFieldRoot` → ok on both paths after the gate answers syntax/schema denials with 400 (design.md decision). Two M217 tests that compiled `big/instances`/`web/instances` adapted without dropping their assertion (design.md decision).
+  - 2026-12-02 (main session follow-up): `api/TestApplyAboveLimitNeedsApproval` gets the case "count next to nested web/checkout" (`web` 700 + `web/checkout` 1): 400 naming web and 700, nothing written, on both paths; the `web/instances` case stays as an extra assertion. `go test -count=1 ./api ./lang` → ok; golangci-lint → 0 issues.
 - [x] 3.2 `cca lint` and `cca apply --simulate`: `cmd/cca/TestLintAndSimulateRefuseServiceNameWithFieldRoot`
   - 2026-12-02: `lang.Lint` gets `lintServiceNames` (same rule and message); `--simulate` compiles through `lang.Compile`. Red with lang/compiler.go and lang/linter.go stashed: `cca lint …/names.cca: exit 0, output "…names.cca: ok"` and `cca apply --simulate …: exit 0`; passes after.
 - [x] 3.3 Scale API: `api/TestScaleRefusesServiceNameWithFieldRoot`
