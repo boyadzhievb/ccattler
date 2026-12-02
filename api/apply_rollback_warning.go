@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/boyadzhievb/ccattler/lang"
@@ -22,9 +21,7 @@ import (
 func (apiServer *Server) collectRolledBackImageWarnings(requestContext context.Context, facts []lang.Fact) []string {
 	compiledImageByService := make(map[string]string)
 	for _, compiledFact := range facts {
-		serviceName, isServiceImage := strings.CutPrefix(compiledFact.Key, types.ScanDesiredServices)
-		serviceName, hasImageSuffix := strings.CutSuffix(serviceName, "/image")
-		if isServiceImage && hasImageSuffix && compiledFact.Key == types.KeyDesiredServiceImage(serviceName) {
+		if serviceName, fieldPath, _ := types.SplitServiceFactKey(compiledFact.Key, types.ScanDesiredServices); fieldPath == "image" {
 			compiledImageByService[serviceName] = compiledFact.Value
 		}
 	}

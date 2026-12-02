@@ -154,12 +154,10 @@ func parseGCInstanceFields(observedFacts []store.Fact, derivedFacts []store.Fact
 func parseGCEffectiveServiceCounts(facts []store.Fact) map[string]int {
 	counts := make(map[string]int)
 	for _, fact := range facts {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanEffectiveServices)
-		parts := strings.SplitN(relativePath, "/", 2)
-		if len(parts) == 2 && parts[1] == "instances" {
+		if serviceName, fieldPath, _ := types.SplitServiceFactKey(fact.Key, types.ScanEffectiveServices); fieldPath == "instances" {
 			parsedCount := 0
 			_, _ = fmt.Sscanf(string(fact.Value), "%d", &parsedCount)
-			counts[parts[0]] = parsedCount
+			counts[serviceName] = parsedCount
 		}
 	}
 	return counts

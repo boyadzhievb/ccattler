@@ -56,8 +56,12 @@ func (storeBackedResolver *StoreBackedResolver) ResolveEndpoints(ctx context.Con
 
 	var resolvedEndpoints []types.Endpoint
 	for _, endpointFact := range endpointFacts {
-		relativePath := strings.TrimPrefix(endpointFact.Key, endpointPrefix)
-		instanceID := strings.SplitN(relativePath, "/", 2)[0]
+		// The prefix scan also returns nested services' endpoints
+		// (payments/checkout under payments); split from the end (M230).
+		endpointServiceName, instanceID, _, isEndpointKey := types.SplitServiceEndpointKey(endpointFact.Key)
+		if !isEndpointKey || endpointServiceName != serviceName {
+			continue
+		}
 
 		addressAndPort := string(endpointFact.Value)
 		colonIndex := strings.LastIndex(addressAndPort, ":")

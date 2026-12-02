@@ -100,10 +100,11 @@ func (dataPlaneReconciler *DataPlaneReconciler) buildServiceVIPConfigs(ctx conte
 
 	serviceVIPMap := make(map[string]*network.ServiceVIPConfig)
 	for _, vipFact := range vipFacts {
-		relativePath := strings.TrimPrefix(vipFact.Key, types.ScanNetworkVIPs)
-
-		if strings.HasSuffix(relativePath, "/port") {
-			serviceName := strings.TrimSuffix(relativePath, "/port")
+		serviceName, isPortKey, isVIPKey := types.SplitServiceVIPKey(vipFact.Key)
+		if !isVIPKey {
+			continue
+		}
+		if isPortKey {
 			if existingConfig, exists := serviceVIPMap[serviceName]; exists {
 				parsedPort, _ := strconv.Atoi(string(vipFact.Value))
 				existingConfig.Port = parsedPort
@@ -111,7 +112,6 @@ func (dataPlaneReconciler *DataPlaneReconciler) buildServiceVIPConfigs(ctx conte
 			continue
 		}
 
-		serviceName := relativePath
 		parsedPort := 0
 		portFact, portErr := dataPlaneReconciler.factStore.Get(ctx, types.KeyNetworkVIPServicePort(serviceName))
 		if portErr == nil {
@@ -372,13 +372,13 @@ func (dataPlaneReconciler *DataPlaneReconciler) resolveServiceBackends(ctx conte
 
 	var backends []network.DataPlaneBackend
 	for _, endpointFact := range endpointFacts {
-		endpointSuffix := strings.TrimPrefix(endpointFact.Key, endpointPrefix)
-		suffixParts := strings.SplitN(endpointSuffix, "/", 2)
-		instanceID := suffixParts[0]
-		containerPort := 0
-		if len(suffixParts) > 1 {
-			containerPort, _ = strconv.Atoi(suffixParts[1])
+		// The prefix scan also returns nested services' endpoints
+		// (payments/checkout under payments); split from the end (M230).
+		endpointServiceName, instanceID, portText, isEndpointKey := types.SplitServiceEndpointKey(endpointFact.Key)
+		if !isEndpointKey || endpointServiceName != serviceName {
+			continue
 		}
+		containerPort, _ := strconv.Atoi(portText)
 		if vipPort > 0 && containerPort > 0 && containerPort != vipPort {
 			continue
 		}

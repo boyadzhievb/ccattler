@@ -228,21 +228,28 @@ func (placementScheduler *Scheduler) shouldDeferInitialPlacement(
 // single reconciliation cycle to avoid mass churn.
 const maxPreemptionsPerCycle = 3
 
+// splitDesiredServiceFieldKey splits a desired/service/ key into service name
+// and field path through types.SplitServiceFactKey (Flow 32); hasField is
+// false for declaration markers and keys that are not service keys.
+func splitDesiredServiceFieldKey(factKey string) (serviceName string, fieldPath string, hasField bool) {
+	serviceName, fieldPath, isServiceKey := types.SplitServiceFactKey(factKey, types.ScanDesiredServices)
+	return serviceName, fieldPath, isServiceKey && fieldPath != ""
+}
+
 // extractServicePriorities reads desired/service/{name}/priority facts and
 // returns a map of service name → priority integer (0–1000).
 func extractServicePriorities(facts []store.Fact) map[string]int {
 	priorities := make(map[string]int)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		parts := strings.SplitN(relativePath, "/", 2)
-		if len(parts) != 2 || parts[1] != "priority" {
+		serviceName, fieldPath, _ := splitDesiredServiceFieldKey(fact.Key)
+		if fieldPath != "priority" {
 			continue
 		}
 		parsedValue, parseError := strconv.Atoi(string(fact.Value))
 		if parseError != nil {
 			continue
 		}
-		priorities[parts[0]] = parsedValue
+		priorities[serviceName] = parsedValue
 	}
 	return priorities
 }
@@ -470,13 +477,9 @@ func mergeThisCyclePlacements(placements map[string]string, changes []controller
 func extractStatefulServices(facts []store.Fact) map[string]bool {
 	stateful := make(map[string]bool)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		parts := strings.SplitN(relativePath, "/", 2)
-		if len(parts) != 2 || parts[1] != "stateful" {
-			continue
-		}
-		if string(fact.Value) == "true" {
-			stateful[parts[0]] = true
+		serviceName, fieldPath, _ := splitDesiredServiceFieldKey(fact.Key)
+		if fieldPath == "stateful" && string(fact.Value) == "true" {
+			stateful[serviceName] = true
 		}
 	}
 	return stateful
@@ -495,10 +498,8 @@ const startupProbeMethodKeySuffix = "probe/" + string(types.ProbeStartup) + "/me
 func extractServicesWithStartupProbe(facts []store.Fact) map[string]bool {
 	servicesWithStartupProbe := make(map[string]bool)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		parts := strings.SplitN(relativePath, "/", 2)
-		if len(parts) == 2 && parts[1] == startupProbeMethodKeySuffix {
-			servicesWithStartupProbe[parts[0]] = true
+		if serviceName, fieldPath, _ := splitDesiredServiceFieldKey(fact.Key); fieldPath == startupProbeMethodKeySuffix {
+			servicesWithStartupProbe[serviceName] = true
 		}
 	}
 	return servicesWithStartupProbe
@@ -517,6 +518,17 @@ func markInstancesStillStarting(instances map[string]*schedulerInstanceInfo, ser
 // serviceVolumeKeySegment is the path segment of desired/service/{name}/volume/{volume}.
 const serviceVolumeKeySegment = "volume"
 
+// splitServiceVolumeKey returns the service and volume of a
+// desired/service/{name}/volume/{volume} key; false for any other key.
+func splitServiceVolumeKey(factKey string) (serviceName string, volumeName string, mountsVolume bool) {
+	serviceName, fieldPath, _ := splitDesiredServiceFieldKey(factKey)
+	fieldRoot, volumeName, hasVolumeName := strings.Cut(fieldPath, "/")
+	if fieldRoot != serviceVolumeKeySegment || !hasVolumeName || volumeName == "" || strings.Contains(volumeName, "/") {
+		return "", "", false
+	}
+	return serviceName, volumeName, true
+}
+
 // volumeAccessKeySegment is the path segment of observed/volume/{name}/access.
 const volumeAccessKeySegment = "access"
 
@@ -534,13 +546,9 @@ func extractRebalancePinnedServices(facts []store.Fact, statefulServices map[str
 		pinnedServices[serviceName] = true
 	}
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		parts := strings.SplitN(relativePath, "/", 3)
-		if len(parts) != 3 || parts[1] != serviceVolumeKeySegment {
-			continue
-		}
-		if !sharedVolumeNames[parts[2]] {
-			pinnedServices[parts[0]] = true
+		serviceName, volumeName, mountsVolume := splitServiceVolumeKey(fact.Key)
+		if mountsVolume && !sharedVolumeNames[volumeName] {
+			pinnedServices[serviceName] = true
 		}
 	}
 	return pinnedServices
@@ -1801,13 +1809,10 @@ type servicePlacementConstraint struct {
 func extractPlacementConstraints(facts []store.Fact) map[string]*servicePlacementConstraint {
 	constraints := make(map[string]*servicePlacementConstraint)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		parts := strings.SplitN(relativePath, "/", 2)
-		if len(parts) != 2 {
+		serviceName, suffix, hasField := splitDesiredServiceFieldKey(fact.Key)
+		if !hasField {
 			continue
 		}
-		serviceName := parts[0]
-		suffix := parts[1]
 
 		if constraints[serviceName] == nil {
 			constraints[serviceName] = &servicePlacementConstraint{}
@@ -1940,18 +1945,18 @@ func applyVolumeHomeNodeConstraints(constraints map[string]*servicePlacementCons
 		return
 	}
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		parts := strings.SplitN(strings.TrimPrefix(fact.Key, types.ScanDesiredServices), "/", 3)
-		if len(parts) != 3 || parts[1] != serviceVolumeKeySegment {
+		serviceName, volumeName, mountsVolume := splitServiceVolumeKey(fact.Key)
+		if !mountsVolume {
 			continue
 		}
-		homeNode, isNodeLocal := volumeHomeNodes[parts[2]]
+		homeNode, isNodeLocal := volumeHomeNodes[volumeName]
 		if !isNodeLocal {
 			continue
 		}
-		constraint := constraints[parts[0]]
+		constraint := constraints[serviceName]
 		if constraint == nil {
 			constraint = &servicePlacementConstraint{}
-			constraints[parts[0]] = constraint
+			constraints[serviceName] = constraint
 		}
 		if constraint.volumeHomeNodes == nil {
 			constraint.volumeHomeNodes = make(map[string]bool)

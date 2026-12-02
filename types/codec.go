@@ -85,7 +85,10 @@ func ReadService(ctx context.Context, stateStore store.StateStore, name string) 
 func ServiceFromFacts(name string, facts []store.Fact) (*Service, error) {
 	service := &Service{Name: name}
 	for _, factEntry := range facts {
-		suffix := strings.TrimPrefix(factEntry.Key, KeyDesiredService(name)+"/")
+		factServiceName, suffix, isServiceKey := SplitServiceFactKey(factEntry.Key, ScanDesiredServices)
+		if !isServiceKey || factServiceName != name {
+			continue // a nested service's facts share the subtree (M230)
+		}
 		fieldValue := string(factEntry.Value)
 		switch suffix {
 		case "image":

@@ -1288,9 +1288,9 @@ func collectServiceStatusEntries(ctx context.Context, factStore store.StateStore
 	desiredFacts, _ := factStore.Scan(ctx, types.ScanDesiredServices)
 	uniqueServiceNames := make(map[string]bool)
 	for _, fact := range desiredFacts {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		serviceName := strings.SplitN(relativePath, "/", 2)[0]
-		uniqueServiceNames[serviceName] = true
+		if serviceName, _, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices); isServiceKey {
+			uniqueServiceNames[serviceName] = true
+		}
 	}
 	sortedServiceNames := make([]string, 0, len(uniqueServiceNames))
 	for serviceName := range uniqueServiceNames {
@@ -1358,16 +1358,17 @@ func collectNetworkingStatusEntries(ctx context.Context, factStore store.StateSt
 	vipByService := make(map[string]string)
 	vipPortByService := make(map[string]int)
 	for _, vipFact := range vipFacts {
-		relativePath := strings.TrimPrefix(vipFact.Key, types.ScanNetworkVIPs)
-		pathParts := strings.Split(relativePath, "/")
-		if len(pathParts) == 1 {
-			vipByService[pathParts[0]] = string(vipFact.Value)
-		} else if len(pathParts) == 2 && pathParts[1] == "port" {
+		serviceName, isPortKey, isVIPKey := types.SplitServiceVIPKey(vipFact.Key)
+		switch {
+		case !isVIPKey:
+		case isPortKey:
 			portValue, parseError := strconv.Atoi(string(vipFact.Value))
 			if parseError != nil {
 				portValue = 0
 			}
-			vipPortByService[pathParts[0]] = portValue
+			vipPortByService[serviceName] = portValue
+		default:
+			vipByService[serviceName] = string(vipFact.Value)
 		}
 	}
 

@@ -252,36 +252,19 @@ func filterInstancesByServiceNames(allInstances []types.Instance, visibleService
 }
 
 // discoverSortedServiceNames returns the deduplicated, alphabetically sorted
-// service names among desired-service facts. Only root marker keys (empty
-// value) are collected, which correctly handles hierarchical names like
-// "payments/checkout".
+// service names among desired-service facts. Only declaration markers
+// (types.SplitServiceFactKey finds no field, empty value) are collected, so
+// hierarchical names like "payments/checkout" work (M230 D4).
 func discoverSortedServiceNames(desiredServiceFacts []store.Fact) []string {
 	var serviceNames []string
 	for _, fact := range desiredServiceFacts {
-		if string(fact.Value) != "" {
-			continue
+		serviceName, fieldPath, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices)
+		if isServiceKey && fieldPath == "" && len(fact.Value) == 0 {
+			serviceNames = append(serviceNames, serviceName)
 		}
-		serviceName := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		if isServiceSubResourceKey(serviceName) {
-			continue
-		}
-		serviceNames = append(serviceNames, serviceName)
 	}
 	sort.Strings(serviceNames)
 	return serviceNames
-}
-
-// isServiceSubResourceKey returns true if the name contains a sub-resource
-// path segment (init, expose, probe, lifecycle, logging) that indicates it is
-// a child key of a service definition, not a service itself.
-func isServiceSubResourceKey(serviceName string) bool {
-	subResourceSegments := []string{"/init/", "/expose/", "/probe/", "/lifecycle/", "/logging/"}
-	for _, segment := range subResourceSegments {
-		if strings.Contains(serviceName, segment) {
-			return true
-		}
-	}
-	return false
 }
 
 // collectServiceStatus builds each service definition from its desired facts
@@ -415,16 +398,17 @@ func collectNetworkingStatus(snapshot *statusFactSnapshot) []NetworkStatus {
 	vipByService := make(map[string]string)
 	vipPortByService := make(map[string]int)
 	for _, vipFact := range snapshot.factsUnder(types.ScanNetworkVIPs) {
-		relativePath := strings.TrimPrefix(vipFact.Key, types.ScanNetworkVIPs)
-		pathParts := strings.Split(relativePath, "/")
-		if len(pathParts) == 1 {
-			vipByService[pathParts[0]] = string(vipFact.Value)
-		} else if len(pathParts) == 2 && pathParts[1] == "port" {
+		serviceName, isPortKey, isVIPKey := types.SplitServiceVIPKey(vipFact.Key)
+		switch {
+		case !isVIPKey:
+		case isPortKey:
 			portValue := 0
 			if _, scanErr := fmt.Sscanf(string(vipFact.Value), "%d", &portValue); scanErr != nil {
-				logging.Default().Warn("corrupt VIP port fact", "service", pathParts[0], "value", string(vipFact.Value))
+				logging.Default().Warn("corrupt VIP port fact", "service", serviceName, "value", string(vipFact.Value))
 			}
-			vipPortByService[pathParts[0]] = portValue
+			vipPortByService[serviceName] = portValue
+		default:
+			vipByService[serviceName] = string(vipFact.Value)
 		}
 	}
 	var networkingStatusList []NetworkStatus
@@ -569,15 +553,13 @@ func collectCloudIdentityStatus(snapshot *statusFactSnapshot) []CloudIdentitySta
 		}
 	}
 	for _, fact := range snapshot.factsUnder(types.ScanDesiredServices) {
-		remainder := strings.TrimPrefix(fact.Key, types.ScanDesiredServices)
-		if cloudIdentityIndex := strings.Index(remainder, "/cloud_identity/"); cloudIdentityIndex > 0 {
-			serviceName := remainder[:cloudIdentityIndex]
-			identityPart := remainder[cloudIdentityIndex+len("/cloud_identity/"):]
-			if !strings.Contains(identityPart, "/") {
-				if identityStatus, exists := identityMap[identityPart]; exists {
-					identityStatus.Services = appendUniqueString(identityStatus.Services, serviceName)
-				}
-			}
+		serviceName, fieldPath, _ := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices)
+		identityPart, isCloudIdentity := strings.CutPrefix(fieldPath, "cloud_identity/")
+		if !isCloudIdentity || strings.Contains(identityPart, "/") {
+			continue
+		}
+		if identityStatus, exists := identityMap[identityPart]; exists {
+			identityStatus.Services = appendUniqueString(identityStatus.Services, serviceName)
 		}
 	}
 	var cloudIdentityStatusList []CloudIdentityStatus
@@ -595,17 +577,14 @@ func collectCloudIdentityStatus(snapshot *statusFactSnapshot) []CloudIdentitySta
 func collectEndpointStatus(snapshot *statusFactSnapshot) []EndpointStatus {
 	var endpointStatusList []EndpointStatus
 	for _, endpointFact := range snapshot.factsUnder(types.ScanEndpoints) {
-		relativePath := strings.TrimPrefix(endpointFact.Key, types.ScanEndpoints)
-		pathParts := strings.SplitN(relativePath, "/", 3)
-		if len(pathParts) != 3 {
+		serviceName, instanceID, portText, isEndpointKey := types.SplitServiceEndpointKey(endpointFact.Key)
+		if !isEndpointKey {
 			continue
 		}
 		portNumber := 0
-		if _, parseError := fmt.Sscanf(pathParts[2], "%d", &portNumber); parseError != nil {
+		if _, parseError := fmt.Sscanf(portText, "%d", &portNumber); parseError != nil {
 			continue
 		}
-		serviceName := pathParts[0]
-		instanceID := pathParts[1]
 		endpointAddress := string(endpointFact.Value)
 		overlayIP := snapshot.valueOrEmpty(types.KeyObservedInstanceIP(instanceID))
 		placedNodeID := snapshot.valueOrEmpty(types.KeyPlacementInstance(instanceID))
