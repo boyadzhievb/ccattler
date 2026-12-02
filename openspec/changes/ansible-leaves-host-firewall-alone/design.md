@@ -44,7 +44,7 @@ registers its result and that a `debug` task prints it.
 
 | Case | What happens |
 |---|---|
-| A host with ufw active and nothing opened | the cluster can't reach its ports until the operator applies the printed commands; setup.sh's output in the Ansible run lists them |
+| A host with ufw active and nothing opened | the cluster can't reach its ports until the operator applies the rules; for the control-plane host, setup.sh's output in the Ansible run lists them; workers follow the guide's worker rules (website/installation.md, "2. Worker hosts") |
 | A host where something set FORWARD to DROP | container traffic between nodes stops until the operator adds the printed forwarding rule |
 | An existing cluster deployed before M291 | its earlier rules stay; nothing is removed |
 | Someone adds a firewall task again | `TestAnsibleRolesNeverChangeHostFirewall` fails in `go test ./...` |
@@ -65,3 +65,5 @@ None on running hosts. The upgrade note in deploy/DEPLOYMENT.md says the roles n
     follow the guide's worker rules (website/installation.md, "2. Worker hosts"), which DEPLOYMENT.md points to.
   - The ha-controlplane role still runs setup.sh without showing its output: recorded, not fixed (the user's
     decision keeps HA out of scope).
+- **2026-12-02, user go ("go") on review round 2's CR-R2-M1:** the failure table's first row is reworded to match
+  the record above: setup.sh's output covers the control-plane host, and workers follow the guide.

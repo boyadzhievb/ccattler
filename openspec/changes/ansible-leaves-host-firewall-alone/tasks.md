@@ -41,7 +41,7 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
   (ok), `openspec validate ansible-leaves-host-firewall-alone --strict` (valid).
   - 2026-12-02 on the 2.1/2.2 tree: gofmt empty; golangci-lint `0 issues.`; `go test ./... -count=1` every package
     ok, no FAIL; openspec validate: "Change 'ansible-leaves-host-firewall-alone' is valid".
-- [ ] 3.2 Independent review: `code-reviewer` (correctness and a patterns review against design/Anti-pattern.md) and
+- [x] 3.2 Independent review: `code-reviewer` (correctness and a patterns review against design/Anti-pattern.md) and
   `security-audit`. At most two rounds; the main session stops after each round and waits for the user's go. LOW
   findings are recorded, not fixed.
 
@@ -119,6 +119,9 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
       `ufw>`.
     - SA-R2-L2: false positives possible on `/etc/default/ufw`, `systemctl is-active ufw` and `test -x
       /usr/sbin/ufw`. None is in the tree.
+  - CR-R2-M1 fixed after the user's go (2026-12-02, "go"), by the main session, as a docs-only change to the
+    design: the failure table's first row now names setup.sh's output for the control-plane host and the guide
+    for workers. Recorded in design.md. The review is closed after round 2, and the LOWs stay recorded.
 - [ ] 3.3 The first push E2E run after the change passes, with its deploy through the changed roles. Record the run ID.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
 
