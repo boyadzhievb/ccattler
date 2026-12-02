@@ -181,9 +181,9 @@ the boundary between name and field is fixed by rule:
 - The first segment of a field path is a **field root** (`image`, `instances`, `resources`, `scale`, `placement`, …).
   The one set lives in `types/service_names.go`; a test checks every service key constructor in package `types`
   against it.
-- Every segment of a name is a DNS label, and no segment after the first is a field root or `port` (the VIP port
-  sub-key). `payments/checkout` and `payments/cpu` are valid; `web/image` is not (its marker would be `web`'s image
-  key), nor is `payments/port` (`payments`' VIP port key).
+- Every segment of a name is a DNS label, and no segment after the first is a field root or a per-service sub-key of
+  another key space keyed by service name (`port`, `allow`, `uses`). `payments/checkout` and `payments/cpu` are valid;
+  `web/image` is not (its marker would be `web`'s image key), nor is `payments/port` (`payments`' VIP port key).
 - Readers split service keys only through `types.SplitServiceFactKey` (left to right: first segment, then the first
   root starts the field; no root is the marker). Keys whose name is followed by a fixed number of segments
   (`endpoint/service/{name}/{instance}/{port}`, `network/vip/service/{name}/port`) are split from the end.

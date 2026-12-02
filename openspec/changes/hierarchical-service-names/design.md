@@ -135,3 +135,9 @@ No data migration. On upgrade the startup report lists any invalid stored names;
 - 2026-12-02, main session: `TestDNSControllersConvergeWithoutDeletingEachOther` (controllers/network_test.go)
   expects `network/dns/worker`; task 4b.3 changes its expectation to D10 (no service DNS fact; the hostname and
   instance records still converge). This follows the approved service-discovery requirement, not a weakened check.
+- 2026-12-02 (lead-developer, run 2; to be confirmed by the user): the cloud load balancer keys are keyed by
+  service name too. `observed/cloud/loadbalancer/{name}/address|state` is split from the end (one trailing segment)
+  rather than reserving `address` and `state`, common words in team names; `derived/cloud/loadbalancer/{name}/
+  pending_operation[/{port}]` and `…/applied_hash[/{port}]` need nothing: their sub-keys are not DNS labels, so no
+  valid name holds them. The registration test accepts a segment after a name that is reserved, not a DNS label, or
+  in a family listed as split from the end.

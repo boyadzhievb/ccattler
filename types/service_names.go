@@ -30,13 +30,17 @@ var serviceFieldRoots = map[string]bool{
 	"update": true, "volume": true,
 }
 
-// serviceVIPPortSegment is the per-service sub-key of the VIP key space:
-// network/vip/service/{name}/port (D8).
-const serviceVIPPortSegment = "port"
+// Per-service sub-keys of the other key spaces keyed by service name (D8 and
+// its 2026-12-02 decision): a service name may not hold them after its first
+// segment, or its keys would be another service's sub-keys.
+const (
+	serviceVIPPortSegment     = "port"  // network/vip/service/{name}/port
+	serviceExportAllowSegment = "allow" // export/{name}/allow/{tenant}
+	serviceImportUsesSegment  = "uses"  // import/{consumer}/uses/{name}
+)
 
 // reservedServiceNameSegments is every segment a service name may not hold
-// after its first: the field roots plus the per-service sub-keys of other key
-// spaces keyed by service name (D8).
+// after its first: the field roots plus the per-service sub-keys above.
 var reservedServiceNameSegments = buildReservedServiceNameSegments()
 
 // serviceNameSeparator separates the segments of a hierarchical service name.
@@ -46,14 +50,17 @@ const serviceNameSeparator = "/"
 // so a nested name maps to exactly one DNS name (D8, D9).
 var serviceNameSegmentPattern = regexp.MustCompile(`^` + dnsLabelExpression + `$`)
 
-// buildReservedServiceNameSegments returns the field roots plus the VIP port
-// segment as one set.
+// buildReservedServiceNameSegments returns the field roots plus the
+// per-service sub-key segments as one set.
 func buildReservedServiceNameSegments() map[string]bool {
-	reservedSegments := make(map[string]bool, len(serviceFieldRoots)+1)
+	subKeySegments := []string{serviceVIPPortSegment, serviceExportAllowSegment, serviceImportUsesSegment}
+	reservedSegments := make(map[string]bool, len(serviceFieldRoots)+len(subKeySegments))
 	for rootName := range serviceFieldRoots {
 		reservedSegments[rootName] = true
 	}
-	reservedSegments[serviceVIPPortSegment] = true
+	for _, subKeySegment := range subKeySegments {
+		reservedSegments[subKeySegment] = true
+	}
 	return reservedSegments
 }
 

@@ -1687,13 +1687,19 @@ name rule (types.ValidateServiceName):
   every segment          a DNS label: lowercase letters, digits, '-', ≤63 chars
   first segment          never checked against the reserved set
                          (team or flat name; "image" is a valid flat name)
-  every later segment    not reserved: a service field root, or "port"
-                         (the per-service sub-key of network/vip/service/{name})
+  every later segment    not reserved: a service field root, or a per-service
+                         sub-key of another key space keyed by service name:
+                         "port"  network/vip/service/{name}/port
+                         "allow" export/{name}/allow/{tenant}
+                         "uses"  import/{consumer}/uses/{name}
 
 field roots: the first field segment of every service key constructor in
 package types; one set in types/service_names.go, kept complete by
-types/TestEveryServiceKeyConstructorUsesARegisteredRoot (a new constructor with
-an unregistered root, or a new service-keyed family, fails the build's tests)
+types/TestEveryServiceKeyConstructorUsesARegisteredRoot. It checks every key
+format in package types that holds a service name: the segment after the name
+is a root (service fact families), reserved, impossible in a name (not a DNS
+label: pending_operation, applied_hash), or the family is split from the end;
+a new constructor or family that breaks this fails the build's tests)
 
 split left to right (types.SplitServiceFactKey), for desired/, effective/,
 observed/, intent/user/, intent/autoscaler/ and derived/ service prefixes:
@@ -1704,6 +1710,7 @@ split from the end (types.SplitServiceKeyFromEnd, SplitServiceVIPKey), for
 families whose name is followed by a fixed number of segments:
   endpoint/service/{name}/{instance}/{port}     two trailing segments
   observed/metric/service/{name}/{metric}       one trailing segment
+  observed/cloud/loadbalancer/{name}/{field}    one trailing segment (address, state)
   network/vip/service/{name}[/port]             "port" last → port key
 
 declared service = marker desired/service/{name} with an empty value

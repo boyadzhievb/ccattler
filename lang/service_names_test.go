@@ -35,6 +35,7 @@ func TestCompileRefusesServiceNamesWithFieldRoots(t *testing.T) {
 	offendingSegmentByRefusedName := map[string]string{
 		"web/image": "image", "web/instances": "instances", "payments/checkout/image": "image", "payments/port": "port",
 		"payments/check.out": "check.out", "Payments/checkout": "Payments", "payments/check_out": "check_out",
+		"payments/allow/t1": "allow", "web/uses": "uses",
 	}
 	for refusedName, offendingSegment := range offendingSegmentByRefusedName {
 		compileError := compileServiceNamed(t, refusedName)
