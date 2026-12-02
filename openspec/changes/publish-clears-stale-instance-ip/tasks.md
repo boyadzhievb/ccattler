@@ -98,8 +98,15 @@ decision.
 
 ## Rework 1 (option A)
 
-- [ ] R1.1 Add `TestAdoptedInstanceWithUnknownIPKeepsPublishedIP` (spec scenario "An adopted container whose IP
+- [x] R1.1 Add `TestAdoptedInstanceWithUnknownIPKeepsPublishedIP` (spec scenario "An adopted container whose IP
   the agent does not know") and record it **failing** on ea3cc7c.
+  - Done (agent/instance_write_audit_test.go): a simulator container already running before the agent exists (the
+    adopted one, no IP, no network provider), `ip` and `network/allocation` = 10.100.1.7, state running on node-1;
+    one `executeReconciliationCycle`. It checks state stays running and no `started_at` (running path, not a
+    restart), then both keys keep 10.100.1.7. **FAILING on 0b5a459** (agent code as on ea3cc7c/48f1503):
+    `go test ./agent/ -run TestAdoptedInstanceWithUnknownIPKeepsPublishedIP -count=1` →
+    `instance_write_audit_test.go:838: observed/instance/web-1/ip = "" after the adopted container's publish, want
+    10.100.1.7 kept (the IP is unknown, not gone)` and the same for `network/allocation/web-1`.
 - [ ] R1.2 Only the publish right after this agent started the container deletes `ip` and `network/allocation`
   without an IP; every other publish only puts a resolved IP. R1.1, the sweep (including `move target, no IP`) and
   `TestPublishWithoutIPWritesNoIPKeys` pass. Update Flow 35, INSTANCE_LIFECYCLE_GRAPH.md and CALL_GRAPH.md.

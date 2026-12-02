@@ -805,3 +805,37 @@ func TestPublishWithoutIPWritesNoIPKeys(t *testing.T) {
 		t.Errorf("state = %q after the publishes, want running", gotState)
 	}
 }
+
+// TestAdoptedInstanceWithUnknownIPKeepsPublishedIP: M278 review round 1 HIGH 1.
+// After an unclean agent restart the runtime adopts web-1's running container
+// and reports no IP (containerd keeps it only in memory); the agent's next
+// cycle publishes it running and must keep its ip and network/allocation.
+func TestAdoptedInstanceWithUnknownIPKeepsPublishedIP(t *testing.T) {
+	ctx := context.Background()
+	memoryStore := store.NewMemoryStore()
+	defer memoryStore.Close()
+	const publishedIP = "10.100.1.7" // publishedIP is the IP the agent published before its restart.
+	simulatorRuntime := runtime.NewSimulatorRuntime()
+	_ = simulatorRuntime.Start(ctx, runtime.Spec{ID: "web-1", ServiceName: "web", Image: "test-image:latest"})
+	setupInstanceInStore(ctx, memoryStore, "web", "web-1", "node-1", publishedIP)
+	_, _ = memoryStore.Put(ctx, types.KeyNetworkAllocation("web-1"), []byte(publishedIP))
+	_, _ = memoryStore.Put(ctx, types.KeyObservedInstanceState("web-1"), []byte(types.InstanceRunning))
+	_, _ = memoryStore.Put(ctx, types.KeyObservedInstanceNode("web-1"), []byte("node-1"))
+	nodeAgent := New("node-1", newAuditedInstanceStore(t, memoryStore, "node-1", injectedFault{}), simulatorRuntime)
+
+	if cycleError := nodeAgent.executeReconciliationCycle(ctx); cycleError != nil {
+		t.Fatal(cycleError)
+	}
+
+	if gotState := readFactValue(ctx, memoryStore, types.KeyObservedInstanceState("web-1")); gotState != string(types.InstanceRunning) {
+		t.Fatalf("state = %q after the cycle, want running (the adopted container published on the running path)", gotState)
+	}
+	if startedAt := readFactValue(ctx, memoryStore, types.KeyObservedInstanceStartedAt("web-1")); startedAt != "" {
+		t.Fatalf("started_at = %q: the agent restarted the container instead of adopting it", startedAt)
+	}
+	for _, identityKey := range []string{types.KeyObservedInstanceIP("web-1"), types.KeyNetworkAllocation("web-1")} {
+		if storedIP := readFactValue(ctx, memoryStore, identityKey); storedIP != publishedIP {
+			t.Errorf("%s = %q after the adopted container's publish, want %s kept (the IP is unknown, not gone)", identityKey, storedIP, publishedIP)
+		}
+	}
+}
