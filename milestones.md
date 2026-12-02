@@ -420,7 +420,12 @@ To be proposed as an OpenSpec change.
 
 Found in the M267 round-9 review (2026-11-24), verified in the code (`agent/agent.go` `instanceIdentityChanges`). A state publish writes `observed/instance/{id}/ip` only when the IP resolved: `resolvePublishedContainerIP` returns `""` when the network provider fails to allocate, or when the runtime gives no or an invalid IP. Nothing deletes the old value. After a move, the target can then publish `running` with node = target while `ip` still holds the source's IP, so endpoints and the data plane send traffic to the source's address. That breaks the M267 rule "state, node and IP never split" (D4, Flow 35). It is rare in production, where the IP comes from nerdctl's `.NetworkSettings.IPAddress`.
 
-Wanted: a publish of a serving state never leaves an IP from another node. Either delete `ip` (and `network/allocation`) in the same transaction when no IP resolved, or do not publish `running` without an IP. A sweep case in the M267 publish-rule test covers it. User decision 2026-11-24: its own milestone (bugs first), not part of M267. To be proposed as an OpenSpec change.
+Wanted: a publish of a serving state never leaves an IP from another node. Either delete `ip` (and `network/allocation`) in the same transaction when no IP resolved, or do not publish `running` without an IP. A sweep case in the M267 publish-rule test covers it. User decision 2026-11-24: its own milestone (bugs first), not part of M267.
+
+**Proposal (2026-12-02):** [openspec/changes/publish-clears-stale-instance-ip/](openspec/changes/publish-clears-stale-instance-ip/).
+Rechecked in the code on 2026-12-02: still present. Recommended: a publish without an IP deletes `ip` and
+`network/allocation` in the same transaction. "Never `running` without an IP" is rejected: the process runtime
+reports no IP. Waiting for the user's go.
 
 ### Phase 276 — Security and Trust Proven by Evidence (M276)
 
