@@ -369,6 +369,29 @@ type publishSweepScenario struct {
 	prepare   func(ctx context.Context, memoryStore *store.MemoryStore, portRuntime *manyHostPortsRuntime) // prepare sets the facts before the path.
 	run       func(ctx context.Context, nodeAgent *Agent, instanceInfo placedInstanceInfo)                 // run is the path under test.
 	startPath bool                                                                                         // startPath: a failed publish must keep the start facts (3f B2).
+	noIP      bool                                                                                         // noIP: the publishing node's IP allocation fails (M278).
+}
+
+// errInjectedAllocationFailure is the error failingAllocationNetworkProvider
+// returns for every allocation (a full or broken IP pool on the target).
+var errInjectedAllocationFailure = errors.New("no free IP in the node subnet (injected)")
+
+// failingAllocationNetworkProvider is a simulator network provider whose
+// AllocateIP always fails, so the publishing agent resolves no IP (M278).
+type failingAllocationNetworkProvider struct {
+	*network.SimulatorNetworkProvider // SimulatorNetworkProvider serves ReleaseIP and NodeSubnet.
+}
+
+// AllocateIP always fails with errInjectedAllocationFailure.
+func (failingProvider failingAllocationNetworkProvider) AllocateIP(_ context.Context, _ string, _ string) (string, error) {
+	return "", errInjectedAllocationFailure
+}
+
+// moveSourceIP returns node-1's IP for web-1 as the move source published it:
+// the first allocation of a fresh simulator provider on node-1 ("" on error).
+func moveSourceIP(ctx context.Context) string {
+	sourceIP, _ := network.NewSimulatorNetworkProvider().AllocateIP(ctx, "node-1", "web-1")
+	return sourceIP
 }
 
 // sweepStalePort is a host port left by an earlier incarnation (or the source
@@ -403,8 +426,18 @@ func prepareMoveTarget(ctx context.Context, memoryStore *store.MemoryStore, port
 	_, _ = memoryStore.Put(ctx, types.KeyObservedInstanceHostPortForPort("web-1", fakeContainerPortBase+portRuntime.portCount-1), []byte(sweepStalePort))
 }
 
-// publishSweepScenarios are the start path, the running path and a move
-// target, each with few host ports and with more than one transaction holds.
+// prepareMoveTargetWithSourceIP stores web-1 as prepareMoveTarget does, plus
+// the ip and network/allocation node-1 published and left after the move (M278).
+func prepareMoveTargetWithSourceIP(ctx context.Context, memoryStore *store.MemoryStore, portRuntime *manyHostPortsRuntime) {
+	prepareMoveTarget(ctx, memoryStore, portRuntime)
+	sourceIP := moveSourceIP(ctx)
+	_, _ = memoryStore.Put(ctx, types.KeyObservedInstanceIP("web-1"), []byte(sourceIP))
+	_, _ = memoryStore.Put(ctx, types.KeyNetworkAllocation("web-1"), []byte(sourceIP))
+}
+
+// publishSweepScenarios are the start path, the running path, a move target
+// and a move target whose IP allocation fails (M278), each with few host
+// ports and with more than one transaction holds.
 func publishSweepScenarios() []publishSweepScenario {
 	noFacts := func(context.Context, *store.MemoryStore, *manyHostPortsRuntime) {}
 	runRunningPath := func(ctx context.Context, nodeAgent *Agent, instanceInfo placedInstanceInfo) {
@@ -416,6 +449,8 @@ func publishSweepScenarios() []publishSweepScenario {
 			publishSweepScenario{name: "start path", nodeID: "node-1", portCount: portCount, prepare: noFacts, run: runStartPath, startPath: true},
 			publishSweepScenario{name: "running path", nodeID: "node-1", portCount: portCount, prepare: prepareStaleRunningPath("node-1"), run: runRunningPath},
 			publishSweepScenario{name: "move target", nodeID: "node-2", portCount: portCount, prepare: prepareMoveTarget, run: runStartPath, startPath: true},
+			publishSweepScenario{name: "move target, no IP", nodeID: "node-2", portCount: portCount, prepare: prepareMoveTargetWithSourceIP,
+				run: runStartPath, startPath: true, noIP: true},
 		)
 	}
 	return scenarios
@@ -431,7 +466,11 @@ func runPublishSweepCase(t *testing.T, scenario publishSweepScenario, fault inje
 	portRuntime := &manyHostPortsRuntime{SimulatorRuntime: runtime.NewSimulatorRuntime(), portCount: scenario.portCount}
 	auditedStore := newAuditedInstanceStore(t, memoryStore, scenario.nodeID, fault)
 	nodeAgent := New(scenario.nodeID, auditedStore, portRuntime)
-	nodeAgent.SetNetworkProvider(network.NewSimulatorNetworkProvider())
+	if scenario.noIP {
+		nodeAgent.SetNetworkProvider(failingAllocationNetworkProvider{SimulatorNetworkProvider: network.NewSimulatorNetworkProvider()})
+	} else {
+		nodeAgent.SetNetworkProvider(network.NewSimulatorNetworkProvider())
+	}
 	setupInstanceInStore(ctx, memoryStore, "web", "web-1", scenario.nodeID, "127.0.0.1")
 	scenario.prepare(ctx, memoryStore, portRuntime)
 	instanceInfo := scannedInstanceInfo(t, ctx, nodeAgent, "web-1")
@@ -462,6 +501,7 @@ func checkPublishRule(t *testing.T, scenario publishSweepScenario, memoryStore *
 		if len(wrongHostPorts) > 0 {
 			t.Errorf("running on %s with %d of %d host ports wrong, first %s", scenario.nodeID, len(wrongHostPorts), scenario.portCount, wrongHostPorts[0])
 		}
+		checkPublishedIPIsOwn(t, scenario, nodeAgent, factsAfter)
 	}
 	if publishedNode := factsAfter[types.KeyObservedInstanceNode("web-1")]; factsAfter[stateKey] == string(types.InstanceRunning) && publishedNode != scenario.nodeID {
 		checkHostPortsUnchanged(t, publishedNode, factsBefore, factsAfter)
@@ -489,6 +529,34 @@ func checkPublishRule(t *testing.T, scenario publishSweepScenario, memoryStore *
 	}
 	if scenario.startPath && len(nodeAgent.uncommittedStartFacts["web-1"]) == 0 {
 		t.Errorf("final state publish did not commit and the start facts were not kept for the next cycle")
+	}
+}
+
+// publishingNodeIP returns the IP the publishing agent resolves for web-1:
+// its network provider's allocation, or "" when the scenario's allocation fails.
+func publishingNodeIP(t *testing.T, scenario publishSweepScenario, nodeAgent *Agent) string {
+	t.Helper()
+	if scenario.noIP {
+		return ""
+	}
+	nodeIP, allocateError := nodeAgent.networkProvider.AllocateIP(context.Background(), scenario.nodeID, "web-1")
+	if allocateError != nil {
+		t.Fatal(allocateError)
+	}
+	return nodeIP
+}
+
+// checkPublishedIPIsOwn fails when web-1, running on the publishing node, has
+// an ip or network/allocation other than that node's resolved IP (absent when
+// it resolved none): never another node's IP beside this node (M278).
+func checkPublishedIPIsOwn(t *testing.T, scenario publishSweepScenario, nodeAgent *Agent, factsAfter map[string]string) {
+	t.Helper()
+	nodeIP := publishingNodeIP(t, scenario, nodeAgent)
+	for _, identityKey := range []string{types.KeyObservedInstanceIP("web-1"), types.KeyNetworkAllocation("web-1")} {
+		if storedIP, present := factsAfter[identityKey]; storedIP != nodeIP || (nodeIP == "" && present) {
+			t.Errorf("running on %s with %s = %q (present %v), want %q (absent when empty); move source IP is %s",
+				scenario.nodeID, identityKey, storedIP, present, nodeIP, moveSourceIP(context.Background()))
+		}
 	}
 }
 
@@ -598,17 +666,18 @@ func isAllowedChange(startingChanges map[string]store.Op, key string, valueAfter
 // make, with the value it must have, and the start facts are kept.
 func checkStartingPublish(t *testing.T, scenario publishSweepScenario, nodeAgent *Agent, startingWrite *committedInstanceWrite, factsAfter map[string]string) {
 	t.Helper()
-	nodeIP, allocateError := nodeAgent.networkProvider.AllocateIP(context.Background(), scenario.nodeID, "web-1")
-	if allocateError != nil {
-		t.Fatal(allocateError)
+	nodeIP := publishingNodeIP(t, scenario, nodeAgent)
+	ipChange := store.Op{Type: store.OpPut, Value: []byte(nodeIP)}
+	if nodeIP == "" {
+		ipChange = store.Op{Type: store.OpDelete}
 	}
 	expectedChanges := map[string]store.Op{
 		types.KeyObservedInstanceState("web-1"):                            {Type: store.OpPut, Value: []byte(types.InstanceStarting)},
 		types.KeyObservedInstanceNode("web-1"):                             {Type: store.OpPut, Value: []byte(scenario.nodeID)},
 		types.KeyObservedInstance("web-1"):                                 {Type: store.OpPut, Value: []byte("")},
 		types.KeyObservedInstanceService("web-1"):                          {Type: store.OpPut, Value: []byte("web")},
-		types.KeyObservedInstanceIP("web-1"):                               {Type: store.OpPut, Value: []byte(nodeIP)},
-		types.KeyNetworkAllocation("web-1"):                                {Type: store.OpPut, Value: []byte(nodeIP)},
+		types.KeyObservedInstanceIP("web-1"):                               ipChange,
+		types.KeyNetworkAllocation("web-1"):                                ipChange,
 		types.KeyObservedInstanceProbeState("web-1", types.ProbeReadiness): {Type: store.OpDelete},
 	}
 	for _, change := range startingWrite.changes {
@@ -619,7 +688,7 @@ func checkStartingPublish(t *testing.T, scenario publishSweepScenario, nodeAgent
 		}
 	}
 	if factsAfter[types.KeyObservedInstanceIP("web-1")] != nodeIP || factsAfter[types.KeyNetworkAllocation("web-1")] != nodeIP {
-		t.Errorf("after the starting publish: ip=%q allocation=%q, want %s", factsAfter[types.KeyObservedInstanceIP("web-1")],
+		t.Errorf("after the starting publish: ip=%q allocation=%q, want %q", factsAfter[types.KeyObservedInstanceIP("web-1")],
 			factsAfter[types.KeyNetworkAllocation("web-1")], nodeIP)
 	}
 	if _, hasReadiness := factsAfter[types.KeyObservedInstanceProbeState("web-1", types.ProbeReadiness)]; hasReadiness {
@@ -698,5 +767,41 @@ func TestStartingPublishIdentifiedByItsTransaction(t *testing.T) {
 				t.Errorf("starting publish identified as write %d, want %d", identifiedWriteNumber, testCase.wantWriteNumber)
 			}
 		})
+	}
+}
+
+// TestPublishWithoutIPWritesNoIPKeys: M278 D1. An instance whose runtime
+// reports no IP (as the process runtime) and that never had ip or
+// network/allocation is published running twice: no put or delete of either
+// key is written, so the delete of a missing key adds no etcd write (M266).
+func TestPublishWithoutIPWritesNoIPKeys(t *testing.T) {
+	ctx := context.Background()
+	memoryStore := store.NewMemoryStore()
+	defer memoryStore.Close()
+	auditedStore := newAuditedInstanceStore(t, memoryStore, "node-1", injectedFault{})
+	simulatorRuntime := runtime.NewSimulatorRuntime()
+	nodeAgent := New("node-1", auditedStore, simulatorRuntime)
+	setupInstanceInStore(ctx, memoryStore, "web", "web-1", "node-1", "")
+	_ = memoryStore.Delete(ctx, types.KeyObservedInstanceIP("web-1"))
+	_ = simulatorRuntime.Start(ctx, runtime.Spec{ID: "web-1", ServiceName: "web", Image: "nginx:1.27"})
+	_, _ = memoryStore.Put(ctx, types.KeyObservedInstanceState("web-1"), []byte(types.InstanceRunning))
+	_, _ = memoryStore.Put(ctx, types.KeyObservedInstanceNode("web-1"), []byte("node-1"))
+	instanceInfo := scannedInstanceInfo(t, ctx, nodeAgent, "web-1")
+
+	for publishNumber := 1; publishNumber <= 2; publishNumber++ {
+		nodeAgent.publishRunningInstance(ctx, instanceInfo, "")
+	}
+
+	ipKeys := []string{types.KeyObservedInstanceIP("web-1"), types.KeyNetworkAllocation("web-1")}
+	_, committedWrites := auditedStore.writesCommitted()
+	for _, committedWrite := range committedWrites {
+		for _, change := range committedWrite.changes {
+			if slices.Contains(ipKeys, change.Key) {
+				t.Errorf("write %d changed %s (type %d) for an instance that never had an IP", committedWrite.writeNumber, change.Key, change.Type)
+			}
+		}
+	}
+	if gotState := readFactValue(ctx, memoryStore, types.KeyObservedInstanceState("web-1")); gotState != string(types.InstanceRunning) {
+		t.Errorf("state = %q after the publishes, want running", gotState)
 	}
 }

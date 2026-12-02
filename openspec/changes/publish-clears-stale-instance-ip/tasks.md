@@ -5,14 +5,26 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
 
 ## 1. Tests that fail first
 
-- [ ] 1.1 In `agent/instance_write_audit_test.go`, add the scenario `move target, no IP` to the publish sweep: the
+- [x] 1.1 In `agent/instance_write_audit_test.go`, add the scenario `move target, no IP` to the publish sweep: the
   source (node-1) left `ip` and `network/allocation` at its IP; on node-2 the network provider's `AllocateIP` fails.
   `checkPublishRule` fails when `web-1` is `running` with node = node-2 and `ip` or `network/allocation` holds
   node-1's IP. Commit the test alone and record it **failing** on today's code
   (`go test ./agent/ -run TestPublishRuleHoldsWhenAnyWriteFails -count=1`); the `move target` scenario still passes.
-- [ ] 1.2 Add `TestPublishWithoutIPWritesNoIPKeys` (process-style runtime, no IP, no `ip` and no
+  - Done: scenario `move target, no IP` (`failingAllocationNetworkProvider`, `prepareMoveTargetWithSourceIP`); the rule
+    is `checkPublishedIPIsOwn` (ip and network/allocation = the publishing node's resolved IP, absent when none), and
+    `checkStartingPublish` expects deletes when no IP. **FAILING on 60b8504** (today's code):
+    `go test ./agent/ -run TestPublishRuleHoldsWhenAnyWriteFails -count=1` →
+    `--- FAIL: .../move_target,_no_IP,_2_host_ports` and `..._130_host_ports`, e.g.
+    `instance_write_audit_test.go:731: running on node-2 with observed/instance/web-1/ip = "10.100.1.2" (present true),
+    want "" (absent when empty); move source IP is 10.100.1.2` (same for `network/allocation/web-1`; the 130-port fault
+    cases also report `after the starting publish: ip="10.100.1.2" allocation="10.100.1.2", want ""`). `start path`,
+    `running path` and `move target` (2 and 130 host ports) PASS.
+- [x] 1.2 Add `TestPublishWithoutIPWritesNoIPKeys` (process-style runtime, no IP, no `ip` and no
   `network/allocation` stored): a repeated `running` publish writes no put or delete of either key. Record its
   result on today's code (it passes today; it guards D1 against extra writes).
+  - Done: `TestPublishWithoutIPWritesNoIPKeys` (agent/instance_write_audit_test.go; simulator runtime, which reports
+    no IP, and no network provider). On 60b8504: `go test ./agent/ -run TestPublishWithoutIPWritesNoIPKeys -count=1`
+    → `ok` (passes today, as expected).
 
 ## 2. Implementation
 
