@@ -37,3 +37,9 @@ already in go.mod) parses `e2e.yml` and fails when either holds:
 ## Migration Plan
 
 None. The next code push after the change runs the cluster test.
+
+## Decisions recorded during apply
+
+- **2026-12-02, user go on review finding CR-M2** ("go for CR-M2"): the D2 guard also refuses a job-level `if:` on
+  the job that holds the cluster-test step and an `exit 0` inside the cluster-test step's own `run:`.
+  `TestE2EWorkflowGuardCatchesSkips` runs the same checker over in-memory workflows to prove each case.
