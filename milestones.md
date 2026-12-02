@@ -268,46 +268,6 @@ Found on 2026-11-30 during M286. Milestone by user decision (2026-12-01).
 
 To be proposed as an OpenSpec change.
 
-### Phase 291 — The Ansible Roles Open etcd and Other Ports in the Host Firewall (M291, bug)
-
-Found on 2026-12-01 by a trial EGM review (Google's elephant-goldfish-model plugin, run blind on the M286 proposal
-ee43708); verified in the code and still on master. Milestone by user decision ("can't you fix ansible firewall").
-- **Seen, verified in the code:**
-  - `deploy/ansible/roles/common/tasks/main.yml:106-119` runs on every host (site.yml:10-13, `hosts: all`). When
-    `ufw.service` is running, it opens 4789/udp, 9770/tcp, **2379/tcp** and the gate HTTP and HTTPS ports to any
-    source.
-  - Nothing opens 15353/udp or 53 from the cluster CIDR, so the Ansible path on a ufw host has the DNS gap that M286
-    fixed in setup.sh's printed commands.
-  - `:121-124` sets the iptables FORWARD policy to ACCEPT on every host, whatever firewall runs, so the host forwards
-    traffic from any source.
-- **Why it is a bug:**
-  - It contradicts the user decision that CCattler manages no host firewall (2026-11-26,
-    design/graphs/PKI_GRAPH.md:45).
-  - It opens the etcd client port wider than M279 ever allowed setup.sh.
-  - The M286 proposal and the archived change say the roles don't touch the firewall. That check looked for
-    `firewall-cmd` and `ufw` commands and missed the Ansible `ufw` module.
-- **History:** both tasks were added on 2026-10-20 for the bare-metal cluster (a38f416 "Fix bare-metal cross-node
-  networking", 081f992).
-- **To verify first:**
-  - which testbeds run ufw or have a FORWARD policy of DROP (the deploy VMs on m4800, the E2E VMs .50–.52), so the
-    fix doesn't break their runs;
-  - whether forwarding between nodes needs the FORWARD policy at all, or only rules scoped to `cca0` and
-    `cca-vxlan0`.
-- **Design question for the proposal:**
-  - (a) the roles stop changing the firewall, like setup.sh since M286: they print the same port list's commands, and
-    any testbed that needs rules opens them in its own playbook or inventory;
-  - (b) a firewall variable, off by default, that applies the printed list, with 2379 scoped like
-    `--etcd-client-cidr`.
-- **Wanted:** a failing check first (no role changes the host firewall unless the operator opts in), and a full
-  Deploy Testbed run plus an E2E run on the changed roles.
-
-Next after M282 in the bugs-first queue (user decision 2026-12-01: "put it after m282").
-
-**Proposal (2026-12-02):** [openspec/changes/ansible-leaves-host-firewall-alone/](openspec/changes/ansible-leaves-host-firewall-alone/).
-User decision 2026-12-02 ("do a"): the roles stop changing the firewall, like setup.sh. Both tasks change nothing
-on the deploy and E2E testbeds today (runs 46715842480, 46857414173). **User go 2026-12-02**; the lead-developer
-applies it.
-
 ### Phase 293 — Stateful Ordered-Startup Test Times Out Without a Code Change (M293, test bug)
 
 Found on 2026-12-02 in the "Test" workflow, run 46867919549 on d28e802.
@@ -1171,7 +1131,6 @@ earlier plan to run M281 right after M280 is withdrawn. M291 goes right after M2
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
-| M291 — The Ansible Roles Open etcd and Other Ports in the Host Firewall | 291 | Bug fix (found by a trial EGM review of the M286 proposal, 2026-12-01): on hosts running ufw, the Ansible common role opened 2379/tcp (etcd clients), 9770/tcp, 4789/udp and the gate ports to any source, and it set the iptables FORWARD policy to ACCEPT on every host, though CCattler manages no host firewall. The roles now change no host firewall: the ufw and FORWARD-policy tasks are gone, the controlplane run shows the firewall commands setup.sh prints, and a test fails if a role touches the host firewall again. The deploy guide names the rules earlier releases left on upgraded hosts and how to remove them. |
 | M278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown | 278 | Bug fix (found in the M267 round-9 review, 2026-11-24): when an instance's IP could not be resolved, its state was published without an IP and the old value stayed, so after a move the target could show `running` with the source's IP and traffic went there. A serving state is now never published next to another node's IP. |
 | M230 — Hierarchical Service Names Overwrite Other Services | 230 | Bug fix (M217 security audit): a service named `web/image` or `web/instances` compiles its declaration to a key of service `web`, so applying it blanks `web`'s image or count. Names that collide with another service's keys are refused at apply. |
 | M265 — Controllers Read Watched Prefixes at Different Revisions | 265 | Bug fix (found in the M262 testbed check, 2026-11-23): a controller read each watched prefix at a different store revision, so one reconcile could see a state that never existed (seen: the scheduler wrote unplaced facts for an instance GC had just removed). All prefixes of a reconcile are now read at one revision. |

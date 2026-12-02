@@ -2410,6 +2410,37 @@ User decision 2026-12-02 ("remove HA!"): the skip goes, and every E2E run runs t
     the user fixed.
   - Review: 2 rounds; the record is in the archived tasks.md.
 
+### Phase 291 — The Ansible Roles Open etcd and Other Ports in the Host Firewall (M291, bug)
+
+Found on 2026-12-01 by a trial EGM review (Google's elephant-goldfish-model plugin, run blind on the M286 proposal
+ee43708); verified in the code and still on master. Milestone by user decision ("can't you fix ansible firewall").
+- **Seen, verified in the code:**
+  - `deploy/ansible/roles/common/tasks/main.yml:106-119` runs on every host (site.yml:10-13, `hosts: all`). When
+    `ufw.service` is running, it opens 4789/udp, 9770/tcp, **2379/tcp** and the gate HTTP and HTTPS ports to any
+    source.
+  - Nothing opens 15353/udp or 53 from the cluster CIDR, so the Ansible path on a ufw host has the DNS gap that M286
+    fixed in setup.sh's printed commands.
+  - `:121-124` sets the iptables FORWARD policy to ACCEPT on every host, whatever firewall runs, so the host forwards
+    traffic from any source.
+- **Why it is a bug:**
+  - It contradicts the user decision that CCattler manages no host firewall (2026-11-26,
+    design/graphs/PKI_GRAPH.md:45).
+  - It opens the etcd client port wider than M279 ever allowed setup.sh.
+  - The M286 proposal and the archived change say the roles don't touch the firewall. That check looked for
+    `firewall-cmd` and `ufw` commands and missed the Ansible `ufw` module.
+- **History:** both tasks were added on 2026-10-20 for the bare-metal cluster (a38f416 "Fix bare-metal cross-node
+  networking", 081f992).
+
+**Proposal (2026-12-02):** [openspec/changes/archive/2026-12-02-ansible-leaves-host-firewall-alone/](openspec/changes/archive/2026-12-02-ansible-leaves-host-firewall-alone/).
+User decision 2026-12-02 ("do a"): the roles stop changing the firewall, like setup.sh. **User go 2026-12-02**;
+the lead-developer applied it.
+- **Released as v1.106.0-beta (2026-12-02).**
+  - Closing run: 46932733808 (full).
+  - Push E2E 46914753908 (attempt 2) deployed through the changed roles and passed. Attempt 1 failed on a testbed
+    fault: br1's reactivation on y510p detached the running VMs' ports.
+  - Review: 2 rounds; the record is in the archived tasks.md. The ha-controlplane role's setup.sh output gap is
+    filed under M180.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
@@ -2618,5 +2649,6 @@ User decision 2026-12-02 ("remove HA!"): the skip goes, and every E2E run runs t
 | M286 — setup.sh Stops Editing the Host Firewall | 286 | Bug fix (found after M280, 2026-11-26): `setup.sh` from `cca init` changed firewalld and ufw itself and missed 15353/udp, so worker DNS failed on multi-node clusters with a host firewall. It now changes no firewall rule and prints the exact commands for every port the cluster needs, from one port list checked against the guide's table (kubeadm model: firewalling is the operator's job). The list gains 53/udp and 53/tcp from the cluster CIDR, because containers resolve names through the agent on their own node and both firewalls blocked that even on a single host; ufw hosts also need `ufw route allow in on cca0`. Each forwarding rule says when it is needed. Detection no longer mistakes an inactive ufw or a stopped firewalld for an active one. Upgrade note: rules an older `setup.sh` added stay until you remove them. |
 | M287 — T19 Judges a TLS Refusal by curl's Exit Code | 287 | Test bug fix (found 2026-11-27, run 45995761994): the deploy check T19 failed when etcd's TLS refusal reached curl during send (exit 55) instead of receive (exit 56). T19 now recognizes the refusal by the TLS alert itself, so timing no longer decides the result. |
 | M292 — Push E2E Runs Show Green Without Testing | 292 | Testbed (found 2026-12-01): push E2E runs could skip the cluster test and still report success, and none ran it from 2026-11-10 to 2026-12-01. Every E2E run now runs the cluster test, a run that can't fails red, and a test refuses any way of skipping it again. |
+| M291 — The Ansible Roles Open etcd and Other Ports in the Host Firewall | 291 | Bug fix (found by a trial EGM review of the M286 proposal, 2026-12-01): on hosts running ufw, the Ansible common role opened 2379/tcp (etcd clients), 9770/tcp, 4789/udp and the gate ports to any source, and it set the iptables FORWARD policy to ACCEPT on every host, though CCattler manages no host firewall. The roles now change no host firewall: the ufw and FORWARD-policy tasks are gone, the controlplane run shows the firewall commands setup.sh prints, and a test fails if a role touches the host firewall again. The deploy guide names the rules earlier releases left on upgraded hosts and how to remove them. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.
