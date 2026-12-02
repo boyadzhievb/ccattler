@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.106.0-beta <Badge type="tip" text="latest" /> {#v1-106-0-beta}
+## v1.107.0-beta <Badge type="tip" text="latest" /> {#v1-107-0-beta}
+
+**2026-12-02** — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown.
+
+- **A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown** (M278) — Bug fix (found in the M267 round-9 review, 2026-11-24): when an instance's IP could not be resolved, its state was published without an IP and the old value stayed, so after a move the target could show `running` with the source's IP and traffic went there. Now the publish after an agent starts a container, and its retries, clear an IP the agent did not resolve, while containers adopted after an agent restart keep their known IP. One gap is accepted: a target agent that crashes between the start and its first publish.
+
+---
+
+## v1.106.0-beta {#v1-106-0-beta}
 
 **2026-12-02** — The Ansible Roles Open etcd and Other Ports in the Host Firewall.
 

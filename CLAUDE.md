@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M291 — The Ansible Roles Open etcd and Other Ports in the Host Firewall (v1.106.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown (v1.107.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 
