@@ -64,6 +64,20 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
       and could wrongly fail a harmless step.
     - CR-L2 (also the Codex stop-hook note): `continue-on-error: true` on the step, or a step keeping the name but
       not calling cluster_test.sh, passes the guard.
+
+  Round 2 (2026-12-02, on d77665d, the last round): **APPROVE, no HIGH or MEDIUM.** Stopped for the user's go.
+  - CR-M2 fixed. On a `git archive` export, the round-1 mutations job-if, in-step exit 0, step if, `if: false`,
+    renamed step and earlier exit 0 are all caught. The real e2e.yml passes. continue-on-error is still not caught
+    (CR-L2, recorded).
+  - Removing each check from `findClusterTestSkipProblems` one at a time fails exactly one subtest of
+    `TestE2EWorkflowGuardCatchesSkips`. Job ids are sorted, so the result is deterministic.
+  - The patterns review is clean. gofmt, lint, `go test ./integration/` and `go test ./...` are ok (scratchpad
+    m292-review-round2.txt).
+  - **LOW, recorded and not fixed:** CR2-L1 (Codex, confirmed). `findClusterTestStep`
+    (integration/e2e_workflow_test.go:60-64) takes the first step named "Run e2e cluster test", so an earlier decoy
+    step of that name hides a conditional real one. Checked: the loop returns on the first name match. It was
+    already there in bbc3f96. Same class as CR-L2: the guard knows the step only by its name.
+  - The Codex stop-time check during round 2 repeated CR-L2; recorded only.
 - [ ] 3.3 The first code push after the change: its `e2e.yml` run executes "Run e2e cluster test" (not skipped).
   Record the run ID and the step result.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
