@@ -78,6 +78,23 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
   - **Out of scope, a separate bug (security-audit, checked):** roles/worker/tasks/main.yml:20-37 registers the
     join token without `no_log` and passes it to `cca join` as an argument. It shows in `-v` runs and in the
     worker's process list.
+  - **Fixed after round 1** (user go 2026-12-02; design.md "Decisions recorded during apply"):
+    - CR-M2: `integration/ansible_firewall_test.go` lets a quote or a path come before `ufw`/`firewall-cmd`
+      (`commandStartPattern`), stops the firewall-cmd argument at a quote, and joins argv elements with spaces.
+      New `TestAnsibleFirewallGuardCommandForms` (10 cases). Red on the old guard:
+      `go test ./integration/ -run TestAnsibleFirewallGuardCommandForms -count=1` → FAIL in all 7 new forms
+      (`/usr/sbin/ufw`, `./bin/ufw`, `/usr/bin/firewall-cmd --add-port`, `sh -c "ufw allow 2379"`,
+      `bash -c 'firewall-cmd --add-port…'`, argv ufw, argv `/usr/bin/firewall-cmd`). The 3 allowed cases pass: quoted
+      and argv `firewall-cmd --state`, CCA_*/CNI-*/`nft delete table ip cca`. After the fix, all 4 tests PASS, and
+      the real tree passes `TestAnsibleRolesNeverChangeHostFirewall` (no new false positives).
+    - SA-M1 and CR-M1 (docs): deploy/DEPLOYMENT.md says setup.sh's output covers only the control-plane host it ran
+      on, and points workers to website/installation.md#_2-worker-hosts (53 from the cluster CIDR, 4789/udp,
+      `ufw route allow in on cca0`). Its upgrade note names the old any-source `ufw allow` rules (4789/udp,
+      9770/tcp, 2379/tcp, gate HTTP 8080 by default, 443/tcp) and says to remove them
+      (`sudo ufw delete allow 2379/tcp`, likewise the others) and apply setup.sh's printed commands instead.
+    - HA control-plane role gap: recorded, not fixed (user decision).
+    - Checks: `gofmt -l integration/` empty; `golangci-lint run ./integration/...` 0 issues; `go test ./integration/
+      -count=1` ok; `go test ./... -count=1` all ok; `openspec validate … --strict` valid.
 - [ ] 3.3 The first push E2E run after the change passes, with its deploy through the changed roles. Record the run ID.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
 

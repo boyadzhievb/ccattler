@@ -134,10 +134,17 @@ Stops all CCattler services, removes PKI, etcd data, containers, VXLAN interface
 **The roles change no host firewall** (M291): no ufw or firewalld rule and no iptables chain policy. They only clear
 CCattler's own chains (`CCA_*`, the `cca` nftables table) and stale `CNI-*` chains. When ufw or firewalld is active,
 `setup.sh` prints the exact commands for it, and the controlplane run shows that output (the task "Show setup script
-output"); apply them yourself. The guide's port table
+output"); apply them yourself. That output covers only the control-plane host it ran on. Workers do not run
+`setup.sh`: on a worker with ufw or firewalld active, open the worker rules from the guide
+([2. Worker hosts](../website/installation.md#_2-worker-hosts): 53 from the cluster CIDR, 4789/udp from the other
+nodes, and on ufw `ufw route allow in on cca0`). The guide's port table
 ([Ports and firewalling](../website/installation.md#ports-and-firewalling)) lists every port and who must reach it.
-**Upgrading from an earlier release:** the roles no longer open ports in ufw or set the FORWARD policy; rules they
-added before stay on existing hosts, and a new host with ufw active needs the printed commands applied.
+
+**Upgrading from an earlier release:** the roles no longer open ports or set the FORWARD policy, and they remove
+nothing. On hosts where ufw was running, earlier releases' common role added `ufw allow` rules **from any source**
+for 4789/udp, 9770/tcp, 2379/tcp, the gate HTTP port (8080 by default) and 443/tcp. Remove them
+(`sudo ufw delete allow 2379/tcp`, likewise for the others) and apply the commands `setup.sh` prints instead, which
+open 2379 only from your node networks.
 
 ### controlplane
 1. Runs `cca init` to generate PKI, etcd TLS config, and systemd units

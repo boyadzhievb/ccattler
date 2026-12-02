@@ -46,11 +46,15 @@ var shellModuleNames = map[string]bool{
 // debugModuleNames are the module names that print a value in the Ansible run.
 var debugModuleNames = map[string]bool{"debug": true, "ansible.builtin.debug": true}
 
+// commandStartPattern is what may come right before a command name: the line
+// start, whitespace, a shell operator, a quote (`sh -c "ufw …"`) or a path (`/usr/sbin/ufw`).
+const commandStartPattern = `(?:^|[\s;&|("'/])`
+
 // ufwCommandPattern matches a ufw invocation in a shell or command line.
-var ufwCommandPattern = regexp.MustCompile(`(^|[\s;&|(])ufw(\s|$)`)
+var ufwCommandPattern = regexp.MustCompile(commandStartPattern + `ufw(?:[\s"';)]|$)`)
 
 // firewallCmdPattern matches a firewall-cmd invocation and captures its first argument.
-var firewallCmdPattern = regexp.MustCompile(`(?:^|[\s;&|(])firewall-cmd(?:\s+(\S+))?`)
+var firewallCmdPattern = regexp.MustCompile(commandStartPattern + `firewall-cmd(?:\s+([^\s"';)]+))?`)
 
 // firewallCmdReadOnlyArgument is the only firewall-cmd argument allowed (it reads state).
 const firewallCmdReadOnlyArgument = "--state"
@@ -116,7 +120,7 @@ func parseAnsibleTasks(relativePath string, fileContents []byte) ([]ansibleTask,
 }
 
 // commandLineText returns the text a command or shell module runs: the
-// string form, or the cmd/argv of the map form.
+// string form, or the cmd/argv of the map form (argv elements joined with spaces).
 func commandLineText(moduleValue any) string {
 	switch typedValue := moduleValue.(type) {
 	case string:
@@ -125,7 +129,13 @@ func commandLineText(moduleValue any) string {
 		if commandText, isString := typedValue["cmd"].(string); isString {
 			return commandText
 		}
-		return fmt.Sprint(typedValue["argv"])
+		if argvElements, isList := typedValue["argv"].([]any); isList {
+			argvWords := make([]string, 0, len(argvElements))
+			for _, argvElement := range argvElements {
+				argvWords = append(argvWords, fmt.Sprint(argvElement))
+			}
+			return strings.Join(argvWords, " ")
+		}
 	}
 	return fmt.Sprint(moduleValue)
 }
@@ -277,6 +287,49 @@ func TestAnsibleFirewallGuardFindsNestedTasks(testContext *testing.T) {
 	sort.Strings(expectedProblems)
 	if strings.Join(problems, "\n") != strings.Join(expectedProblems, "\n") {
 		testContext.Fatalf("problems:\n%s\nexpected:\n%s", strings.Join(problems, "\n"), strings.Join(expectedProblems, "\n"))
+	}
+}
+
+// TestAnsibleFirewallGuardCommandForms checks the command forms that hide a
+// firewall command: paths, `sh -c` quoting and the argv form (M291 CR-M2).
+func TestAnsibleFirewallGuardCommandForms(testContext *testing.T) {
+	testContext.Parallel()
+	commandFormCases := []struct {
+		caseName        string // the command form
+		taskYAML        string // one task in YAML
+		expectedProblem string // the reported problem must contain this; empty means none
+	}{
+		{"absolute ufw path", "shell: /usr/sbin/ufw allow 2379/tcp", "runs ufw"},
+		{"relative ufw path", "command: ./bin/ufw allow 2379/tcp", "runs ufw"},
+		{"absolute firewall-cmd path", "command: /usr/bin/firewall-cmd --add-port=2379/tcp",
+			"runs firewall-cmd --add-port=2379/tcp"},
+		{"sh -c double-quoted ufw", `shell: sh -c "ufw allow 2379"`, "runs ufw"},
+		{"bash -c single-quoted firewall-cmd", `shell: bash -c 'firewall-cmd --add-port=2379/tcp'`,
+			"runs firewall-cmd --add-port=2379/tcp"},
+		{"argv ufw", "command:\n  argv: [ufw, allow, '2379']", "runs ufw"},
+		{"argv firewall-cmd", "command:\n  argv: [/usr/bin/firewall-cmd, --add-port=2379/tcp]",
+			"runs firewall-cmd --add-port=2379/tcp"},
+		{"quoted firewall-cmd --state", `shell: bash -c 'firewall-cmd --state'`, ""},
+		{"argv firewall-cmd --state", "command:\n  argv: [firewall-cmd, --state]", ""},
+		{"CCattler clean-up", "shell: nft delete table ip cca; iptables -t nat -X CCA_SERVICES; iptables -X CNI-FORWARD",
+			""},
+	}
+	for _, commandFormCase := range commandFormCases {
+		testContext.Run(commandFormCase.caseName, func(caseContext *testing.T) {
+			caseContext.Parallel()
+			taskFile := "- name: probe\n  " + strings.ReplaceAll(commandFormCase.taskYAML, "\n", "\n  ")
+			tasks, parseError := parseAnsibleTasks("form.yml", []byte(taskFile))
+			if parseError != nil || len(tasks) != 1 {
+				caseContext.Fatalf("parse %q: %v (%d tasks)", taskFile, parseError, len(tasks))
+			}
+			problems := strings.Join(hostFirewallProblems(tasks[0]), "\n")
+			if commandFormCase.expectedProblem == "" && problems != "" {
+				caseContext.Fatalf("expected no problems, got %q", problems)
+			}
+			if !strings.Contains(problems, commandFormCase.expectedProblem) {
+				caseContext.Fatalf("expected a problem containing %q, got %q", commandFormCase.expectedProblem, problems)
+			}
+		})
 	}
 }
 

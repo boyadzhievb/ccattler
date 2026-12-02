@@ -52,3 +52,16 @@ registers its result and that a `debug` task prints it.
 ## Migration Plan
 
 None on running hosts. The upgrade note in deploy/DEPLOYMENT.md says the roles no longer open ports.
+
+## Decisions recorded during apply
+
+- **2026-12-02, user go ("yes") on review round 1's CR-M1 (docs for workers), CR-M2 and SA-M1.**
+  - CR-M2: the guard (D3) also catches ufw and firewall-cmd called by path (`/usr/sbin/ufw`,
+    `/usr/bin/firewall-cmd`), inside quotes (`sh -c "ufw …"`) and in the argv form.
+  - SA-M1: deploy/DEPLOYMENT.md's upgrade note names the `ufw allow` rules earlier releases added from any source
+    (4789/udp, 9770/tcp, 2379/tcp, the gate HTTP port, 443/tcp) and tells the operator to remove them and apply
+    setup.sh's printed commands instead.
+  - CR-M1: the failure table's first row now covers the control-plane host only; workers do not run setup.sh and
+    follow the guide's worker rules (website/installation.md, "2. Worker hosts"), which DEPLOYMENT.md points to.
+  - The ha-controlplane role still runs setup.sh without showing its output: recorded, not fixed (the user's
+    decision keeps HA out of scope).
