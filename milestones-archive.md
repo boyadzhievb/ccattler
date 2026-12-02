@@ -2441,6 +2441,20 @@ the lead-developer applied it.
   - Review: 2 rounds; the record is in the archived tasks.md. The ha-controlplane role's setup.sh output gap is
     filed under M180.
 
+### Phase 278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown (M278, bug)
+
+Found in the M267 round-9 review (2026-11-24), verified in the code (`agent/agent.go` `instanceIdentityChanges`). A state publish writes `observed/instance/{id}/ip` only when the IP resolved: `resolvePublishedContainerIP` returns `""` when the network provider fails to allocate, or when the runtime gives no or an invalid IP. Nothing deletes the old value. After a move, the target can then publish `running` with node = target while `ip` still holds the source's IP, so endpoints and the data plane send traffic to the source's address. That breaks the M267 rule "state, node and IP never split" (D4, Flow 35).
+
+**Proposal (2026-12-02):** [openspec/changes/archive/2026-12-02-publish-clears-stale-instance-ip/](openspec/changes/archive/2026-12-02-publish-clears-stale-instance-ip/).
+**User go 2026-12-02**; the lead-developer applied it. Narrowed by user decisions during review: only the publish
+after a start (and its retries) clears an unresolved IP; adopted containers keep theirs (containerd adopts them
+after an agent restart with no IP).
+- **Released as v1.107.0-beta (2026-12-02).**
+  - Closing run: 46952723215 (full). Push E2E: 46951182215.
+  - Review: 2 rounds, each with one HIGH, both fixed; the record is in the archived tasks.md. Accepted gap: a target
+    agent that crashes between the start and its first publish. Recovering the IP on adoption would be its own
+    milestone.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
@@ -2650,5 +2664,6 @@ the lead-developer applied it.
 | M287 — T19 Judges a TLS Refusal by curl's Exit Code | 287 | Test bug fix (found 2026-11-27, run 45995761994): the deploy check T19 failed when etcd's TLS refusal reached curl during send (exit 55) instead of receive (exit 56). T19 now recognizes the refusal by the TLS alert itself, so timing no longer decides the result. |
 | M292 — Push E2E Runs Show Green Without Testing | 292 | Testbed (found 2026-12-01): push E2E runs could skip the cluster test and still report success, and none ran it from 2026-11-10 to 2026-12-01. Every E2E run now runs the cluster test, a run that can't fails red, and a test refuses any way of skipping it again. |
 | M291 — The Ansible Roles Open etcd and Other Ports in the Host Firewall | 291 | Bug fix (found by a trial EGM review of the M286 proposal, 2026-12-01): on hosts running ufw, the Ansible common role opened 2379/tcp (etcd clients), 9770/tcp, 4789/udp and the gate ports to any source, and it set the iptables FORWARD policy to ACCEPT on every host, though CCattler manages no host firewall. The roles now change no host firewall: the ufw and FORWARD-policy tasks are gone, the controlplane run shows the firewall commands setup.sh prints, and a test fails if a role touches the host firewall again. The deploy guide names the rules earlier releases left on upgraded hosts and how to remove them. |
+| M278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown | 278 | Bug fix (found in the M267 round-9 review, 2026-11-24): when an instance's IP could not be resolved, its state was published without an IP and the old value stayed, so after a move the target could show `running` with the source's IP and traffic went there. Now the publish after an agent starts a container, and its retries, clear an IP the agent did not resolve, while containers adopted after an agent restart keep their known IP. One gap is accepted: a target agent that crashes between the start and its first publish. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.
