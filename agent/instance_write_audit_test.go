@@ -715,10 +715,24 @@ func checkHostPortsUnchanged(t *testing.T, publishedNode string, factsBefore map
 	}
 }
 
-// TestPublishRuleHoldsWhenAnyWriteFails: M267 3g.0, 3h.1. Each publish path
-// runs once per store write (failed, then with its compare lost) and once per
-// state read (failed); after each run the state, node and host ports agree, a
-// failed publish changes nothing and the audit finds every write guarded.
+// checkNextCycleRunningPublish runs the next cycle's running publish after a
+// fault case (the fault is spent) and checks the IP rule again: a retry of an
+// uncommitted start publish must not keep another node's IP (M278 R2.1).
+func checkNextCycleRunningPublish(t *testing.T, scenario publishSweepScenario, memoryStore *store.MemoryStore, nodeAgent *Agent) {
+	t.Helper()
+	ctx := context.Background()
+	nodeAgent.publishRunningInstance(ctx, scannedInstanceInfo(t, ctx, nodeAgent, "web-1"), "")
+	factsAfter := snapshotInstanceFacts(t, ctx, memoryStore, "web-1")
+	if factsAfter[types.KeyObservedInstanceState("web-1")] == string(types.InstanceRunning) &&
+		factsAfter[types.KeyObservedInstanceNode("web-1")] == scenario.nodeID {
+		checkPublishedIPIsOwn(t, scenario, nodeAgent, factsAfter)
+	}
+}
+
+// TestPublishRuleHoldsWhenAnyWriteFails: M267 3g.0, 3h.1, M278. Each publish
+// path runs once per store write (failed, then compare lost) and per state read
+// (failed); state, node, host ports and IP agree after it and after the next
+// cycle's running publish; a failed publish changes nothing; every write guarded.
 func TestPublishRuleHoldsWhenAnyWriteFails(t *testing.T) {
 	for _, scenario := range publishSweepScenarios() {
 		scenarioName := fmt.Sprintf("%s, %d host ports", scenario.name, scenario.portCount)
@@ -735,6 +749,7 @@ func TestPublishRuleHoldsWhenAnyWriteFails(t *testing.T) {
 					t.Run(string(faultKind)+" "+strconv.Itoa(faultNumber), func(t *testing.T) {
 						memoryStore, nodeAgent, auditedStore, factsBefore := runPublishSweepCase(t, scenario, fault)
 						checkPublishRule(t, scenario, memoryStore, nodeAgent, auditedStore, factsBefore)
+						checkNextCycleRunningPublish(t, scenario, memoryStore, nodeAgent)
 					})
 				}
 			}

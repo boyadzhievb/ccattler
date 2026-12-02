@@ -165,9 +165,17 @@ code-reviewer: **CHANGES REQUESTED** (one HIGH; Codex found the same one). Stopp
 
 ## Rework 2 (retry after an uncommitted start publish)
 
-- [ ] R2.1 Add a sweep case (or a test) where the move target's start publish does not commit (each single-write
+- [x] R2.1 Add a sweep case (or a test) where the move target's start publish does not commit (each single-write
   fault) and a second cycle's running publish follows; it fails when `web-1` is `running` on node-2 beside node-1's
   `ip` or `network/allocation`. Record it **failing** on 2095f22.
+  - Done: every fault case of `TestPublishRuleHoldsWhenAnyWriteFails` now also runs the next cycle's running
+    publish (`checkNextCycleRunningPublish`, the fault spent) and applies `checkPublishedIPIsOwn` again when `web-1`
+    is running on the scenario's node. **FAILING on b30c9c4** (agent code as on 2095f22/81f35df):
+    `go test ./agent/ -run TestPublishRuleHoldsWhenAnyWriteFails -count=1` → `--- FAIL:
+    .../move_target,_no_IP,_2_host_ports/fail_write_1`, `.../lose_compare_of_write_1`, `.../fail_state_read_2`
+    and the same three for `_130_host_ports`, each `instance_write_audit_test.go:752: running on node-2 with
+    observed/instance/web-1/ip = "10.100.1.2" (present true), want "" (absent when empty); move source IP is
+    10.100.1.2` (and the same for `network/allocation/web-1`). Every other scenario and fault case passes.
 - [ ] R2.2 While `uncommittedStartFacts[id]` exists, the running publish uses `clearUnresolvedIP`. R2.1, R1.1 and
   every agent test pass. Docs: Flow 35, INSTANCE_LIFECYCLE_GRAPH.md, design.md (decision record).
 - [ ] R2.3 gofmt, golangci-lint, `go test ./... -count=1`, `go test ./agent/ -race`, `openspec validate --strict`.
