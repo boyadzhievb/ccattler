@@ -44,6 +44,40 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
 - [ ] 3.2 Independent review: `code-reviewer` (correctness and a patterns review against design/Anti-pattern.md) and
   `security-audit`. At most two rounds; the main session stops after each round and waits for the user's go. LOW
   findings are recorded, not fixed.
+
+  Round 1 (2026-12-02, on a63ffa1). code-reviewer: **CHANGES REQUESTED**. security-audit: **PASS**. Stopped for
+  the user's go.
+  - Red confirmed on 122040c (exported with `git archive`): both tests fail and name the two tasks and the missing
+    register. Mutations caught: the ufw FQCN in a block, `iptables -P`, `firewall-cmd --add-port`, firewalld, ufw in
+    handlers. The allowed clean-up passes.
+  - D2 was checked in a real local playbook: the output is shown on the first run, and the task is skipped on a
+    rerun. Syntax check rc=0. Patterns clean. Nothing in workflows, test/e2e or Go relies on FORWARD ACCEPT or
+    ufw.
+  - security-audit: no host-firewall change is left under deploy/ansible/. setup.sh's stdout leaks no key, token
+    or PKI path; it was checked on a generated script.
+  - **CR-M1 = SA-M2 (MEDIUM), checked.** Only the single-controlplane role shows setup.sh's output:
+    - the HA control-plane role runs setup.sh at roles/ha-controlplane/tasks/main.yml:31 and :189 with no
+      register;
+    - workers never run setup.sh, and it reads only its own host's firewall;
+    - DEPLOYMENT.md's "a new host with ufw active needs the printed commands applied", and design.md's first
+      failure row, overclaim for workers.
+  - **CR-M2 (MEDIUM), checked.** The guard's command patterns (integration/ansible_firewall_test.go:50, :53) allow
+    only whitespace or `;&|(` before the command. They miss `/usr/sbin/ufw`, `/usr/bin/firewall-cmd`,
+    `sh -c "ufw …"`, and the argv form (`fmt.Sprint` gives `[ufw …`).
+  - **SA-M1 (MEDIUM), checked.** DEPLOYMENT.md's upgrade note (:139-140) says earlier rules "stay" but doesn't name
+    them. On upgraded ufw hosts, `ufw allow 2379/tcp` from any source stays open: the exposure M291 removes.
+  - **Rejected Codex claims** (by the code-reviewer):
+    - "setup.sh doesn't print `ufw route allow in on cca0`": it does, cmd/cca/setup_script_firewall.go:151-153;
+    - "`/sbin/iptables -P` evades": the `\b` matches.
+  - **LOW, recorded and not fixed:**
+    - CR-L1 = SA-L2: the guard is narrower than "no host firewall state". It misses iptables ACCEPT rules or the
+      module with `jump:`, `nft add rule`, stopping firewalld, `raw:`, `ansible.legacy.*`, `action:`, and `*.yaml`
+      or templates.
+    - CR-L2: an inverted `when:` on the debug task passes the test.
+    - SA-L1: the note should say that the old FORWARD ACCEPT was never saved; at a reboot it is gone.
+  - **Out of scope, a separate bug (security-audit, checked):** roles/worker/tasks/main.yml:20-37 registers the
+    join token without `no_log` and passes it to `cca join` as an argument. It shows in `-v` runs and in the
+    worker's process list.
 - [ ] 3.3 The first push E2E run after the change passes, with its deploy through the changed roles. Record the run ID.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
 
