@@ -28,6 +28,12 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
   Record the run ID and the step result.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
 
+## Proposal review notes
+
+- 2026-12-02, Codex stop-time check, recorded only (stop-hook findings never trigger work): the D2 guard doesn't
+  catch `continue-on-error: true` on the cluster-test step, which would let a failing test end green. Not yet
+  checked or applied. It is for the user's go.
+
 ## Workflow follow-up
 
 - Release with `scripts/release.sh M292 <version>`, archive the change (syncing the deploy-test-runs spec, then
