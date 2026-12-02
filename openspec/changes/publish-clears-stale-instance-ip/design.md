@@ -77,3 +77,9 @@ a delete. The publish budget in `preparePublishChangesWithHostPorts` (100 − 2 
   deletes an unresolved IP, and `TestNetworkPartition_EndpointStaleness` writes `ip` after its instances run, so its
   original fixture holds again: `integration/` is back as before 48f1503. The `staticNetworkProvider` change in
   agent/agent_test.go stays: those tests write `ip` before the agent starts the container.
+
+- **2026-12-02, user go on review round 2's HIGH (no third round) — the retry of an uncommitted start publish
+  keeps the clear handling.** A start publish that does not commit leaves only `uncommittedStartFacts[id]`; while
+  that entry exists (only this process started the container), `publishRunningInstance` publishes with
+  `clearUnresolvedIP`, so a move target with no IP never ends `running` beside the source's IP after one store
+  error or lost compare. Test: the next-cycle running publish in `TestPublishRuleHoldsWhenAnyWriteFails` (R2.1).

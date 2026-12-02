@@ -52,7 +52,8 @@ executeReconciliationCycle
 │       ├── reconcileResourceChanges
 │       └── publishRunningInstance               [M267 3e, 3f, 3g]
 │           ├── observeInstanceState             [running | starting, never failed (M238)]
-│           └── publishInstanceStateToStore(state, ip, host ports, uncommittedStartFacts[id] + DELETE exit-reason)
+│           └── publishInstanceStateWithIPHandling(state, ip, clear while uncommittedStartFacts[id] exists else keep
+│               (M278 R2.2), host ports, uncommittedStartFacts[id] + DELETE exit-reason)
 │               [one guarded transaction with the host ports (an overflow first, after a `starting` publish:
 │                preparePublishChangesWithHostPorts, 3g R6-1, 3h R7-1); committed → uncommittedStartFacts entry dropped, 3f B2]
 │
@@ -294,8 +295,8 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `runInitCommand` | `executeInitStep` (if exec type) |
 | `buildRuntimeSpecForInstance` | `reconcileDesiredInstance` |
 | `startInstanceAndPublishState` | `reconcileDesiredInstance` |
-| `publishInstanceStateToStore` | (keepUnresolvedIP → publishInstanceStateWithIPHandling, M278) `executeReconciliationCycle` (if running), `handleInstanceStartError`, `beginCrashLoopWait`, `recordSecretDeliveryWait`, pull paths; returns true when committed, and the status reason, last exit and secret-wait status follow only then (M267 R3-S2) |
-| `publishInstanceStateWithIPHandling` | `publishInstanceStateToStore` (keepUnresolvedIP), `startInstanceAndPublishState` (clearUnresolvedIP: just started here, so no resolved IP deletes ip and allocation, M278) |
+| `publishInstanceStateToStore` | (keepUnresolvedIP → publishInstanceStateWithIPHandling, M278) `handleInstanceStartError`, `beginCrashLoopWait`, `recordSecretDeliveryWait`, pull paths; returns true when committed, and the status reason, last exit and secret-wait status follow only then (M267 R3-S2) |
+| `publishInstanceStateWithIPHandling` | `publishInstanceStateToStore` (keepUnresolvedIP), `startInstanceAndPublishState` (clearUnresolvedIP: just started here, so no resolved IP deletes ip and allocation, M278), `publishRunningInstance` from `executeReconciliationCycle` (if running; clearUnresolvedIP while `uncommittedStartFacts[id]` exists, else keepUnresolvedIP, M278 R2.2) |
 | `publishInstanceStateUnlessStopped` | `publishInstanceStateWithIPHandling` (CAS on the state and on the scanned `placement/node/{self}/{id}` revision, node in the same transaction; never over another component's stopped, M241 2i.1, M267 D4, R2-1) |
 | `resolvePublishedContainerIP` | `publishInstanceStateWithIPHandling` (before any write, M267 3c.6) |
 | `placementGuard` | `publishInstanceStateUnlessStopped`, `instanceFactWriter.writeGuarded`, `createInstanceCreatedAtOnce` (placement_guard.go; M267 R2-1, R3-S1, 3e) |

@@ -2291,9 +2291,18 @@ func instanceIdentityChanges(instanceInfo placedInstanceInfo, publishedContainer
 // exit reason deleted (Flow 33) and any start facts a store error kept out (3f B2).
 func (nodeAgent *Agent) publishRunningInstance(ctx context.Context, instanceInfo placedInstanceInfo, runtimeIP string) {
 	observedState := nodeAgent.observeInstanceState(ctx, instanceInfo.id)
-	runningFacts := append(slices.Clone(nodeAgent.uncommittedStartFacts[instanceInfo.id]),
+	uncommittedStartFacts, startNotPublished := nodeAgent.uncommittedStartFacts[instanceInfo.id]
+	runningFacts := append(slices.Clone(uncommittedStartFacts),
 		store.Op{Type: store.OpDelete, Key: types.KeyObservedInstanceExitReason(instanceInfo.id)})
-	if nodeAgent.publishInstanceStateToStore(ctx, instanceInfo, observedState, runtimeIP, nodeAgent.hostPortChangesIfSupported(instanceInfo.id), runningFacts...) {
+	// The entry exists only if this process started the container and that start
+	// publish did not commit: the retry is still the start's publish, so an
+	// unresolved IP means none and a move's source IP is cleared (M278 R2.2).
+	ipHandling := keepUnresolvedIP
+	if startNotPublished {
+		ipHandling = clearUnresolvedIP
+	}
+	if nodeAgent.publishInstanceStateWithIPHandling(ctx, instanceInfo, observedState, runtimeIP, ipHandling,
+		nodeAgent.hostPortChangesIfSupported(instanceInfo.id), runningFacts...) {
 		delete(nodeAgent.uncommittedStartFacts, instanceInfo.id)
 	}
 }

@@ -176,9 +176,19 @@ code-reviewer: **CHANGES REQUESTED** (one HIGH; Codex found the same one). Stopp
     and the same three for `_130_host_ports`, each `instance_write_audit_test.go:752: running on node-2 with
     observed/instance/web-1/ip = "10.100.1.2" (present true), want "" (absent when empty); move source IP is
     10.100.1.2` (and the same for `network/allocation/web-1`). Every other scenario and fault case passes.
-- [ ] R2.2 While `uncommittedStartFacts[id]` exists, the running publish uses `clearUnresolvedIP`. R2.1, R1.1 and
+- [x] R2.2 While `uncommittedStartFacts[id]` exists, the running publish uses `clearUnresolvedIP`. R2.1, R1.1 and
   every agent test pass. Docs: Flow 35, INSTANCE_LIFECYCLE_GRAPH.md, design.md (decision record).
-- [ ] R2.3 gofmt, golangci-lint, `go test ./... -count=1`, `go test ./agent/ -race`, `openspec validate --strict`.
+  - Done: `publishRunningInstance` (agent/agent.go:2292-2310) reads the entry's presence (`startNotPublished`)
+    and calls `publishInstanceStateWithIPHandling` with `clearUnresolvedIP` while it exists, else
+    `keepUnresolvedIP`; the comment says why (the entry exists only if this process started the container and
+    its start publish did not commit). `go test ./agent/ -run 'TestPublishRuleHoldsWhenAnyWriteFails|
+    TestAdoptedInstanceWithUnknownIPKeepsPublishedIP|TestPublishWithoutIPWritesNoIPKeys' -count=1` → ok; all of
+    `go test ./agent/` → ok. Docs: Flow 35 (chain and rule, sweep text), INSTANCE_LIFECYCLE_GRAPH.md (start tree,
+    running path, reverse index), CALL_GRAPH.md (running path tree, rows), design.md decision record.
+- [x] R2.3 gofmt, golangci-lint, `go test ./... -count=1`, `go test ./agent/ -race`, `openspec validate --strict`.
+  - `gofmt -l agent/ integration/` → empty; `golangci-lint run ./agent/... ./integration/...` → `0 issues.`;
+    `go test ./... -count=1` → 20 packages ok, no FAIL; `go test ./agent/ -count=1 -race` → ok;
+    `openspec validate publish-clears-stale-instance-ip --strict` → valid.
 
 ## Review notes
 

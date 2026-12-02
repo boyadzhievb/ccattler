@@ -312,7 +312,7 @@ reconcileDesiredInstance(instanceInfo)                        :736
     │   PUT image, PUT config-hash = configHashBeforeBuild, PUT status_reason = "running" (running only)
     ├── publishInstanceStateWithIPHandling(ctx, instanceInfo, state, runtimeIP, clearUnresolvedIP,
     │   hostPortChangesIfSupported(id), start facts…)  [just started here: no resolved IP means none, M278;
-    │   every other publish goes through publishInstanceStateToStore = keepUnresolvedIP]
+    │   its retry in publishRunningInstance too (R2.2); every other publish keeps an unknown IP]
     │   not committed (store error, lost CAS, host-port overflow not written) → uncommittedStartFacts[id] =
     │   start facts, carried by publishRunningInstance until they commit; dropped in teardownStaleInstance
     │   and by cleanupStaleUncommittedStartFacts once not placed here (3f B2, 3g R6-4)
@@ -384,11 +384,13 @@ executeReconciliationCycle                                   :539
         ├── observeInstanceState(id)
         │   ├── Running: true  → InstanceRunning
         │   └── otherwise      → InstanceStarting   [exited after List: next cycle records it, Flow 33, M238 D4]
-        └── publishInstanceStateToStore(ctx, info, state, ip, hostPortChangesIfSupported(id),
+        └── publishInstanceStateWithIPHandling(ctx, info, state, ip, ipHandling, hostPortChangesIfSupported(id),
                 uncommittedStartFacts[id], DELETE exit-reason)
             [one guarded TXN with the host ports (endpoints/DNAT, overflow first: 3g R6-1), never over
-             stopped: 2i.1; committed → uncommittedStartFacts entry dropped; keepUnresolvedIP: an adopted
-             container's unknown IP (containerd after an agent restart) is never deleted, M278]
+             stopped: 2i.1; committed → uncommittedStartFacts entry dropped. ipHandling: clearUnresolvedIP
+             while uncommittedStartFacts[id] exists (this process started it, the start publish did not
+             commit, M278 R2.2), else keepUnresolvedIP: an adopted container's unknown IP (containerd
+             after an agent restart) is never deleted, M278]
 ```
 
 ### ProbeScheduler.Run → independent goroutine (5s tick)
@@ -856,8 +858,8 @@ executeReconciliationCycle: container not in this node's desired set
 | `newContainerdTaskStartError` / `extractRuncProcessExecFailure` | ContainerdRuntime.Start (create task, start task) |
 | `hasConfigChangedSinceStart` | isExitedInstanceDueForRestart, detectConfigChange |
 | `incrementRestartCountInStore` | reconcileInstanceWithoutRunningContainer |
-| `publishInstanceStateWithIPHandling` | publishInstanceStateToStore (keepUnresolvedIP), startInstanceAndPublishState (clearUnresolvedIP: just started here, M278) |
-| `publishInstanceStateToStore` | (keepUnresolvedIP → publishInstanceStateWithIPHandling, M278) publishRunningInstance (running path), handleInstanceStartError, beginCrashLoopWait, recordSecretDeliveryWait, recordImagePullFailure, ensureImageAvailable (pulling), prepareInstanceSecretMaterial (pending) — every caller passes the facts of the same publish as sameCycleFacts, and the start and running paths their host ports (others nil, 3g); returns true when committed (M267 3e) |
+| `publishInstanceStateWithIPHandling` | publishInstanceStateToStore (keepUnresolvedIP), startInstanceAndPublishState (clearUnresolvedIP: just started here, M278), publishRunningInstance (running path; clearUnresolvedIP while uncommittedStartFacts[id] exists, else keepUnresolvedIP, M278 R2.2) |
+| `publishInstanceStateToStore` | (keepUnresolvedIP → publishInstanceStateWithIPHandling, M278) handleInstanceStartError, beginCrashLoopWait, recordSecretDeliveryWait, recordImagePullFailure, ensureImageAvailable (pulling), prepareInstanceSecretMaterial (pending) — every caller passes the facts of the same publish as sameCycleFacts, and the start and running paths their host ports (others nil, 3g); returns true when committed (M267 3e) |
 | `publishRunningInstance` | executeReconciliationCycle (running path, M267 3e) |
 | `initStepChanges` | executeInitializationSteps, executeInitStep (M267 3f S1) |
 
