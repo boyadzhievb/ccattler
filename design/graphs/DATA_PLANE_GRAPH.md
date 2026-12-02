@@ -88,7 +88,7 @@ DataPlaneReconciler.Reconcile(ctx)                   [agent/dataplane.go:55]
 ```
 buildServiceVIPConfigs(ctx)                          [agent/dataplane.go:92]
 ├── factStore.Scan(ScanNetworkVIPs)                  [derived/vip/]
-│   └── parse: serviceName → VIP address
+│   └── types.SplitServiceVIPKey → serviceName, port key or VIP address (M230)
 │   └── factStore.Get(KeyNetworkVIPServicePort(name))
 │       └── parse: port number
 ├── identifyStaleNodes(ctx)                          [agent/dataplane.go:157]
@@ -100,7 +100,7 @@ buildServiceVIPConfigs(ctx)                          [agent/dataplane.go:92]
     └── resolveServiceBackends(ctx, name, vipPort, staleNodeSet)
                                                      [agent/dataplane.go:366]
         ├── factStore.Scan(PrefixEndpoint + "/service/" + name + "/")
-        │   └── parse: instanceID, containerPort, endpointIP:port
+        │   └── types.SplitServiceEndpointKey → skip other (nested) services; instanceID, containerPort (M230)
         ├── FOR EACH endpoint:
         │   ├── IF containerPort != vipPort → SKIP   [multi-port: VIP = first exposed port]
         │   ├── factStore.Get(KeyObservedInstanceNode(id)) → nodeID

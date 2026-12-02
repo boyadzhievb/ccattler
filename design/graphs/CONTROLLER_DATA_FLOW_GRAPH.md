@@ -789,7 +789,8 @@ The node agent is NOT a controller — it runs its own loop (1s ticker + watch e
 | `stateWithControllerStop` | buildDesiredEndpoints, isInstanceWaitingForPlacement (M262) |
 | `parsePlacementsByNode` | DrainController, extractWaitingUnplacedDemand (M262) |
 | `extractWaitingUnplacedDemand` | emitScaleUpRequests (cluster-autoscale), extractRolloutClusterFacts (rollout) |
-| `splitFactKeyIntoEntityAndSuffix` | collectStringValuesBySuffix, collectIntValuesBySuffix |
+| `splitEntityFactKeyAtFirstSlash` | collectStringValuesBySuffix (node, instance, volume keys only; M230) |
+| `splitServiceFieldKey` / `collectServiceStringValuesByField` / `collectServiceIntValuesByField` | every controller service-key reader; see [SERVICE_KEY_GRAPH.md](SERVICE_KEY_GRAPH.md) |
 | `types.SplitServiceResourceKey` | planLayerRewrites, collectRecommendedResources, collectServiceResourceValues, types.CollectEffectiveFirstResourceValues |
 | `types.CollectEffectiveFirstResourceValues` | collectResourceQuantities (controllers), extractServiceResourcesFromFacts (scheduler); the agent follows the same rule per key |
 | `types.LookupResourceKindSpec` / `types.ResourceKindSpecs` | collectResourceQuantities, extractVerticalBoundsByResource, extractCurrentResources, resolveEffectiveResourceChanges, deleteEffectiveResourcesWithoutIntent, buildRemovedVerticalPolicyDeletions, verticalResourceSpecs, scheduler parseServiceRequest, lang validateServiceResourceValues |

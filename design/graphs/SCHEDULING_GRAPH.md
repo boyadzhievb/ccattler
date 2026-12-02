@@ -25,10 +25,12 @@ Scheduler.Reconcile(ctx, facts)                                  :123
 │       ├── FOR EACH types.ResourceKindSpecs() (CPU first): kindSpec.Parse; memory → types.MemoryBytesToMiBRoundedUp
 │       └── parse error → types.WarnUnreadableResourceOnce("scheduler", key, value) → invalid,
 │           no request entry (its placed instances count 0: the stated exception)
-├── extractPlacementConstraints(facts)                           :131/:1801 → map[svc]*servicePlacementConstraint
+├── extractPlacementConstraints(facts)                           :131/:1809 → map[svc]*servicePlacementConstraint
+│   (every desired/service/ reader here splits through splitDesiredServiceFieldKey :234 →
+│    types.SplitServiceFactKey; volume keys through splitServiceVolumeKey :523; M230, SERVICE_KEY_GRAPH.md)
 ├── extractServiceGroupMemberships(facts)                        :133/:2157 → map[svc]groupName
-├── extractServicePriorities(facts)                              :134/:233 → map[svc]int
-├── extractStatefulServices(facts)                               :135/:470 → map[svc]bool
+├── extractServicePriorities(facts)                              :134/:241 → map[svc]int
+├── extractStatefulServices(facts)                               :135/:477 → map[svc]bool
 │
 ├── findUnplacedPendingInstances(instances, placements)          :138/:1429 → []instanceID
 ├── excludeInvalidRequestInstances(unplaced, instances, invalid) :139 [resource_requests.go:75]
@@ -217,12 +219,12 @@ placeGroupedInstances(groupedUnplaced, svcToGroup, state)        :2203
 
 ### rebalancePlacedInstances → detect imbalance → migrate
 ```
-Reconcile → extractRebalancePinnedServices(facts, stateful, invalid) :180/:527
-├── stateful services (extractStatefulServices :470)
+Reconcile → extractRebalancePinnedServices(facts, stateful, invalid) :180/:539
+├── stateful services (extractStatefulServices :477)
 ├── services with an unreadable resource request (size unknown, M243 D5)
 ├── extractSharedVolumeNames(facts)                              :528/:551
 │   └── observed/volume/{name}/access == "shared"
-└── + services with desired/service/{svc}/volume/{vol} where vol not shared
+└── + services with desired/service/{svc}/volume/{vol} (splitServiceVolumeKey :523) where vol not shared
     [absent access mode = exclusive → pinned]
 
 Reconcile → extractNodesUnderPressure(facts, nodes)              :181/:632  (M267 D1)

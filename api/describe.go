@@ -235,7 +235,10 @@ func buildServiceDescribe(ctx context.Context, factStore store.StateStore, event
 
 	endpointFacts, _ := factStore.Scan(ctx, fmt.Sprintf("%s/service/%s/", types.PrefixEndpoint, serviceName))
 	for _, endpointFact := range endpointFacts {
-		describe.Endpoints = append(describe.Endpoints, string(endpointFact.Value))
+		// The scan also returns nested services' endpoints (M230).
+		if endpointServiceName, _, _, isEndpointKey := types.SplitServiceEndpointKey(endpointFact.Key); isEndpointKey && endpointServiceName == serviceName {
+			describe.Endpoints = append(describe.Endpoints, string(endpointFact.Value))
+		}
 	}
 
 	describe.Events = collectRecentEventsForDescribe(ctx, eventLog, serviceName, 10)

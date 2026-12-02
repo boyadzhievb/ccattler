@@ -141,3 +141,19 @@ No data migration. On upgrade the startup report lists any invalid stored names;
   pending_operation[/{port}]` and `…/applied_hash[/{port}]` need nothing: their sub-keys are not DNS labels, so no
   valid name holds them. The registration test accepts a segment after a name that is reserved, not a DNS label, or
   in a family listed as split from the end.
+- 2026-12-02 (lead-developer, task 2.2; to be confirmed by the user): `quota` is a field root (33 roots, not 32).
+  `desired/service/{name}/quota/instances` has no key constructor, so D8's constructor scan did not find it, but the
+  intent resolver (`extractQuotaCeilings`) and the tenant fair scheduler read it. Without the root, a nested name's
+  `…/quota/instances` would be read as a service named `…/quota`.
+- 2026-12-02 (lead-developer, tasks 2.2-2.4; behaviour change to be confirmed by the user): migrating readers fixed
+  three defects of the first-slash or text-prefix readers, beyond hierarchical names:
+  (a) the cloud load balancer split endpoint keys at the first `/`, so a backend's instance ID held `{id}/{port}`
+  and its node was never found; backends now get their node. (b) Every by-name endpoint scan
+  (`endpoint/service/{name}/`: agent data plane, network resolver, `cca describe service`, tenant garbage collector)
+  also returned a nested service's endpoints as the parent's; they now keep only the service's own keys.
+  (c) The tenant garbage collector's `Scan({prefix}{name})` without a trailing `/` also collected services that only
+  share a text prefix (`payments/web` took `payments/webapp`'s effective facts); it now keeps only the service's own.
+- 2026-12-02 (lead-developer, task 2.4): `security/fact_authorizer.RequiredCapabilityForFactWrite` is not migrated.
+  It matches `/secret/`, `/cloud_identity/` and `/image_pull_secret` anywhere in a `desired/service/` key, needs no
+  name, and is stricter (fail-closed) than a split would be; a split would only lower requirements for keys no valid
+  name can produce.
