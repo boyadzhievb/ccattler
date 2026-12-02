@@ -425,7 +425,7 @@ Wanted: a publish of a serving state never leaves an IP from another node. Eithe
 **Proposal (2026-12-02):** [openspec/changes/publish-clears-stale-instance-ip/](openspec/changes/publish-clears-stale-instance-ip/).
 Rechecked in the code on 2026-12-02: still present. Recommended: a publish without an IP deletes `ip` and
 `network/allocation` in the same transaction. "Never `running` without an IP" is rejected: the process runtime
-reports no IP. Waiting for the user's go.
+reports no IP. **User go 2026-12-02**; the lead-developer applies it.
 
 ### Phase 276 — Security and Trust Proven by Evidence (M276)
 
