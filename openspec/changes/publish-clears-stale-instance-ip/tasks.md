@@ -77,7 +77,12 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
   - Push run 46951182215 on 0a45220 (2026-12-02 19:23-19:27 UTC): **success**. "Run e2e cluster test" ran and
     ended `All checks passed` / `TEST PASSED` (cross-node VIP path, backend churn, node failure); PLAY RECAP
     `failed=0 unreachable=0` on all three VMs. Test, CodeQL, Trivy and Pages on 0a45220 passed too.
-- [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
+- [x] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
+  - Deploy Testbed run 46952723215 (workflow_dispatch, 2026-12-02 19:30-19:41 UTC) on 0a45220, the last code
+    commit: **success**, a full run. The summary step resolved `RUN_KIND: full`, workloads
+    airflow,whoami,whoami-multiport,gate-tls, `SKIP_CHECKS` empty, adversarial replay on with all cases, deploy and
+    replay outcomes `success`. Deploy step: `All checks passed` / `TEST PASSED`. Replay: `32 passed, 0 failed, 0
+    skipped`.
 
 ## Review round 1 (2026-12-02, on 48f1503)
 
