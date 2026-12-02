@@ -305,7 +305,8 @@ Next after M282 in the bugs-first queue (user decision 2026-12-01: "put it after
 
 **Proposal (2026-12-02):** [openspec/changes/ansible-leaves-host-firewall-alone/](openspec/changes/ansible-leaves-host-firewall-alone/).
 User decision 2026-12-02 ("do a"): the roles stop changing the firewall, like setup.sh. Both tasks change nothing
-on the deploy and E2E testbeds today (runs 46715842480, 46857414173). Waiting for the user's go.
+on the deploy and E2E testbeds today (runs 46715842480, 46857414173). **User go 2026-12-02**; the lead-developer
+applies it.
 
 ### Phase 293 — Stateful Ordered-Startup Test Times Out Without a Code Change (M293, test bug)
 
