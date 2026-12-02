@@ -65,9 +65,14 @@ Each ticked task records its evidence (command and result, commit, or run ID) un
     `go test ./... -count=1` → 20 packages ok, no FAIL; `gofmt -l integration/ agent/` → empty;
     `golangci-lint run ./integration/... ./agent/...` → `0 issues.`;
     `openspec validate publish-clears-stale-instance-ip --strict` → valid.
-- [ ] 3.2 Independent review: `code-reviewer` (correctness and a patterns review against design/Anti-pattern.md,
+- [x] 3.2 Independent review: `code-reviewer` (correctness and a patterns review against design/Anti-pattern.md,
   each finding recorded as fixed or rejected). At most two rounds; the main session stops after each round and waits
   for the user's go. LOW findings are recorded, not fixed.
+  - Closed after two rounds (sections "Review round 1" and "Review round 2" below). Round 1's HIGH fixed by rework 1
+    (option A); round 2's HIGH fixed by rework 2 (9111cdb red, 725748e fix) on the user's go, without a third
+    round. Main-session check on 725748e: `go test ./agent/ -run
+    'TestPublishRuleHoldsWhenAnyWriteFails|TestAdoptedInstanceWithUnknownIPKeepsPublishedIP' -count=1` → ok. LOWs
+    stay recorded.
 - [ ] 3.3 The push E2E run after the change passes. Record the run ID.
 - [ ] 3.4 A full Deploy Testbed run on the final commit (job summary says `full run`). Record the run ID.
 
