@@ -160,6 +160,18 @@ code-reviewer: **CHANGES REQUESTED** (one HIGH; Codex found the same one). Stopp
   - R2-L3 (untested): a transient empty IP from containerd `Status` right after a start deletes the IP for one
     cycle; the next running publish puts it back.
 
+- **User decision 2026-12-02 ("go"):** apply the suggested fix without a third review round; evidence is the new
+  test failing first, `go test ./...`, the push E2E run and the full Deploy Testbed run. Rework 2 below.
+
+## Rework 2 (retry after an uncommitted start publish)
+
+- [ ] R2.1 Add a sweep case (or a test) where the move target's start publish does not commit (each single-write
+  fault) and a second cycle's running publish follows; it fails when `web-1` is `running` on node-2 beside node-1's
+  `ip` or `network/allocation`. Record it **failing** on 2095f22.
+- [ ] R2.2 While `uncommittedStartFacts[id]` exists, the running publish uses `clearUnresolvedIP`. R2.1, R1.1 and
+  every agent test pass. Docs: Flow 35, INSTANCE_LIFECYCLE_GRAPH.md, design.md (decision record).
+- [ ] R2.3 gofmt, golangci-lint, `go test ./... -count=1`, `go test ./agent/ -race`, `openspec validate --strict`.
+
 ## Review notes
 
 - 2026-12-02, Codex stop-time check, recorded only (stop-hook findings never trigger work): "the integration
