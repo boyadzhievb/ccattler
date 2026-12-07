@@ -97,14 +97,16 @@ lang.WriteCompiledFacts → collectRemovedDeclaredFacts → collectStaleOwnerFac
 has its stored desired/service/{name}/owner deleted (both apply paths; removal authorized like a pruned gate fact)
 
 ServiceOwnerMemo (tenant/owner_memo.go)                        one per request or stream; not shared
-├── NewServiceOwnerMemo                                        state request, audit query, single key
+    the API server builds every memo on Server.serviceOwnerStore (raw store, SetServiceOwnerStore at wiring;
+    M230 group 13): owner lookups for visibility write no audit entry; the reader's own request is audited
+├── NewServiceOwnerMemo                                        state request (key, scan), audit query
 ├── NewStreamServiceOwnerMemo(ctx, store, watchPrefix)         after subscribe, before headers; scans owners under the prefix
 ├── RecordScannedFacts(prefix, facts) :64                      ownersInScannedFacts: owner facts; services without one under the prefix → ""
 ├── ObserveEvent(event)                                        owner put/delete under the prefix → memo updated
 └── OwnerOf(ctx, name)                                         memo, else ResolveTenantForService (kept only if followed)
 
-handleState → ScanVisibleToTeams(prefix) → memo.RecordScannedFacts → IsFactVisibleToTeams(ctx, key, teams, memo)
-handleWatch → NewStreamServiceOwnerMemo → streamWatchEventsAsSSE: memo.ObserveEvent(event) → allowsFactKey(ctx, key, memo)
+handleState → ScanVisibleToTeams(factStore, memo, prefix, teams) → memo.RecordScannedFacts → IsFactVisibleToTeams(ctx, key, teams, memo)
+handleWatch → NewStreamServiceOwnerMemo(serviceOwnerStore) → streamWatchEventsAsSSE: memo.ObserveEvent(event) → allowsFactKey(ctx, key, memo)
     isMissedEventsSignal (api/server.go:902): overflow/compaction, or WatchMultiplexer's missedEventsSignal after a
     dropped event (watchSubscriber.deliverEvent) → a team stream ends; a cluster stream skips it
     the stores send their own EventOverflow before any later event (store.deliverWatchEvent, used by

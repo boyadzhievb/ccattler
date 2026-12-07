@@ -122,6 +122,11 @@ AuthorizedStore.Transaction(ctx, compares, onSuccess, onFailure) :143
 └── inner.Transaction(ctx, compares, onSuccess, onFailure)
 ```
 
+The API server's owner lookups for visibility (every `ServiceOwnerMemo`: state key, state scan, watch, audit
+query, audit follow) read `Server.serviceOwnerStore`, the raw store (`SetServiceOwnerStore`, M230 group 13), so
+they write no entry: through this store each owner read wrote an entry about the same service, which the audit
+follow stream filtered again, without end. The reader's own request is still audited here.
+
 ### logAllowed / logDenied → sanitize + emit
 ```
 logAllowed(ctx, principal, action, target)                     :207
@@ -332,7 +337,7 @@ executeAuditCommand(args)                                      :33
     GET /api/audit?principal=&action=&since=&limit=&denied=true
     │
     ▼
-    handleAudit()                                              api/server.go:1325
+    handleAudit()                                              api/server.go:1335
     ├── Scan "audit/" prefix from store
     ├── json.Unmarshal each → AuditEntry
     ├── apply filters:
@@ -340,9 +345,9 @@ executeAuditCommand(args)                                      :33
     │   ├── action match
     │   ├── since (timestamp)
     │   ├── denied-only flag
-    │   └── tenant scope (non-platform principals)             resolveAuditTenantFilter :1472
-    │       └── newAuditTenantFilter(tenant, NewServiceOwnerMemo)   api/audit_tenant_filter.go:28
-    │           └── matchesAuditFilter :1489 → auditTenantFilter.allowsEntry :39
+    │   └── tenant scope (non-platform principals)             resolveAuditTenantFilter :1482
+    │       └── newAuditTenantFilter(tenant, NewServiceOwnerMemo(serviceOwnerStore))   api/audit_tenant_filter.go:28
+    │           └── matchesAuditFilter :1499 → auditTenantFilter.allowsEntry :39
     │               ├── auditPrincipalHasTenantSegment :67  tenant is a whole "/" segment of the name after the kind → shown
     │               ├── auditTargetService(target) :54  only a desired/service/ key or "service/{name}" (types.AuditServiceTarget, written by handleScale and the policy gate's quota and security denials); a bare name never
     │               ├── service target → ServiceOwnerMemo.OwnerOf == tenant (M230 D12; read error → hidden)
@@ -355,11 +360,12 @@ executeAuditCommand(args)                                      :33
 GET /api/audit?follow=true&...
     │
     ▼
-    handleAuditFollow()                                        api/server.go:1401
+    handleAuditFollow()                                        api/server.go:1411
     ├── Watch "audit/" prefix via store.Watch
     ├── for each new entry:
     │   ├── json.Unmarshal → AuditEntry
-    │   ├── apply filters (tenant filter with a stream memo: no owner events, each owner read)
+    │   ├── apply filters (tenant filter with a stream memo on serviceOwnerStore: no owner events,
+    │   │   each owner read from the raw store, so it writes no audit entry)
     │   └── write SSE: "data: {json}\n\n"
     └── client reads line-by-line → formatted rows
 ```
@@ -394,8 +400,9 @@ startCCattlerServer()                                          :334
 │
 └── configureAndStartAPIServer(factStore, authorizedStore,
         rbacAuthorizer, auditLog, eventLog, config)            :345
-    ├── server.SetEventLog(eventLog)                           :610
-    └── server.SetAuditStore(factStore)                        :611
+    ├── server.SetServiceOwnerStore(factStore)                 :653  raw store for owner lookups, before serving
+    ├── server.SetEventLog(eventLog)                           :655
+    └── server.SetAuditStore(factStore)                        :656
 ```
 
 ---
@@ -553,6 +560,6 @@ watchPrefixWithReconnect (reconnect path)                      :80
 | cmd/cca/command_audit.go:33 | CLI: cca audit query/follow |
 | cmd/cca/command_server.go:334 | Wiring: audit log + event log + projector + API |
 | cmd/cca/helpers.go:312 | AuditLogGCController registration in coreControllers |
-| api/server.go:1221 | handleAudit — query endpoint |
-| api/server.go:1287 | handleAuditFollow — SSE streaming endpoint |
-| api/server.go:1339 | Tenant scoping for non-platform principals |
+| api/server.go:1335 | handleAudit — query endpoint |
+| api/server.go:1411 | handleAuditFollow — SSE streaming endpoint |
+| api/server.go:1482 | Tenant scoping for non-platform principals |
