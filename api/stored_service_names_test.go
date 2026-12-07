@@ -49,9 +49,9 @@ func BenchmarkRefuseStoredNameCollisions(benchmark *testing.B) {
 	}
 }
 
-// BenchmarkFindStoredServiceNameCollisions measures the D5 scan alone on the
+// BenchmarkFindStoredInvalidServiceNames measures the D5 scan alone on the
 // facts of 100 compiled services, without the store read (task 4.2).
-func BenchmarkFindStoredServiceNameCollisions(benchmark *testing.B) {
+func BenchmarkFindStoredInvalidServiceNames(benchmark *testing.B) {
 	var desiredServiceFacts []store.Fact
 	for serviceIndex := 0; serviceIndex < benchmarkStoredServiceCount; serviceIndex++ {
 		serviceName := fmt.Sprintf("svc%d", serviceIndex)
@@ -62,6 +62,6 @@ func BenchmarkFindStoredServiceNameCollisions(benchmark *testing.B) {
 		}
 	}
 	for benchmark.Loop() {
-		types.FindStoredServiceNameCollisions(desiredServiceFacts)
+		types.FindStoredInvalidServiceNames(desiredServiceFacts)
 	}
 }

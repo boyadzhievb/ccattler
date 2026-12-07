@@ -43,17 +43,17 @@ func TestFindStoredServiceNameCollisions(t *testing.T) {
 			KeyDesiredServiceInitStep("payments/checkout", 0), "",
 			KeyDesiredServiceConfigFile("web", "image"), "content",
 		)
-		wantCollisions := []StoredServiceNameCollision{
+		wantCollisions := []StoredInvalidServiceName{
 			{ServiceName: "payments/checkout"},
 			{ServiceName: "payments/image", ReservedSegment: "image", CollidingKey: KeyDesiredServiceImage("payments"), DamagedService: "payments"},
 			{ServiceName: "payments/port", ReservedSegment: "port", CollidingKey: KeyNetworkVIPServicePort("payments"), DamagedService: "payments"},
 			{ServiceName: "web/image", ReservedSegment: "image", CollidingKey: KeyDesiredServiceImage("web"), DamagedService: "web"},
 		}
-		if gotCollisions := FindStoredServiceNameCollisions(facts); !slices.Equal(gotCollisions, wantCollisions) {
+		if gotCollisions := FindStoredInvalidServiceNames(facts); !slices.Equal(gotCollisions, wantCollisions) {
 			t.Errorf("shared key %q: stored invalid names %+v, want %+v", sharedKeyValue, gotCollisions, wantCollisions)
 		}
 	}
-	webImageCollision := StoredServiceNameCollision{ServiceName: "web/image", ReservedSegment: "image",
+	webImageCollision := StoredInvalidServiceName{ServiceName: "web/image", ReservedSegment: "image",
 		CollidingKey: KeyDesiredServiceImage("web"), DamagedService: "web"}
 	for factKey, wantCovered := range map[string]bool{
 		KeyDesiredServiceImage("web"): true, KeyDesiredServiceImage("web/image"): true,
@@ -63,7 +63,7 @@ func TestFindStoredServiceNameCollisions(t *testing.T) {
 			t.Errorf("Covers(%s) = %v, want %v", factKey, !wantCovered, wantCovered)
 		}
 	}
-	nestedName := StoredServiceNameCollision{ServiceName: "payments/checkout"}
+	nestedName := StoredInvalidServiceName{ServiceName: "payments/checkout"}
 	for _, factKey := range []string{KeyDesiredService("payments"), KeyDesiredServiceImage("payments"), KeyDesiredService("payments/checkout")} {
 		if nestedName.Covers(factKey) {
 			t.Errorf("a nested name without a shared key covers %s; applies of payments must go on", factKey)

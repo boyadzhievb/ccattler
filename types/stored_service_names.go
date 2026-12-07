@@ -10,19 +10,29 @@ import (
 	"github.com/boyadzhievb/ccattler/store"
 )
 
-// StoredServiceNameCollision is a service stored before the M230 name rule
-// whose name holds a reserved segment, so its keys are another service's keys.
-type StoredServiceNameCollision struct {
+// StoredInvalidServiceName is a service stored before the M230 name rule
+// whose name is not one DNS label (D5'). When it holds a reserved segment
+// after its first, its keys collide with another service's: CollidingKey and
+// DamagedService are set; a nested name without one (payments/checkout) has
+// them empty and its facts stay its own.
+type StoredInvalidServiceName struct {
 	ServiceName     string // ServiceName is the invalid stored name, e.g. web/image.
-	ReservedSegment string // ReservedSegment is its first reserved segment after the first, e.g. image.
-	CollidingKey    string // CollidingKey is the key it shares with DamagedService, e.g. desired/service/web/image.
-	DamagedService  string // DamagedService is the valid service whose key it shares, e.g. web.
+	ReservedSegment string // ReservedSegment is its first reserved segment after the first, e.g. image ("" if none).
+	CollidingKey    string // CollidingKey is the key it shares with DamagedService, e.g. desired/service/web/image ("" if none).
+	DamagedService  string // DamagedService is the service whose key it shares, e.g. web ("" if none).
 }
 
-// Covers reports whether writing factKey would touch the collision: the
+// Collides reports whether the stored name shares a key with another service.
+func (invalidName StoredInvalidServiceName) Collides() bool {
+	return invalidName.CollidingKey != ""
+}
+
+// Covers reports whether writing factKey would touch a collision: the
 // colliding key itself or a key under it (the invalid service's subtree, D6).
-func (collision StoredServiceNameCollision) Covers(factKey string) bool {
-	return factKey == collision.CollidingKey || strings.HasPrefix(factKey, collision.CollidingKey+serviceNameSeparator)
+// A name that collides with nothing covers no key.
+func (invalidName StoredInvalidServiceName) Covers(factKey string) bool {
+	return invalidName.Collides() && (factKey == invalidName.CollidingKey ||
+		strings.HasPrefix(factKey, invalidName.CollidingKey+serviceNameSeparator))
 }
 
 // collidingKeyBuilders build, for a reserved segment that is not a field
@@ -37,34 +47,34 @@ var collidingKeyBuilders = map[string]func(damagedService string) string{
 	},
 }
 
-// FindStoredServiceNameCollisions finds stored invalid names through their
-// image fact (D5): every desired/service/{name}/image key whose name holds a
-// reserved segment and whose declaration key desired/service/{name} exists
-// (with any value: a marker may be overwritten, D4). Sorted by name.
-func FindStoredServiceNameCollisions(desiredServiceFacts []store.Fact) []StoredServiceNameCollision {
+// FindStoredInvalidServiceNames finds stored invalid names through their image
+// fact (D5'): every desired/service/{name}/image key whose name breaks
+// ValidateServiceName and whose declaration key desired/service/{name}
+// exists (with any value: a marker may be overwritten, D4). Sorted by name.
+func FindStoredInvalidServiceNames(desiredServiceFacts []store.Fact) []StoredInvalidServiceName {
 	storedKeys := make(map[string]bool, len(desiredServiceFacts))
 	for _, fact := range desiredServiceFacts {
 		storedKeys[fact.Key] = true
 	}
-	var collisions []StoredServiceNameCollision
+	var invalidNames []StoredInvalidServiceName
 	for _, fact := range desiredServiceFacts {
 		candidateName, isImageKey := strings.CutSuffix(strings.TrimPrefix(fact.Key, ScanDesiredServices), serviceNameSeparator+"image")
-		if !isImageKey || !strings.HasPrefix(fact.Key, ScanDesiredServices) || !storedKeys[KeyDesiredService(candidateName)] {
+		if !isImageKey || !strings.HasPrefix(fact.Key, ScanDesiredServices) || !storedKeys[KeyDesiredService(candidateName)] ||
+			ValidateServiceName(candidateName) == nil {
 			continue
 		}
-		if collision, collides := describeServiceNameCollision(candidateName); collides {
-			collisions = append(collisions, collision)
-		}
+		invalidNames = append(invalidNames, describeStoredInvalidServiceName(candidateName))
 	}
-	slices.SortFunc(collisions, func(left StoredServiceNameCollision, right StoredServiceNameCollision) int {
+	slices.SortFunc(invalidNames, func(left StoredInvalidServiceName, right StoredInvalidServiceName) int {
 		return strings.Compare(left.ServiceName, right.ServiceName)
 	})
-	return collisions
+	return invalidNames
 }
 
-// describeServiceNameCollision returns the collision of a name holding a
-// reserved segment after its first, or false for a name without one.
-func describeServiceNameCollision(serviceName string) (StoredServiceNameCollision, bool) {
+// describeStoredInvalidServiceName returns the stored name with its collision:
+// the first reserved segment after the first gives the colliding key and the
+// damaged service; without one the name collides with nothing.
+func describeStoredInvalidServiceName(serviceName string) StoredInvalidServiceName {
 	nameSegments := strings.Split(serviceName, serviceNameSeparator)
 	for segmentIndex := 1; segmentIndex < len(nameSegments); segmentIndex++ {
 		reservedSegment := nameSegments[segmentIndex]
@@ -76,8 +86,8 @@ func describeServiceNameCollision(serviceName string) (StoredServiceNameCollisio
 		if buildCollidingKey, isSubKeySegment := collidingKeyBuilders[reservedSegment]; isSubKeySegment {
 			collidingKey = buildCollidingKey(damagedService)
 		}
-		return StoredServiceNameCollision{ServiceName: serviceName, ReservedSegment: reservedSegment,
-			CollidingKey: collidingKey, DamagedService: damagedService}, true
+		return StoredInvalidServiceName{ServiceName: serviceName, ReservedSegment: reservedSegment,
+			CollidingKey: collidingKey, DamagedService: damagedService}
 	}
-	return StoredServiceNameCollision{}, false
+	return StoredInvalidServiceName{ServiceName: serviceName}
 }
