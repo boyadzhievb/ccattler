@@ -739,48 +739,6 @@ Found in the M238 security audit (2026-11-17), pre-existing. The containerd runt
 
 Split from M233 (user decision 2026-11-16). Today every in-place restart runs `ContainerdRuntime.Start` → `Stop` → CNI teardown → new network namespace → new IP from `host-local`, so endpoints, VIP backends and eBPF identity entries churn and messages refer to old IPs. Wanted: as with Kubernetes' pod sandbox, an instance's network namespace and CNI attachment outlive its container; an in-place restart reuses them and only removing the instance tears them down. Failure cases to design: namespace left behind after an agent crash, removal during a back-off, CNI state after a node reboot. To be proposed as an OpenSpec change when work starts.
 
-### Phase 230 — Hierarchical Service Names Overwrite Other Services (M230, bug)
-
-Found by the M217 security audit (2026-11-16), verified: service facts live at `desired/service/{name}/{field}` and a hierarchical name may contain `/`, so the declaration marker of `web/image` (`desired/service/web/image = ""`) is the same key as service `web`'s image. Probe: compiling `service web { image good:1 }` and `service web/image { image evil:1 }` emits `desired/service/web/image` twice, `"good:1"` then `""`; apply writes in order, so `web`'s image is left empty. The same holds for any field name (`web/instances`, `web/scale/horizontal/max`, `web/secret/…`). Any `workload.create` holder can damage a service that shares the prefix. M217 made its count check immune (it reads every value of a key), but the facts are still overwritten. Related: `/api/scale` refuses hierarchical names (`ValidateResourceName`), and the intent resolver ignores counts of hierarchical services (`collectIntValuesBySuffix` splits at the first `/`).
-
-To be proposed as an OpenSpec change when work starts. Open questions for the proposal:
-- Refuse at compile time any configuration whose compiled facts write one key twice (generic), or refuse hierarchical names whose last segments equal a service field (targeted)?
-- Check against the store too: a name applied later can collide with a service applied earlier, in another configuration
-- Long-term: move service fields under their own key level (`desired/service/{name}/spec/{field}` or an escaped name) so the key space cannot collide — a key migration, compare M175's `network/dns/service/` note
-- Existing clusters: a startup or lint listing of names that already collide
-
-**Moved here from M175 (2026-12-01), the same root, nested names in flat key spaces; verified on master at fb720a5:**
-- **Nested services get no VIP and no service DNS.** `extractServiceExposedPorts` (controllers/helpers.go:196)
-  reads `desired/service/{name}/expose/{port}` with the name as the first path segment only. For
-  `payments/checkout/expose/8080`, the second segment is `checkout`, so the port is skipped and the network
-  controller assigns no VIP or DNS.
-- **A service named `hostname/x` or `instance/x` would collide with the DNS sub-namespaces.**
-  - Service DNS keys share `network/dns/` with the `hostname/` and `instance/` records of other controllers.
-  - Master skips those two prefixes (`isControllerOwnedDNSKey`, controllers/network.go:163-177, e0f0647).
-  - Today the collision is hidden only because nested services get no DNS key at all (above). It becomes real
-    when they do.
-  - The fix is a key migration to `network/dns/service/{name}`.
-- The superseded branch `origin/fix/network-dns-ownership-loop` (2026-11-07) skipped every name with `/`. It hid
-  nested services' DNS instead of fixing it, so it is not the fix for this.
-- **Wanted, in addition to the questions above:**
-  - nested services get a VIP and service DNS like flat ones;
-  - service DNS keys move to `network/dns/service/`, so no service name can reach another controller's records;
-  - failing tests first.
-
-**Proposal revised (2026-12-02):** [openspec/changes/hierarchical-service-names/](openspec/changes/hierarchical-service-names/).
-User decision 2026-12-02 ("yes"): restart on master from the 2026-11-16 proposal (option A); the branch
-`m230-hierarchical-service-names` is reference only, never rebased. Added: name segments are DNS labels and `port`
-is reserved (VIP keys collide too); nested services get a VIP and the DNS name `checkout.payments.cca.local`;
-`network/dns/{service}` is removed rather than moved (nothing reads it). **User go 2026-12-02**; the lead-developer applies it.
-
-**Revised 2026-12-07 (user decision): flat names and explicit ownership.** Nested names' container names hold `/`, so
-service names became one DNS label (`/` refused on every write path and in network allow/deny), and a service's
-tenant comes only from `owner` (omitted = platform scope). Nested VIP/DNS, nested hostnames and reserved segments
-were dropped; the key splitter, the reader migration, the three old defect fixes and the startup report stayed.
-Checklist and evidence: the change's `tasks.md`.
-
-Note from M275 (2026-11-24): M275 moves the service key constructors out of `types/keys.go` into `types/keys_*.go`. The branch's `TestEveryServiceKeyConstructorUsesARegisteredRoot` parses `keys.go` only and requires at least 90 constructors, so after the rebase it fails until it parses every non-test file in `types`. Record that change as a decision in the change's `design.md`.
-
 ### Phase 218 — CLI Remote Correctness (M218)
 
 Found in M214 run 1 (2026-11-12). The CLI behaves as if it ran on the control plane.
@@ -1202,7 +1160,6 @@ stays after the open bugs.
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
-| M230 — Hierarchical Service Names Overwrite Other Services | 230 | Bug fix (M217 security audit): a service named `web/image` or `web/instances` compiled its declaration to a key of service `web`, so applying it blanked `web`'s image or count. Service names are now one DNS label: a name with `/` is refused by apply, simulate, lint and scale, and so is a nested reference in network allow/deny. A service's tenant comes only from its `owner` field; without `owner` it is platform-scoped (only cluster-scope grants see or manage it, no tenant quota, never removed with a tenant), and an apply without `owner` removes a stored one. Team readers see a service's desired facts, status and audit entries by its owner, and a team watch ends when it misses an event. Stored names with `/` are reported at server start, and an apply that writes a key one of them collides on is refused. The unused `network/dns/{service}` facts are removed. Also fixed: cloud load balancer backends never found their node, nested services' endpoints were listed as the parent's, and tenant cleanup took services whose names merely started with the tenant's name. |
 | M296 — Team Readers See Every Service's Non-Desired Facts | 296 | Bug fix (found 2026-12-07 during the M230 revision): a reader with a team-scoped `workload.read` grant got every service's effective, observed, endpoint, intent, network and derived facts through `/api/state` and `/api/watch`; only desired service facts were filtered by tenant. The fix is decided with the user in the proposal. |
 | M265 — Controllers Read Watched Prefixes at Different Revisions | 265 | Bug fix (found in the M262 testbed check, 2026-11-23): a controller read each watched prefix at a different store revision, so one reconcile could see a state that never existed (seen: the scheduler wrote unplaced facts for an instance GC had just removed). All prefixes of a reconcile are now read at one revision. |
 | M266 — Agents Rewrite Unchanged Instance State Every Second | 266 | Bug fix (found in the M262 testbed check, 2026-11-23): every agent rewrote each running instance's unchanged state once per second, an etcd write per instance per second that woke every controller watching instances. The agent now writes only a changed state, and the test store behaves like etcd for unchanged writes in transactions, so such loops fail unit tests. |

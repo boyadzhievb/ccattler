@@ -42,8 +42,7 @@ it (the team is a whole `/` segment of the principal's name after the kind: `ser
 `desired/service/` key or `service/{name}`, as scale requests and the policy gate's quota and security denials log
 it), or when another target has the team as a whole segment. A bare name such as `dsl` or `cluster` is never a
 service target.
-Rules and tests: [service-ownership spec](../openspec/changes/hierarchical-service-names/specs/service-ownership/spec.md)
-(moves to `openspec/specs/service-ownership/` when M230 is archived).
+Rules and tests: [service-ownership spec](../openspec/specs/service-ownership/spec.md).
 
 ## Service Names (M230)
 
@@ -52,8 +51,7 @@ A service name is exactly **one DNS label** (`checkout`, `payments-api`): lowerc
 team as `owner`. The team goes in `owner`, not in the name, and names stay unique across the cluster. Apply (both
 paths), `cca apply --simulate`, `cca lint`, the scale API, and service references in network `allow`/`deny` rules
 (`any` and `*` excepted) all apply the rule. DNS answers `{service}.cca.local` for one label only. Rules and tests:
-[service-naming spec](../openspec/changes/hierarchical-service-names/specs/service-naming/spec.md) (moves to
-`openspec/specs/service-naming/` when M230 is archived). How stored keys are split: Flow 32 in
+[service-naming spec](../openspec/specs/service-naming/spec.md). How stored keys are split: Flow 32 in
 [runtime-invariant-flows.md](runtime-invariant-flows.md) and [SERVICE_KEY_GRAPH.md](graphs/SERVICE_KEY_GRAPH.md).
 
 **Names stored before the rule.** A store may still hold a name with `/` from an older release. The server never

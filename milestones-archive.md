@@ -2455,6 +2455,28 @@ after an agent restart with no IP).
     agent that crashes between the start and its first publish. Recovering the IP on adoption would be its own
     milestone.
 
+### Phase 230 — Hierarchical Service Names Overwrite Other Services (M230, bug)
+
+Found by the M217 security audit (2026-11-16), verified: service facts live at `desired/service/{name}/{field}` and a hierarchical name may contain `/`, so the declaration marker of `web/image` (`desired/service/web/image = ""`) is the same key as service `web`'s image. Probe: compiling `service web { image good:1 }` and `service web/image { image evil:1 }` emits `desired/service/web/image` twice, `"good:1"` then `""`; apply writes in order, so `web`'s image is left empty. The same holds for any field name (`web/instances`, `web/scale/horizontal/max`, `web/secret/…`). Any `workload.create` holder can damage a service that shares the prefix. M217 made its count check immune (it reads every value of a key), but the facts are still overwritten. Related: `/api/scale` refuses hierarchical names (`ValidateResourceName`), and the intent resolver ignores counts of hierarchical services (`collectIntValuesBySuffix` splits at the first `/`).
+
+Moved here from M175 (2026-12-01), the same root: nested services got no VIP and no service DNS
+(`extractServiceExposedPorts` read the name as the first path segment only), and service DNS keys shared
+`network/dns/` with the `hostname/` and `instance/` records of other controllers.
+
+**Proposal (2026-11-16, restarted on master 2026-12-02):** [openspec/changes/archive/2026-12-07-hierarchical-service-names/](openspec/changes/archive/2026-12-07-hierarchical-service-names/).
+**User go 2026-12-02**; the lead-developer applied it. **Revised 2026-12-07 (user decision): flat names and explicit
+ownership.** Nested names' container names hold `/`, so service names became one DNS label (`/` refused on every
+write path and in network allow/deny), and a service's tenant comes only from `owner` (omitted = platform scope).
+Nested VIP/DNS, nested hostnames and reserved segments were dropped; the key splitter, the reader migration, the
+three old defect fixes and the startup report stayed. `network/dns/{service}` was removed (nothing read it).
+- **Released as v1.108.0-beta (2026-12-07).**
+  - Closing run: 47903886212 (full, on 3d6e022, replay 37/0/0). Push E2E: 47904590231. By-hand check on the deploy
+    cluster: 20/20.
+  - Review: 2 rounds (round 1: 2 HIGH and its MEDIUMs, all fixed; round 2: 1 MEDIUM, fixed), plus one pass on the audit
+    follow loop fix (user decision A: owner lookups for visibility read the raw store; the loop wrote 785 audit
+    entries in 7 s on the deploy cluster). The record is in the archived tasks.md, including the 15 LOWs.
+  - Follow-ups: M296 (next in the queue), the M206 prune item, M295, M297.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
@@ -2665,5 +2687,6 @@ after an agent restart with no IP).
 | M292 — Push E2E Runs Show Green Without Testing | 292 | Testbed (found 2026-12-01): push E2E runs could skip the cluster test and still report success, and none ran it from 2026-11-10 to 2026-12-01. Every E2E run now runs the cluster test, a run that can't fails red, and a test refuses any way of skipping it again. |
 | M291 — The Ansible Roles Open etcd and Other Ports in the Host Firewall | 291 | Bug fix (found by a trial EGM review of the M286 proposal, 2026-12-01): on hosts running ufw, the Ansible common role opened 2379/tcp (etcd clients), 9770/tcp, 4789/udp and the gate ports to any source, and it set the iptables FORWARD policy to ACCEPT on every host, though CCattler manages no host firewall. The roles now change no host firewall: the ufw and FORWARD-policy tasks are gone, the controlplane run shows the firewall commands setup.sh prints, and a test fails if a role touches the host firewall again. The deploy guide names the rules earlier releases left on upgraded hosts and how to remove them. |
 | M278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown | 278 | Bug fix (found in the M267 round-9 review, 2026-11-24): when an instance's IP could not be resolved, its state was published without an IP and the old value stayed, so after a move the target could show `running` with the source's IP and traffic went there. Now the publish after an agent starts a container, and its retries, clear an IP the agent did not resolve, while containers adopted after an agent restart keep their known IP. One gap is accepted: a target agent that crashes between the start and its first publish. |
+| M230 — Hierarchical Service Names Overwrite Other Services | 230 | Bug fix (M217 security audit): a service named `web/image` or `web/instances` compiled its declaration to a key of service `web`, so applying it blanked `web`'s image or count. Service names are now one DNS label: a name with `/` is refused by apply, simulate, lint and scale, and so is a nested reference in network allow/deny. A service's tenant comes only from its `owner` field; without `owner` it is platform-scoped (only cluster-scope grants see or manage it, no tenant quota, never removed with a tenant), and an apply without `owner` removes a stored one. Team readers see a service's desired facts, status and audit entries by its owner, and a team watch ends when it misses an event. Stored names with `/` are reported at server start, and an apply that writes a key one of them collides on is refused. The unused `network/dns/{service}` facts are removed. Also fixed: cloud load balancer backends never found their node, nested services' endpoints were listed as the parent's, and tenant cleanup took services whose names merely started with the tenant's name. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.
