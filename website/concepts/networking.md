@@ -136,9 +136,9 @@ Network policies reference service identities, not IP addresses or label selecto
 
 ```hcl
 network {
-    allow frontend/web -> payments/checkout port 443
-    allow payments/checkout -> payments/database port 5432
-    deny frontend/web -> payments/database
+    allow web -> checkout port 443
+    allow checkout -> database port 5432
+    deny web -> database
 }
 ```
 

@@ -9,7 +9,7 @@ CCattler takes a different approach to container orchestration. Where Kubernetes
 | Cluster | Fact Store + Agents | No explicit cluster object — nodes register by writing facts |
 | Pod | Instance + Group | An instance is one container; groups share network/volumes |
 | Deployment / ReplicaSet | Service fact + Instance controller | `desired=5, actual=3` → create 2 more. No object chain |
-| Namespace | Tenant + hierarchical paths | `/payments/checkout` instead of `namespace: payments` |
+| Namespace | Tenant + `owner` | `service checkout { owner payments }` instead of `namespace: payments` |
 | Control Plane | Runner + Controllers + Store | Controllers are stateless rule engines, not resource managers |
 | Reconciliation loop | `facts → controllers → changes → agents → observations → repeat` | Single loop for all capabilities |
 | YAML manifests | `.cca` domain language | Human-readable intent, not serialized API objects |
@@ -105,9 +105,9 @@ application autoscaler → desired workload → scheduler → unsatisfied capaci
 
 ```hcl
 network {
-    allow frontend/web -> payments/checkout port 443
-    allow payments/checkout -> payments/database port 5432
-    deny frontend/web -> payments/database
+    allow web -> checkout port 443
+    allow checkout -> database port 5432
+    deny web -> database
 }
 ```
 

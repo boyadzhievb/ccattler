@@ -120,11 +120,11 @@ tenant payments {
 }
 
 network {
-    allow frontend/web -> payments/checkout port 443
-    deny frontend/web -> payments/database
+    allow web -> checkout port 443
+    deny web -> database
 }
 
-export platform/dns {
+export dns {
     allow frontend
     allow payments
 }
@@ -163,6 +163,10 @@ cluster scaling and the rollout reason use. It reads the effective request (from
 desired one. A stored value that cannot be read (written before this check existed) leaves new instances of the
 service unplaced with `invalid_resource_request`, shown by `cca status`; re-apply the configuration to fix it.
 Behaviour: `openspec/specs/resource-requests`; the chain: Flow 10 of `runtime-invariant-flows.md`.
+
+## Service Names and Owner
+
+A service name is one DNS label (lowercase letters, digits and `-`, at most 63 characters), unique across the cluster. A name with `/` is refused at compile, apply, simulate, lint and scale, and so is a network `allow`/`deny` rule that references one (`any` and `*` excepted). The owning tenant is `owner <tenant>` in the service block, stored as `desired/service/{name}/owner`; without it the service is platform-owned. Behaviour: the service-naming and service-ownership specs of M230; tenancy: [multi-tenancy.md](multi-tenancy.md).
 
 ## Rolling Updates
 

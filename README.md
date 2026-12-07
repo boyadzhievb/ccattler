@@ -144,8 +144,8 @@ role developer {
 }
 
 network {
-    allow frontend/web -> payments/checkout port 443
-    deny frontend/web -> payments/database
+    allow web -> checkout port 443
+    deny web -> database
 }
 ```
 

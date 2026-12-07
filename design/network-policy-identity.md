@@ -10,8 +10,8 @@ Policy is declared by identity but enforced by address:
 
 ```
 network {
-    allow frontend/web -> payments/checkout port 443
-    deny  frontend/web -> payments/database
+    allow web -> checkout port 443
+    deny  web -> database
 }
 ```
 
@@ -70,7 +70,7 @@ cannot drift from the declarations.
 
 - `--network-policy enforce|audit|off` on the agent, default `audit` first:
   drops are counted and logged with identities, not applied.
-- `cca get network-drops` (or `cca events`) shows `frontend/web → payments/database:5432 denied`,
+- `cca get network-drops` (or `cca events`) shows `web → database:5432 denied`,
   named by identity, not IP.
 - nftables path stays as fallback until the M197 elimination gate.
 

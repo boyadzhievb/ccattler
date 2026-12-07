@@ -26,18 +26,21 @@ tenant frontend {
 
 Creating a tenant automatically provisions: identity scope, quota, network boundary, secret space, and audit stream.
 
-## Hierarchical naming
+## Service ownership
 
-Services live under their tenant's path:
+A service name is one DNS label (`checkout`, not `payments/checkout`), unique across the cluster. Its tenant is
+named with `owner`:
 
+```hcl
+service checkout {
+    image registry.example/checkout:1.4
+    owner payments
+}
 ```
-/frontend/web
-/payments/checkout
-/payments/database
-/platform/dns
-```
 
-Each tenant owns its subtree — `/payments/*` is naturally isolated.
+The owner decides who sees the service, whose quota and fair share it counts toward, and what tenant deletion
+removes. A service without `owner` belongs to the platform: only cluster-wide readers see it, and it counts toward no
+tenant. A name with `/` is refused, with a hint to use `owner` instead.
 
 ## Resource quotas
 
@@ -68,9 +71,9 @@ No label selectors. Policies reference service identities:
 
 ```hcl
 network {
-    allow frontend/web -> payments/checkout port 443
-    allow payments/checkout -> payments/database port 5432
-    deny frontend/web -> payments/database
+    allow web -> checkout port 443
+    allow checkout -> database port 5432
+    deny web -> database
 }
 ```
 
@@ -83,7 +86,8 @@ Secrets belong to tenants. Only explicitly granted services receive them:
 ```hcl
 secret payments/database.password
 
-service payments/checkout {
+service checkout {
+    owner payments
     secret payments/database.password {
         mount "/run/secrets/db-password"
     }
@@ -97,13 +101,13 @@ The scheduler and network controller never see plaintext secrets.
 Cross-tenant infrastructure via exports:
 
 ```hcl
-export platform/dns {
+export dns {
     allow frontend
     allow payments
 }
 ```
 
-Consumers declare `uses platform/dns`. The export is explicit — no service is accidentally exposed.
+Consumers declare `uses dns`. The export is explicit — no service is accidentally exposed.
 
 ## Tenant lifecycle
 

@@ -162,6 +162,8 @@ exec java -jar -Dspring.profiles.active=ci app.jar
 
 **Signal handling:** Since commands run inside `sh`, the shell process is PID 1. For clean shutdown, prefix long-running processes with `exec` (e.g., `command "exec java -jar app.jar"`) so the process replaces the shell and receives SIGTERM directly.
 
+**Names and owner:** a service name is one DNS label (lowercase letters, digits and `-`, at most 63 characters) and is unique across the cluster; `payments/checkout` is refused. Name the owning tenant with `owner payments` inside the block. Without `owner`, the service belongs to the platform: only cluster-wide readers see it and it counts toward no tenant's quota. Network rules must reference valid service names (or `any`).
+
 ### volume
 
 Persistent storage declaration.
@@ -280,8 +282,8 @@ Identity-based network policies.
 
 ```hcl
 network {
-    allow frontend/web -> payments/checkout port 443
-    deny frontend/web -> payments/database
+    allow web -> checkout port 443
+    deny web -> database
 }
 ```
 
@@ -290,7 +292,7 @@ network {
 Share a service across tenants.
 
 ```hcl
-export platform/dns {
+export dns {
     allow frontend
     allow payments
 }
@@ -304,6 +306,7 @@ export platform/dns {
 | `image` | service | Container image reference |
 | `command` | service | Container command override (shell string) |
 | `instances` | service | Desired instance count |
+| `owner` | service | Owning tenant (none: platform-owned) |
 | `expose` | service | Port to expose |
 | `resources` | service | Resource constraints block |
 | `cpu` | resources | CPU allocation (millicores: `500m`) |

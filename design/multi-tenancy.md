@@ -10,44 +10,51 @@ tenant frontend
 tenant platform
 ```
 
-Every resource carries an owner: `owner(service:checkout, payments)`. Ownership drives authorization, quotas, and cleanup.
-
-## Hierarchical Naming
-
-Filesystem-style paths instead of namespace prefixes:
+A service's owner is written in its configuration and stored as `desired/service/{name}/owner`:
 
 ```
-/frontend/web
-/payments/checkout
-/payments/database
-/platform/dns
+service checkout {
+    image registry.example/checkout:1.4
+    owner payments
+}
 ```
 
-Tenant owns its subtree — `/payments/*` is naturally isolated.
+Ownership drives visibility, quotas, fair share and cleanup. It comes only from the owner fact, never from the name.
+A service without `owner` is **platform-owned**: it has no tenant. That is not a tenant named `platform` and not the
+`platform` user group. A platform-owned service is visible only to cluster-scope `workload.read` grants (a
+`team/platform` grant does not see it), counts toward no tenant's quota or fair share, and is never removed by tenant
+deletion, tenant garbage collection or export cleanup. One resolver, `TenantRegistry.ResolveTenantForService`, answers
+for every component; when the owner fact cannot be read (an error other than not found), visibility hides the
+service, quota admission and the policy gate refuse, and cleanup skips it, so nothing treats it as platform-owned.
+Rules and tests: [service-ownership spec](../openspec/changes/hierarchical-service-names/specs/service-ownership/spec.md)
+(moves to `openspec/specs/service-ownership/` when M230 is archived).
 
-### The name rule (M230)
+## Service Names (M230)
 
-A service name is stored in its fact keys (`desired/service/payments/checkout/image`), so a segment of the name may
-not look like a key segment. Every segment is a DNS label, and no segment after the first may be a reserved segment:
-a service field root (`image`, `instances`, `config`, …) or a per-service sub-key (`port`, `allow`, `uses`). So
-`payments/checkout/api` and `payments/cpu` are valid, while `web/image` is refused, because its keys would be the keys
-of `web`. The first segment is never checked, so a flat service named `image` stays valid. Apply (both paths),
-`cca apply --simulate`, `cca lint` and the scale API all refuse such a name. Rules and tests:
+A service name is exactly **one DNS label** (`checkout`, `payments-api`): lowercase letters, digits and `-`, at most
+63 characters. A name with `/` (`payments/checkout`) is refused, with a hint to give the service a flat name and its
+team as `owner`. The team goes in `owner`, not in the name, and names stay unique across the cluster. Apply (both
+paths), `cca apply --simulate`, `cca lint`, the scale API, and service references in network `allow`/`deny` rules
+(`any` and `*` excepted) all apply the rule. DNS answers `{service}.cca.local` for one label only. Rules and tests:
 [service-naming spec](../openspec/changes/hierarchical-service-names/specs/service-naming/spec.md) (moves to
-`openspec/specs/service-naming/` when M230 is archived); how keys are split: Flow 32 in
+`openspec/specs/service-naming/` when M230 is archived). How stored keys are split: Flow 32 in
 [runtime-invariant-flows.md](runtime-invariant-flows.md) and [SERVICE_KEY_GRAPH.md](graphs/SERVICE_KEY_GRAPH.md).
 
-**Names stored before the rule.** A store may still hold such a name from an older release (for example `web` and
-`web/image`, which share `desired/service/web/image`, whichever was applied last wins its value). The server does not
-reinterpret those facts. Instead:
+**Names stored before the rule.** A store may still hold a name with `/` from an older release. The server never
+deletes, renames, reinterprets or stops it: reads keep splitting its keys as before, and it keeps its own facts, VIP
+and instances. When it has a reserved segment after its first (a service field root such as `image` or `instances`,
+or a sub-key `port`, `allow`, `uses`), its keys collide with another service's: `web` and `web/image` share
+`desired/service/web/image`, which holds one value, and the key's original owner cannot be determined. Instead:
 
-- At startup, `cca server` logs a warning per invalid name, with fields `service` (`web/image`), `reserved_segment`
-  (`image`), `colliding_key` (`desired/service/web/image`) and `possibly_damaged_service` (`web`), and keeps running.
-- An apply that would write the colliding key, or a key under it, is refused with the same details (HTTP 400), so
-  the damage cannot grow; applies of unrelated services go on as before.
-- Removing the invalid service comes with M206 (Apply Ownership & Prune: pruning removes it and keeps or restores the
-  surviving service's facts); until then an operator sees the warning at every start and the refusal for the
-  affected service.
+- At startup, `cca server` logs a warning per stored invalid name. A colliding one is logged with fields `service`
+  (`web/image`), `reserved_segment` (`image`), `colliding_key` (`desired/service/web/image`) and
+  `possibly_damaged_service` (`web`); any other one (`payments/checkout`) only with `service`, as no longer valid.
+  The server keeps running.
+- An apply that would write a colliding key, or a key under it, is refused with the same details (HTTP 400), so the
+  damage cannot grow; applies of unrelated services, and next to names that collide with nothing, go on as before.
+- Such a stored service is platform-owned unless it has an owner fact.
+- Removing the invalid service comes with M206 (Apply Ownership & Prune); until then an operator sees the warning at
+  every start, and the refusal for a colliding service.
 
 ## Resource Quotas
 
@@ -85,9 +92,9 @@ No label selectors. Policies reference service identities:
 
 ```
 network {
-    allow frontend/web -> payments/checkout port 443
-    allow payments/checkout -> payments/database port 5432
-    deny frontend/web -> payments/database
+    allow web -> checkout port 443
+    allow checkout -> database port 5432
+    deny web -> database
 }
 ```
 
@@ -106,13 +113,13 @@ Secrets belong to tenants. Only explicitly granted services receive them. Schedu
 Cross-tenant infrastructure via exports:
 
 ```
-export platform/dns {
+export dns {
     allow frontend
     allow payments
 }
 ```
 
-Consumers declare `uses platform/dns`.
+Consumers declare `uses dns`.
 
 ## Tenant Lifecycle
 
