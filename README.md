@@ -210,7 +210,7 @@ ccattler/
 
 ## Status
 
-Beta. 175 milestones complete (latest release `v1.74.0-beta`): from the core fact store through distributed state, multi-host deployment, authorization, cloud providers, stateful workloads, gate TLS termination, eBPF data plane, and encrypted secret delivery to nodes. About 2,000 Go test functions. CI runs unit, security, and authentication tests and a 3-VM end-to-end cluster test on every push; a deploy-cluster test runs real workloads (including Airflow) before releases. Work in progress and upcoming milestones: [milestones.md](milestones.md); release notes: [changelog](website/changelog.md).
+Beta. 194 milestones complete (latest release `v1.108.0-beta`): from the core fact store through distributed state, multi-host deployment, authorization, cloud providers, stateful workloads, gate TLS termination, eBPF data plane, and encrypted secret delivery to nodes. About 2,600 Go test functions. CI runs unit, security, and authentication tests and a 3-VM end-to-end cluster test on every push; a deploy-cluster test runs real workloads (including Airflow) before releases. Work in progress and upcoming milestones: [milestones.md](milestones.md); release notes: [changelog](website/changelog.md).
 
 ## Documentation
 
