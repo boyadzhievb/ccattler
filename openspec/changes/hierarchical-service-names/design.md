@@ -2,10 +2,15 @@
 
 ## Context
 
-See proposal.md (Why) and the two delta specs for the required behaviour. The end-to-end chain is a new Flow 32 in `design/runtime-invariant-flows.md` ("Service Names and Fact Keys"), written as task 1.1; this document explains the choices behind it.
+See proposal.md (Why) and the three delta specs (service-naming, service-discovery, service-ownership) for the required behaviour. The end-to-end chain is a new Flow 32 in `design/runtime-invariant-flows.md` ("Service Names and Fact Keys"), written as task 1.1; this document explains the choices behind it.
 
 Revised 2026-12-02 (user decision: restart on master from this design, reusing the 2026-11-16 branch
 `m230-hierarchical-service-names` only as reference; D8-D10 added for the items moved from M175).
+
+**Revised 2026-12-07 (user decisions, see "Revision 2026-12-07" below): service names are one DNS label, the tenant
+comes only from `owner`, an omitted owner means platform scope, and the splitter and reserved-segment list stay for
+names stored by earlier releases.** D3, D5 and D8 change, D9 is withdrawn, D11-D14 are added; the other decisions
+stand.
 
 Current state, verified in code (2026-11-16; constructor count and files rechecked on master 2026-12-02):
 
@@ -23,12 +28,16 @@ Current state, verified in code (2026-11-16; constructor count and files recheck
 
 **Goals:**
 - After this change no new write can create a key that two services claim, and every reader agrees which service a key belongs to.
-- Hierarchical services work end to end, counts included.
-- Damage already in a store is visible and cannot get worse.
+- A service name is one DNS label everywhere it is used (keys, VIP, DNS, hostnames, container names).
+- A service's tenant comes only from its `owner`, the same way in every component.
+- Damage already in a store is visible and cannot get worse; stored services are never stopped or reinterpreted.
 
 **Non-Goals:**
-- Repairing or removing damaged services (M206, see Follow-ups).
+- Repairing, renaming or removing stored invalid services (M206, see Follow-ups).
 - Changing the key layout (option B).
+- Making a stored nested service's container name valid: on containerd and nerdctl it cannot create containers, as
+  in every earlier release (runtime/container.go:987, runtime/containerd.go:822).
+- The visibility of non-desired service facts and instance facts to team readers (M296).
 
 ## Decisions
 
@@ -42,12 +51,14 @@ The generic first-slash splitter stays for non-service entities (nodes, instance
 Alternative: keep the search from the end (`scoped_query.go`) — rejected: a dynamic field path (`config/env/image`) would be cut at the wrong place.
 
 ### D3. The name rule lives in `types` and every write path calls it
+*Changed 2026-12-07: the rule is now one DNS label (Revision 2026-12-07, D3'). The callers below stay.*
 `types.ValidateServiceName(name)` refuses a name whose segment after the first is a registered root, naming that segment. Callers: `lang.Compile` (covers apply through the policy gate and direct, `cca apply --simulate`, `cca run`), `cca lint`, `handleScale` (which already refuses `/` through `ValidateResourceName`; the new check runs as well so the rule does not depend on that). The first segment is exempt, so a flat service named `image` stays valid (its keys are `desired/service/image/image`, which D2 splits correctly).
 
 ### D4. A declaration is an empty-valued marker
 `collectDeclaredServiceKeys` and any other "is it declared" check accept `desired/service/{name}` only with an empty value. Order cases, both tested: `web` then `web/image` leaves `desired/service/web/image = ""` (marker wins, `web`'s image is damaged); `web/image` then `web` leaves it `"nginx:1.28"` (`web/image` is not declared any more). In both cases no field fact declares a service.
 
 ### D5. Stored invalid names are found through their image fact
+*Extended 2026-12-07: every stored name with `/` is reported, colliding or not (Revision 2026-12-07, D5').*
 Markers can be overwritten (D4), so the startup scan does not rely on them: every compiled service has an image fact, `desired/service/{name}/image`. The scan takes every key under `desired/service/` that ends in `/image`, treats the part before it as a candidate name, and reports the candidates that break D3, with the colliding key (`desired/service/{prefix}/{root}`) and the service `{prefix}` it may have damaged. Reported at `cca server` startup through the logger; the server keeps running (user decision).
 
 ### D6. Applies cannot deepen stored damage
@@ -55,9 +66,11 @@ On both apply paths (the M217 `AdmissionCheck` hook on the policy gate, and the 
 Alternative: refuse the whole cluster's applies while any invalid name exists — rejected: unrelated services must stay manageable.
 
 ### D7. Migrate readers by package, behind the round-trip test
-Every reader classified in task 2.1 as splitting a service key moves to D2. The round-trip test (flat, 2- and 3-segment names, markers, every root, nested and dynamic paths, every prefix family) and a cross-reader test with overlapping names (`payments`, `payments/checkout`) guard the migration. The intent resolver's count collection moves too, which turns on counts for hierarchical services (spec service-scaling).
+Every reader classified in task 2.1 as splitting a service key moves to D2. The round-trip test (flat, 2- and 3-segment names, markers, every root, nested and dynamic paths, every prefix family) and a cross-reader test with overlapping names (`payments`, `payments/checkout`) guard the migration. The intent resolver's count collection moves too, which turns on counts for hierarchical services (since the 2026-12-07 revision: for stored nested services only, spec service-naming "A stored nested service keeps its counts").
 
 ### D8. Name segments are DNS labels; `port` is reserved too
+*Narrowed 2026-12-07: the DNS-label form stays for the one-label name; the reserved set no longer belongs to the
+name rule and serves only the stored-collision check (D5, D6) and the constructor registration test.*
 `ValidateServiceName` also requires every segment to match a DNS label (`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`, the
 same per-label form as node IDs, types/validate.go:41), so a nested name maps to exactly one DNS name (D9). The
 reserved set is the field roots plus the per-service sub-keys of the other key spaces keyed by service name: today
@@ -67,6 +80,7 @@ only `port` (`network/vip/service/{name}/port`). A test lists every constructor 
 Alternative: escape `/` in the network keys. Rejected: a second naming scheme for the same service.
 
 ### D9. Nested services get their ports, VIP and DNS through the splitter
+*Withdrawn 2026-12-07 except the splitter use in `extractServiceExposedPorts` (Revision 2026-12-07, D14).*
 `extractServiceExposedPorts` uses `SplitServiceFactKey`, so `payments/checkout/expose/8080` belongs to
 `payments/checkout`. The VIP keys already take the full name. The DNS server maps a query name under the cluster
 domain to a service name by reversing its labels (`checkout.payments` → `payments/checkout`), then resolves the VIP
@@ -86,6 +100,87 @@ hostname-DNS and stateful-DNS controllers (their own sub-namespaces, one writer 
 Alternative: the milestone's move to `network/dns/service/{name}`. Rejected for the reason above; recorded for the
 user's decision in the proposal.
 
+## Revision 2026-12-07
+
+User decisions (2026-12-07, after the container-name finding of task 4b.2): flat names; ownership only from
+`owner`; an omitted owner means platform scope; keep the splitter and the reserved-segment list for stored names
+("Approved. Proceed with the plan-file revision."). Flow 32 in `design/runtime-invariant-flows.md` changes with it
+(task 9.3).
+
+| Decision | Status after the revision |
+|---|---|
+| D1 roots, D2 splitter, D7 reader migration | Stand. For valid flat names the split equals a first-segment split; the splitter keeps stored nested names apart from their parent (spec service-naming). |
+| D3 name rule | Changed: D3'. |
+| D4 marker, D6 apply refusal, D10 no service DNS fact | Stand. D6 refuses only keys that collide. |
+| D5 startup scan | Extended: D5'. |
+| D8 DNS labels, reserved set | Narrowed (see D8). |
+| D9 nested VIP and DNS | Withdrawn, except the splitter in `extractServiceExposedPorts` (D14). |
+
+### D3'. A service name is one DNS label
+`types.ValidateServiceName` accepts exactly one DNS label (the shared `dnsLabelExpression`, at most 63 characters)
+and refuses a name with `/` with a message that names the service and suggests a flat name with `owner <tenant>`.
+Callers are unchanged (D3): `lang.Compile` (apply through gate and direct, `--simulate`, `cca run`), `cca lint`,
+`handleScale`; D13 adds the references.
+
+### D5'. Every stored name with `/` is reported; collisions are told apart
+The D5 scan (image fact plus declaration key) reports every stored candidate that breaks D3'. A candidate with a
+reserved segment after its first is a collision: the report names the shared key, the possibly damaged service and
+that the key's original owner cannot be determined (either declaration order leaves one value, D4), and D6 refuses
+applies writing that key. A candidate without one (`payments/checkout`) collides with nothing: the report names it
+as no longer valid, D6 does not refuse applies of `payments`, and its facts stay readable as its own (D2).
+
+### D11. One ownership resolver
+`TenantRegistry.ResolveTenantForService` becomes the only source of a service's tenant: a non-empty owner fact gives
+the tenant; `store.ErrKeyNotFound` or an empty value gives platform-owned (no tenant, no error); any other read error
+is returned and never read as platform-owned. The name fallback goes, and so do the other name-derived tenants:
+`lang/compiler.go:367` (no owner fact when `owner` is omitted), `tenant/scoped_query.go:64`, `:101`,
+`tenant/policy_gate.go:183` (declared owner only), `tenant/lifecycle.go:274` (export cleanup by the exported
+service's owner), `api/server.go:1451` (D12), `tenant/network_isolation.go:46` (`SPIFFEIdentity` no longer strips a
+name prefix). `ExtractTenantFromName` stays only for secret and volume names (tenant/secret_isolation.go:62,
+tenant/quota.go:199), renamed so that it cannot be taken for services.
+What callers do without a tenant is unchanged: quota not enforced, fair share and tenant GC skip it, network
+isolation falls back to the base policy engine, a consumer without a tenant cannot use another tenant's export. On a
+read error: quota admission and the policy gate refuse with the error, visibility hides the service, tenant GC and
+lifecycle skip it this cycle (nothing deleted), network isolation denies.
+Alternative: a default tenant for unowned services. Rejected by the user: it invents ownership nobody wrote down.
+
+### D12. Visibility looks up owners, per request and per watch
+`tenant.IsFactVisibleToTeams` and `ScanVisibleToTeams` take an owner lookup instead of reading the tenant from the
+name. `/api/state`: one memo per request, filled first from owner facts in the scanned result, then by one `Get` per
+missing service. `/api/watch`: one memo per stream; an event on `desired/service/{name}/owner` (seen by the handler
+before filtering, whether or not delivered) updates the memo before later events are filtered; a deleted owner makes
+the service platform-owned. `/api/status`: `collectServiceOwners` already reads owners; `FilterServiceNamesByTeams`
+drops the name fallback. `/api/audit`: an entry whose target is a service (a service-keyed fact or a declared
+service name) is in a tenant exactly when that service's owner is the tenant; other targets keep the segment match.
+The cost is measured on 500 services (task 8.4).
+Alternative: one full `desired/service/` scan per request. Rejected: most requests are narrow, and the owner is
+usually in the scanned result.
+
+### D13. Service references follow the name rule
+`lang` checks every service reference with `types.ValidateServiceName`: both sides of network `allow` and `deny`
+rules, `export` declarations and `uses`. A reference with `/` could never match a service, so compiling it would hide
+a dead rule. Tenant names inside `export … { allow <tenant> }` are not service references.
+
+### D14. Nested DNS and nested hostnames go
+The DNS server strips the cluster domain and looks up a VIP only when one label remains; the hostname record lookup
+as queried is unchanged. `types.ServiceDNSName` and `ServiceNameFromDNSName` go. `types.ContainerHostname` stays as
+the one shared function (runtime and hostname-DNS controller), without its nested branch. Tests whose requirement
+the user withdrew are deleted, each recorded in tasks.md with that reason: `network/TestDNSServerResolvesNestedServiceName`
+(replaced by `TestDNSServerResolvesFlatServiceNamesOnly`), `runtime/TestBuildRunArgumentsNestedServiceHostname`,
+`controllers/TestHostnameDNSNestedServiceUsesReversedHostname`, `types/TestServiceDNSNamesRoundTrip`.
+`controllers/TestNetworkControllerAssignsVIPToNestedService` and `TestIntentResolverHierarchicalServiceCounts` stay:
+they now prove that a stored nested service keeps its own VIP and counts and leaves its parent's alone.
+
+### Failure cases (revision)
+
+| Case | What the system does |
+|---|---|
+| Owner fact read fails (not "not found") | Visibility hides the service; quota admission and the policy gate refuse with the error; tenant GC and lifecycle skip it this cycle; network isolation denies. |
+| Owner changes during a watch | The owner event updates the stream's memo before later events are filtered. |
+| Stored nested service, no owner fact | Platform-owned: team readers no longer see it (they did by name); named in the startup report. |
+| Stored nested service on containerd or nerdctl | Its containers cannot be created (`/` in the container name), as in every earlier release; its facts stay its own. |
+| Stored colliding name (`payments/image`) | Reported, the shared key keeps its value and is read only as `payments`' field, applies writing it are refused. |
+
 ## Store keys, writers and change budget
 
 | Key | Writers | Fencing |
@@ -94,31 +189,43 @@ user's decision in the proposal.
 | `network/vip/service/{name}`, `…/port` | network controller | single writer (leader) |
 | `network/dns/{name}` (removed) | network controller only deletes | single writer; other controllers' sub-namespaces are skipped |
 | `endpoint/service/{name}/…` | endpoint controller | single writer |
+| `desired/service/{name}/owner` (read by D11, D12) | `cca apply` only (compiled from `owner`; older releases also wrote it from the name) | one writer per configuration; readers only read |
 
-The network controller's output per cycle grows by at most one delete per old service DNS fact, once; the runner's
-change budget and the etcd transaction limit are checked in task 2.2 against a store with 500 services.
+The network controller's output per cycle grows by at most one delete per old service DNS fact, at most 30 per cycle
+(D10, tested on 500 services in task 4b.3). The revision adds no controller writes: tenant GC and lifecycle choose
+services by owner instead of by name and keep their per-cycle limits; visibility is read-only.
 
 ## Risks / Trade-offs
 
 - [A cluster with a service named e.g. `team/scale` stops accepting that configuration] → reported by name at startup and in the apply error; the user renames. Expected rare in a beta; the startup report on the deploy testbed shows whether any exist.
 - [Migrating ~30 readers can change behaviour in places the tests do not cover] → each package task names its tests; the cross-reader test runs every migrated reader on the same overlapping names; a Deploy Testbed run before release.
-- [Hierarchical services suddenly get autoscaling and quota] → intended (spec), but listed as a behaviour change in the changelog row.
 - [D5 misses a service without an image fact] → the compiler refuses a service without an image, so only hand-written facts could lack one; acceptable.
 - [The D6 scan adds a `desired/service/` scan per apply] → one prefix scan, small next to compile; measured in task 4.2.
 - [A stored name with a dot or capital letter (a quoted DSL name) stops applying] → the startup report (D5) lists it
   like a reserved-segment name; none exists in the repository's examples.
 - [Removing `network/dns/{service}` breaks an external reader] → none in the repository (checked 2026-12-02:
   scripts, Ansible, docs only describe it); design/networking.md is updated.
+- [A user relies on nested names] → refused with a hint to use `owner`; every service name in the repository's
+  configurations is flat (task 5.2); the nested references in examples/reference.cca, README.md and the docs change
+  (task 9.1).
+- [Team readers lose sight of a stored nested service without an owner fact] → intended (platform-owned); the startup
+  report names it.
+- [Owner lookups slow state and watch] → memo per request and per stream; measured in task 8.4.
+- [Hierarchical services suddenly get autoscaling and quota] → no longer a risk for new services (names are flat); a
+  stored nested service keeps the counts the splitter gives it.
 
 ## Migration Plan
 
-No data migration. On upgrade the startup report lists any invalid stored names; applies touching them are refused until M206 provides removal. The network controller deletes the old `network/dns/{service}` facts on its first cycle (D10). Rollback: the previous binary resumes the old splitting rules and rewrites its DNS facts on its first cycle; no other facts were rewritten.
+No data migration. On upgrade the startup report lists every stored name with `/`; applies writing a colliding key
+are refused until M206 provides removal. To rename, an operator applies the service under a flat name with
+`owner`. Owner facts written by older compilers from the name stay as they are. The network controller deletes the
+old `network/dns/{service}` facts, at most 30 per cycle (D10). Rollback: the previous binary resumes the old
+splitting rules, name-derived tenants and its DNS facts; no other facts were rewritten.
 
 ## Follow-ups
 
-- M206 must deliver removal of an invalid legacy service that restores or keeps the surviving service's facts in either declaration order, shown explicitly in `cca diff` (requirement added to M206 in task 6.3).
-- `/api/scale` refuses hierarchical names (`ValidateResourceName`); allowing them is a separate decision.
-- Option B (a separate key level for fields) if the root list proves too restrictive.
+- M206 must deliver removal of an invalid legacy service (nested or colliding) that restores or keeps the surviving service's facts in either declaration order, shown explicitly in `cca diff` (requirement added to M206 in task 6.3).
+- M296: team readers get every service's non-desired facts through `/api/state` and `/api/watch` (tenant/scoped_query.go:104).
 
 ## Decisions recorded during apply
 

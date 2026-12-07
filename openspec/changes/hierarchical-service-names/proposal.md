@@ -3,8 +3,14 @@
 Implements **M230 — Hierarchical Service Names Overwrite Other Services** (Phase 230 in `milestones.md`), a bug
 found by the M217 security audit (2026-11-16). Option A was decided with the user on 2026-11-16 (cleanup of
 existing damage is M206's job, option 2). Revised on 2026-12-02 (user: "yes", restart on master from the 2026-11-16
-proposal, not a rebase of the old branch): it now also covers the two items moved here from M175 on 2026-12-01,
-nested services' VIP and DNS, and the service DNS keys.
+proposal): it also covered nested services' VIP and DNS and the service DNS keys, moved here from M175.
+
+**Revised on 2026-12-07 (user decisions): service names are flat, ownership is explicit.** While implementing, the
+nested form kept leaking into other name spaces (fact keys, VIP, DNS, container hostnames, and container names, which
+containerd refuses with a `/`). The user decided: a service name is one DNS label; the tenant comes only from
+`owner`; an omitted owner means platform scope; the shared key splitter and the reserved-segment list stay, to read
+names stored by earlier releases correctly. The work done before the revision stays (groups 0-4, tasks.md); nested
+VIP/DNS and nested hostnames are withdrawn.
 
 ## Why
 
@@ -12,66 +18,72 @@ Service facts live at `desired/service/{name}/{field}`, and a service name may c
 the team is the first segment). So the declaration of `web/image` is the same key as service `web`'s image:
 applying both leaves `web`'s image empty (verified: the compiled facts write `desired/service/web/image` twice,
 `"good:1"` then `""`). Any `workload.create` holder can damage a service that shares the prefix. The code that reads
-keys back uses four different rules to split name from field, so the same key means different services to
-different controllers.
+keys back used four different rules to split name from field, so the same key meant different services to
+different controllers (fixed in groups 1-2).
 
-The same flat layout hurts nested services in the network key spaces (verified on master 2026-12-02):
-- **Nested services get no VIP and no DNS.** `extractServiceExposedPorts` (controllers/helpers.go:196) takes the
-  first path segment as the name, so `desired/service/payments/checkout/expose/8080` is skipped.
-- **The VIP keys collide the same way.** A service named `payments/port` would own
-  `network/vip/service/payments/port`, which is service `payments`'s VIP port key (types/keys_network.go:29-36).
-- **The DNS server can't name a nested service.** It strips `.cca.local` and looks up
-  `network/vip/service/{name}` (network/resolver.go:84). A DNS label can't hold `/`, and a quoted DSL name may
-  contain any character (lang/parser.go:2429), so no query reaches `payments/checkout`.
-- **`network/dns/{service}` is written and never read.** Only the network controller writes it, and reads it back
-  only to delete stale entries (controllers/network.go:184). Nothing resolves through it. A service named
-  `hostname/x` or `instance/x` would also land in the other controllers' DNS records (masked today by
-  `isControllerOwnedDNSKey`, controllers/network.go:163-177).
+A name with `/` also breaks every other place that uses the name: a DNS label can't hold it, the VIP and export keys
+collide the same way (`payments/port`, `payments/allow/t1`), and the runtimes name containers `{service}-{id}`
+(runtime/container.go:987, runtime/containerd.go:822), which containerd and nerdctl refuse. Each place would need its
+own escaping. And the name carries the tenant: when `owner` is omitted, the first segment is taken as the tenant
+(lang/compiler.go:367, tenant/tenant.go:59, tenant/policy_gate.go:183, tenant/lifecycle.go:274), while the per-fact
+visibility check (tenant/scoped_query.go:101) and the audit filter (api/server.go:1451) look only at the name. So the
+desired facts of a flat service with `owner payments` are invisible to the payments team's state and watch views
+today.
 
 ## What Changes
 
-- **Name rule.** Every segment of a service name is a DNS label (lowercase letters, digits and `-`, no dots), and
-  no segment after the first may equal a reserved segment: a service field root (`image`, `instances`, `scale`,
-  `placement`, …) or a per-service sub-key of another key space keyed by service name (`port` in
-  `network/vip/service/`). `payments/checkout`, `frontend/web`, `payments/checkout/api` stay valid; `web/image`,
-  `web/instances`, `payments/port` are refused at every write boundary (configuration apply and `--simulate`,
-  `cca lint`, the scale API).
-- **One root list, one splitter** in `types`. Roots are the top-level attribute roots of every service key
-  constructor (desired, effective, intent, derived, observed), not every final segment, so `payments/cpu` stays a
-  valid name. Every reader of service-keyed facts splits through one function: left to right for service facts,
-  and from the end for keys whose name is followed by a fixed number of segments (`endpoint/service/{name}/{id}/{port}`).
-  The hand-written field lists, the search-from-the-end rule and the map-order-dependent `splitServiceFactKey` go.
-- **Declaration markers.** A service counts as declared only by its empty-valued root marker.
-- **Nested services get a VIP and DNS** like flat ones. The DNS name of `payments/checkout` is
-  `checkout.payments.cca.local` (DNS order, most specific first, like Kubernetes' `svc.namespace`). The mapping is
-  one to one because segments hold no dots.
-- **`network/dns/{service}` is removed** (recommended over the milestone's "move to `network/dns/service/`"):
-  nothing reads it, so moving it would keep a dead fact. The network controller stops writing it and deletes the
-  existing ones once; `hostname/` and `instance/` records stay with their controllers.
-- **Behaviour change:** hierarchical services now get their instance counts, autoscaling and scale policy through
-  the intent resolver, which today splits at the first `/` and ignores them.
-- **Existing collisions.** `cca server` reports at startup every stored service name that breaks the rule, with
-  the colliding key and the service it may have damaged. Applies that would write such a colliding key are refused.
-  No automatic cleanup.
-- **M206 requirement** (roadmap only): pruning must remove an invalid legacy service while keeping or restoring the
-  surviving service's facts, in either declaration order, shown explicitly in `cca diff`.
-- **Docs and graphs:** Flow 32 in design/runtime-invariant-flows.md, `design/etcd-schema.md`, `design/networking.md`,
-  `design/multi-tenancy.md`, NETWORK_GRAPH.md, and a service-key reader inventory graph.
+- **Name rule.** A service name is one DNS label (lowercase letters, digits and `-`, at most 63 characters). A name
+  with `/` is refused at every write boundary: configuration apply (policy gate and direct), `cca apply --simulate`,
+  `cca lint`, the scale API. A service reference that is not a valid name (network `allow`/`deny`, `export`, `uses`)
+  is refused at compile, since it could never match a service.
+- **Ownership is explicit.** `owner <tenant>` makes a service tenant-owned. An omitted owner means **platform
+  scope**: no tenant, not a tenant named `platform`, and not the `platform` user group. Only cluster-scope grants see
+  a platform-owned service; it uses no tenant quota or fair share; tenant deletion and tenant garbage collection never
+  take it. No component derives a tenant from a service name any more. Every component resolves ownership through
+  one resolver: visibility (state, watch, status, audit), the policy gate, quota, fair scheduling, lifecycle and
+  exports, network isolation and SPIFFE identities, shared services, secrets delivery.
+- **Readers keep the shared splitter.** Every reader of service-keyed facts splits through `types.SplitServiceFactKey`
+  (done in groups 1-2): the first segment belongs to the name, the first registered field root starts the field.
+  For valid flat names this equals a first-segment split. It stays so that a name stored by an earlier release
+  (`payments/checkout`) is never read as fields of its parent (`payments`).
+- **Stored names from earlier releases** (any stored name with `/`) are reported by `cca server` at startup and never
+  deleted, renamed, reinterpreted or stopped by this change. A name whose keys collide with another service's
+  (`web/image`, `payments/image`) is reported with the shared key, which service may be damaged, and that the key's
+  original owner cannot be reconstructed; applies that would write that key are refused. A name that collides with
+  nothing (`payments/checkout`) only gets the report; applies of `payments` go on. To rename, an operator applies the
+  service under a flat name with `owner`; removing the old one is M206's job.
+- **Container names are unchanged.** Keeping the splitter keeps a stored nested service's facts attributed correctly;
+  it does not make its container name valid. On the containerd and nerdctl runtimes such a service cannot create its
+  containers, as in every earlier release.
+- **Declaration markers.** A service counts as declared only by its empty-valued root marker (done).
+- **`network/dns/{service}` is removed** (done): nothing reads it. The network controller deletes the old ones, at
+  most 30 per cycle; `hostname/` and `instance/` records stay with their controllers.
+- **Withdrawn:** nested VIP/DNS (`checkout.payments.cca.local`), the reversed DNS-name mapping, nested container
+  hostnames (`db-{id}.payments`), and hierarchical service counts as a feature (the service-scaling delta).
+- **Docs and examples** use flat names with `owner`: design/multi-tenancy.md, design/dsl-reference.md,
+  design/networking.md, design/network-policy-identity.md, README.md, examples/reference.cca, website guides and
+  reference, Flow 32, design/etcd-schema.md, SERVICE_KEY_GRAPH.md, AUTHZ_GRAPH.md, NETWORK_GRAPH.md.
 
 **Out of scope:**
 - Removing or renaming an existing invalid service (M206).
+- **M296** (filed with this revision): team readers get every service's effective, observed, endpoint, intent,
+  network and derived facts through `/api/state` and `/api/watch`, because the per-fact filter checks only
+  `desired/service/` keys (tenant/scoped_query.go:104). M230's visibility rule covers what is filtered today:
+  desired facts, the status service list and audit entries.
+- Secret and volume names that carry a tenant prefix (tenant/secret_isolation.go:62, tenant/quota.go:199; open
+  changes `tenant-scoped-secrets`, `secret-name-migration`).
+- Who may manage a service: applies and scaling are authorized at cluster scope only
+  (security/fact_authorizer.go:35); team grants only read. Unchanged.
 - Option B, a separate key level for fields (`desired/service/{name}/spec/{field}`) with a store migration.
-- Other hierarchical entities (volumes, routes, secrets) keep their own splitters.
-- `/api/scale` accepting hierarchical names (`ValidateResourceName` forbids `/`): a follow-up.
 
 ## Comparison
 
-| System | How a name and its attributes are kept apart |
-|---|---|
-| Kubernetes | One object per key (`/registry/{resource}/{namespace}/{name}`); attributes live inside the object. Names are DNS labels; a service's DNS name is `svc.namespace.svc.cluster.local`. |
-| Consul | One catalog entry per service; names are DNS labels; the KV store leaves layout to the user. |
-| etcd convention | Keys are opaque; the application must make its layout unambiguous. |
-| CCattler (this change) | Keeps the flat per-field layout and hierarchical names; a reserved segment can never appear inside a name, so the first one after the first segment always starts the field; segments are DNS labels, so a nested name has one DNS name. |
+| System | Names | Tenancy |
+|---|---|---|
+| Kubernetes | Service names are DNS labels; uniqueness per namespace. | The namespace is part of the key; RBAC binds to it. |
+| Consul | Service names are DNS labels. | Namespaces and admin partitions (Enterprise) are separate from the name. |
+| AWS | Resource names are flat. | Ownership comes from the account and tags, never from the name. |
+| CCattler (this change) | One DNS label, unique across the cluster (no namespaces). | An explicit `owner` fact; none means platform scope. |
 
 ## Capabilities
 
@@ -79,26 +91,31 @@ The same flat layout hurts nested services in the network key spaces (verified o
 
 - `service-naming`: valid service names, how a service-keyed fact is split into name and field, what declares a
   service, and how names stored before the rule are reported and protected.
-- `service-discovery`: every declared service with exposed ports, flat or nested, gets a VIP and a DNS name.
+- `service-discovery`: service DNS resolves through the VIP fact, with no separate service DNS fact.
+- `service-ownership`: a service's tenant comes only from `owner`, an omitted owner means platform scope, and every
+  component resolves ownership the same way.
 
 ### Modified Capabilities
 
-- `service-scaling`: hierarchical services get their instance counts resolved like flat ones (added requirement).
+None. (The 2026-12-02 `service-scaling` addition, counts for hierarchical services, is withdrawn.)
 
 ## Impact
 
-- `types` (roots, name validation, splitter), `lang` (compile-time check), `cmd/cca` (`cca lint`, `--simulate`,
-  startup report), `api` (apply refusal), `controllers/network.go` and helpers (ports, VIP, DNS facts), `network/`
-  (DNS name mapping), and every reader of service-keyed facts (36 non-test files reference a service prefix; task
-  2.1 classifies them).
-- Users: a configuration with a name like `web/image`, `payments/port` or a segment with a dot or capital letter is
-  refused; clusters that already hold one get a startup report. Nested services become reachable by VIP and DNS.
+- `types` (name rule), `lang` (compile check of names and references, no owner from the name), `cmd/cca`
+  (`cca lint`, startup report), `api` (visibility and audit by owner, apply refusal), `tenant` (one ownership
+  resolver, no name fallback), `network` and `types` (flat DNS names only), `runtime`/`types` (container hostname
+  without the nested form).
+- Users: a configuration with `payments/checkout` is refused with a hint to use `checkout` with `owner payments`; a
+  service without `owner` is visible to cluster-scope readers only (as flat services without an owner are today).
+  Clusters that hold a stored nested name get a startup report. Service names in the repository's configurations
+  are all flat already; the nested references in examples/reference.cca, README.md and the docs change.
 
 ## Proof
 
 - Failing tests first, for each requirement (named in the specs), recorded red on master.
-- `go test ./...`, lint, an M214 replay case (an apply with `web/image` is refused), the push E2E run, and a full
+- `go test ./...`, lint, the M214 replay case (an apply with a nested name is refused), the push E2E run, and a full
   Deploy Testbed run whose server log shows the startup scan found no invalid names.
-- A by-hand check on the deploy cluster: a nested service gets a VIP and resolves as `checkout.payments.cca.local`.
-- Review: `code-reviewer` and `security-audit` (any `workload.create` holder could damage another service). At most
-  two rounds.
+- A by-hand check on the deploy cluster: a flat service with `owner payments` is visible to a `team/payments` reader
+  and not to another team; a platform-owned one only to a cluster-scope reader; `payments/checkout` is refused; the
+  service resolves as `{name}.cca.local`.
+- Review: `code-reviewer` and `security-audit` (ownership decides visibility). At most two rounds.
