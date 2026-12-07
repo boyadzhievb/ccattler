@@ -124,11 +124,6 @@ network {
     deny web -> database
 }
 
-export dns {
-    allow frontend
-    allow payments
-}
-
 gate web-public {
     host "app.example.com"
     path "/"
@@ -166,7 +161,7 @@ Behaviour: `openspec/specs/resource-requests`; the chain: Flow 10 of `runtime-in
 
 ## Service Names and Owner
 
-A service name is one DNS label (lowercase letters, digits and `-`, at most 63 characters), unique across the cluster. A name with `/` is refused at compile, apply, simulate, lint and scale, and so is a network `allow`/`deny` rule that references one (`any` and `*` excepted). The owning tenant is `owner <tenant>` in the service block, stored as `desired/service/{name}/owner`; without it the service is platform-owned. Behaviour: the service-naming and service-ownership specs of M230; tenancy: [multi-tenancy.md](multi-tenancy.md).
+A service name is one DNS label (lowercase letters, digits and `-`, at most 63 characters), unique across the cluster. A name with `/` is refused at compile, apply, simulate, lint and scale, and so is a network `allow`/`deny` rule that references one (`any` and `*` excepted). The owning tenant is `owner <tenant>` in the service block, stored as `desired/service/{name}/owner`; without it the service is platform-owned, and an apply without it deletes a stored owner fact. Behaviour: the service-naming and service-ownership specs of M230; tenancy: [multi-tenancy.md](multi-tenancy.md).
 
 ## Rolling Updates
 
@@ -178,7 +173,7 @@ Changing a service's `image` starts a rollout: old-image instances are replaced 
 | `stateful` | 1 | 0 | ignored, `cca apply` warns (no extra ordinal) |
 | `placement { mode per-node }` | 1 | 0 | ignored, `cca apply` warns (no node has room) |
 
-When both end up 0, `max_unavailable` is 1. A rollback (and a stalled one) has no surge and always uses `max_unavailable` of at least 1. So a 1-instance stateless service starts its new instance before stopping the old one, while an explicit `max_unavailable 1` keeps its meaning (the old instance may be stopped first). The surge lasts only while old-image instances remain and never exceeds their number, so a rollout creates one new instance per old one. Only fields written in the block compile to facts. Removing a field from `update {}` does not restore its default: `cca apply` writes facts and prunes only gate facts, so the stored value stays (as do the `max_unavailable 1` / `max_extra 1` an older server compiled for every `update` block) until the service is deleted and applied again; write the value you want explicitly instead. `cca describe service` shows the effective values and which are defaults, forced to 1 or ignored. Setting the image back to the previous image during a rollout is a revert: it has no previous image and never rolls back. Behaviour: `openspec/specs/service-rollout`; the chain: Flow 34 of `runtime-invariant-flows.md`.
+When both end up 0, `max_unavailable` is 1. A rollback (and a stalled one) has no surge and always uses `max_unavailable` of at least 1. So a 1-instance stateless service starts its new instance before stopping the old one, while an explicit `max_unavailable 1` keeps its meaning (the old instance may be stopped first). The surge lasts only while old-image instances remain and never exceeds their number, so a rollout creates one new instance per old one. Only fields written in the block compile to facts. Removing a field from `update {}` does not restore its default: `cca apply` writes facts and prunes only gate facts (and the owner fact of a service declared without `owner`), so the stored value stays (as do the `max_unavailable 1` / `max_extra 1` an older server compiled for every `update` block) until the service is deleted and applied again; write the value you want explicitly instead. `cca describe service` shows the effective values and which are defaults, forced to 1 or ignored. Setting the image back to the previous image during a rollout is a revert: it has no previous image and never rolls back. Behaviour: `openspec/specs/service-rollout`; the chain: Flow 34 of `runtime-invariant-flows.md`.
 
 ## Instance Count Limits
 

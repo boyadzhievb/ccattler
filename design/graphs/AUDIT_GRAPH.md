@@ -332,7 +332,7 @@ executeAuditCommand(args)                                      :33
     GET /api/audit?principal=&action=&since=&limit=&denied=true
     │
     ▼
-    handleAudit()                                              api/server.go:1312
+    handleAudit()                                              api/server.go:1325
     ├── Scan "audit/" prefix from store
     ├── json.Unmarshal each → AuditEntry
     ├── apply filters:
@@ -340,12 +340,13 @@ executeAuditCommand(args)                                      :33
     │   ├── action match
     │   ├── since (timestamp)
     │   ├── denied-only flag
-    │   └── tenant scope (non-platform principals)             resolveAuditTenantFilter :1459
-    │       └── newAuditTenantFilter(factStore, tenant, NewServiceOwnerMemo)   api/audit_tenant_filter.go:34
-    │           └── matchesAuditFilter :1476 → auditTenantFilter.allowsEntry :44
-    │               ├── auditTargetService(target)  desired/service/ key, "service/{name}", or a declared name
+    │   └── tenant scope (non-platform principals)             resolveAuditTenantFilter :1472
+    │       └── newAuditTenantFilter(tenant, NewServiceOwnerMemo)   api/audit_tenant_filter.go:28
+    │           └── matchesAuditFilter :1489 → auditTenantFilter.allowsEntry :39
+    │               ├── auditPrincipalHasTenantSegment :67  tenant is a whole "/" segment of the name after the kind → shown
+    │               ├── auditTargetService(target) :54  only a desired/service/ key or "service/{name}" (types.AuditServiceTarget, written by handleScale and the policy gate's quota and security denials); a bare name never
     │               ├── service target → ServiceOwnerMemo.OwnerOf == tenant (M230 D12; read error → hidden)
-    │               └── other target   → auditEntryHasTenantSegment :82 (whole path segment of target or principal)
+    │               └── other target   → tenant is a whole path segment of the target
     └── return JSON array
 ```
 
@@ -354,7 +355,7 @@ executeAuditCommand(args)                                      :33
 GET /api/audit?follow=true&...
     │
     ▼
-    handleAuditFollow()                                        api/server.go:1388
+    handleAuditFollow()                                        api/server.go:1401
     ├── Watch "audit/" prefix via store.Watch
     ├── for each new entry:
     │   ├── json.Unmarshal → AuditEntry

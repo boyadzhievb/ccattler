@@ -82,21 +82,35 @@ Service ownership (M230 D11, D12): a service's tenant comes only from `desired/s
 TenantRegistry.ResolveTenantForService(ctx, name)              tenant/tenant.go:58
 ├── factStore.Get(desired/service/{name}/owner)
 ├── ErrKeyNotFound → "" (platform-owned), nil
-└── other error → returned (visibility hides, quota gate refuses, GC/lifecycle skip, network isolation denies)
+└── other error → returned (visibility hides, quota gate refuses, network isolation denies)
+
+TenantRegistry.scanServiceOwners(ctx)                          tenant/service_owner_scan.go:28
+├── factStore.Scan(desired/service/) once; error → returned (callers delete or count nothing)
+├── ownersInScannedFacts :68                                   shared with ServiceOwnerMemo.RecordScannedFacts
+└── callers: GarbageCollector.discoverDirectChildren :178 (error ends CollectTenantResources before any delete),
+    TenantLifecycle.DeleteTenant :129 (reads first, then deleteExports :250 / deleteOwnedServices :186),
+    countActiveTenantInstances (quota.go:150), sumTenantServiceCPU (quota.go:239; quota usage and fair share)
+
+lang.WriteCompiledFacts → collectRemovedDeclaredFacts → collectStaleOwnerFacts: a service declared without owner
+has its stored desired/service/{name}/owner deleted (both apply paths; removal authorized like a pruned gate fact)
 
 ServiceOwnerMemo (tenant/owner_memo.go)                        one per request or stream; not shared
 ├── NewServiceOwnerMemo                                        state request, audit query, single key
 ├── NewStreamServiceOwnerMemo(ctx, store, watchPrefix)         after subscribe, before headers; scans owners under the prefix
-├── RecordScannedFacts(prefix, facts)                          owner facts; services without one under the prefix → ""
+├── RecordScannedFacts(prefix, facts) :64                      ownersInScannedFacts: owner facts; services without one under the prefix → ""
 ├── ObserveEvent(event)                                        owner put/delete under the prefix → memo updated
 └── OwnerOf(ctx, name)                                         memo, else ResolveTenantForService (kept only if followed)
 
 handleState → ScanVisibleToTeams(prefix) → memo.RecordScannedFacts → IsFactVisibleToTeams(ctx, key, teams, memo)
 handleWatch → NewStreamServiceOwnerMemo → streamWatchEventsAsSSE: memo.ObserveEvent(event) → allowsFactKey(ctx, key, memo)
+    isMissedEventsSignal (api/server.go:902): overflow/compaction, or WatchMultiplexer's missedEventsSignal after a
+    dropped event (watchSubscriber.deliverEvent) → a team stream ends; a cluster stream skips it
 handleStatus → collectServiceOwners → FilterServiceNamesByTeams (owner "" never matches a team)
 handleAudit / handleAuditFollow → auditTenantFilter.allowsEntry (AUDIT_GRAPH.md)
-PolicyGate.evaluateQuotaGate → QuotaAdmission.CheckInstanceAdmission(ctx, declared owner, n); error → refused
-PolicyGate.evaluateSecurityPolicyGate → declared owner only
+PolicyGate.evaluateQuotaGate → QuotaAdmission.CheckInstanceAdmission(ctx, declared owner, n); error → refused;
+    denial audited as PolicyGateStageQuota on types.AuditServiceTarget(name) = "service/{name}"
+PolicyGate.evaluateSecurityPolicyGate → declared owner only; denial audited as PolicyGateStageSecurity on "service/{name}"
+api.policyGateDenialStatus(tenant.PolicyGateStage): syntax/schema → 400, other stages → 403
 ```
 
 Apply authorization: `PolicyGate.evaluateAuthorizationGate` uses `CapabilityFactAuthorizer.Authorize` (security/fact_authorizer.go) → `RequiredCapabilityForFactWrite(key)` → `APIAuthorizer.AuthorizeAPI`; the direct apply path uses `Server.authorizeCompiledFacts` with the same mapping.

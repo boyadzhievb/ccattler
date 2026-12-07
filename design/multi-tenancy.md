@@ -19,13 +19,29 @@ service checkout {
 }
 ```
 
+The configuration is authoritative: an apply that declares a service without `owner` deletes a stored owner fact (on
+both apply paths, `lang.WriteCompiledFacts`), so the service becomes platform-owned.
+
 Ownership drives visibility, quotas, fair share and cleanup. It comes only from the owner fact, never from the name.
 A service without `owner` is **platform-owned**: it has no tenant. That is not a tenant named `platform` and not the
 `platform` user group. A platform-owned service is visible only to cluster-scope `workload.read` grants (a
 `team/platform` grant does not see it), counts toward no tenant's quota or fair share, and is never removed by tenant
-deletion, tenant garbage collection or export cleanup. One resolver, `TenantRegistry.ResolveTenantForService`, answers
-for every component; when the owner fact cannot be read (an error other than not found), visibility hides the
-service, quota admission and the policy gate refuse, and cleanup skips it, so nothing treats it as platform-owned.
+deletion, tenant garbage collection or export cleanup. Every component reads the same owner fact: one service at a
+time through `TenantRegistry.ResolveTenantForService`, all services at once through `scanServiceOwners` (one scan, used
+by garbage collection, tenant deletion with its export cleanup, the quota instance count and the tenant CPU sum).
+When the owner fact cannot be read (an error other than not found), visibility hides the service, quota admission and
+the policy gate refuse, and garbage collection and tenant deletion stop before deleting anything in that run, so
+nothing treats it as platform-owned.
+
+**Team views of streams and the audit log.** A team-filtered `/api/watch` stream ends when it may have missed an
+event: the watch multiplexer's dropped-event signal (an overflow event sent before the subscriber's next event), or
+the store's overflow or compaction. Its owners may be stale, so the client reconnects; a new stream reads the owners
+before it delivers facts. An audit reader limited to one team sees an entry when one of the team's principals made
+it (the team is a whole `/` segment of the principal's name after the kind: `service:frontend/ci` is frontend's,
+`service:frontend-admin/ci` and `user:notfrontend` are not), when its target is a service the team owns (only a
+`desired/service/` key or `service/{name}`, as scale requests and the policy gate's quota and security denials log
+it), or when another target has the team as a whole segment. A bare name such as `dsl` or `cluster` is never a
+service target.
 Rules and tests: [service-ownership spec](../openspec/changes/hierarchical-service-names/specs/service-ownership/spec.md)
 (moves to `openspec/specs/service-ownership/` when M230 is archived).
 
@@ -110,16 +126,9 @@ Secrets belong to tenants. Only explicitly granted services receive them. Schedu
 
 ## Shared Services
 
-Cross-tenant infrastructure via exports:
-
-```
-export dns {
-    allow frontend
-    allow payments
-}
-```
-
-Consumers declare `uses dns`.
+Cross-tenant exports are stored as `export/{service}` facts, which tenant deletion removes with the exporting
+service's owner. The DSL has no `export` or `uses` declaration (`cca lint` refuses `export`), and no command writes
+export facts yet.
 
 ## Tenant Lifecycle
 

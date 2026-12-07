@@ -126,7 +126,7 @@ stateful_dns.go, rollout.go, failure.go (scan-prefix lists).
 | collectNetworkingStatus (api/status.go) | 397 | network/vip | SplitServiceVIPKey | — | buildStatusFromStore |
 | collectCloudIdentityStatus (api/status.go) | 542 | desired | SplitServiceFactKey | cloud_identity/{id} | buildStatusFromStore |
 | collectEndpointStatus (api/status.go) | 577 | endpoint | SplitServiceEndpointKey | — | buildStatusFromStore |
-| auditTargetService (api/audit_tenant_filter.go) | 59 | desired (audit target) | SplitServiceFactKey | any | auditTenantFilter.allowsEntry |
+| auditTargetService (api/audit_tenant_filter.go) | 54 | desired (audit target; or "service/{name}") | SplitServiceFactKey | any | auditTenantFilter.allowsEntry |
 | collectServiceStatusEntries (cmd/cca/command_server.go) | 1287 | desired | SplitServiceFactKey | any | buildClusterStatusJSON |
 | collectNetworkingStatusEntries (cmd/cca/command_server.go) | 1356 | network/vip | SplitServiceVIPKey | — | buildClusterStatusJSON |
 | buildServiceVIPConfigs (agent/dataplane.go) | 93 | network/vip | SplitServiceVIPKey | — | DataPlaneReconciler.Reconcile |
@@ -140,15 +140,15 @@ stateful_dns.go, rollout.go, failure.go (scan-prefix lists).
 | Function | Line | Prefix | Splitter | Field | Callers |
 |---|---|---|---|---|---|
 | IsFactVisibleToTeams (scoped_query.go) | 86 | desired | SplitServiceFactKey | any (owner looked up through ServiceOwnerMemo, D12) | ScanVisibleToTeams, workloadVisibility.allowsFactKey |
-| RecordScannedFacts (owner_memo.go) | 63 | desired | SplitServiceFactKey | owner, any | ScanVisibleToTeams, NewStreamServiceOwnerMemo |
-| ObserveEvent (owner_memo.go) | 83 | desired | SplitServiceFactKey | owner | streamWatchEventsAsSSE |
-| computeTenantCPU (fair_scheduler.go) | 162 | desired | SplitServiceFactKey | marker, resources/cpu, instances | ComputeFairShares |
-| collectServiceFactKeys (garbage_collector.go) | 159 | effective, intent/*, derived, observed (by name) | SplitServiceFactKey, name filter | any | discoverDirectChildren |
-| discoverDirectChildren (garbage_collector.go) | 171 | desired | SplitServiceFactKey | any | CollectTenantResources |
-| discoverLeafResources (garbage_collector.go) | 271 | endpoint (by name) | SplitServiceEndpointKey, name filter | — | CollectTenantResources |
-| deleteOwnedServices (lifecycle.go) | 181 | desired | SplitServiceFactKey | any | DeleteTenant |
-| deleteExports (lifecycle.go) | 264 | export | SplitServiceKeyAtSubKey | marker, allow/{tenant} | DeleteTenant |
-| computeTenantCPUUsage (quota.go) | 240 | desired | SplitServiceFactKey | image, resources/cpu, instances | UpdateUsageFacts |
+| ownersInScannedFacts (service_owner_scan.go) | 68 | desired | SplitServiceFactKey | owner, any | RecordScannedFacts (ScanVisibleToTeams, NewStreamServiceOwnerMemo), scanServiceOwners |
+| scanServiceOwners (service_owner_scan.go) | 28 | desired | SplitServiceFactKey | any (keys by service) | discoverDirectChildren, DeleteTenant, countActiveTenantInstances, sumTenantServiceCPU |
+| ObserveEvent (owner_memo.go) | 71 | desired | SplitServiceFactKey | owner | streamWatchEventsAsSSE |
+| collectServiceFactKeys (garbage_collector.go) | 164 | effective, intent/*, derived, observed (by name) | SplitServiceFactKey, name filter | any | discoverDirectChildren |
+| discoverDirectChildren (garbage_collector.go) | 178 | desired (through scanServiceOwners) | — | any | CollectTenantResources |
+| discoverLeafResources (garbage_collector.go) | 268 | endpoint (by name) | SplitServiceEndpointKey, name filter | — | CollectTenantResources |
+| deleteOwnedServices (lifecycle.go) | 186 | desired (through scanServiceOwners) | — | any | DeleteTenant |
+| deleteExports (lifecycle.go) | 250 | export | SplitServiceKeyAtSubKey | marker, allow/{tenant} | DeleteTenant |
+| sumTenantServiceCPU (quota.go) | 239 | desired (through scanServiceOwners) | SplitServiceFactKey | resources/cpu, instances | UpdateUsageFacts, ComputeFairShares |
 | ListExportedServices (shared_service.go) | 151 | export | SplitServiceKeyAtSubKey | marker | (no production caller, pre-existing) |
 | ListServicesForTenant (tenant.go) | 169 | desired | SplitServiceFactKey | any | DeriveFirewallRules |
 

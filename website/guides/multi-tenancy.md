@@ -98,16 +98,8 @@ The scheduler and network controller never see plaintext secrets.
 
 ## Shared services
 
-Cross-tenant infrastructure via exports:
-
-```hcl
-export dns {
-    allow frontend
-    allow payments
-}
-```
-
-Consumers declare `uses dns`. The export is explicit — no service is accidentally exposed.
+Sharing a service across tenants cannot be configured yet: the configuration language has no `export` or `uses`
+declaration, and `cca lint` refuses one.
 
 ## Tenant lifecycle
 

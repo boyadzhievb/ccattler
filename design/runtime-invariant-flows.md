@@ -1697,10 +1697,15 @@ owner (D11):
                                  cluster-scope grants, no quota or fair share,
                                  never removed by tenant deletion, GC or
                                  export cleanup
-  one resolver                   TenantRegistry.ResolveTenantForService:
+  one owner fact                 TenantRegistry.ResolveTenantForService (one
+                                 service) or scanServiceOwners (one scan, for
+                                 GC, tenant deletion, quota count, CPU sum):
                                  not found → platform-owned; other error →
                                  returned (visibility hides, quota and policy
-                                 gate refuse, cleanup skips, isolation denies)
+                                 gate refuse, GC and tenant deletion delete
+                                 nothing in that run, isolation denies)
+  owner omitted on re-apply      the stored owner fact is deleted
+                                 (lang.collectStaleOwnerFacts, both apply paths)
 
 field roots: the first field segment of every service key constructor in
 package types; one set in types/service_names.go, kept complete by
