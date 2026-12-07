@@ -156,7 +156,7 @@ func (apiServer *Server) recordInstanceApprovalAudit(requestContext context.Cont
 		Timestamp:  time.Now(),
 		Principal:  security.PrincipalStructFromContext(requestContext).String(),
 		Action:     action + ".approve",
-		Target:     "service/" + serviceName,
+		Target:     types.AuditServiceTarget(serviceName),
 		Decision:   decision,
 		AuthMethod: security.AuthMethodFromContext(requestContext),
 		Policy:     fmt.Sprintf("instances=%d", approvedCount),

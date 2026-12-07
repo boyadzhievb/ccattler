@@ -160,7 +160,7 @@ func (gate *PolicyGate) evaluateQuotaGate(ctx context.Context, principal string,
 				result = &AdmissionResult{Allowed: false, Reason: fmt.Sprintf("quota of service %q not checked: %v", serviceDecl.Name, err)}
 			}
 			if !result.Allowed {
-				gate.logAudit(principal, "apply", serviceDecl.Name, "DENY", "quota")
+				gate.logAudit(principal, "apply", types.AuditServiceTarget(serviceDecl.Name), "DENY", "quota")
 				return &GateResult{
 					Allowed:  false,
 					Stage:    "quota",
@@ -183,7 +183,7 @@ func (gate *PolicyGate) evaluateSecurityPolicyGate(ctx context.Context, principa
 		tenantName := serviceDecl.Owner // declared owner only: no owner is platform scope (D11)
 		if tenantName != "" {
 			if state, err := gate.getTenantState(ctx, tenantName); err == nil && state == TenantDeleting {
-				gate.logAudit(principal, "apply", serviceDecl.Name, "DENY", "security")
+				gate.logAudit(principal, "apply", types.AuditServiceTarget(serviceDecl.Name), "DENY", "security")
 				return &GateResult{
 					Allowed:  false,
 					Stage:    "security",

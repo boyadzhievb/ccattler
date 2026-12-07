@@ -1377,7 +1377,7 @@ func (apiServer *Server) handleAudit(responseWriter http.ResponseWriter, request
 		writeJSONError(responseWriter, "audit log: a team or platform membership is required", http.StatusForbidden)
 		return
 	}
-	tenantFilter := newAuditTenantFilter(apiServer.factStore, tenantName, tenant.NewServiceOwnerMemo(apiServer.factStore))
+	tenantFilter := newAuditTenantFilter(tenantName, tenant.NewServiceOwnerMemo(apiServer.factStore))
 
 	// Capacity is a constant, not the request's limit, so a client cannot size
 	// the allocation; append grows it up to maxEntries (capped above).
@@ -1434,7 +1434,7 @@ func (apiServer *Server) handleAuditFollow(responseWriter http.ResponseWriter, r
 		writeJSONError(responseWriter, "audit log: "+memoError.Error(), http.StatusInternalServerError)
 		return
 	}
-	tenantFilter := newAuditTenantFilter(apiServer.factStore, tenantName, ownerMemo)
+	tenantFilter := newAuditTenantFilter(tenantName, ownerMemo)
 
 	responseWriter.Header().Set("Content-Type", "text/event-stream")
 	responseWriter.Header().Set("Cache-Control", "no-cache")
