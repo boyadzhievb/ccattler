@@ -149,9 +149,11 @@ func watchFactsAsUser(t *testing.T, apiServer *Server, readerName string, stopVa
 }
 
 // TestTeamReaderSeesServicesItsTenantOwns: spec service-ownership, "An owned
-// flat service is visible to its team". The payments reader gets checkout's
-// desired facts, status entry, watch events and audit entries; the frontend
-// reader gets none of them.
+// flat service is visible to its team" and "Audit entries about a service
+// follow its owner". The payments reader gets checkout's desired facts,
+// status entry and watch events, and its payments audit reader (cluster-scope
+// workload.read, team payments) checkout's audit entries; the frontend
+// readers get none of them.
 func TestTeamReaderSeesServicesItsTenantOwns(t *testing.T) {
 	apiServer, apiAuthorizer, rawStore := newOwnershipServer(t)
 	for _, teamName := range []string{"payments", "frontend"} {
@@ -173,9 +175,11 @@ func TestTeamReaderSeesServicesItsTenantOwns(t *testing.T) {
 }
 
 // TestPlatformOwnedServiceVisibleOnlyAtClusterScope: spec service-ownership,
-// "A platform-owned service is visible only at cluster scope". web has no
-// owner: readers at team/payments and team/platform get none of its desired
-// facts, status entry, watch events or audit entries; a cluster reader does.
+// "A platform-owned service is visible only at cluster scope" and "Audit
+// entries about a service follow its owner". web has no owner: readers at
+// team/payments and team/platform get none of its desired facts, status
+// entry or watch events, and audit readers of team payments or platform none
+// of its audit entries; the cluster reader and cluster.admin get them.
 func TestPlatformOwnedServiceVisibleOnlyAtClusterScope(t *testing.T) {
 	apiServer, apiAuthorizer, rawStore := newOwnershipServer(t)
 	readerScopes := map[string]security.Scope{
@@ -202,6 +206,33 @@ func TestPlatformOwnedServiceVisibleOnlyAtClusterScope(t *testing.T) {
 		webEvent := types.KeyDesiredServiceImage("web") + "=web:" + readerName
 		if slices.Contains(deliveredFacts, webEvent) != (readerName == "cluster-reader") {
 			t.Errorf("%s: watch delivered %v; want web's event only for the cluster reader", readerName, deliveredFacts)
+		}
+	}
+}
+
+// TestTeamScopedGrantCannotReadAuditLog: spec service-ownership, "A
+// team-scoped grant cannot read the audit log" (decision A, task 8.7). A
+// reader whose only grant is workload.read at team/payments, even with the
+// team attribute payments, gets 403 and no entry, with and without follow.
+func TestTeamScopedGrantCannotReadAuditLog(t *testing.T) {
+	apiServer, apiAuthorizer, _ := newOwnershipServer(t)
+	apiAuthorizer.Grant("user:pat", security.CapabilityWorkloadRead, security.TeamScope("payments"))
+	teamReader := security.Principal{Kind: security.PrincipalKindUser, Name: "pat",
+		Attributes: []security.Attribute{{Key: "team", Value: "payments"}}}
+	for _, auditPath := range []string{"/api/audit", "/api/audit?follow=true"} {
+		// The timeout ends a follow stream that a regression would open.
+		requestContext, cancelRequest := context.WithTimeout(context.Background(), ownershipWatchTimeout)
+		requestContext = security.WithPrincipal(security.WithPrincipalStruct(requestContext, teamReader), "user:pat")
+		recorder := httptest.NewRecorder()
+		apiServer.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, auditPath, nil).WithContext(requestContext))
+		cancelRequest()
+		if recorder.Code != http.StatusForbidden {
+			t.Errorf("%s as team/payments reader: HTTP %d, want 403", auditPath, recorder.Code)
+		}
+		for _, auditTarget := range ownershipAuditTargets {
+			if strings.Contains(recorder.Body.String(), auditTarget+`"`) {
+				t.Errorf("%s as team/payments reader returned entry %s: %s", auditPath, auditTarget, recorder.Body.String())
+			}
 		}
 	}
 }
