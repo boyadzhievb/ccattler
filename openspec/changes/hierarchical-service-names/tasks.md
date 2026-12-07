@@ -264,7 +264,8 @@ tasks that were 5.3-5.6 are now 10.2-10.5.
   - Result: `MemoryStore.broadcastEvent` and `EtcdStore.forwardEtcdWatchEvents` call `deliverWatchEvent`: while the marker is owed and cannot be sent, the current event is dropped too and the marker stays owed; each first drop is still logged once. The comments at store/memory.go:48-51 and store/store.go:138 now say the marker comes before any later event. The diff touches only store/; the agent and controller watch consumers that resync on overflow are unchanged. `TestWatchOverflowMarkerPrecedesLaterEvents` passes; `go test -race -count=1 ./store ./api` ok; `go vet -tags etcd_integration ./store` ok; golangci-lint (both tag sets) 0 issues.
 - [x] 12.3 `AUTHZ_GRAPH.md` names `scannedServiceOwners.isOwnedBy` and `.servicesOwnedBy` under `scanServiceOwners`; the store graph (if any names the forwarders) describes the new drop rule
   - Result: AUTHZ_GRAPH lists `scannedServiceOwners.isOwnedBy` (:48) and `.servicesOwnedBy` (:54) with their callers under `scanServiceOwners`, and gives the stores' drop rule (`store.deliverWatchEvent`, used by `MemoryStore.broadcastEvent` and `EtcdStore.forwardEtcdWatchEvents`) next to the team watch ending. No other graph names the store watch forwarders (grep of design/graphs for `forwardEtcdWatchEvents`, `broadcastEvent`, `overflowDetected`: none), so no store graph line was needed.
-- [ ] 12.4 `gofmt`, `golangci-lint run ./...` (both tag sets), `go test ./... -count=1`
+- [x] 12.4 `gofmt`, `golangci-lint run ./...` (both tag sets), `go test ./... -count=1`
+  - Result (at 8a54eb8): `gofmt -l` on all tracked Go files lists nothing; golangci-lint 0 issues with the default and `cloudprovider` tag sets (run at c78d19e; since then only a graph file changed); `go test ./... -count=1` exit 0, all 20 test packages ok, integration included. Neither M293 nor M297 appeared.
 
 ## Workflow follow-up
 
