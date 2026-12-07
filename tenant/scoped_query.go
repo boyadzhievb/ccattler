@@ -59,15 +59,14 @@ func isOwnerOneOfTeams(ownerTenant string, teamNames []string) bool {
 }
 
 // ScanVisibleToTeams scans the prefix and keeps only the facts visible to one
-// of the given teams (IsFactVisibleToTeams), with one owner memo filled from
-// the scanned owner facts (D12). The caller decides the teams from the
-// principal's grants; a cluster-scope reader scans the store directly.
-func ScanVisibleToTeams(ctx context.Context, factStore store.StateStore, prefix string, teamNames []string) ([]store.Fact, error) {
+// of the given teams (IsFactVisibleToTeams), with the caller's one-read owner
+// memo filled from the scanned owner facts (D12). The caller decides the teams
+// and the memo's store (the API server's unaudited owner store, M230 group 13).
+func ScanVisibleToTeams(ctx context.Context, factStore store.StateStore, ownerMemo *ServiceOwnerMemo, prefix string, teamNames []string) ([]store.Fact, error) {
 	facts, err := factStore.Scan(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
-	ownerMemo := NewServiceOwnerMemo(factStore)
 	ownerMemo.RecordScannedFacts(prefix, facts)
 	var visibleFacts []store.Fact
 	for _, fact := range facts {

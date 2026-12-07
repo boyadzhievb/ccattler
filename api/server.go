@@ -112,6 +112,7 @@ type Server struct {
 	apiAuthorizer                 *security.APIAuthorizer          // apiAuthorizer checks capability-based API permissions.
 	tenantAuditView               *tenant.TenantAuditView          // tenantAuditView provides scoped audit log views per tenant.
 	auditStore                    store.StateStore                 // auditStore is the raw store for querying persisted audit entries.
+	serviceOwnerStore             store.StateStore                 // serviceOwnerStore is read for the service owners that decide what a reader sees; unaudited (M230 group 13).
 	serverMode                    ServerMode
 	requirePrincipal              bool // requirePrincipal enables 401 on requests without a principal in context.
 	mux                           *http.ServeMux
@@ -153,6 +154,14 @@ func (apiServer *Server) SetTenantAuditView(auditView *tenant.TenantAuditView) {
 // entries via the /api/audit endpoint.
 func (apiServer *Server) SetAuditStore(auditStore store.StateStore) {
 	apiServer.auditStore = auditStore
+}
+
+// SetServiceOwnerStore sets the store the owner lookups for visibility read.
+// Production passes the raw store: an owner read through the audited store
+// writes an entry the audit stream filters again (M230 group 13). Defaults to
+// the fact store, which is the raw store in tests that build a server on one.
+func (apiServer *Server) SetServiceOwnerStore(serviceOwnerStore store.StateStore) {
+	apiServer.serviceOwnerStore = serviceOwnerStore
 }
 
 // SetEnrollmentService attaches the enrollment service to the server, enabling
@@ -237,12 +246,13 @@ func (apiServer *Server) SetAPIAuthorizer(apiAuthorizer *security.APIAuthorizer)
 // NewServer creates a new API server backed by the given fact store.
 func NewServer(factStore store.StateStore) *Server {
 	apiServer := &Server{
-		factStore:   factStore,
-		serverMode:  ServerModeFull,
-		mux:         http.NewServeMux(),
-		rateLimiter: NewRateLimiter(),
-		streamSlots: newStreamSlotRegistry(),
-		statusCache: NewResponseCache(defaultStatusCacheTTL),
+		factStore:         factStore,
+		serviceOwnerStore: factStore,
+		serverMode:        ServerModeFull,
+		mux:               http.NewServeMux(),
+		rateLimiter:       NewRateLimiter(),
+		streamSlots:       newStreamSlotRegistry(),
+		statusCache:       NewResponseCache(defaultStatusCacheTTL),
 
 		streamReauthorizationInterval: defaultStreamReauthorizationInterval,
 		streamMaximumLifetime:         defaultStreamMaximumLifetime,
@@ -588,7 +598,7 @@ func (apiServer *Server) handleState(responseWriter http.ResponseWriter, request
 		// A key outside the caller's teams answers like a missing key, so the
 		// response does not reveal which other teams' facts exist.
 		fact, err := apiServer.factStore.Get(requestContext, singleKey)
-		if err != nil || !visibility.allowsFactKey(requestContext, singleKey, tenant.NewServiceOwnerMemo(apiServer.factStore)) {
+		if err != nil || !visibility.allowsFactKey(requestContext, singleKey, tenant.NewServiceOwnerMemo(apiServer.serviceOwnerStore)) {
 			writeJSONError(responseWriter, fmt.Sprintf("key not found: %s", singleKey), http.StatusNotFound)
 			return
 		}
@@ -614,7 +624,7 @@ func (apiServer *Server) handleState(responseWriter http.ResponseWriter, request
 	if visibility.allTeams {
 		facts, err = apiServer.factStore.Scan(requestContext, prefix)
 	} else {
-		facts, err = tenant.ScanVisibleToTeams(requestContext, apiServer.factStore, prefix, visibility.teams)
+		facts, err = tenant.ScanVisibleToTeams(requestContext, apiServer.factStore, tenant.NewServiceOwnerMemo(apiServer.serviceOwnerStore), prefix, visibility.teams)
 	}
 	if err != nil {
 		writeJSONError(responseWriter, err.Error(), http.StatusInternalServerError)
@@ -835,10 +845,10 @@ func (apiServer *Server) handleWatch(responseWriter http.ResponseWriter, request
 	}
 	// Owners are read after subscribing and before the stream opens, so every
 	// later owner change arrives as an event (D12). A cluster reader needs none.
-	ownerMemo := tenant.NewServiceOwnerMemo(apiServer.factStore)
+	ownerMemo := tenant.NewServiceOwnerMemo(apiServer.serviceOwnerStore)
 	if !visibility.allTeams {
 		var memoError error
-		if ownerMemo, memoError = tenant.NewStreamServiceOwnerMemo(request.Context(), apiServer.factStore, request.URL.Query().Get("prefix")); memoError != nil {
+		if ownerMemo, memoError = tenant.NewStreamServiceOwnerMemo(request.Context(), apiServer.serviceOwnerStore, request.URL.Query().Get("prefix")); memoError != nil {
 			writeJSONError(responseWriter, "watch: "+memoError.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -1377,7 +1387,7 @@ func (apiServer *Server) handleAudit(responseWriter http.ResponseWriter, request
 		writeJSONError(responseWriter, "audit log: a team or platform membership is required", http.StatusForbidden)
 		return
 	}
-	tenantFilter := newAuditTenantFilter(tenantName, tenant.NewServiceOwnerMemo(apiServer.factStore))
+	tenantFilter := newAuditTenantFilter(tenantName, tenant.NewServiceOwnerMemo(apiServer.serviceOwnerStore))
 
 	// Capacity is a constant, not the request's limit, so a client cannot size
 	// the allocation; append grows it up to maxEntries (capped above).
@@ -1429,7 +1439,7 @@ func (apiServer *Server) handleAuditFollow(responseWriter http.ResponseWriter, r
 	}
 	// The audit stream carries no owner events: the memo keeps no owner and
 	// reads each one when an entry needs it.
-	ownerMemo, memoError := tenant.NewStreamServiceOwnerMemo(request.Context(), apiServer.factStore, auditPrefix)
+	ownerMemo, memoError := tenant.NewStreamServiceOwnerMemo(request.Context(), apiServer.serviceOwnerStore, auditPrefix)
 	if memoError != nil {
 		writeJSONError(responseWriter, "audit log: "+memoError.Error(), http.StatusInternalServerError)
 		return

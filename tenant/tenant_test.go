@@ -1646,19 +1646,19 @@ func TestScanVisibleToTeams(t *testing.T) {
 	memoryStore.Put(ctx, types.KeyDesiredServiceOwner("web"), []byte("frontend"))
 	memoryStore.Put(ctx, types.KeyObservedNodeDebugAddress("worker-1"), []byte("https://192.168.1.20:9771"))
 
-	paymentsFacts, scanError := ScanVisibleToTeams(ctx, memoryStore, "desired/service/", []string{"payments"})
+	paymentsFacts, scanError := ScanVisibleToTeams(ctx, memoryStore, NewServiceOwnerMemo(memoryStore), "desired/service/", []string{"payments"})
 	if scanError != nil || len(paymentsFacts) != 2 || paymentsFacts[0].Key != types.KeyDesiredServiceImage("checkout") {
 		t.Fatalf("payments team must see only its service: %v %+v", scanError, paymentsFacts)
 	}
-	bothFacts, _ := ScanVisibleToTeams(ctx, memoryStore, "desired/service/", []string{"frontend", "payments"})
+	bothFacts, _ := ScanVisibleToTeams(ctx, memoryStore, NewServiceOwnerMemo(memoryStore), "desired/service/", []string{"frontend", "payments"})
 	if len(bothFacts) != 4 {
 		t.Fatalf("two granted teams must see both services, got %d", len(bothFacts))
 	}
-	sharedFacts, _ := ScanVisibleToTeams(ctx, memoryStore, "observed/node/", []string{"payments"})
+	sharedFacts, _ := ScanVisibleToTeams(ctx, memoryStore, NewServiceOwnerMemo(memoryStore), "observed/node/", []string{"payments"})
 	if len(sharedFacts) != 1 {
 		t.Fatalf("node facts are shared infrastructure, got %d", len(sharedFacts))
 	}
-	if noTeamFacts, _ := ScanVisibleToTeams(ctx, memoryStore, "desired/service/", nil); len(noTeamFacts) != 0 {
+	if noTeamFacts, _ := ScanVisibleToTeams(ctx, memoryStore, NewServiceOwnerMemo(memoryStore), "desired/service/", nil); len(noTeamFacts) != 0 {
 		t.Fatalf("no teams must see nothing, got %d", len(noTeamFacts))
 	}
 }

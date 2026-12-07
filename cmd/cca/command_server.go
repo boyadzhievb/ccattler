@@ -648,6 +648,9 @@ func configureAndStartAPIServer(
 	startAPIAuthorizationSync(ctx, factStore, apiAuthorizer)
 
 	statusAPIServer := buildClusterAPIServer(authorizedStore, authenticatorChain, tokenSigningIdentity, parsedConfig)
+	// Owner lookups for visibility read the raw store, set before serving:
+	// through the audited store they would feed the audit stream (M230 group 13).
+	statusAPIServer.SetServiceOwnerStore(factStore)
 	serveStatusAPIServer(statusAPIServer, parsedConfig.listenAddress, serverTLSConfig, enrollmentEnabled)
 	statusAPIServer.SetEventLog(eventLog)
 	statusAPIServer.SetAuditStore(factStore)

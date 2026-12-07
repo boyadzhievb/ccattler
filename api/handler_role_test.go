@@ -25,8 +25,9 @@ func newTestRoleServer(testingContext *testing.T) (*Server, store.StateStore) {
 	apiAuthorizer.GrantRole("user:admin", "cluster-admin")
 
 	testServer := &Server{
-		factStore:     factStore,
-		apiAuthorizer: apiAuthorizer,
+		factStore:         factStore,
+		serviceOwnerStore: factStore,
+		apiAuthorizer:     apiAuthorizer,
 	}
 	return testServer, factStore
 }
