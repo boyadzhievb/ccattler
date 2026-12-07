@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.107.0-beta <Badge type="tip" text="latest" /> {#v1-107-0-beta}
+## v1.108.0-beta <Badge type="tip" text="latest" /> {#v1-108-0-beta}
+
+**2026-12-07** — Hierarchical Service Names Overwrite Other Services.
+
+- **Hierarchical Service Names Overwrite Other Services** (M230) — Bug fix (M217 security audit): a service named `web/image` or `web/instances` compiled its declaration to a key of service `web`, so applying it blanked `web`'s image or count. Service names are now one DNS label: a name with `/` is refused by apply, simulate, lint and scale, and so is a nested reference in network allow/deny. A service's tenant comes only from its `owner` field; without `owner` it is platform-scoped (only cluster-scope grants see or manage it, no tenant quota, never removed with a tenant), and an apply without `owner` removes a stored one. Team readers see a service's desired facts, status and audit entries by its owner, and a team watch ends when it misses an event. Stored names with `/` are reported at server start, and an apply that writes a key one of them collides on is refused. The unused `network/dns/{service}` facts are removed. Also fixed: cloud load balancer backends never found their node, nested services' endpoints were listed as the parent's, and tenant cleanup took services whose names merely started with the tenant's name.
+
+---
+
+## v1.107.0-beta {#v1-107-0-beta}
 
 **2026-12-02** — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown.
 

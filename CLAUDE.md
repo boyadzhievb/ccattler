@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown (v1.107.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M230 — Hierarchical Service Names Overwrite Other Services (v1.108.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 
