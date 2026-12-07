@@ -309,11 +309,15 @@ func TestOwnerReadErrorIsNotPlatformOwned(t *testing.T) {
 	if visibleServices := visibleServiceNames(t, failingStore, "platform"); slices.Contains(visibleServices, "checkout") {
 		t.Errorf("visibility: checkout read as platform-owned and shown to team platform (%v)", visibleServices)
 	}
-	admission := NewQuotaAdmission(failingStore, registry)
+	// Quota counts from one scan of the owners (task 11.5), so its read fails
+	// as a real store's would: the Get and every scan covering checkout's owner.
+	unreadableStore := &ownerUnreadableStore{StateStore: memoryStore, failingServiceName: "checkout"}
+	unreadableRegistry := NewTenantRegistry(unreadableStore)
+	admission := NewQuotaAdmission(unreadableStore, unreadableRegistry)
 	if _, admissionError := admission.CheckInstanceAdmission(ctx, "payments", 1); admissionError == nil {
 		t.Error("quota admission: counting payments' instances with checkout's owner unreadable returned no error")
 	}
-	gate := NewPolicyGate(failingStore, registry, admission, nil, security.NewInMemoryAuditLog(10))
+	gate := NewPolicyGate(unreadableStore, unreadableRegistry, admission, nil, security.NewInMemoryAuditLog(10))
 	gateResult, gateError := gate.Evaluate(ctx, "user:alice", "service orders {\n  image nginx:1.28\n  instances 1\n  owner payments\n}\n", nil)
 	if gateError == nil && (gateResult == nil || gateResult.Allowed) {
 		t.Errorf("policy gate: apply for payments with an unreadable owner allowed: %+v", gateResult)

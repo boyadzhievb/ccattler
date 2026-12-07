@@ -5,6 +5,7 @@ package tenant
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/boyadzhievb/ccattler/logging"
@@ -59,7 +60,11 @@ func (garbageCollector *GarbageCollector) CollectTenantResources(ctx context.Con
 	resourceLevels = append(resourceLevels, tenantRoot)
 
 	// Level 1: direct children — services and volumes owned by this tenant.
-	directChildren := garbageCollector.discoverDirectChildren(ctx, tenantName)
+	// An owner read error ends the collection, so nothing is deleted.
+	directChildren, ownerReadError := garbageCollector.discoverDirectChildren(ctx, tenantName)
+	if ownerReadError != nil {
+		return nil, ownerReadError
+	}
 	if len(directChildren) > 0 {
 		resourceLevels = append(resourceLevels, directChildren)
 	}
@@ -167,26 +172,18 @@ func (garbageCollector *GarbageCollector) collectServiceFactKeys(ctx context.Con
 	return serviceFactKeys
 }
 
-// discoverDirectChildren finds services and volumes owned by the tenant.
-func (garbageCollector *GarbageCollector) discoverDirectChildren(ctx context.Context, tenantName string) []resourceNode {
+// discoverDirectChildren finds services and volumes owned by the tenant. The
+// owners are read once (TenantRegistry.scanServiceOwners); a read error is returned, since
+// an unreadable owner is never platform-owned (D11).
+func (garbageCollector *GarbageCollector) discoverDirectChildren(ctx context.Context, tenantName string) ([]resourceNode, error) {
 	var children []resourceNode
 
-	// Discover services owned by this tenant via the registry.
-	serviceFacts, _ := garbageCollector.factStore.Scan(ctx, types.ScanDesiredServices)
-	serviceKeysMap := make(map[string][]string)
-	for _, fact := range serviceFacts {
-		serviceName, _, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices)
-		if !isServiceKey {
-			continue
-		}
-		owner, ownerError := garbageCollector.registry.ResolveTenantForService(ctx, serviceName)
-		if ownerError != nil || owner == "" || owner != tenantName {
-			continue // unreadable owner: kept; platform-owned: never collected (D11)
-		}
-		serviceKeysMap[serviceName] = append(serviceKeysMap[serviceName], fact.Key)
+	owners, ownerReadError := garbageCollector.registry.scanServiceOwners(ctx)
+	if ownerReadError != nil {
+		return nil, ownerReadError
 	}
-
-	for serviceName, factKeys := range serviceKeysMap {
+	for _, serviceName := range owners.servicesOwnedBy(tenantName) {
+		factKeys := slices.Clone(owners.desiredFactKeysByService[serviceName])
 		// Also collect effective, intent, derived and observed facts for this service.
 		for _, servicePrefix := range garbageCollectedServicePrefixes {
 			factKeys = append(factKeys, garbageCollector.collectServiceFactKeys(ctx, servicePrefix, serviceName)...)
@@ -217,7 +214,7 @@ func (garbageCollector *GarbageCollector) discoverDirectChildren(ctx context.Con
 		})
 	}
 
-	return children
+	return children, nil
 }
 
 // discoverInstances finds all instances belonging to the given services.

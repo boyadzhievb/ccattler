@@ -144,7 +144,8 @@ func (admission *QuotaAdmission) UpdateUsageFacts(ctx context.Context, tenantNam
 }
 
 // countActiveTenantInstances counts active (non-stopped) instances of services
-// owned by the tenant, for quota and fair share. A scan or owner read error is
+// owned by the tenant (owners read once, scanServiceOwners), for quota and
+// fair share. A scan or owner read error is
 // returned: a usage that cannot be read is never counted as zero (D11).
 func countActiveTenantInstances(ctx context.Context, factStore store.StateStore, registry *TenantRegistry, tenantName string) (int, error) {
 	instanceFacts, err := factStore.Scan(ctx, types.ScanObservedInstances)
@@ -170,16 +171,13 @@ func countActiveTenantInstances(ctx context.Context, factStore store.StateStore,
 		}
 	}
 
+	owners, ownerReadError := registry.scanServiceOwners(ctx)
+	if ownerReadError != nil {
+		return 0, ownerReadError
+	}
 	count := 0
 	for instanceID, serviceName := range instanceServices {
-		if instanceStates[instanceID] == string(types.InstanceStopped) {
-			continue
-		}
-		owner, resolveError := registry.ResolveTenantForService(ctx, serviceName)
-		if resolveError != nil {
-			return 0, resolveError
-		}
-		if owner != "" && owner == tenantName {
+		if instanceStates[instanceID] != string(types.InstanceStopped) && owners.isOwnedBy(serviceName, tenantName) {
 			count++
 		}
 	}

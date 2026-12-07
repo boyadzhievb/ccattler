@@ -6,6 +6,7 @@ package tenant
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/boyadzhievb/ccattler/store"
@@ -61,20 +62,7 @@ func followedOwnerScanPrefix(watchPrefix string) (string, bool) {
 // each owner fact gives its service's owner, and a service seen in the result
 // whose owner key lies under scanPrefix but is absent has no owner.
 func (ownerMemo *ServiceOwnerMemo) RecordScannedFacts(scanPrefix string, scannedFacts []store.Fact) {
-	for _, fact := range scannedFacts {
-		if serviceName, fieldPath, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices); isServiceKey && fieldPath == ownerFieldPath {
-			ownerMemo.ownerByService[serviceName] = string(fact.Value)
-		}
-	}
-	for _, fact := range scannedFacts {
-		serviceName, _, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices)
-		if !isServiceKey || !strings.HasPrefix(types.KeyDesiredServiceOwner(serviceName), scanPrefix) {
-			continue
-		}
-		if _, known := ownerMemo.ownerByService[serviceName]; !known {
-			ownerMemo.ownerByService[serviceName] = ""
-		}
-	}
+	maps.Copy(ownerMemo.ownerByService, ownersInScannedFacts(scanPrefix, scannedFacts))
 }
 
 // ObserveEvent updates the memo from a watch event on an owner fact: a put
