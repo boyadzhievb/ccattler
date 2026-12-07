@@ -87,6 +87,8 @@ TenantRegistry.ResolveTenantForService(ctx, name)              tenant/tenant.go:
 TenantRegistry.scanServiceOwners(ctx)                          tenant/service_owner_scan.go:28
 ├── factStore.Scan(desired/service/) once; error → returned (callers delete or count nothing)
 ├── ownersInScannedFacts :68                                   shared with ServiceOwnerMemo.RecordScannedFacts
+├── scannedServiceOwners.isOwnedBy :48                        owner == tenant and not "" (deleteExports, countActiveTenantInstances, sumTenantServiceCPU)
+├── scannedServiceOwners.servicesOwnedBy :54                  the tenant's services, sorted (discoverDirectChildren, deleteOwnedServices)
 └── callers: GarbageCollector.discoverDirectChildren :178 (error ends CollectTenantResources before any delete),
     TenantLifecycle.DeleteTenant :129 (reads first, then deleteExports :250 / deleteOwnedServices :186),
     countActiveTenantInstances (quota.go:150), sumTenantServiceCPU (quota.go:239; quota usage and fair share)
@@ -105,6 +107,9 @@ handleState → ScanVisibleToTeams(prefix) → memo.RecordScannedFacts → IsFac
 handleWatch → NewStreamServiceOwnerMemo → streamWatchEventsAsSSE: memo.ObserveEvent(event) → allowsFactKey(ctx, key, memo)
     isMissedEventsSignal (api/server.go:902): overflow/compaction, or WatchMultiplexer's missedEventsSignal after a
     dropped event (watchSubscriber.deliverEvent) → a team stream ends; a cluster stream skips it
+    the stores send their own EventOverflow before any later event (store.deliverWatchEvent, used by
+    MemoryStore.broadcastEvent and EtcdStore.forwardEtcdWatchEvents: while the marker is owed and cannot be
+    sent, the event is dropped too)
 handleStatus → collectServiceOwners → FilterServiceNamesByTeams (owner "" never matches a team)
 handleAudit / handleAuditFollow → auditTenantFilter.allowsEntry (AUDIT_GRAPH.md)
 PolicyGate.evaluateQuotaGate → QuotaAdmission.CheckInstanceAdmission(ctx, declared owner, n); error → refused;
