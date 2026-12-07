@@ -19,6 +19,7 @@ import (
 type scannedServiceOwners struct {
 	ownerByService           map[string]string   // ownerByService maps each declared service to its owner ("" = platform-owned)
 	desiredFactKeysByService map[string][]string // desiredFactKeysByService maps each declared service to its desired/service/ keys
+	desiredServiceFacts      []store.Fact        // desiredServiceFacts is the scan result, for sums over other fields
 }
 
 // scanServiceOwners reads every service's owner with one scan. A read error
@@ -32,6 +33,7 @@ func (registry *TenantRegistry) scanServiceOwners(ctx context.Context) (*scanned
 	owners := &scannedServiceOwners{
 		ownerByService:           ownersInScannedFacts(types.ScanDesiredServices, serviceFacts),
 		desiredFactKeysByService: make(map[string][]string),
+		desiredServiceFacts:      serviceFacts,
 	}
 	for _, fact := range serviceFacts {
 		if serviceName, _, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices); isServiceKey {

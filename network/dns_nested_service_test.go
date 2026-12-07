@@ -51,10 +51,10 @@ func TestDNSServerResolvesFlatServiceNamesOnly(t *testing.T) {
 	}
 }
 
-// TestDNSServerResolvesNestedContainerHostname: a nested service's container
-// hostname record (db-abc1234567.payments for payments/db) is answered by the
-// DNS server after the VIP lookup misses (M230 4b, user decision 2026-12-02).
-func TestDNSServerResolvesNestedContainerHostname(t *testing.T) {
+// TestDNSServerAnswersHostnameRecordAsQueried: a hostname record is answered
+// under the name as queried, here a multi-label one; only a one-label name is
+// looked up as a service VIP, so payments' VIP never answers it (M230 D14).
+func TestDNSServerAnswersHostnameRecordAsQueried(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	serverAddress := startTestDNSServer(t, ctx, map[string]string{

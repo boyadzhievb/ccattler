@@ -32,10 +32,15 @@ func TestTenantCPUUsageReadsCoresWithSharedParser(t *testing.T) {
 	putTenantCPUService(ctx, factStore, "broken", "payments", "lots", "3")
 	registry := NewTenantRegistry(factStore)
 
-	if cpuUsage, usageError := NewQuotaAdmission(factStore, registry).computeTenantCPUUsage(ctx, "payments"); usageError != nil || cpuUsage != 1000 {
-		t.Errorf("quota CPU usage = %d millicores (error %v), want 1000", cpuUsage, usageError)
+	_, _ = factStore.Put(ctx, types.KeyDesiredTenant("payments"), []byte(""))
+	if usageError := NewQuotaAdmission(factStore, registry).UpdateUsageFacts(ctx, "payments"); usageError != nil {
+		t.Fatal(usageError)
 	}
-	if fairShareCPU, shareError := NewFairScheduler(factStore, registry).computeTenantCPU(ctx, "payments"); shareError != nil || fairShareCPU != 1000 {
-		t.Errorf("fair-share CPU = %d millicores (error %v), want 1000", fairShareCPU, shareError)
+	if cpuUsage, _ := factStore.Get(ctx, types.KeyObservedTenantUsageCPU("payments")); cpuUsage == nil || string(cpuUsage.Value) != "1000" {
+		t.Errorf("quota CPU usage = %v millicores, want 1000", cpuUsage)
+	}
+	fairShares, shareError := NewFairScheduler(factStore, registry).ComputeFairShares(ctx, 100000)
+	if shareError != nil || len(fairShares) != 1 || fairShares[0].CurrentCPU != 1000 {
+		t.Errorf("fair shares %+v (error %v), want payments with CPU 1000 millicores", fairShares, shareError)
 	}
 }

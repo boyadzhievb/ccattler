@@ -47,12 +47,12 @@ func NewPolicyGate(
 
 // GateResult contains the outcome of a policy gate evaluation.
 type GateResult struct {
-	Allowed  bool          // whether the change passed all gates
-	Stage    string        // the gate stage that produced this result
-	Reason   string        // human-readable explanation
-	Facts    []lang.Fact   // compiled facts ready for commit (if allowed)
-	File     *lang.File    // parsed configuration, for pruning removed gate settings at commit (if allowed)
-	Duration time.Duration // total pipeline evaluation time
+	Allowed  bool            // whether the change passed all gates
+	Stage    PolicyGateStage // the gate stage that produced this result
+	Reason   string          // human-readable explanation
+	Facts    []lang.Fact     // compiled facts ready for commit (if allowed)
+	File     *lang.File      // parsed configuration, for pruning removed gate settings at commit (if allowed)
+	Duration time.Duration   // total pipeline evaluation time
 }
 
 // Evaluate runs the full admission pipeline on a DSL input string submitted
@@ -64,10 +64,10 @@ func (gate *PolicyGate) Evaluate(ctx context.Context, principal, dslInput string
 	// Stage 1: Syntax validation.
 	file, err := lang.Parse(dslInput)
 	if err != nil {
-		gate.logAudit(principal, "apply", "dsl", "DENY", "syntax")
+		gate.logAudit(principal, "apply", "dsl", "DENY", PolicyGateStageSyntax)
 		return &GateResult{
 			Allowed:  false,
-			Stage:    "syntax",
+			Stage:    PolicyGateStageSyntax,
 			Reason:   fmt.Sprintf("syntax error: %v", err),
 			Duration: time.Since(startTime),
 		}, nil
@@ -84,10 +84,10 @@ func (gate *PolicyGate) Evaluate(ctx context.Context, principal, dslInput string
 		facts, err = lang.Compile(file)
 	}
 	if err != nil {
-		gate.logAudit(principal, "apply", "dsl", "DENY", "schema")
+		gate.logAudit(principal, "apply", "dsl", "DENY", PolicyGateStageSchema)
 		return &GateResult{
 			Allowed:  false,
-			Stage:    "schema",
+			Stage:    PolicyGateStageSchema,
 			Reason:   fmt.Sprintf("schema error: %v", err),
 			Duration: time.Since(startTime),
 		}, nil
@@ -111,10 +111,10 @@ func (gate *PolicyGate) Evaluate(ctx context.Context, principal, dslInput string
 	// Stage 6: Mutation (no-op for now — facts pass through unchanged).
 
 	// Stage 7: Commit.
-	gate.logAudit(principal, "apply", "dsl", "ALLOW", "commit")
+	gate.logAudit(principal, "apply", "dsl", "ALLOW", PolicyGateStageCommit)
 	return &GateResult{
 		Allowed:  true,
-		Stage:    "commit",
+		Stage:    PolicyGateStageCommit,
 		Reason:   "all gates passed",
 		Facts:    facts,
 		File:     file,
@@ -131,10 +131,10 @@ func (gate *PolicyGate) evaluateAuthorizationGate(principal string, facts []lang
 	}
 	for _, fact := range facts {
 		if err := gate.authorizer.Authorize(principal, security.PermissionWrite, fact.Key); err != nil {
-			gate.logAudit(principal, "apply", fact.Key, "DENY", "authorization")
+			gate.logAudit(principal, "apply", fact.Key, "DENY", PolicyGateStageAuthorization)
 			return &GateResult{
 				Allowed:  false,
-				Stage:    "authorization",
+				Stage:    PolicyGateStageAuthorization,
 				Reason:   fmt.Sprintf("not authorized to write %q: %v", fact.Key, err),
 				Facts:    facts,
 				Duration: time.Since(startTime),
@@ -160,10 +160,10 @@ func (gate *PolicyGate) evaluateQuotaGate(ctx context.Context, principal string,
 				result = &AdmissionResult{Allowed: false, Reason: fmt.Sprintf("quota of service %q not checked: %v", serviceDecl.Name, err)}
 			}
 			if !result.Allowed {
-				gate.logAudit(principal, "apply", types.AuditServiceTarget(serviceDecl.Name), "DENY", "quota")
+				gate.logAudit(principal, "apply", types.AuditServiceTarget(serviceDecl.Name), "DENY", PolicyGateStageQuota)
 				return &GateResult{
 					Allowed:  false,
-					Stage:    "quota",
+					Stage:    PolicyGateStageQuota,
 					Reason:   result.Reason,
 					Facts:    facts,
 					Duration: time.Since(startTime),
@@ -183,10 +183,10 @@ func (gate *PolicyGate) evaluateSecurityPolicyGate(ctx context.Context, principa
 		tenantName := serviceDecl.Owner // declared owner only: no owner is platform scope (D11)
 		if tenantName != "" {
 			if state, err := gate.getTenantState(ctx, tenantName); err == nil && state == TenantDeleting {
-				gate.logAudit(principal, "apply", types.AuditServiceTarget(serviceDecl.Name), "DENY", "security")
+				gate.logAudit(principal, "apply", types.AuditServiceTarget(serviceDecl.Name), "DENY", PolicyGateStageSecurity)
 				return &GateResult{
 					Allowed:  false,
-					Stage:    "security",
+					Stage:    PolicyGateStageSecurity,
 					Reason:   fmt.Sprintf("tenant %q is being deleted", tenantName),
 					Facts:    facts,
 					Duration: time.Since(startTime),
@@ -202,8 +202,20 @@ func (gate *PolicyGate) evaluateSecurityPolicyGate(ctx context.Context, principa
 // API uses it for checks that need the request (the M217 instance limit).
 type AdmissionCheck func(facts []lang.Fact) error
 
-// admissionCheckStage is the GateResult stage of a refusal by an AdmissionCheck.
-const admissionCheckStage = "admission"
+// PolicyGateStage names the policy gate stage that produced a GateResult; it
+// is also the audit entry's policy.
+type PolicyGateStage string
+
+// Policy gate stages, in pipeline order.
+const (
+	PolicyGateStageSyntax        PolicyGateStage = "syntax"        // the configuration does not parse
+	PolicyGateStageSchema        PolicyGateStage = "schema"        // the configuration does not compile
+	PolicyGateStageAuthorization PolicyGateStage = "authorization" // the principal may not write a fact
+	PolicyGateStageQuota         PolicyGateStage = "quota"         // a tenant's instance quota is exceeded
+	PolicyGateStageSecurity      PolicyGateStage = "security"      // the owning tenant is being deleted
+	PolicyGateStageAdmission     PolicyGateStage = "admission"     // an AdmissionCheck refused the change
+	PolicyGateStageCommit        PolicyGateStage = "commit"        // every stage passed
+)
 
 // EvaluateAndCommit runs the pipeline, then every admissionCheck, and commits
 // facts to the store if all pass. providedFiles holds the contents of files
@@ -220,15 +232,15 @@ func (gate *PolicyGate) EvaluateAndCommit(ctx context.Context, principal, dslInp
 	}
 	for _, admissionCheck := range admissionChecks {
 		if checkError := admissionCheck(result.Facts); checkError != nil {
-			gate.logAudit(principal, "apply", "dsl", "DENY", admissionCheckStage)
-			return &GateResult{Allowed: false, Stage: admissionCheckStage, Reason: checkError.Error(), Facts: result.Facts, Duration: result.Duration}, nil
+			gate.logAudit(principal, "apply", "dsl", "DENY", PolicyGateStageAdmission)
+			return &GateResult{Allowed: false, Stage: PolicyGateStageAdmission, Reason: checkError.Error(), Facts: result.Facts, Duration: result.Duration}, nil
 		}
 	}
 
 	err = lang.WriteCompiledFacts(ctx, gate.factStore, result.File, result.Facts, gate.removalAuthorizer(principal))
 	if errors.Is(err, lang.ErrRemovalNotAuthorized) {
-		gate.logAudit(principal, "apply", "dsl", "DENY", "authorization")
-		return &GateResult{Allowed: false, Stage: "authorization", Reason: err.Error(), Facts: result.Facts, Duration: result.Duration}, nil
+		gate.logAudit(principal, "apply", "dsl", "DENY", PolicyGateStageAuthorization)
+		return &GateResult{Allowed: false, Stage: PolicyGateStageAuthorization, Reason: err.Error(), Facts: result.Facts, Duration: result.Duration}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("commit: %w", err)
@@ -259,7 +271,7 @@ func (gate *PolicyGate) getTenantState(ctx context.Context, tenantName string) (
 }
 
 // logAudit records a policy gate decision in the audit log.
-func (gate *PolicyGate) logAudit(principal, action, target, decision, policy string) {
+func (gate *PolicyGate) logAudit(principal, action, target, decision string, stage PolicyGateStage) {
 	if gate.auditLog == nil {
 		return
 	}
@@ -268,6 +280,6 @@ func (gate *PolicyGate) logAudit(principal, action, target, decision, policy str
 		Action:    action,
 		Target:    target,
 		Decision:  decision,
-		Policy:    policy,
+		Policy:    string(stage),
 	})
 }

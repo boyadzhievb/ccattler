@@ -725,7 +725,7 @@ func (apiServer *Server) applyViaPolicyGate(responseWriter http.ResponseWriter, 
 	}
 	if !result.Allowed {
 		responseWriter.WriteHeader(limitCheck.refusalStatusOr(policyGateDenialStatus(result.Stage)))
-		_ = json.NewEncoder(responseWriter).Encode(applyResponse{Error: result.Stage + ": " + result.Reason})
+		_ = json.NewEncoder(responseWriter).Encode(applyResponse{Error: string(result.Stage) + ": " + result.Reason})
 		return
 	}
 	limitCheck.recordCommittedApprovals()
@@ -734,12 +734,12 @@ func (apiServer *Server) applyViaPolicyGate(responseWriter http.ResponseWriter, 
 
 // policyGateInputStages are the policy gate stages that refuse the
 // configuration itself rather than the principal.
-var policyGateInputStages = map[string]bool{"syntax": true, "schema": true}
+var policyGateInputStages = map[tenant.PolicyGateStage]bool{tenant.PolicyGateStageSyntax: true, tenant.PolicyGateStageSchema: true}
 
 // policyGateDenialStatus answers a configuration the gate cannot parse or
 // compile with 400, as the direct path does (M230: an invalid service name is
 // refused the same on both paths); every other denial stays 403.
-func policyGateDenialStatus(denialStage string) int {
+func policyGateDenialStatus(denialStage tenant.PolicyGateStage) int {
 	if policyGateInputStages[denialStage] {
 		return http.StatusBadRequest
 	}

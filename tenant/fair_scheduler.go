@@ -5,12 +5,9 @@ package tenant
 
 import (
 	"context"
-	"fmt"
 	"sort"
-	"strconv"
 
 	"github.com/boyadzhievb/ccattler/store"
-	"github.com/boyadzhievb/ccattler/types"
 )
 
 const (
@@ -84,7 +81,7 @@ func (fairScheduler *FairScheduler) ComputeFairShares(ctx context.Context, total
 
 		shareFraction := float64(weight) / float64(totalWeight)
 		guaranteedCPU := int(shareFraction * float64(totalClusterCPU))
-		currentCPU, cpuError := fairScheduler.computeTenantCPU(ctx, tenant.Name)
+		currentCPU, cpuError := fairScheduler.registry.sumTenantServiceCPU(ctx, tenant.Name)
 		if cpuError != nil {
 			return nil, cpuError
 		}
@@ -155,51 +152,4 @@ func (fairScheduler *FairScheduler) IsBorrowing(ctx context.Context, tenantName 
 		}
 	}
 	return false, 0
-}
-
-// computeTenantCPU sums the CPU requirements for all services owned by the
-// tenant. A scan or owner read error is returned, never summed as zero (D11).
-func (fairScheduler *FairScheduler) computeTenantCPU(ctx context.Context, tenantName string) (int, error) {
-	serviceFacts, err := fairScheduler.factStore.Scan(ctx, types.ScanDesiredServices)
-	if err != nil {
-		return 0, fmt.Errorf("summing CPU of tenant %s: %w", tenantName, err)
-	}
-
-	serviceCPU := make(map[string]int)
-	serviceInstances := make(map[string]int)
-	serviceExists := make(map[string]bool)
-
-	for _, fact := range serviceFacts {
-		serviceName, fieldSuffix, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices)
-		if !isServiceKey {
-			continue
-		}
-
-		switch fieldSuffix {
-		case "":
-			serviceExists[serviceName] = true
-		case "resources/cpu":
-			if cpuMillicores, readable := parseServiceCPUMillicores(fact); readable {
-				serviceCPU[serviceName] = cpuMillicores
-			}
-			serviceExists[serviceName] = true
-		case "instances":
-			parsed, _ := strconv.Atoi(string(fact.Value))
-			serviceInstances[serviceName] = parsed
-			serviceExists[serviceName] = true
-		}
-	}
-
-	totalCPU := 0
-	for serviceName := range serviceExists {
-		owner, resolveError := fairScheduler.registry.ResolveTenantForService(ctx, serviceName)
-		if resolveError != nil {
-			return 0, resolveError
-		}
-		if owner == "" || owner != tenantName {
-			continue
-		}
-		totalCPU += serviceCPU[serviceName] * serviceInstances[serviceName]
-	}
-	return totalCPU, nil
 }

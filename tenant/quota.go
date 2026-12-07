@@ -122,7 +122,7 @@ func (admission *QuotaAdmission) UpdateUsageFacts(ctx context.Context, tenantNam
 		return countError
 	}
 	volumeCount := admission.countTenantVolumes(ctx, tenantName)
-	cpuUsage, cpuError := admission.computeTenantCPUUsage(ctx, tenantName)
+	cpuUsage, cpuError := admission.registry.sumTenantServiceCPU(ctx, tenantName)
 	if cpuError != nil {
 		return cpuError
 	}
@@ -232,50 +232,34 @@ func parseServiceCPUMillicores(fact store.Fact) (int, bool) {
 	return int(cpuMillicores), true
 }
 
-// computeTenantCPUUsage sums the CPU requirements of all services owned by
-// the given tenant, multiplied by their effective instance counts. A scan or
-// owner read error is returned, never summed as zero.
-func (admission *QuotaAdmission) computeTenantCPUUsage(ctx context.Context, tenantName string) (int, error) {
-	serviceFacts, err := admission.factStore.Scan(ctx, types.ScanDesiredServices)
-	if err != nil {
-		return 0, fmt.Errorf("summing CPU of tenant %s: %w", tenantName, err)
+// sumTenantServiceCPU sums, over the services the tenant owns, the CPU
+// request (millicores) times the desired instance count: the one tenant CPU
+// sum of quota usage and fair share. An owner read error is returned, never
+// summed as zero (D11).
+func (registry *TenantRegistry) sumTenantServiceCPU(ctx context.Context, tenantName string) (int, error) {
+	owners, ownerReadError := registry.scanServiceOwners(ctx)
+	if ownerReadError != nil {
+		return 0, fmt.Errorf("summing CPU of tenant %s: %w", tenantName, ownerReadError)
 	}
-
-	serviceImages := make(map[string]bool)
+	totalCPU := 0
 	serviceCPU := make(map[string]int)
 	serviceInstances := make(map[string]int)
-
-	for _, fact := range serviceFacts {
+	for _, fact := range owners.desiredServiceFacts {
 		serviceName, fieldName, isServiceKey := types.SplitServiceFactKey(fact.Key, types.ScanDesiredServices)
-		if !isServiceKey || fieldName == "" {
+		if !isServiceKey || !owners.isOwnedBy(serviceName, tenantName) {
 			continue
 		}
-
 		switch fieldName {
-		case "image":
-			serviceImages[serviceName] = true
 		case "resources/cpu":
 			if cpuMillicores, readable := parseServiceCPUMillicores(fact); readable {
 				serviceCPU[serviceName] = cpuMillicores
 			}
 		case "instances":
-			parsed, _ := strconv.Atoi(string(fact.Value))
-			serviceInstances[serviceName] = parsed
+			serviceInstances[serviceName], _ = strconv.Atoi(string(fact.Value))
 		}
 	}
-
-	totalCPU := 0
-	for serviceName := range serviceImages {
-		owner, resolveError := admission.registry.ResolveTenantForService(ctx, serviceName)
-		if resolveError != nil {
-			return 0, resolveError
-		}
-		if owner == "" || owner != tenantName {
-			continue
-		}
-		cpuPerInstance := serviceCPU[serviceName]
-		instanceCount := serviceInstances[serviceName]
-		totalCPU += cpuPerInstance * instanceCount
+	for serviceName, cpuPerInstance := range serviceCPU {
+		totalCPU += cpuPerInstance * serviceInstances[serviceName]
 	}
 	return totalCPU, nil
 }
