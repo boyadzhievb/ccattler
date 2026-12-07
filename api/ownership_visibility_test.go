@@ -24,10 +24,11 @@ import (
 const ownershipWatchTimeout = 5 * time.Second
 
 // ownershipAuditTargets are the audit entries seeded for the ownership
-// tests: service-keyed facts, scale targets and gate targets by service name.
+// tests: service-keyed facts and scale or gate targets service/{name} (a bare
+// name is not a service target, review round 1 decision, task 11.4).
 var ownershipAuditTargets = []string{
-	types.KeyDesiredServiceImage("checkout"), "service/checkout", "checkout",
-	types.KeyDesiredServiceImage("web"), "service/web", "web",
+	types.KeyDesiredServiceImage("checkout"), "service/checkout",
+	types.KeyDesiredServiceImage("web"), "service/web",
 }
 
 // newOwnershipServer returns a service-principal API server holding checkout
@@ -102,7 +103,14 @@ func assertServiceVisibility(t *testing.T, readerName string, view readerView, s
 	if strings.Contains(view.statusBody, `"`+serviceName+`"`) != wantVisible {
 		t.Errorf("%s: status lists %s = %v, want %v: %s", readerName, serviceName, !wantVisible, wantVisible, view.statusBody)
 	}
-	for _, auditTarget := range []string{types.KeyDesiredServiceImage(serviceName), "service/" + serviceName, serviceName} {
+	assertAuditEntriesAbout(t, readerName, view, serviceName, wantVisible)
+}
+
+// assertAuditEntriesAbout checks that a reader got serviceName's audit
+// entries (its image fact key and service/{name}) exactly when wantVisible.
+func assertAuditEntriesAbout(t *testing.T, readerName string, view readerView, serviceName string, wantVisible bool) {
+	t.Helper()
+	for _, auditTarget := range []string{types.KeyDesiredServiceImage(serviceName), "service/" + serviceName} {
 		if slices.Contains(view.auditTargets, auditTarget) != wantVisible {
 			t.Errorf("%s: audit entry %s returned = %v, want %v (got %v)", readerName, auditTarget, !wantVisible, wantVisible, view.auditTargets)
 		}
@@ -160,6 +168,7 @@ func TestTeamReaderSeesServicesItsTenantOwns(t *testing.T) {
 		apiAuthorizer.Grant("user:"+teamName+"-reader", security.CapabilityWorkloadRead, security.TeamScope(teamName))
 		view := readAsReader(t, apiServer, apiAuthorizer, teamName+"-reader", teamName)
 		assertServiceVisibility(t, teamName+"-reader", view, "checkout", "checkout:v1", teamName == "payments")
+		assertAuditEntriesAbout(t, teamName+"-reader", view, "web", false) // web has no owner: no team gets its entries
 
 		stopValue := "stop-" + teamName
 		deliveredFacts := watchFactsAsUser(t, apiServer, teamName+"-reader", stopValue, func() {
@@ -172,6 +181,11 @@ func TestTeamReaderSeesServicesItsTenantOwns(t *testing.T) {
 			t.Errorf("%s-reader: watch delivered %v; want checkout's event only for payments", teamName, deliveredFacts)
 		}
 	}
+	// The cluster.admin audit reader gets both services' entries.
+	apiAuthorizer.Grant("user:admin-reader", security.CapabilityWorkloadRead, security.ScopeCluster)
+	adminView := readAsReader(t, apiServer, apiAuthorizer, "admin-reader", "")
+	assertAuditEntriesAbout(t, "admin-reader", adminView, "checkout", true)
+	assertAuditEntriesAbout(t, "admin-reader", adminView, "web", true)
 }
 
 // TestPlatformOwnedServiceVisibleOnlyAtClusterScope: spec service-ownership,
@@ -196,6 +210,9 @@ func TestPlatformOwnedServiceVisibleOnlyAtClusterScope(t *testing.T) {
 		apiAuthorizer.Grant("user:"+readerName, security.CapabilityWorkloadRead, readerScopes[readerName])
 		view := readAsReader(t, apiServer, apiAuthorizer, readerName, auditTeams[readerName])
 		assertServiceVisibility(t, readerName, view, "web", "web:v1", readerName == "cluster-reader")
+		// checkout is owned by payments: its entries go to the payments audit
+		// reader and cluster.admin, never to team platform.
+		assertAuditEntriesAbout(t, readerName, view, "checkout", readerName != "platform-reader")
 
 		stopValue := "stop-" + readerName
 		deliveredFacts := watchFactsAsUser(t, apiServer, readerName, stopValue, func() {

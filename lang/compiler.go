@@ -1851,14 +1851,15 @@ var ErrRemovalNotAuthorized = errors.New("not authorized to remove")
 type RemovalAuthorizer func(factKey string) error
 
 // WriteCompiledFacts writes the facts and deletes stored facts of each declared
-// gate the configuration no longer sets (collectRemovedGateFacts). Every removal
+// gate the configuration no longer sets and the owner fact of each service it
+// declares without owner (collectRemovedDeclaredFacts). Every removal
 // is checked with authorizeRemoval (nil: local mode) before anything is written.
 func WriteCompiledFacts(ctx context.Context, stateStore store.StateStore, file *File, facts []Fact, authorizeRemoval RemovalAuthorizer) error {
-	removedGateFacts, scanError := collectRemovedGateFacts(ctx, stateStore, file, facts)
+	removedFacts, scanError := collectRemovedDeclaredFacts(ctx, stateStore, file, facts)
 	if scanError != nil {
 		return scanError
 	}
-	for _, removedFact := range removedGateFacts {
+	for _, removedFact := range removedFacts {
 		if authorizeRemoval == nil {
 			break
 		}
@@ -1871,7 +1872,7 @@ func WriteCompiledFacts(ctx context.Context, stateStore store.StateStore, file *
 			return fmt.Errorf("writing %s: %w", fact.Key, putError)
 		}
 	}
-	for _, removedFact := range removedGateFacts {
+	for _, removedFact := range removedFacts {
 		// Already gone (a concurrent delete) is the state apply wants.
 		if deleteError := stateStore.Delete(ctx, removedFact.Key); deleteError != nil && !errors.Is(deleteError, store.ErrKeyNotFound) {
 			return fmt.Errorf("deleting %s: %w", removedFact.Key, deleteError)
@@ -1914,6 +1915,42 @@ func WriteInlineGateKeys(ctx context.Context, inlineGateKeys map[string]string, 
 // legacyPlaintextGateKeySuffix ends a pre-M176 plaintext gate key fact,
 // desired/route/{gate}/tls/key.
 const legacyPlaintextGateKeySuffix = "/tls/key"
+
+// collectRemovedDeclaredFacts returns the stored facts an apply of file
+// deletes: removed gate settings and stale owner facts. The configuration is
+// authoritative, so a service declared without owner is platform-owned (M230).
+func collectRemovedDeclaredFacts(ctx context.Context, stateStore store.StateStore, file *File, compiledFacts []Fact) ([]store.Fact, error) {
+	removedFacts, scanError := collectRemovedGateFacts(ctx, stateStore, file, compiledFacts)
+	if scanError != nil {
+		return nil, scanError
+	}
+	staleOwnerFacts, ownerReadError := collectStaleOwnerFacts(ctx, stateStore, file)
+	if ownerReadError != nil {
+		return nil, ownerReadError
+	}
+	return append(removedFacts, staleOwnerFacts...), nil
+}
+
+// collectStaleOwnerFacts returns the stored desired/service/{name}/owner fact
+// of each service file declares without owner. A read error other than not
+// found is returned, so the apply writes nothing.
+func collectStaleOwnerFacts(ctx context.Context, stateStore store.StateStore, file *File) ([]store.Fact, error) {
+	var staleOwnerFacts []store.Fact
+	for _, serviceDecl := range file.Services {
+		if serviceDecl.Owner != "" {
+			continue
+		}
+		storedOwnerFact, getError := stateStore.Get(ctx, types.KeyDesiredServiceOwner(serviceDecl.Name))
+		if errors.Is(getError, store.ErrKeyNotFound) {
+			continue
+		}
+		if getError != nil {
+			return nil, fmt.Errorf("reading the owner of service %s: %w", serviceDecl.Name, getError)
+		}
+		staleOwnerFacts = append(staleOwnerFacts, *storedOwnerFact)
+	}
+	return staleOwnerFacts, nil
+}
 
 // collectRemovedGateFacts returns stored desired/route/{name}/ facts of gates
 // declared in this file that the new compile no longer produces (e.g. a removed
@@ -2006,11 +2043,11 @@ func diffParsedFile(ctx context.Context, stateStore store.StateStore, file *File
 			})
 		}
 	}
-	removedGateFacts, scanError := collectRemovedGateFacts(ctx, stateStore, file, facts)
+	removedFacts, scanError := collectRemovedDeclaredFacts(ctx, stateStore, file, facts)
 	if scanError != nil {
 		return nil, scanError
 	}
-	for _, removedFact := range removedGateFacts {
+	for _, removedFact := range removedFacts {
 		changes = append(changes, FactChange{Key: removedFact.Key, OldValue: string(removedFact.Value), Type: "delete"})
 	}
 	return changes, nil
