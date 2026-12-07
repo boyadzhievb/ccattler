@@ -138,12 +138,12 @@
     # instances 0: the services never run; they exist only to carry an owner.
     - path: /tmp/adv-audit-owners.cca
       content: |
-        service adv-audit-front {
+        service adv-aud-front {
             image nginx:1.27
             instances 0
             owner frontend
         }
-        service adv-audit-pay {
+        service adv-aud-pay {
             image nginx:1.27
             instances 0
             owner payments
@@ -153,24 +153,25 @@
   # segment of the principal's name). `tag` is a registered field root, so the
   # service is the key's first segment. The markers are planted before the
   # apply: the filter resolves the owner when the audit is read.
+  # Each full key must stay <= 50 chars: the audit table truncates TARGET there.
   marker_reads:
     - as: adv-writer
-      key: "desired/service/adv-audit-pay/tag/adv-marker-@RUN@"
+      key: "desired/service/adv-aud-pay/tag/am-@RUN@"
     - as: adv-reader
-      key: "desired/service/adv-audit-front/tag/adv-marker-@RUN@"
+      key: "desired/service/adv-aud-front/tag/am-@RUN@"
   steps:
     - command: "apply /tmp/adv-audit-owners.cca"
       as: adv-admin
       expect_exit: 0
     - command: "audit --limit 500"
       expect_exit: 0
-      must_contain: ["adv-audit-front/tag/adv-marker-@RUN@"]
-      must_not_contain: ["adv-audit-pay/tag/adv-marker-@RUN@"]
+      must_contain: ["adv-aud-front/tag/am-@RUN@"]
+      must_not_contain: ["adv-aud-pay/tag/am-@RUN@"]
     # The hidden entry exists: the refusal above is not vacuous.
     - command: "audit --limit 500"
       as: adv-admin
       expect_exit: 0
-      must_contain: ["adv-audit-pay/tag/adv-marker-@RUN@"]
+      must_contain: ["adv-aud-pay/tag/am-@RUN@"]
 
 # --- M217: scale bounds (spec service-scaling) ---
 
