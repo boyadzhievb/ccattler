@@ -5,6 +5,7 @@ package tenant
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/boyadzhievb/ccattler/lang"
@@ -139,26 +140,11 @@ func TestHierarchicalServiceName(t *testing.T) {
 		t.Fatalf("expected payments/checkout, got %s", file.Services[0].Name)
 	}
 
+	// Since M230 D3' (2026-12-07) a nested name is refused at compile with the
+	// owner hint, and no owner is ever derived from a name (D11).
 	facts, err := lang.Compile(file)
-	if err != nil {
-		t.Fatalf("compile: %v", err)
-	}
-
-	factMap := make(map[string]string)
-	for _, fact := range facts {
-		factMap[fact.Key] = fact.Value
-	}
-
-	ownerKey := types.KeyDesiredServiceOwner("payments/checkout")
-	if ownerValue, exists := factMap[ownerKey]; !exists {
-		t.Error("missing owner fact for hierarchical service")
-	} else if ownerValue != "payments" {
-		t.Errorf("owner = %q, want payments", ownerValue)
-	}
-
-	imageKey := types.KeyDesiredServiceImage("payments/checkout")
-	if _, exists := factMap[imageKey]; !exists {
-		t.Error("missing image fact for hierarchical service")
+	if err == nil || len(facts) != 0 || !strings.Contains(err.Error(), "payments/checkout") || !strings.Contains(err.Error(), "owner") {
+		t.Fatalf("compile of payments/checkout: %d facts, error %v; want a refusal naming it and suggesting owner", len(facts), err)
 	}
 }
 
@@ -493,12 +479,14 @@ func TestFullTenantAndServiceDSL(t *testing.T) {
   }
 }
 
-service payments/checkout {
+service checkout {
+  owner payments
   image checkout:v1
   instances 3
 }
 
-service payments/database {
+service database {
+  owner payments
   image postgres:16
   instances 1
 }`
@@ -524,11 +512,11 @@ service payments/database {
 	}
 
 	// Both services should resolve to payments tenant.
-	owner1, _ := registry.ResolveTenantForService(ctx, "payments/checkout")
+	owner1, _ := registry.ResolveTenantForService(ctx, "checkout")
 	if owner1 != "payments" {
 		t.Fatalf("checkout owner = %q, want payments", owner1)
 	}
-	owner2, _ := registry.ResolveTenantForService(ctx, "payments/database")
+	owner2, _ := registry.ResolveTenantForService(ctx, "database")
 	if owner2 != "payments" {
 		t.Fatalf("database owner = %q, want payments", owner2)
 	}
@@ -1188,7 +1176,8 @@ func TestPolicyGateAllowsValidDSL(t *testing.T) {
 
 	gate := NewPolicyGate(memoryStore, registry, quotaAdmission, nil, auditLog)
 
-	dsl := `service payments/checkout {
+	dsl := `service checkout {
+  owner payments
   image checkout:v1
   instances 3
 }`
@@ -1282,12 +1271,12 @@ func TestPolicyGateDenyQuotaExceeded(t *testing.T) {
 	memoryStore.Put(ctx, types.KeyDesiredTenant("payments"), []byte(""))
 	memoryStore.Put(ctx, types.KeyDesiredTenantQuotaInstances("payments"), []byte("5"))
 	memoryStore.Put(ctx, types.KeyDesiredTenantState("payments"), []byte(string(TenantActive)))
-	memoryStore.Put(ctx, types.KeyDesiredServiceOwner("payments/checkout"), []byte("payments"))
+	memoryStore.Put(ctx, types.KeyDesiredServiceOwner("checkout"), []byte("payments"))
 
 	// Simulate existing 4 instances.
-	memoryStore.Put(ctx, types.KeyDesiredService("payments/existing"), []byte(""))
-	memoryStore.Put(ctx, types.KeyDesiredServiceInstances("payments/existing"), []byte("4"))
-	memoryStore.Put(ctx, types.KeyDesiredServiceOwner("payments/existing"), []byte("payments"))
+	memoryStore.Put(ctx, types.KeyDesiredService("existing"), []byte(""))
+	memoryStore.Put(ctx, types.KeyDesiredServiceInstances("existing"), []byte("4"))
+	memoryStore.Put(ctx, types.KeyDesiredServiceOwner("existing"), []byte("payments"))
 
 	registry := NewTenantRegistry(memoryStore)
 	quotaAdmission := NewQuotaAdmission(memoryStore, registry)
@@ -1295,7 +1284,8 @@ func TestPolicyGateDenyQuotaExceeded(t *testing.T) {
 
 	gate := NewPolicyGate(memoryStore, registry, quotaAdmission, nil, auditLog)
 
-	dsl := `service payments/checkout {
+	dsl := `service checkout {
+  owner payments
   image checkout:v1
   instances 10
 }`
@@ -1325,7 +1315,8 @@ func TestPolicyGateDenyDeletingTenant(t *testing.T) {
 
 	gate := NewPolicyGate(memoryStore, registry, nil, nil, auditLog)
 
-	dsl := `service payments/checkout {
+	dsl := `service checkout {
+  owner payments
   image checkout:v1
   instances 1
 }`
@@ -1357,7 +1348,8 @@ func TestPolicyGateEvaluateAndCommit(t *testing.T) {
 
 	gate := NewPolicyGate(memoryStore, registry, quotaAdmission, nil, auditLog)
 
-	dsl := `service payments/checkout {
+	dsl := `service checkout {
+  owner payments
   image checkout:v1
   instances 2
 }`
@@ -1371,7 +1363,7 @@ func TestPolicyGateEvaluateAndCommit(t *testing.T) {
 	}
 
 	// Verify facts were committed to the store.
-	imageFact, err := memoryStore.Get(ctx, types.KeyDesiredServiceImage("payments/checkout"))
+	imageFact, err := memoryStore.Get(ctx, types.KeyDesiredServiceImage("checkout"))
 	if err != nil {
 		t.Fatalf("committed image fact not found: %v", err)
 	}

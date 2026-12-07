@@ -363,38 +363,6 @@ func TestSplitServiceKeyAtSubKeyRoundTrip(t *testing.T) {
 	}
 }
 
-// TestValidateServiceNameFieldRoots: spec service-naming, "Valid hierarchical
-// names", "Name with a reserved segment" and "Name segment that is not a DNS
-// label" (D3, D8). Errors name the service and the offending segment.
-func TestValidateServiceNameFieldRoots(t *testing.T) {
-	for _, validName := range []string{"web", "image", "port", "payments/checkout", "frontend/web",
-		"payments/checkout/api", "payments/cpu", "payments/path", "a1/b-2/" + strings.Repeat("c", 63)} {
-		if validationError := ValidateServiceName(validName); validationError != nil {
-			t.Errorf("ValidateServiceName(%q) = %v, want nil", validName, validationError)
-		}
-	}
-	offendingSegmentByInvalidName := map[string]string{
-		"web/image": "image", "web/instances": "instances", "payments/checkout/image": "image",
-		"payments/scale": "scale", "payments/port": "port", "payments/allow/t1": "allow", "web/uses": "uses",
-		"payments/check.out": "check.out",
-		"Payments/checkout":  "Payments", "payments/check out": "check out", "payments/check_out": "check_out",
-		"web//api": `""`, "web/": `""`, "": `""`, "payments/-checkout": "-checkout",
-		"payments/" + strings.Repeat("c", 64): strings.Repeat("c", 64),
-	}
-	for invalidName, offendingSegment := range offendingSegmentByInvalidName {
-		validationError := ValidateServiceName(invalidName)
-		if validationError == nil || !strings.Contains(validationError.Error(), offendingSegment) ||
-			!strings.Contains(validationError.Error(), strconv.Quote(invalidName)) {
-			t.Errorf("ValidateServiceName(%q) = %v, want an error naming the name and segment %s", invalidName, validationError, offendingSegment)
-		}
-	}
-	for rootName := range reservedServiceNameSegments {
-		if validationError := ValidateServiceName("team/" + rootName); validationError == nil {
-			t.Errorf("ValidateServiceName(%q) = nil, want the reserved segment %q refused", "team/"+rootName, rootName)
-		}
-	}
-}
-
 // ownerHintText is the part of the D3' error that suggests a flat name with an
 // owner instead of a nested one.
 const ownerHintText = "owner"
@@ -408,7 +376,16 @@ func TestValidateServiceNameIsOneLabel(t *testing.T) {
 			t.Errorf("ValidateServiceName(%q) = %v, want nil", validName, validationError)
 		}
 	}
-	for _, nestedName := range []string{"payments/checkout", "web/image", "payments/checkout/api"} {
+	nestedNames := []string{"payments/checkout", "web/image", "payments/checkout/api",
+		// the cases of the replaced TestValidateServiceNameFieldRoots (2026-12-02)
+		"frontend/web", "payments/cpu", "payments/path", "a1/b-2/" + strings.Repeat("c", 63), "web/instances",
+		"payments/checkout/image", "payments/scale", "payments/port", "payments/allow/t1", "web/uses",
+		"payments/check.out", "Payments/checkout", "payments/check out", "payments/check_out", "web//api", "web/",
+		"payments/-checkout", "payments/" + strings.Repeat("c", 64)}
+	for reservedSegment := range reservedServiceNameSegments {
+		nestedNames = append(nestedNames, "team/"+reservedSegment)
+	}
+	for _, nestedName := range nestedNames {
 		validationError := ValidateServiceName(nestedName)
 		if validationError == nil || !strings.Contains(validationError.Error(), strconv.Quote(nestedName)) ||
 			!strings.Contains(validationError.Error(), ownerHintText) {

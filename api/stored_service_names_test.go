@@ -25,7 +25,7 @@ func BenchmarkRefuseStoredNameCollisions(benchmark *testing.B) {
 	ctx := context.Background()
 	for serviceIndex := 0; serviceIndex < benchmarkStoredServiceCount; serviceIndex++ {
 		parsedFile, parseError := lang.Parse(fmt.Sprintf(
-			"service team%d/svc%d {\n  image nginx:1.28\n  instances 2\n  expose 8080\n  resources {\n    cpu 100m\n    memory 128Mi\n  }\n}\n", serviceIndex, serviceIndex))
+			"service svc%d {\n  image nginx:1.28\n  instances 2\n  expose 8080\n  resources {\n    cpu 100m\n    memory 128Mi\n  }\n}\n", serviceIndex))
 		if parseError != nil {
 			benchmark.Fatal(parseError)
 		}
@@ -54,7 +54,7 @@ func BenchmarkRefuseStoredNameCollisions(benchmark *testing.B) {
 func BenchmarkFindStoredServiceNameCollisions(benchmark *testing.B) {
 	var desiredServiceFacts []store.Fact
 	for serviceIndex := 0; serviceIndex < benchmarkStoredServiceCount; serviceIndex++ {
-		serviceName := fmt.Sprintf("team%d/svc%d", serviceIndex, serviceIndex)
+		serviceName := fmt.Sprintf("svc%d", serviceIndex)
 		for _, factKey := range []string{types.KeyDesiredService(serviceName), types.KeyDesiredServiceImage(serviceName),
 			types.KeyDesiredServiceInstances(serviceName), types.KeyDesiredServiceExpose(serviceName, 8080),
 			types.KeyDesiredServiceResourcesCPU(serviceName), types.KeyDesiredServiceResourcesMemory(serviceName)} {

@@ -1660,7 +1660,7 @@ func TestCompileServiceWithoutTagsOmitsTagFacts(t *testing.T) {
 }
 
 func TestCompileServiceTagFactKeyFormat(t *testing.T) {
-	file, _ := Parse(`service payments/checkout {
+	file, _ := Parse(`service checkout {
     image checkout:v2
     instances 2
     tags {
@@ -1672,7 +1672,7 @@ func TestCompileServiceTagFactKeyFormat(t *testing.T) {
 		t.Fatal(compileError)
 	}
 
-	expectedKey := "desired/service/payments/checkout/tag/cost_center"
+	expectedKey := "desired/service/checkout/tag/cost_center"
 	compiledFactMap := factMap(facts)
 	if compiledFactMap[expectedKey] != "engineering" {
 		t.Errorf("tag fact: got %q at key %q, want %q", compiledFactMap[expectedKey], expectedKey, "engineering")

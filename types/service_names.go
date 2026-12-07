@@ -10,9 +10,10 @@ import (
 )
 
 // Service names and the fact keys built from them (M230, Flow 32 in
-// design/runtime-invariant-flows.md). A name may be hierarchical
-// (payments/checkout); a reserved segment never appears in it after the first
-// segment, so the first field root in a key always starts the field path.
+// design/runtime-invariant-flows.md). A valid name is one DNS label (D3'); the
+// splitters below still read names with "/" that earlier releases stored
+// (payments/checkout), so their keys are never read as another service's
+// fields, and the reserved segments find stored names whose keys collide.
 
 // serviceFieldRoots is the set of first field segments of service fact keys,
 // {prefix}service/{name}/{root}/... (desired, effective, observed, derived and
@@ -34,23 +35,24 @@ var serviceFieldRoots = map[string]bool{
 }
 
 // Per-service sub-keys of the other key spaces keyed by service name (D8 and
-// its 2026-12-02 decision): a service name may not hold them after its first
-// segment, or its keys would be another service's sub-keys.
+// its 2026-12-02 decision): a stored name holding one after its first segment
+// has keys that are another service's sub-keys.
 const (
 	serviceVIPPortSegment     = "port"  // network/vip/service/{name}/port
 	serviceExportAllowSegment = "allow" // export/{name}/allow/{tenant}
 	serviceImportUsesSegment  = "uses"  // import/{consumer}/uses/{name}
 )
 
-// reservedServiceNameSegments is every segment a service name may not hold
-// after its first: the field roots plus the per-service sub-keys above.
+// reservedServiceNameSegments is every segment that, after the first segment
+// of a stored name, makes its keys collide: the field roots plus the
+// per-service sub-keys above (D5', D8).
 var reservedServiceNameSegments = buildReservedServiceNameSegments()
 
-// serviceNameSeparator separates the segments of a hierarchical service name.
+// serviceNameSeparator separates the segments of a name stored with "/".
 const serviceNameSeparator = "/"
 
-// serviceNameSegmentPattern matches one segment of a service name: a DNS label,
-// so a nested name maps to exactly one DNS name (D8, D9).
+// serviceNameSegmentPattern matches a valid service name, one DNS label, and
+// each segment of a stored name with "/" (D3', D8).
 var serviceNameSegmentPattern = regexp.MustCompile(`^` + dnsLabelExpression + `$`)
 
 // buildReservedServiceNameSegments returns the field roots plus the
@@ -67,22 +69,19 @@ func buildReservedServiceNameSegments() map[string]bool {
 	return reservedSegments
 }
 
-// ValidateServiceName refuses a service name with a segment that is not a DNS
-// label, or with a reserved segment after its first (web/image would be web's
-// image key). The first segment is never checked against the reserved set, so
-// a flat service may be named image (spec service-naming, D3, D8).
+// ValidateServiceName refuses a service name that is not exactly one DNS
+// label; a name with "/" is refused with a hint to use a flat name with owner.
+// A flat name equal to a field root (image, port) is valid: its keys split
+// unambiguously (spec service-naming, D3').
 func ValidateServiceName(serviceName string) error {
-	nameSegments := strings.Split(serviceName, serviceNameSeparator)
-	for segmentIndex, nameSegment := range nameSegments {
-		if !serviceNameSegmentPattern.MatchString(nameSegment) {
-			return fmt.Errorf("service name %q: segment %q is not a DNS label (lowercase letters, digits and '-', at most 63 characters)",
-				serviceName, nameSegment)
-		}
-		if segmentIndex > 0 && reservedServiceNameSegments[nameSegment] {
-			parentName := strings.Join(nameSegments[:segmentIndex], serviceNameSeparator)
-			return fmt.Errorf("service name %q: segment %q is reserved (a service field or per-service key), so the name would collide with the keys of service %q; choose another name",
-				serviceName, nameSegment, parentName)
-		}
+	if strings.Contains(serviceName, serviceNameSeparator) {
+		return fmt.Errorf("service name %q is not valid: a service name is one DNS label and cannot hold %q; "+
+			"give the service a flat name and its team as owner, e.g. \"service checkout { owner payments }\"",
+			serviceName, serviceNameSeparator)
+	}
+	if !serviceNameSegmentPattern.MatchString(serviceName) {
+		return fmt.Errorf("service name %q is not a DNS label (lowercase letters, digits and '-', starting and ending with a letter or digit, at most 63 characters)",
+			serviceName)
 	}
 	return nil
 }

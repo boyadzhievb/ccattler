@@ -120,7 +120,7 @@ func TestApplyRefusesServiceNameWithFieldRoot(t *testing.T) {
 
 // TestScaleRefusesServiceNameWithFieldRoot: spec service-naming, "Scale API".
 // Scaling a stored legacy service named web/image is refused with 400 naming
-// the reserved segment, and writes no count (M230 D3).
+// it with the D3' message (one DNS label, use owner), and writes no count.
 func TestScaleRefusesServiceNameWithFieldRoot(t *testing.T) {
 	factStore := store.NewMemoryStore()
 	defer factStore.Close()
@@ -129,7 +129,7 @@ func TestScaleRefusesServiceNameWithFieldRoot(t *testing.T) {
 	apiServer, _ := newScaleTestServer(t, factStore)
 
 	response, body := scaleAsUser(apiServer, "scaler", scaleRequestBody("web/image", 2, 0))
-	assertScaleAnswer(t, response, body, http.StatusBadRequest, "web/image", `segment \"image\"`)
+	assertScaleAnswer(t, response, body, http.StatusBadRequest, "web/image", "one DNS label", "owner")
 	if desiredCount, intentCount := storedInstanceCounts(t, factStore, "web/image"); desiredCount != desiredBefore || intentCount != intentBefore {
 		t.Errorf("refused scale changed counts: desired %q → %q, intent %q → %q", desiredBefore, desiredCount, intentBefore, intentCount)
 	}
