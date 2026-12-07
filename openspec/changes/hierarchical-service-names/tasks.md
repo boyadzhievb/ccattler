@@ -115,9 +115,9 @@ tasks that were 5.3-5.6 are now 10.2-10.5.
 
 ## 6. Roadmap
 
-- [ ] 6.1 `milestones.md` Phase 230 links this change
-- [ ] 6.2 Changelog row for M230 names the behaviour changes: service names are one DNS label (nested names and nested references refused); the tenant comes only from `owner`, an omitted owner means platform scope; team readers see a service's desired facts, status and audit by its owner; `network/dns/{service}` facts removed
-- [ ] 6.3 M206 requirement in `milestones.md`: pruning removes an invalid legacy service (nested or colliding) while restoring or keeping the surviving service's facts, in either declaration order, with atomicity, idempotency and ownership tests, and an explicit removal in `cca diff`
+- [x] 6.1 `milestones.md` Phase 230 links this change (and now records the 2026-12-07 revision)
+- [x] 6.2 Changelog row for M230 names the behaviour changes: service names are one DNS label (nested names and nested references refused); the tenant comes only from `owner`, an omitted owner means platform scope; team readers see a service's desired facts, status and audit by its owner; `network/dns/{service}` facts removed
+- [x] 6.3 M206 requirement in `milestones.md`: pruning removes an invalid legacy service (nested or colliding) while restoring or keeping the surviving service's facts, in either declaration order, with atomicity, idempotency and ownership tests, and an explicit removal in `cca diff`
 - [x] 6.4 M296 filed in `milestones.md`: team readers get every service's non-desired facts through `/api/state` and `/api/watch` (tenant/scoped_query.go:104)
   - 2026-12-07, with this revision (user: "M296 separate").
 
