@@ -482,21 +482,3 @@ func TestSynchronizedOutputBufferKeepsBothStreams(t *testing.T) {
 		}
 	}
 }
-
-// TestBuildRunArgumentsNestedServiceHostname: a nested service's container
-// hostname is its D9 DNS form, the most specific segment first
-// (db-abc1234567.payments for payments/db), so it can be queried (M230 4b).
-func TestBuildRunArgumentsNestedServiceHostname(t *testing.T) {
-	containerRuntime := NewContainerRuntime()
-	containerRuntime.networkName = "cca-net"
-	containerRuntime.containerCommand = "nerdctl"
-	spec := Spec{ID: "abc1234567xyz", Image: "postgres:16", ServiceName: "payments/db"}
-
-	args, _, err := containerRuntime.buildRunArguments(spec, "test-container", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if argsJoined := strings.Join(args, " "); !strings.Contains(argsJoined, "--hostname db-abc1234567.payments ") {
-		t.Errorf("args %q, want --hostname db-abc1234567.payments", argsJoined)
-	}
-}

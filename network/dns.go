@@ -12,7 +12,6 @@ import (
 	"sync"
 
 	"github.com/boyadzhievb/ccattler/logging"
-	"github.com/boyadzhievb/ccattler/types"
 )
 
 // DefaultDNSDomain is the DNS suffix used for service discovery. Queries for
@@ -23,6 +22,10 @@ const DefaultDNSDomain = "cca.local"
 // queries. 512 bytes is the standard maximum size for DNS messages over UDP
 // (RFC 1035 Section 2.3.4).
 const dnsReadBufferSize = 512
+
+// dnsLabelSeparator separates the labels of a DNS name; a service name is
+// one label (M230 D14).
+const dnsLabelSeparator = "."
 
 // DNSServer is a lightweight UDP DNS server that resolves service names to
 // their virtual IP addresses by reading VIP facts from the state store via
@@ -133,11 +136,14 @@ func (dnsServer *DNSServer) handleDNSQuery(ctx context.Context, connection *net.
 		return
 	}
 	nameBelowDomain := queryNameLower[:len(queryNameLower)-len(domainSuffix)]
-	// checkout.payments → service payments/checkout (D9); a miss falls back
-	// to the container hostname record under the name as queried.
-	serviceName := types.ServiceNameFromDNSName(nameBelowDomain)
-
-	virtualIP, err := dnsServer.resolver.ResolveVIP(ctx, serviceName)
+	// Only one label names a service (M230 D14); any other name, or a VIP
+	// miss, falls back to the container hostname record as queried.
+	serviceName := nameBelowDomain
+	var virtualIP string
+	var err error
+	if !strings.Contains(nameBelowDomain, dnsLabelSeparator) {
+		virtualIP, err = dnsServer.resolver.ResolveVIP(ctx, serviceName)
+	}
 	if err != nil || virtualIP == "" {
 		virtualIP, err = dnsServer.resolver.ResolveHostname(ctx, nameBelowDomain)
 		if err != nil || virtualIP == "" {

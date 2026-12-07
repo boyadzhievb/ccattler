@@ -30,32 +30,6 @@ func queryDNSAnswer(t *testing.T, serverAddress string, transactionID uint16, do
 	return responseCode, net.IP(responsePacket[len(responsePacket)-4:]).String()
 }
 
-// TestDNSServerResolvesNestedServiceName: spec service-discovery, "A nested
-// service resolves by DNS" and "A name that is not a service" (M230 D9). The
-// DNS name of payments/checkout is its segments reversed under the domain.
-func TestDNSServerResolvesNestedServiceName(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	serverAddress := startTestDNSServer(t, ctx, map[string]string{
-		types.KeyNetworkVIPService("payments"):          "10.200.0.1",
-		types.KeyNetworkVIPService("payments/checkout"): "10.200.0.2",
-	})
-
-	expectedAnswers := map[string]string{
-		"checkout.payments.cca.local": "10.200.0.2",
-		"payments.cca.local":          "10.200.0.1",
-	}
-	for domainName, expectedVIP := range expectedAnswers {
-		if _, answeredIP := queryDNSAnswer(t, serverAddress, 0xA230, domainName); answeredIP != expectedVIP {
-			t.Errorf("%s answered %q, want VIP %s", domainName, answeredIP, expectedVIP)
-		}
-	}
-	responseCode, answeredIP := queryDNSAnswer(t, serverAddress, 0xB230, "x.checkout.payments.cca.local")
-	if responseCode != dnsResponseCodeNXDomain || answeredIP != "" {
-		t.Errorf("x.checkout.payments.cca.local: RCODE %d answer %q, want NXDOMAIN without an answer", responseCode, answeredIP)
-	}
-}
-
 // TestDNSServerResolvesFlatServiceNamesOnly: spec service-discovery, "A flat
 // service resolves" and "A multi-label name is not a service name" (M230
 // D14). checkout.cca.local answers checkout's VIP; checkout.payments.cca.local
