@@ -5,7 +5,10 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -37,9 +40,10 @@ type Usage struct {
 	Volumes   int // current volume count
 }
 
-// TenantRegistry manages tenants and resolves ownership from hierarchical service names.
+// TenantRegistry manages tenants and resolves a service's tenant from its
+// owner fact, the only source of service ownership (M230 D11).
 type TenantRegistry struct {
-	factStore store.StateStore
+	factStore store.StateStore // factStore holds the tenant and owner facts
 }
 
 // NewTenantRegistry creates a registry backed by the given store.
@@ -47,27 +51,27 @@ func NewTenantRegistry(factStore store.StateStore) *TenantRegistry {
 	return &TenantRegistry{factStore: factStore}
 }
 
-// ResolveTenantForService determines the owning tenant for a service.
-// It first checks the explicit owner fact, then falls back to deriving
-// the tenant from the hierarchical service name (first path segment).
+// ResolveTenantForService returns the tenant named by the service's owner
+// fact, desired/service/{name}/owner. A missing or empty fact means the
+// service is platform-owned: "" and no error. Any other read error is returned
+// and must never be taken as platform-owned (spec service-ownership, D11).
 func (registry *TenantRegistry) ResolveTenantForService(ctx context.Context, serviceName string) (string, error) {
-	ownerFact, err := registry.factStore.Get(ctx, types.KeyDesiredServiceOwner(serviceName))
-	if err == nil && len(ownerFact.Value) > 0 {
-		return string(ownerFact.Value), nil
+	ownerFact, getError := registry.factStore.Get(ctx, types.KeyDesiredServiceOwner(serviceName))
+	if errors.Is(getError, store.ErrKeyNotFound) {
+		return "", nil
 	}
-
-	if tenantName := ExtractTenantFromName(serviceName); tenantName != "" {
-		return tenantName, nil
+	if getError != nil {
+		return "", fmt.Errorf("reading the owner of service %q: %w", serviceName, getError)
 	}
-
-	return "", fmt.Errorf("service %q has no tenant owner", serviceName)
+	return string(ownerFact.Value), nil
 }
 
-// ExtractTenantFromName derives the tenant from a hierarchical service name.
-// "payments/checkout" → "payments". Returns empty string for flat names.
-func ExtractTenantFromName(serviceName string) string {
-	if slashIndex := strings.IndexByte(serviceName, '/'); slashIndex > 0 {
-		return serviceName[:slashIndex]
+// ExtractTenantFromScopedName returns the tenant prefix of a secret or volume
+// name ("payments/db-password" → "payments"; "" for a flat name). Never for
+// services: a service's tenant comes only from its owner fact (D11).
+func ExtractTenantFromScopedName(secretOrVolumeName string) string {
+	if slashIndex := strings.IndexByte(secretOrVolumeName, '/'); slashIndex > 0 {
+		return secretOrVolumeName[:slashIndex]
 	}
 	return ""
 }
@@ -159,9 +163,9 @@ func parseQuotaInt(rawValue string) (int, error) {
 	return int(parsedValue), nil
 }
 
-// ListServicesForTenant returns all service names owned by the given tenant.
-// This scans all services and checks ownership via explicit owner fact or
-// hierarchical name derivation.
+// ListServicesForTenant returns, sorted, the services whose owner fact names
+// the tenant. A failed owner read returns the error, so a caller never acts
+// on a partial list (network isolation denies, D11).
 func (registry *TenantRegistry) ListServicesForTenant(ctx context.Context, tenantName string) ([]string, error) {
 	allServiceFacts, err := registry.factStore.Scan(ctx, types.ScanDesiredServices)
 	if err != nil {
@@ -176,9 +180,12 @@ func (registry *TenantRegistry) ListServicesForTenant(ctx context.Context, tenan
 	}
 
 	var ownedServices []string
-	for serviceName := range serviceNames {
-		owner, err := registry.ResolveTenantForService(ctx, serviceName)
-		if err == nil && owner == tenantName {
+	for _, serviceName := range slices.Sorted(maps.Keys(serviceNames)) {
+		owner, resolveError := registry.ResolveTenantForService(ctx, serviceName)
+		if resolveError != nil {
+			return nil, resolveError
+		}
+		if owner != "" && owner == tenantName {
 			ownedServices = append(ownedServices, serviceName)
 		}
 	}

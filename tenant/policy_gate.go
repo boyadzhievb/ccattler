@@ -145,17 +145,19 @@ func (gate *PolicyGate) evaluateAuthorizationGate(principal string, facts []lang
 }
 
 // evaluateQuotaGate checks instance quota admission for each service declared
-// in the DSL input. Returns a denial GateResult if any service exceeds its
-// instance quota, or nil if all services pass.
+// in the DSL input, against the tenant its configuration names as owner (the
+// owner fact the apply writes; none is platform scope, no quota, D11). Returns
+// a denial GateResult if a service exceeds its quota or the usage cannot be
+// read (fail closed), or nil if all services pass.
 func (gate *PolicyGate) evaluateQuotaGate(ctx context.Context, principal string, file *lang.File, facts []lang.Fact, startTime time.Time) *GateResult {
 	if gate.quotaAdmission == nil {
 		return nil
 	}
 	for _, serviceDecl := range file.Services {
 		if serviceDecl.Instances > 0 {
-			result, err := gate.quotaAdmission.CheckInstanceAdmission(ctx, serviceDecl.Name, serviceDecl.Instances)
+			result, err := gate.quotaAdmission.CheckInstanceAdmission(ctx, serviceDecl.Owner, serviceDecl.Instances)
 			if err != nil {
-				continue
+				result = &AdmissionResult{Allowed: false, Reason: fmt.Sprintf("quota of service %q not checked: %v", serviceDecl.Name, err)}
 			}
 			if !result.Allowed {
 				gate.logAudit(principal, "apply", serviceDecl.Name, "DENY", "quota")
@@ -178,10 +180,7 @@ func (gate *PolicyGate) evaluateQuotaGate(ctx context.Context, principal string,
 // services pass.
 func (gate *PolicyGate) evaluateSecurityPolicyGate(ctx context.Context, principal string, file *lang.File, facts []lang.Fact, startTime time.Time) *GateResult {
 	for _, serviceDecl := range file.Services {
-		tenantName := serviceDecl.Owner
-		if tenantName == "" {
-			tenantName = ExtractTenantFromName(serviceDecl.Name)
-		}
+		tenantName := serviceDecl.Owner // declared owner only: no owner is platform scope (D11)
 		if tenantName != "" {
 			if state, err := gate.getTenantState(ctx, tenantName); err == nil && state == TenantDeleting {
 				gate.logAudit(principal, "apply", serviceDecl.Name, "DENY", "security")

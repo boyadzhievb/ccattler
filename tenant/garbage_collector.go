@@ -180,8 +180,8 @@ func (garbageCollector *GarbageCollector) discoverDirectChildren(ctx context.Con
 			continue
 		}
 		owner, ownerError := garbageCollector.registry.ResolveTenantForService(ctx, serviceName)
-		if ownerError != nil || owner != tenantName {
-			continue
+		if ownerError != nil || owner == "" || owner != tenantName {
+			continue // unreadable owner: kept; platform-owned: never collected (D11)
 		}
 		serviceKeysMap[serviceName] = append(serviceKeysMap[serviceName], fact.Key)
 	}

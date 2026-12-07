@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strings"
@@ -27,9 +28,10 @@ func (visibility workloadVisibility) isEmpty() bool {
 }
 
 // allowsFactKey reports whether a fact key is visible: everything for a
-// cluster-scope grant, otherwise the tenant package's per-key team filter.
-func (visibility workloadVisibility) allowsFactKey(factKey string) bool {
-	return visibility.allTeams || tenant.IsFactVisibleToTeams(factKey, visibility.teams)
+// cluster-scope grant, otherwise the tenant package's per-key team filter,
+// which reads service owners through ownerMemo (D11, D12).
+func (visibility workloadVisibility) allowsFactKey(ctx context.Context, factKey string, ownerMemo *tenant.ServiceOwnerMemo) bool {
+	return visibility.allTeams || tenant.IsFactVisibleToTeams(ctx, factKey, visibility.teams, ownerMemo)
 }
 
 // resolveWorkloadVisibility derives a principal's workload visibility from

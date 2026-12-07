@@ -237,17 +237,18 @@ func TestTenantVisibilityStatus(t *testing.T) {
 }
 
 // TestTenantVisibilityScopedScan verifies that the /api/state?prefix= endpoint
-// returns only facts visible to the requesting principal's tenant. Uses
-// hierarchical service names since ScopedScan derives tenancy from path prefixes.
+// returns only facts visible to the requesting principal's tenant: a service
+// belongs to the tenant its owner fact names (M230 D11).
 func TestTenantVisibilityScopedScan(t *testing.T) {
 	t.Parallel()
 	factStore := store.NewMemoryStore()
 	defer factStore.Close()
 	ctx := context.Background()
-	factStore.Put(ctx, types.KeyDesiredServiceImage("payments/checkout"), []byte("checkout:v1"))
-	factStore.Put(ctx, types.KeyDesiredServiceInstances("payments/checkout"), []byte("3"))
-	factStore.Put(ctx, types.KeyDesiredServiceImage("frontend/web"), []byte("nginx:1.28"))
-	factStore.Put(ctx, types.KeyDesiredServiceInstances("frontend/web"), []byte("5"))
+	for serviceName, ownerTenant := range map[string]string{"checkout": "payments", "web": "frontend"} {
+		factStore.Put(ctx, types.KeyDesiredServiceImage(serviceName), []byte(serviceName+":v1"))
+		factStore.Put(ctx, types.KeyDesiredServiceInstances(serviceName), []byte("3"))
+		factStore.Put(ctx, types.KeyDesiredServiceOwner(serviceName), []byte(ownerTenant))
+	}
 
 	apiAuthorizer := security.NewAPIAuthorizer()
 	// Visibility comes from grant scope, not the team attribute (Flow 25).
@@ -290,9 +291,12 @@ func TestTenantVisibilityScopedScan(t *testing.T) {
 			if fact.Key == "" {
 				continue
 			}
-			if !containsSubstring(fact.Key, "payments/") {
+			if !containsSubstring(fact.Key, "/checkout/") {
 				t.Errorf("payments tenant should not see fact: %s", fact.Key)
 			}
+		}
+		if len(facts) != 3 {
+			t.Errorf("payments tenant should see checkout's 3 facts, got %+v", facts)
 		}
 	})
 
@@ -319,10 +323,10 @@ func TestTenantVisibilityScopedScan(t *testing.T) {
 		hasPayments := false
 		hasFrontend := false
 		for _, fact := range facts {
-			if containsSubstring(fact.Key, "payments/") {
+			if containsSubstring(fact.Key, "/checkout/") {
 				hasPayments = true
 			}
-			if containsSubstring(fact.Key, "frontend/") {
+			if containsSubstring(fact.Key, "/web/") {
 				hasFrontend = true
 			}
 		}

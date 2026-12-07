@@ -346,6 +346,7 @@ func TestBuildStatusHierarchicalServiceNames(t *testing.T) {
 		factStore.Put(ctx, types.KeyDesiredServiceConfigEnv(serviceName, "SERVICE"), []byte(serviceName))
 	}
 	factStore.Put(ctx, types.KeyDesiredServiceOwner("payments"), []byte("platform"))
+	factStore.Put(ctx, types.KeyDesiredServiceOwner("payments/checkout"), []byte("payments")) // owned by its owner fact, not its name (M230 D11)
 
 	clusterStatus := mustBuildClusterStatus(t, ctx, factStore)
 	if len(clusterStatus.Services) != 2 {

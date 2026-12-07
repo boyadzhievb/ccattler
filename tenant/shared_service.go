@@ -107,9 +107,14 @@ func (manager *SharedServiceManager) IsImportAllowed(ctx context.Context, consum
 		return false, fmt.Errorf("cannot resolve consumer tenant: %w", err)
 	}
 
-	// Same-tenant access to own exports is always allowed.
+	// Same-tenant access to own exports is always allowed; two platform-owned
+	// services share the platform scope.
 	if consumerTenant == exportOwner {
 		return true, nil
+	}
+	// A platform-owned consumer is in no tenant allow list (D11).
+	if consumerTenant == "" {
+		return false, nil
 	}
 
 	// Check the allow list.

@@ -5,7 +5,7 @@ package tenant
 
 import (
 	"context"
-	"strings"
+	"slices"
 
 	"github.com/boyadzhievb/ccattler/security"
 	"github.com/boyadzhievb/ccattler/store"
@@ -38,43 +38,40 @@ func ResolvePrincipalTenant(principal security.Principal) string {
 	return ""
 }
 
-// FilterServiceNamesByTeams returns only the service names that belong to one
-// of the given teams, determined by the explicit owner (ownerByService, from
-// desired/service/{name}/owner) or else the hierarchical name. No teams
-// returns no services (deny by default).
+// FilterServiceNamesByTeams returns only the service names whose owner
+// (ownerByService, from desired/service/{name}/owner) is one of the given
+// teams. A service without an owner is platform-owned and visible to no team;
+// no teams returns no services (deny by default, D11).
 func FilterServiceNamesByTeams(serviceNames []string, teamNames []string, ownerByService map[string]string) []string {
 	var visibleServiceNames []string
 	for _, serviceName := range serviceNames {
-		for _, teamName := range teamNames {
-			if isServiceOwnedByTenant(serviceName, ownerByService[serviceName], teamName) {
-				visibleServiceNames = append(visibleServiceNames, serviceName)
-				break
-			}
+		if isOwnerOneOfTeams(ownerByService[serviceName], teamNames) {
+			visibleServiceNames = append(visibleServiceNames, serviceName)
 		}
 	}
 	return visibleServiceNames
 }
 
-// isServiceOwnedByTenant checks if a service belongs to the given tenant: a
-// non-empty explicit owner decides, otherwise the hierarchical name does.
-func isServiceOwnedByTenant(serviceName string, explicitOwner string, tenantName string) bool {
-	if explicitOwner != "" {
-		return explicitOwner == tenantName
-	}
-	return ExtractTenantFromName(serviceName) == tenantName
+// isOwnerOneOfTeams reports whether a non-empty owner is one of the teams; a
+// platform-owned service ("") belongs to no team, the one named platform included.
+func isOwnerOneOfTeams(ownerTenant string, teamNames []string) bool {
+	return ownerTenant != "" && slices.Contains(teamNames, ownerTenant)
 }
 
 // ScanVisibleToTeams scans the prefix and keeps only the facts visible to one
-// of the given teams (IsFactVisibleToTeams). The caller decides the teams from
-// the principal's grants; a cluster-scope reader scans the store directly.
+// of the given teams (IsFactVisibleToTeams), with one owner memo filled from
+// the scanned owner facts (D12). The caller decides the teams from the
+// principal's grants; a cluster-scope reader scans the store directly.
 func ScanVisibleToTeams(ctx context.Context, factStore store.StateStore, prefix string, teamNames []string) ([]store.Fact, error) {
 	facts, err := factStore.Scan(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
+	ownerMemo := NewServiceOwnerMemo(factStore)
+	ownerMemo.RecordScannedFacts(prefix, facts)
 	var visibleFacts []store.Fact
 	for _, fact := range facts {
-		if IsFactVisibleToTeams(fact.Key, teamNames) {
+		if IsFactVisibleToTeams(ctx, fact.Key, teamNames, ownerMemo) {
 			visibleFacts = append(visibleFacts, fact)
 		}
 	}
@@ -82,28 +79,18 @@ func ScanVisibleToTeams(ctx context.Context, factStore store.StateStore, prefix 
 }
 
 // IsFactVisibleToTeams reports whether a fact key is visible to any of the
-// given teams. No teams sees nothing.
-func IsFactVisibleToTeams(factKey string, teamNames []string) bool {
-	for _, teamName := range teamNames {
-		if isFactVisibleToTenant(factKey, teamName) {
-			return true
-		}
+// given teams. A desired/service/ fact is visible when its service's owner is
+// one of the teams; an owner read error hides it (fail closed). Other prefixes
+// are visible to every team (their per-service filtering is M296). No teams
+// sees nothing.
+func IsFactVisibleToTeams(ctx context.Context, factKey string, teamNames []string, ownerMemo *ServiceOwnerMemo) bool {
+	if len(teamNames) == 0 {
+		return false
 	}
-	return false
-}
-
-// isFactVisibleToTenant checks whether a fact key belongs to the given tenant.
-// Service-scoped facts (desired/service/{name}/...) are checked by tenant
-// ownership via hierarchical name. Other fact prefixes (nodes, cluster-level)
-// are visible to all tenants since they represent shared infrastructure.
-func isFactVisibleToTenant(factKey string, tenantName string) bool {
-	if serviceName, _, isServiceKey := types.SplitServiceFactKey(factKey, types.ScanDesiredServices); isServiceKey {
-		return ExtractTenantFromName(serviceName) == tenantName
-	}
-
-	if strings.HasPrefix(factKey, "observed/instance/") {
+	serviceName, _, isServiceKey := types.SplitServiceFactKey(factKey, types.ScanDesiredServices)
+	if !isServiceKey {
 		return true
 	}
-
-	return true
+	ownerTenant, ownerError := ownerMemo.OwnerOf(ctx, serviceName)
+	return ownerError == nil && isOwnerOneOfTeams(ownerTenant, teamNames)
 }

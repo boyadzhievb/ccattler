@@ -17,16 +17,6 @@ import (
 	"github.com/boyadzhievb/ccattler/types"
 )
 
-// extractTenantFromHierarchicalName derives the owning tenant from a
-// hierarchical service name like "payments/checkout" → "payments".
-// Returns empty string for flat names without a slash.
-func extractTenantFromHierarchicalName(serviceName string) string {
-	if slashIndex := strings.IndexByte(serviceName, '/'); slashIndex > 0 {
-		return serviceName[:slashIndex]
-	}
-	return ""
-}
-
 // Fact is a key-value pair ready to be written to the store.
 type Fact struct {
 	Key   string // Key is the fact store key (e.g. "desired/service/web/image").
@@ -362,10 +352,7 @@ func compileServiceIdentityFacts(serviceDecl ServiceDecl) []Fact {
 		})
 	}
 
-	ownerTenant := serviceDecl.Owner
-	if ownerTenant == "" {
-		ownerTenant = extractTenantFromHierarchicalName(serviceDecl.Name)
-	}
+	ownerTenant := serviceDecl.Owner // only the declared owner: none means platform-owned (D11)
 	if ownerTenant != "" {
 		facts = append(facts, Fact{
 			Key: types.KeyDesiredServiceOwner(serviceDecl.Name), Value: ownerTenant,

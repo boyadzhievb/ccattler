@@ -38,11 +38,12 @@ type AdmissionResult struct {
 }
 
 // CheckInstanceAdmission verifies that creating additionalInstances more
-// instances for the given service would not exceed the tenant's instance quota.
-func (admission *QuotaAdmission) CheckInstanceAdmission(ctx context.Context, serviceName string, additionalInstances int) (*AdmissionResult, error) {
-	tenantName, err := admission.registry.ResolveTenantForService(ctx, serviceName)
-	if err != nil {
-		return &AdmissionResult{Allowed: true, Reason: "no tenant, quota not enforced"}, nil
+// instances for a service owned by tenantName would not exceed the tenant's
+// instance quota. "" is platform scope: no quota (D11). An owner read error
+// while counting usage is returned, never taken as within quota.
+func (admission *QuotaAdmission) CheckInstanceAdmission(ctx context.Context, tenantName string, additionalInstances int) (*AdmissionResult, error) {
+	if tenantName == "" {
+		return &AdmissionResult{Allowed: true, Reason: "platform-owned service, no tenant quota"}, nil
 	}
 
 	tenant, err := admission.registry.GetTenant(ctx, tenantName)
@@ -54,7 +55,10 @@ func (admission *QuotaAdmission) CheckInstanceAdmission(ctx context.Context, ser
 		return &AdmissionResult{Allowed: true, TenantName: tenantName, Reason: "no instance quota set"}, nil
 	}
 
-	currentUsage := admission.countTenantInstances(ctx, tenantName)
+	currentUsage, countError := countActiveTenantInstances(ctx, admission.factStore, admission.registry, tenantName)
+	if countError != nil {
+		return nil, countError
+	}
 	newTotal := currentUsage + additionalInstances
 
 	result := &AdmissionResult{
@@ -113,9 +117,15 @@ func (admission *QuotaAdmission) CheckVolumeAdmission(ctx context.Context, tenan
 // UpdateUsageFacts computes the current resource usage for a tenant and writes
 // the observed usage facts to the store.
 func (admission *QuotaAdmission) UpdateUsageFacts(ctx context.Context, tenantName string) error {
-	instanceCount := admission.countTenantInstances(ctx, tenantName)
+	instanceCount, countError := countActiveTenantInstances(ctx, admission.factStore, admission.registry, tenantName)
+	if countError != nil {
+		return countError
+	}
 	volumeCount := admission.countTenantVolumes(ctx, tenantName)
-	cpuUsage := admission.computeTenantCPUUsage(ctx, tenantName)
+	cpuUsage, cpuError := admission.computeTenantCPUUsage(ctx, tenantName)
+	if cpuError != nil {
+		return cpuError
+	}
 
 	if _, putError := admission.factStore.Put(ctx, types.KeyObservedTenantUsageInstances(tenantName),
 		[]byte(strconv.Itoa(instanceCount))); putError != nil {
@@ -133,12 +143,13 @@ func (admission *QuotaAdmission) UpdateUsageFacts(ctx context.Context, tenantNam
 	return nil
 }
 
-// countTenantInstances counts all active (non-stopped) instances belonging to
-// services owned by the given tenant.
-func (admission *QuotaAdmission) countTenantInstances(ctx context.Context, tenantName string) int {
-	instanceFacts, err := admission.factStore.Scan(ctx, types.ScanObservedInstances)
+// countActiveTenantInstances counts active (non-stopped) instances of services
+// owned by the tenant, for quota and fair share. A scan or owner read error is
+// returned: a usage that cannot be read is never counted as zero (D11).
+func countActiveTenantInstances(ctx context.Context, factStore store.StateStore, registry *TenantRegistry, tenantName string) (int, error) {
+	instanceFacts, err := factStore.Scan(ctx, types.ScanObservedInstances)
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("counting instances of tenant %s: %w", tenantName, err)
 	}
 
 	instanceServices := make(map[string]string)
@@ -164,12 +175,15 @@ func (admission *QuotaAdmission) countTenantInstances(ctx context.Context, tenan
 		if instanceStates[instanceID] == string(types.InstanceStopped) {
 			continue
 		}
-		owner, err := admission.registry.ResolveTenantForService(ctx, serviceName)
-		if err == nil && owner == tenantName {
+		owner, resolveError := registry.ResolveTenantForService(ctx, serviceName)
+		if resolveError != nil {
+			return 0, resolveError
+		}
+		if owner != "" && owner == tenantName {
 			count++
 		}
 	}
-	return count
+	return count, nil
 }
 
 // countTenantVolumes counts volumes owned by the given tenant. Volumes use
@@ -196,7 +210,7 @@ func (admission *QuotaAdmission) countTenantVolumes(ctx context.Context, tenantN
 
 	count := 0
 	for volumeName := range volumeNames {
-		volumeTenant := ExtractTenantFromName(volumeName)
+		volumeTenant := ExtractTenantFromScopedName(volumeName)
 		if volumeTenant == tenantName {
 			count++
 		}
@@ -221,11 +235,12 @@ func parseServiceCPUMillicores(fact store.Fact) (int, bool) {
 }
 
 // computeTenantCPUUsage sums the CPU requirements of all services owned by
-// the given tenant, multiplied by their effective instance counts.
-func (admission *QuotaAdmission) computeTenantCPUUsage(ctx context.Context, tenantName string) int {
+// the given tenant, multiplied by their effective instance counts. A scan or
+// owner read error is returned, never summed as zero.
+func (admission *QuotaAdmission) computeTenantCPUUsage(ctx context.Context, tenantName string) (int, error) {
 	serviceFacts, err := admission.factStore.Scan(ctx, types.ScanDesiredServices)
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("summing CPU of tenant %s: %w", tenantName, err)
 	}
 
 	serviceImages := make(map[string]bool)
@@ -253,13 +268,16 @@ func (admission *QuotaAdmission) computeTenantCPUUsage(ctx context.Context, tena
 
 	totalCPU := 0
 	for serviceName := range serviceImages {
-		owner, err := admission.registry.ResolveTenantForService(ctx, serviceName)
-		if err != nil || owner != tenantName {
+		owner, resolveError := admission.registry.ResolveTenantForService(ctx, serviceName)
+		if resolveError != nil {
+			return 0, resolveError
+		}
+		if owner == "" || owner != tenantName {
 			continue
 		}
 		cpuPerInstance := serviceCPU[serviceName]
 		instanceCount := serviceInstances[serviceName]
 		totalCPU += cpuPerInstance * instanceCount
 	}
-	return totalCPU
+	return totalCPU, nil
 }

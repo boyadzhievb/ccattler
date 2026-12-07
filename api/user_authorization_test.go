@@ -105,11 +105,14 @@ func TestWorkloadWriterCannotApplyGrants(t *testing.T) {
 func newTwoTeamServer(t *testing.T) (*Server, *security.APIAuthorizer) {
 	t.Helper()
 	apiServer, apiAuthorizer, rawStore := newServicePrincipalServer(t, false)
-	_, _ = rawStore.Put(context.Background(), types.KeyDesiredServiceImage("payments/checkout"), []byte("checkout:v1"))
-	_, _ = rawStore.Put(context.Background(), types.KeyDesiredServiceImage("frontend/site"), []byte("site:v1"))
-	for _, serviceName := range []string{"payments/checkout", "frontend/site"} {
+	_, _ = rawStore.Put(context.Background(), types.KeyDesiredServiceImage("checkout"), []byte("checkout:v1"))
+	_, _ = rawStore.Put(context.Background(), types.KeyDesiredServiceImage("site"), []byte("site:v1"))
+	for _, serviceName := range []string{"checkout", "site"} {
 		_, _ = rawStore.Put(context.Background(), types.KeyDesiredService(serviceName), []byte(""))
 	}
+	// Each service belongs to its team through its owner fact, not its name (M230 D11).
+	_, _ = rawStore.Put(context.Background(), types.KeyDesiredServiceOwner("checkout"), []byte("payments"))
+	_, _ = rawStore.Put(context.Background(), types.KeyDesiredServiceOwner("site"), []byte("frontend"))
 	return apiServer, apiAuthorizer
 }
 
@@ -122,7 +125,7 @@ func TestVisibilityFollowsGrantScopeNotMembership(t *testing.T) {
 	if teamScoped.Code != http.StatusOK || !strings.Contains(teamScoped.Body.String(), "checkout:v1") || strings.Contains(teamScoped.Body.String(), "site:v1") {
 		t.Fatalf("team/payments grant must see payments only: HTTP %d %s", teamScoped.Code, teamScoped.Body.String())
 	}
-	hiddenKey := serveAsUser(apiServer, "pat", http.MethodGet, "/api/state?key="+types.KeyDesiredServiceImage("frontend/site"), "")
+	hiddenKey := serveAsUser(apiServer, "pat", http.MethodGet, "/api/state?key="+types.KeyDesiredServiceImage("site"), "")
 	if hiddenKey.Code != http.StatusNotFound {
 		t.Fatalf("another team's key must answer like a missing key: got HTTP %d", hiddenKey.Code)
 	}
@@ -151,11 +154,11 @@ func TestStatusUsesTheSameVisibility(t *testing.T) {
 	apiAuthorizer.Grant("user:ops", security.CapabilityWorkloadRead, security.ScopeCluster)
 
 	teamStatus := serveAsUser(apiServer, "pat", http.MethodGet, "/api/status", "")
-	if teamStatus.Code != http.StatusOK || !strings.Contains(teamStatus.Body.String(), "payments/checkout") || strings.Contains(teamStatus.Body.String(), "frontend/site") {
+	if teamStatus.Code != http.StatusOK || !strings.Contains(teamStatus.Body.String(), "checkout") || strings.Contains(teamStatus.Body.String(), "site") {
 		t.Fatalf("team-scoped status must list payments only: HTTP %d %s", teamStatus.Code, teamStatus.Body.String())
 	}
 	clusterStatus := serveAsUser(apiServer, "ops", http.MethodGet, "/api/status", "")
-	if clusterStatus.Code != http.StatusOK || !strings.Contains(clusterStatus.Body.String(), "frontend/site") {
+	if clusterStatus.Code != http.StatusOK || !strings.Contains(clusterStatus.Body.String(), "site") {
 		t.Fatalf("cluster-scoped status must list every team: HTTP %d %s", clusterStatus.Code, clusterStatus.Body.String())
 	}
 }
@@ -180,8 +183,8 @@ func TestWatchUsesTheSameVisibility(t *testing.T) {
 
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		_, _ = apiServer.factStore.Put(context.Background(), types.KeyDesiredServiceImage("frontend/site"), []byte("site:v2"))
-		_, _ = apiServer.factStore.Put(context.Background(), types.KeyDesiredServiceImage("payments/checkout"), []byte("checkout:v2"))
+		_, _ = apiServer.factStore.Put(context.Background(), types.KeyDesiredServiceImage("site"), []byte("site:v2"))
+		_, _ = apiServer.factStore.Put(context.Background(), types.KeyDesiredServiceImage("checkout"), []byte("checkout:v2"))
 	}()
 	readBuffer := make([]byte, 4096)
 	readCount, _ := watchResponse.Body.Read(readBuffer)

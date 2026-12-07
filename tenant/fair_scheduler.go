@@ -5,9 +5,9 @@ package tenant
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
@@ -84,8 +84,14 @@ func (fairScheduler *FairScheduler) ComputeFairShares(ctx context.Context, total
 
 		shareFraction := float64(weight) / float64(totalWeight)
 		guaranteedCPU := int(shareFraction * float64(totalClusterCPU))
-		currentCPU := fairScheduler.computeTenantCPU(ctx, tenant.Name)
-		instanceCount := fairScheduler.countTenantInstances(ctx, tenant.Name)
+		currentCPU, cpuError := fairScheduler.computeTenantCPU(ctx, tenant.Name)
+		if cpuError != nil {
+			return nil, cpuError
+		}
+		instanceCount, countError := countActiveTenantInstances(ctx, fairScheduler.factStore, fairScheduler.registry, tenant.Name)
+		if countError != nil {
+			return nil, countError
+		}
 
 		borrowing := 0
 		if currentCPU > guaranteedCPU {
@@ -151,11 +157,12 @@ func (fairScheduler *FairScheduler) IsBorrowing(ctx context.Context, tenantName 
 	return false, 0
 }
 
-// computeTenantCPU sums the CPU requirements for all services owned by the tenant.
-func (fairScheduler *FairScheduler) computeTenantCPU(ctx context.Context, tenantName string) int {
+// computeTenantCPU sums the CPU requirements for all services owned by the
+// tenant. A scan or owner read error is returned, never summed as zero (D11).
+func (fairScheduler *FairScheduler) computeTenantCPU(ctx context.Context, tenantName string) (int, error) {
 	serviceFacts, err := fairScheduler.factStore.Scan(ctx, types.ScanDesiredServices)
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("summing CPU of tenant %s: %w", tenantName, err)
 	}
 
 	serviceCPU := make(map[string]int)
@@ -185,47 +192,14 @@ func (fairScheduler *FairScheduler) computeTenantCPU(ctx context.Context, tenant
 
 	totalCPU := 0
 	for serviceName := range serviceExists {
-		owner, err := fairScheduler.registry.ResolveTenantForService(ctx, serviceName)
-		if err != nil || owner != tenantName {
+		owner, resolveError := fairScheduler.registry.ResolveTenantForService(ctx, serviceName)
+		if resolveError != nil {
+			return 0, resolveError
+		}
+		if owner == "" || owner != tenantName {
 			continue
 		}
 		totalCPU += serviceCPU[serviceName] * serviceInstances[serviceName]
 	}
-	return totalCPU
-}
-
-// countTenantInstances counts active instances for services owned by the tenant.
-func (fairScheduler *FairScheduler) countTenantInstances(ctx context.Context, tenantName string) int {
-	instanceFacts, err := fairScheduler.factStore.Scan(ctx, types.ScanObservedInstances)
-	if err != nil {
-		return 0
-	}
-
-	instanceServices := make(map[string]string)
-	instanceStates := make(map[string]string)
-	for _, fact := range instanceFacts {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanObservedInstances)
-		parts := strings.SplitN(relativePath, "/", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		switch parts[1] {
-		case "service":
-			instanceServices[parts[0]] = string(fact.Value)
-		case "state":
-			instanceStates[parts[0]] = string(fact.Value)
-		}
-	}
-
-	count := 0
-	for instanceID, serviceName := range instanceServices {
-		if instanceStates[instanceID] == string(types.InstanceStopped) {
-			continue
-		}
-		owner, err := fairScheduler.registry.ResolveTenantForService(ctx, serviceName)
-		if err == nil && owner == tenantName {
-			count++
-		}
-	}
-	return count
+	return totalCPU, nil
 }

@@ -5,8 +5,8 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/boyadzhievb/ccattler/security"
 	"github.com/boyadzhievb/ccattler/store"
@@ -38,15 +38,11 @@ func NewTenantNetworkIsolation(
 	}
 }
 
-// SPIFFEIdentity returns the SPIFFE identity URI for a service.
-// Format: spiffe://ccattler/{tenant}/{service-leaf}
-// For flat-named services with an explicit owner: spiffe://ccattler/{owner}/{service}
+// SPIFFEIdentity returns the SPIFFE identity URI of a service owned by
+// tenantName: spiffe://ccattler/{owner}/{service}. The whole service name is
+// used; no part of it is read as a tenant (D11).
 func SPIFFEIdentity(tenantName, serviceName string) string {
-	leafName := serviceName
-	if slashIndex := strings.IndexByte(serviceName, '/'); slashIndex > 0 {
-		leafName = serviceName[slashIndex+1:]
-	}
-	return fmt.Sprintf("spiffe://%s/%s/%s", SPIFFEDomain, tenantName, leafName)
+	return fmt.Sprintf("spiffe://%s/%s/%s", SPIFFEDomain, tenantName, serviceName)
 }
 
 // EvaluateTraffic checks whether traffic from sourceService to targetService
@@ -64,9 +60,12 @@ func (isolation *TenantNetworkIsolation) EvaluateTraffic(
 ) (security.PolicyAction, string, error) {
 	sourceTenant, sourceErr := isolation.registry.ResolveTenantForService(ctx, sourceService)
 	targetTenant, targetErr := isolation.registry.ResolveTenantForService(ctx, targetService)
+	if ownerError := errors.Join(sourceErr, targetErr); ownerError != nil {
+		return security.PolicyDeny, "error", ownerError // an unread owner is never platform-owned (D11)
+	}
 
-	// If either service has no tenant, fall through to the base policy engine.
-	if sourceErr != nil || targetErr != nil {
+	// If either service is platform-owned, fall through to the base policy engine.
+	if sourceTenant == "" || targetTenant == "" {
 		action, err := isolation.policyEngine.Evaluate(ctx, sourceService, targetService, port)
 		return action, "no-tenant-fallback", err
 	}
@@ -165,8 +164,11 @@ func (isolation *TenantNetworkIsolation) DeriveFirewallRules(ctx context.Context
 	}
 
 	for _, policyRule := range policyRules {
-		sourceTenant, _ := isolation.registry.ResolveTenantForService(ctx, policyRule.SourceService)
-		targetTenant, _ := isolation.registry.ResolveTenantForService(ctx, policyRule.TargetService)
+		sourceTenant, sourceErr := isolation.registry.ResolveTenantForService(ctx, policyRule.SourceService)
+		targetTenant, targetErr := isolation.registry.ResolveTenantForService(ctx, policyRule.TargetService)
+		if ownerError := errors.Join(sourceErr, targetErr); ownerError != nil {
+			return nil, ownerError
+		}
 
 		sourceIdentity := policyRule.SourceService
 		if sourceTenant != "" {

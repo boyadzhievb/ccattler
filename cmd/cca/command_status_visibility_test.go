@@ -26,14 +26,15 @@ func (authenticator *bearerNameTestAuthenticator) Authenticate(request *http.Req
 	return &security.AuthenticationResult{Principal: "user:" + userName, PrincipalKind: security.PrincipalKindUser}, nil
 }
 
-// putTeamServiceFixture writes one declared service with an image and count.
-func putTeamServiceFixture(t *testing.T, factStore store.StateStore, serviceName string) {
+// putTeamServiceFixture writes one declared service with an image, count and owner.
+func putTeamServiceFixture(t *testing.T, factStore store.StateStore, serviceName string, ownerTenant string) {
 	t.Helper()
 	ctx := context.Background()
 	for factKey, factValue := range map[string]string{
 		types.KeyDesiredService(serviceName):          "",
 		types.KeyDesiredServiceImage(serviceName):     "nginx:1.28",
 		types.KeyDesiredServiceInstances(serviceName): "1",
+		types.KeyDesiredServiceOwner(serviceName):     ownerTenant, // the team comes from the owner fact (M230 D11)
 	} {
 		if _, putError := factStore.Put(ctx, factKey, []byte(factValue)); putError != nil {
 			t.Fatal(putError)
@@ -48,8 +49,8 @@ func putTeamServiceFixture(t *testing.T, factStore store.StateStore, serviceName
 func TestStatusCommandShowsOnlyVisibleTeams(t *testing.T) {
 	factStore := store.NewMemoryStore()
 	defer factStore.Close()
-	putTeamServiceFixture(t, factStore, "frontend/web")
-	putTeamServiceFixture(t, factStore, "payments/checkout")
+	putTeamServiceFixture(t, factStore, "frontend-web", "frontend")
+	putTeamServiceFixture(t, factStore, "payments-checkout", "payments")
 
 	apiServer := api.NewServer(factStore)
 	apiServer.SetAuthenticatorChain(security.NewAuthenticatorChain(&bearerNameTestAuthenticator{}))
@@ -66,11 +67,11 @@ func TestStatusCommandShowsOnlyVisibleTeams(t *testing.T) {
 	}
 
 	teamStdout, teamStderr, teamExit := runCCAWithEnv(t, cliEnvironment("frontend-reader"), "status")
-	if teamExit != 0 || !strings.Contains(teamStdout, "frontend/web") {
-		t.Errorf("team reader: exit %d, want 0 and frontend/web listed\nstdout: %s\nstderr: %s", teamExit, teamStdout, teamStderr)
+	if teamExit != 0 || !strings.Contains(teamStdout, "frontend-web") {
+		t.Errorf("team reader: exit %d, want 0 and frontend-web listed\nstdout: %s\nstderr: %s", teamExit, teamStdout, teamStderr)
 	}
-	if strings.Contains(teamStdout, "payments/checkout") {
-		t.Errorf("team reader sees another team's service payments/checkout:\n%s", teamStdout)
+	if strings.Contains(teamStdout, "payments-checkout") {
+		t.Errorf("team reader sees another team's service payments-checkout:\n%s", teamStdout)
 	}
 
 	ungrantedStdout, ungrantedStderr, ungrantedExit := runCCAWithEnv(t, cliEnvironment("nogrants"), "status")

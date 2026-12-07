@@ -14,21 +14,23 @@ import (
 	"github.com/boyadzhievb/ccattler/types"
 )
 
-func TestExtractTenantFromName(t *testing.T) {
+// TestExtractTenantFromScopedName checks the tenant prefix of secret and
+// volume names (never used for services, M230 D11).
+func TestExtractTenantFromScopedName(t *testing.T) {
 	tests := []struct {
 		name     string
 		expected string
 	}{
-		{"payments/checkout", "payments"},
-		{"frontend/web", "frontend"},
-		{"platform/dns", "platform"},
-		{"web", ""},
+		{"payments/db-password", "payments"},
+		{"frontend/cache-volume", "frontend"},
+		{"platform/tls-key", "platform"},
+		{"db-password", ""},
 		{"", ""},
 	}
 	for _, testCase := range tests {
-		result := ExtractTenantFromName(testCase.name)
+		result := ExtractTenantFromScopedName(testCase.name)
 		if result != testCase.expected {
-			t.Errorf("ExtractTenantFromName(%q) = %q, want %q", testCase.name, result, testCase.expected)
+			t.Errorf("ExtractTenantFromScopedName(%q) = %q, want %q", testCase.name, result, testCase.expected)
 		}
 	}
 }
@@ -199,19 +201,17 @@ func TestTenantRegistryResolveTenant(t *testing.T) {
 		t.Fatalf("expected payments, got %s", owner)
 	}
 
-	// Hierarchical name derivation.
+	// A nested name without an owner fact is platform-owned: no tenant from
+	// the name (M230 D11).
 	owner, err = registry.ResolveTenantForService(ctx, "frontend/web")
-	if err != nil {
-		t.Fatalf("resolve hierarchical: %v", err)
-	}
-	if owner != "frontend" {
-		t.Fatalf("expected frontend, got %s", owner)
+	if err != nil || owner != "" {
+		t.Fatalf("nested name without owner: got %q, %v; want platform-owned (\"\", nil)", owner, err)
 	}
 
-	// No owner — should fail.
-	_, err = registry.ResolveTenantForService(ctx, "orphan")
-	if err == nil {
-		t.Fatal("expected error for service with no owner")
+	// No owner: platform-owned, not an error (D11).
+	owner, err = registry.ResolveTenantForService(ctx, "orphan")
+	if err != nil || owner != "" {
+		t.Fatalf("service without owner: got %q, %v; want platform-owned (\"\", nil)", owner, err)
 	}
 }
 
@@ -294,7 +294,7 @@ func TestQuotaAdmissionInstancesAllowed(t *testing.T) {
 	registry := NewTenantRegistry(memoryStore)
 	admission := NewQuotaAdmission(memoryStore, registry)
 
-	result, err := admission.CheckInstanceAdmission(ctx, "checkout", 5)
+	result, err := admission.CheckInstanceAdmission(ctx, "payments", 5)
 	if err != nil {
 		t.Fatalf("admission check: %v", err)
 	}
@@ -330,7 +330,7 @@ func TestQuotaAdmissionInstancesDenied(t *testing.T) {
 	admission := NewQuotaAdmission(memoryStore, registry)
 
 	// Requesting 3 more would make 6, exceeding quota of 5.
-	result, err := admission.CheckInstanceAdmission(ctx, "checkout", 3)
+	result, err := admission.CheckInstanceAdmission(ctx, "payments", 3)
 	if err != nil {
 		t.Fatalf("admission check: %v", err)
 	}
@@ -369,7 +369,7 @@ func TestQuotaAdmissionStoppedInstancesNotCounted(t *testing.T) {
 	admission := NewQuotaAdmission(memoryStore, registry)
 
 	// Only 2 active, so requesting 3 more = 5 total, within quota.
-	result, err := admission.CheckInstanceAdmission(ctx, "checkout", 3)
+	result, err := admission.CheckInstanceAdmission(ctx, "payments", 3)
 	if err != nil {
 		t.Fatalf("admission check: %v", err)
 	}
@@ -392,7 +392,7 @@ func TestQuotaAdmissionNoQuota(t *testing.T) {
 	registry := NewTenantRegistry(memoryStore)
 	admission := NewQuotaAdmission(memoryStore, registry)
 
-	result, err := admission.CheckInstanceAdmission(ctx, "checkout", 1000)
+	result, err := admission.CheckInstanceAdmission(ctx, "payments", 1000)
 	if err != nil {
 		t.Fatalf("admission check: %v", err)
 	}
@@ -409,7 +409,7 @@ func TestQuotaAdmissionNoTenant(t *testing.T) {
 	registry := NewTenantRegistry(memoryStore)
 	admission := NewQuotaAdmission(memoryStore, registry)
 
-	result, err := admission.CheckInstanceAdmission(ctx, "orphan-service", 10)
+	result, err := admission.CheckInstanceAdmission(ctx, "", 10) // an orphan service without owner: platform scope
 	if err != nil {
 		t.Fatalf("admission check: %v", err)
 	}
@@ -657,9 +657,10 @@ func TestSPIFFEIdentity(t *testing.T) {
 		service  string
 		expected string
 	}{
-		{"payments", "payments/checkout", "spiffe://ccattler/payments/checkout"},
-		{"frontend", "frontend/web", "spiffe://ccattler/frontend/web"},
+		{"payments", "checkout", "spiffe://ccattler/payments/checkout"},
+		{"frontend", "web", "spiffe://ccattler/frontend/web"},
 		{"platform", "dns", "spiffe://ccattler/platform/dns"},
+		{"frontend", "payments/db", "spiffe://ccattler/frontend/payments/db"}, // stored nested name: no prefix stripped (D11)
 	}
 	for _, testCase := range tests {
 		result := SPIFFEIdentity(testCase.tenant, testCase.service)
@@ -1639,16 +1640,18 @@ func TestScanVisibleToTeams(t *testing.T) {
 	defer memoryStore.Close()
 
 	ctx := context.Background()
-	memoryStore.Put(ctx, types.KeyDesiredServiceImage("payments/checkout"), []byte("checkout:v1"))
-	memoryStore.Put(ctx, types.KeyDesiredServiceImage("frontend/web"), []byte("nginx:1.28"))
+	memoryStore.Put(ctx, types.KeyDesiredServiceImage("checkout"), []byte("checkout:v1"))
+	memoryStore.Put(ctx, types.KeyDesiredServiceOwner("checkout"), []byte("payments"))
+	memoryStore.Put(ctx, types.KeyDesiredServiceImage("web"), []byte("nginx:1.28"))
+	memoryStore.Put(ctx, types.KeyDesiredServiceOwner("web"), []byte("frontend"))
 	memoryStore.Put(ctx, types.KeyObservedNodeDebugAddress("worker-1"), []byte("https://192.168.1.20:9771"))
 
 	paymentsFacts, scanError := ScanVisibleToTeams(ctx, memoryStore, "desired/service/", []string{"payments"})
-	if scanError != nil || len(paymentsFacts) != 1 || paymentsFacts[0].Key != types.KeyDesiredServiceImage("payments/checkout") {
+	if scanError != nil || len(paymentsFacts) != 2 || paymentsFacts[0].Key != types.KeyDesiredServiceImage("checkout") {
 		t.Fatalf("payments team must see only its service: %v %+v", scanError, paymentsFacts)
 	}
 	bothFacts, _ := ScanVisibleToTeams(ctx, memoryStore, "desired/service/", []string{"frontend", "payments"})
-	if len(bothFacts) != 2 {
+	if len(bothFacts) != 4 {
 		t.Fatalf("two granted teams must see both services, got %d", len(bothFacts))
 	}
 	sharedFacts, _ := ScanVisibleToTeams(ctx, memoryStore, "observed/node/", []string{"payments"})
@@ -1664,8 +1667,8 @@ func TestFilterServiceNamesByTeams(t *testing.T) {
 	ownerByService := map[string]string{"api": "payments", "payments/billing": "platform"}
 
 	visibleNames := FilterServiceNamesByTeams([]string{"api", "payments/billing", "payments/checkout", "frontend/web"}, []string{"payments"}, ownerByService)
-	if len(visibleNames) != 2 || visibleNames[0] != "api" || visibleNames[1] != "payments/checkout" {
-		t.Fatalf("expected owner fact and hierarchical name to match payments, got %v", visibleNames)
+	if len(visibleNames) != 1 || visibleNames[0] != "api" {
+		t.Fatalf("expected only the owner fact to match payments (no tenant from the name, M230 D11), got %v", visibleNames)
 	}
 	if FilterServiceNamesByTeams([]string{"api"}, nil, ownerByService) != nil {
 		t.Fatal("no teams must see no services")

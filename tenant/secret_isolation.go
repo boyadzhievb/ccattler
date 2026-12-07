@@ -50,16 +50,16 @@ func (tenantSecretStore *TenantSecretStore) GetSecret(ctx context.Context, servi
 	return tenantSecretStore.secretStore.GetSecret(ctx, scopedName)
 }
 
-// GetSecretForService retrieves a secret for a service, automatically resolving
-// the tenant from the service name and checking both tenant isolation and
-// grant-based access.
+// GetSecretForService retrieves a secret for a service, resolving the
+// service's tenant from its owner fact (D11) and checking both tenant
+// isolation and grant-based access.
 func (tenantSecretStore *TenantSecretStore) GetSecretForService(ctx context.Context, serviceName, secretName string) ([]byte, string, error) {
 	serviceTenant, err := tenantSecretStore.registry.ResolveTenantForService(ctx, serviceName)
 	if err != nil {
 		return nil, "", fmt.Errorf("cannot resolve tenant for service %q: %w", serviceName, err)
 	}
 
-	secretTenant := ExtractTenantFromName(secretName)
+	secretTenant := ExtractTenantFromScopedName(secretName)
 	if secretTenant == "" {
 		secretTenant = serviceTenant
 	}

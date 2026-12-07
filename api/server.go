@@ -15,7 +15,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -589,7 +588,7 @@ func (apiServer *Server) handleState(responseWriter http.ResponseWriter, request
 		// A key outside the caller's teams answers like a missing key, so the
 		// response does not reveal which other teams' facts exist.
 		fact, err := apiServer.factStore.Get(requestContext, singleKey)
-		if err != nil || !visibility.allowsFactKey(singleKey) {
+		if err != nil || !visibility.allowsFactKey(requestContext, singleKey, tenant.NewServiceOwnerMemo(apiServer.factStore)) {
 			writeJSONError(responseWriter, fmt.Sprintf("key not found: %s", singleKey), http.StatusNotFound)
 			return
 		}
@@ -834,6 +833,16 @@ func (apiServer *Server) handleWatch(responseWriter http.ResponseWriter, request
 	if !setupOK {
 		return
 	}
+	// Owners are read after subscribing and before the stream opens, so every
+	// later owner change arrives as an event (D12). A cluster reader needs none.
+	ownerMemo := tenant.NewServiceOwnerMemo(apiServer.factStore)
+	if !visibility.allTeams {
+		var memoError error
+		if ownerMemo, memoError = tenant.NewStreamServiceOwnerMemo(request.Context(), apiServer.factStore, request.URL.Query().Get("prefix")); memoError != nil {
+			writeJSONError(responseWriter, "watch: "+memoError.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
 
 	activeWatches.Inc()
 	defer activeWatches.Dec()
@@ -843,7 +852,7 @@ func (apiServer *Server) handleWatch(responseWriter http.ResponseWriter, request
 	responseWriter.Header().Set("Connection", "keep-alive")
 	flusher.Flush()
 
-	streamWatchEventsAsSSE(request.Context(), eventChannel, responseWriter, flusher, visibility)
+	streamWatchEventsAsSSE(request.Context(), eventChannel, responseWriter, flusher, visibility, ownerMemo)
 }
 
 // setupWatchStream validates the watch request and subscribes to the store
@@ -890,7 +899,10 @@ func (apiServer *Server) setupWatchStream(responseWriter http.ResponseWriter, re
 
 // streamWatchEventsAsSSE reads events from the watch channel and writes them
 // as Server-Sent Events until the channel closes or the request context ends.
-func streamWatchEventsAsSSE(requestContext context.Context, eventChannel <-chan store.Event, responseWriter http.ResponseWriter, flusher http.Flusher, visibility workloadVisibility) {
+// Every event updates ownerMemo before it is filtered, so an owner change
+// moves visibility from the next event on (D12).
+func streamWatchEventsAsSSE(requestContext context.Context, eventChannel <-chan store.Event, responseWriter http.ResponseWriter, flusher http.Flusher,
+	visibility workloadVisibility, ownerMemo *tenant.ServiceOwnerMemo) {
 	for {
 		select {
 		case <-requestContext.Done():
@@ -899,7 +911,8 @@ func streamWatchEventsAsSSE(requestContext context.Context, eventChannel <-chan 
 			if !open {
 				return
 			}
-			if !isReadableFactKey(event.Fact.Key) || !visibility.allowsFactKey(event.Fact.Key) {
+			ownerMemo.ObserveEvent(event)
+			if !isReadableFactKey(event.Fact.Key) || !visibility.allowsFactKey(requestContext, event.Fact.Key, ownerMemo) {
 				continue
 			}
 			eventType := "put"
@@ -1346,11 +1359,12 @@ func (apiServer *Server) handleAudit(responseWriter http.ResponseWriter, request
 		return
 	}
 
-	tenantFilter, tenantAllowed := apiServer.resolveAuditTenantFilter(request)
+	tenantName, tenantAllowed := apiServer.resolveAuditTenantFilter(request)
 	if !tenantAllowed {
 		writeJSONError(responseWriter, "audit log: a team or platform membership is required", http.StatusForbidden)
 		return
 	}
+	tenantFilter := newAuditTenantFilter(apiServer.factStore, tenantName, tenant.NewServiceOwnerMemo(apiServer.factStore))
 
 	// Capacity is a constant, not the request's limit, so a client cannot size
 	// the allocation; append grows it up to maxEntries (capped above).
@@ -1360,7 +1374,7 @@ func (apiServer *Server) handleAudit(responseWriter http.ResponseWriter, request
 		if unmarshalErr := json.Unmarshal(facts[entryIndex].Value, &entry); unmarshalErr != nil {
 			continue
 		}
-		if !matchesAuditFilter(entry, filterPrincipal, filterAction, sinceTime, filterDenied, tenantFilter) {
+		if !matchesAuditFilter(request.Context(), entry, filterPrincipal, filterAction, sinceTime, filterDenied, tenantFilter) {
 			continue
 		}
 		filtered = append(filtered, entry)
@@ -1395,11 +1409,19 @@ func (apiServer *Server) handleAuditFollow(responseWriter http.ResponseWriter, r
 		return
 	}
 
-	tenantFilter, tenantAllowed := apiServer.resolveAuditTenantFilter(request)
+	tenantName, tenantAllowed := apiServer.resolveAuditTenantFilter(request)
 	if !tenantAllowed {
 		writeJSONError(responseWriter, "audit log: a team or platform membership is required", http.StatusForbidden)
 		return
 	}
+	// The audit stream carries no owner events: the memo keeps no owner and
+	// reads each one when an entry needs it.
+	ownerMemo, memoError := tenant.NewStreamServiceOwnerMemo(request.Context(), apiServer.factStore, auditPrefix)
+	if memoError != nil {
+		writeJSONError(responseWriter, "audit log: "+memoError.Error(), http.StatusInternalServerError)
+		return
+	}
+	tenantFilter := newAuditTenantFilter(apiServer.factStore, tenantName, ownerMemo)
 
 	responseWriter.Header().Set("Content-Type", "text/event-stream")
 	responseWriter.Header().Set("Cache-Control", "no-cache")
@@ -1421,7 +1443,7 @@ func (apiServer *Server) handleAuditFollow(responseWriter http.ResponseWriter, r
 			if unmarshalErr := json.Unmarshal(event.Fact.Value, &entry); unmarshalErr != nil {
 				continue
 			}
-			if !matchesAuditFilter(entry, filterPrincipal, filterAction, sinceTime, filterDenied, tenantFilter) {
+			if !matchesAuditFilter(request.Context(), entry, filterPrincipal, filterAction, sinceTime, filterDenied, tenantFilter) {
 				continue
 			}
 			entryBytes, _ := json.Marshal(entry)
@@ -1449,19 +1471,10 @@ func (apiServer *Server) resolveAuditTenantFilter(request *http.Request) (string
 	return principalTenant, principalTenant != ""
 }
 
-// auditEntryInTenant reports whether the entry's target or the name part of
-// its principal has tenantName as a whole path segment ("pay" never matches
-// "paynter" or "payments").
-func auditEntryInTenant(entry security.AuditEntry, tenantName string) bool {
-	principalName := entry.Principal
-	if _, nameAfterKind, hasKind := strings.Cut(principalName, ":"); hasKind {
-		principalName = nameAfterKind
-	}
-	return slices.Contains(strings.Split(entry.Target, "/"), tenantName) || slices.Contains(strings.Split(principalName, "/"), tenantName)
-}
-
-// matchesAuditFilter returns true when the entry passes all active filters.
-func matchesAuditFilter(entry security.AuditEntry, filterPrincipal, filterAction string, sinceTime time.Time, filterDenied bool, tenantFilter string) bool {
+// matchesAuditFilter returns true when the entry passes all active filters;
+// a nil tenantFilter lets every tenant's entries through.
+func matchesAuditFilter(ctx context.Context, entry security.AuditEntry, filterPrincipal, filterAction string, sinceTime time.Time, filterDenied bool,
+	tenantFilter *auditTenantFilter) bool {
 	if filterPrincipal != "" && entry.Principal != filterPrincipal {
 		return false
 	}
@@ -1474,7 +1487,7 @@ func matchesAuditFilter(entry security.AuditEntry, filterPrincipal, filterAction
 	if filterDenied && !strings.EqualFold(entry.Decision, security.AuditDecisionDeny) {
 		return false
 	}
-	if tenantFilter != "" && !auditEntryInTenant(entry, tenantFilter) {
+	if tenantFilter != nil && !tenantFilter.allowsEntry(ctx, entry) {
 		return false
 	}
 	return true

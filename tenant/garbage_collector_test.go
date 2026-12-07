@@ -327,6 +327,7 @@ func TestGarbageCollectorKeepsOtherTenantsOverlappingServiceKeys(t *testing.T) {
 	for _, serviceName := range foreignServices {
 		memoryStore.Put(ctx, types.KeyDesiredServiceOwner(serviceName), []byte("platform"))
 	}
+	memoryStore.Put(ctx, types.KeyDesiredServiceOwner(ownedService), []byte("payments")) // owned by its owner fact, not its name (D11)
 
 	resourceLevels, collectError := garbageCollector.CollectTenantResources(ctx, "payments")
 	if collectError != nil {

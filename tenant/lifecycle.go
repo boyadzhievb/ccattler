@@ -138,14 +138,15 @@ func (lifecycle *TenantLifecycle) DeleteTenant(ctx context.Context, tenantName s
 
 	result := &DeletionResult{TenantName: tenantName}
 
-	// Delete owned services (all facts under service/{tenant}/... or services with owner={tenant}).
+	// Delete exports first: they are found by the exported service's owner
+	// fact, which deleting the services removes.
+	result.ExportsDeleted = lifecycle.deleteExports(ctx, tenantName)
+
+	// Delete owned services (services whose owner fact names the tenant, D11).
 	result.ServicesDeleted = lifecycle.deleteOwnedServices(ctx, tenantName)
 
 	// Delete owned volumes.
 	result.VolumesDeleted = lifecycle.deleteOwnedVolumes(ctx, tenantName)
-
-	// Delete exports.
-	result.ExportsDeleted = lifecycle.deleteExports(ctx, tenantName)
 
 	// Delete tenant infrastructure facts.
 	lifecycle.deleteTenantInfraFacts(ctx, tenantName)
@@ -192,8 +193,8 @@ func (lifecycle *TenantLifecycle) deleteOwnedServices(ctx context.Context, tenan
 			continue
 		}
 		owner, err := lifecycle.registry.ResolveTenantForService(ctx, serviceName)
-		if err != nil || owner != tenantName {
-			continue
+		if err != nil || owner == "" || owner != tenantName {
+			continue // unreadable owner: kept; platform-owned: never the tenant's (D11)
 		}
 		keysToDelete = append(keysToDelete, fact.Key)
 		serviceNames[serviceName] = true // its effective and intent facts go too
@@ -257,8 +258,9 @@ func (lifecycle *TenantLifecycle) deleteOwnedVolumes(ctx context.Context, tenant
 	return len(volumeNames)
 }
 
-// deleteExports removes all export facts where the exported service is owned
-// by this tenant.
+// deleteExports removes all export facts where the exported service's owner
+// fact names this tenant. A platform-owned service's exports are never
+// removed; an owner that cannot be read keeps the export (D11).
 func (lifecycle *TenantLifecycle) deleteExports(ctx context.Context, tenantName string) int {
 	exportFacts, err := lifecycle.factStore.Scan(ctx, types.PrefixExport)
 	if err != nil {
@@ -271,8 +273,12 @@ func (lifecycle *TenantLifecycle) deleteExports(ctx context.Context, tenantName 
 			count++
 		}
 		serviceName, _, _ := types.SplitServiceKeyAtSubKey(fact.Key, types.PrefixExport)
-		owner := ExtractTenantFromName(serviceName)
-		if owner == tenantName {
+		owner, resolveError := lifecycle.registry.ResolveTenantForService(ctx, serviceName)
+		if resolveError != nil {
+			logging.Default().Error("export kept: owner of exported service not read", "key", fact.Key, "error", resolveError.Error())
+			continue
+		}
+		if owner != "" && owner == tenantName {
 			if deleteError := lifecycle.factStore.Delete(ctx, fact.Key); deleteError != nil {
 				logging.Default().Error("failed to delete export fact", "key", fact.Key, "error", deleteError.Error())
 			}

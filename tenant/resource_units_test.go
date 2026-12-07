@@ -32,10 +32,10 @@ func TestTenantCPUUsageReadsCoresWithSharedParser(t *testing.T) {
 	putTenantCPUService(ctx, factStore, "broken", "payments", "lots", "3")
 	registry := NewTenantRegistry(factStore)
 
-	if cpuUsage := NewQuotaAdmission(factStore, registry).computeTenantCPUUsage(ctx, "payments"); cpuUsage != 1000 {
-		t.Errorf("quota CPU usage = %d millicores, want 1000", cpuUsage)
+	if cpuUsage, usageError := NewQuotaAdmission(factStore, registry).computeTenantCPUUsage(ctx, "payments"); usageError != nil || cpuUsage != 1000 {
+		t.Errorf("quota CPU usage = %d millicores (error %v), want 1000", cpuUsage, usageError)
 	}
-	if fairShareCPU := NewFairScheduler(factStore, registry).computeTenantCPU(ctx, "payments"); fairShareCPU != 1000 {
-		t.Errorf("fair-share CPU = %d millicores, want 1000", fairShareCPU)
+	if fairShareCPU, shareError := NewFairScheduler(factStore, registry).computeTenantCPU(ctx, "payments"); shareError != nil || fairShareCPU != 1000 {
+		t.Errorf("fair-share CPU = %d millicores (error %v), want 1000", fairShareCPU, shareError)
 	}
 }
