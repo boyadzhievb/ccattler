@@ -897,10 +897,17 @@ func (apiServer *Server) setupWatchStream(responseWriter http.ResponseWriter, re
 	return eventChannel, flusher, true
 }
 
+// isMissedEventsSignal reports whether event says the watch lost events: the
+// store's overflow or compaction, or the multiplexer's missedEventsSignal.
+func isMissedEventsSignal(event store.Event) bool {
+	return event.Type == store.EventOverflow || event.Type == store.EventCompacted
+}
+
 // streamWatchEventsAsSSE reads events from the watch channel and writes them
 // as Server-Sent Events until the channel closes or the request context ends.
 // Every event updates ownerMemo before it is filtered, so an owner change
-// moves visibility from the next event on (D12).
+// moves visibility from the next event on (D12). A team stream ends when
+// events may have been missed (isMissedEventsSignal); a cluster one goes on.
 func streamWatchEventsAsSSE(requestContext context.Context, eventChannel <-chan store.Event, responseWriter http.ResponseWriter, flusher http.Flusher,
 	visibility workloadVisibility, ownerMemo *tenant.ServiceOwnerMemo) {
 	for {
@@ -910,6 +917,12 @@ func streamWatchEventsAsSSE(requestContext context.Context, eventChannel <-chan 
 		case event, open := <-eventChannel:
 			if !open {
 				return
+			}
+			if isMissedEventsSignal(event) {
+				if !visibility.allTeams {
+					return // the owners it filters by may be stale: the client reconnects (M230)
+				}
+				continue
 			}
 			ownerMemo.ObserveEvent(event)
 			if !isReadableFactKey(event.Fact.Key) || !visibility.allowsFactKey(requestContext, event.Fact.Key, ownerMemo) {

@@ -14,8 +14,9 @@ import (
 )
 
 // defaultWatchSubscriberBuffer is the channel buffer size for each watch
-// subscriber. Events are dropped when the buffer is full, so this should be
-// large enough to absorb short bursts without losing events.
+// subscriber. A subscriber whose buffer is full misses events and is told so
+// with a missed-events signal (watchSubscriber), so this should be
+// large enough to absorb short bursts.
 const defaultWatchSubscriberBuffer = 64
 
 // WatchMultiplexer shares store watch connections across multiple API
@@ -42,8 +43,8 @@ func NewWatchMultiplexer(factStore store.StateStore) *WatchMultiplexer {
 // Subscribe returns an event channel for the given prefix. If another
 // subscriber is already watching the same prefix, events are shared from
 // a single underlying store watch. The returned channel is closed when
-// the provided context is cancelled. Callers must consume the channel
-// or events will be dropped for that subscriber.
+// the provided context is cancelled. A subscriber that does not consume
+// the channel misses events and then receives a store.EventOverflow event.
 func (multiplexer *WatchMultiplexer) Subscribe(ctx context.Context, prefix string) (<-chan store.Event, error) {
 	multiplexer.mutex.Lock()
 
@@ -98,7 +99,7 @@ func (multiplexer *WatchMultiplexer) createSharedWatcher(prefix string) (*shared
 
 	shared := &sharedPrefixWatcher{
 		prefix:      prefix,
-		subscribers: make(map[int64]chan store.Event),
+		subscribers: make(map[int64]*watchSubscriber),
 		cancelWatch: cancelWatch,
 	}
 
@@ -113,8 +114,8 @@ func (multiplexer *WatchMultiplexer) createSharedWatcher(prefix string) (*shared
 type sharedPrefixWatcher struct {
 	// prefix is the watched key prefix.
 	prefix string
-	// subscribers maps subscription ID → event channel.
-	subscribers map[int64]chan store.Event
+	// subscribers maps subscription ID → subscriber.
+	subscribers map[int64]*watchSubscriber
 	// nextSubscriberID is the monotonically increasing subscription counter.
 	nextSubscriberID atomic.Int64
 	// cancelWatch cancels the underlying store watch context.
@@ -126,7 +127,7 @@ type sharedPrefixWatcher struct {
 func (shared *sharedPrefixWatcher) addSubscriber(eventChannel chan store.Event) int64 {
 	subscriberID := shared.nextSubscriberID.Add(1)
 	shared.mutex.Lock()
-	shared.subscribers[subscriberID] = eventChannel
+	shared.subscribers[subscriberID] = &watchSubscriber{eventChannel: eventChannel}
 	shared.mutex.Unlock()
 	return subscriberID
 }
@@ -150,20 +151,48 @@ func (shared *sharedPrefixWatcher) stop() {
 	shared.cancelWatch()
 }
 
+// watchSubscriber is one subscriber of a shared prefix watch.
+type watchSubscriber struct {
+	// eventChannel receives the subscriber's events.
+	eventChannel chan store.Event
+	// missedEvents is set when an event was dropped for a full eventChannel
+	// and cleared once the missed-events signal was sent. Only the fan-out
+	// goroutine reads or writes it.
+	missedEvents bool
+}
+
+// missedEventsSignal is the event a subscriber receives after it missed
+// events; consumers treat it as the store's own overflow (resync or end).
+var missedEventsSignal = store.Event{Type: store.EventOverflow}
+
+// deliverEvent sends event to the subscriber without blocking. After a
+// dropped event the subscriber first gets missedEventsSignal, so it never
+// receives later events without learning that some were lost (M230).
+func (subscriber *watchSubscriber) deliverEvent(event store.Event, prefix string) {
+	if subscriber.missedEvents {
+		select {
+		case subscriber.eventChannel <- missedEventsSignal:
+			subscriber.missedEvents = false
+		default:
+			return // still full: this event is missed too, the signal is still owed
+		}
+	}
+	select {
+	case subscriber.eventChannel <- event:
+	default:
+		subscriber.missedEvents = true
+		logging.Default().Warn("watch subscriber channel full, dropping event", "prefix", prefix, "key", event.Fact.Key)
+	}
+}
+
 // fanOutEvents reads from the store watch channel and distributes each event
-// to all subscriber channels. If a subscriber's channel is full, the event
-// is dropped for that subscriber (it should resync if needed).
+// to all subscriber channels (deliverEvent: a full channel misses the event
+// and is told so before its next one).
 func (shared *sharedPrefixWatcher) fanOutEvents(storeChannel <-chan store.Event) {
 	for event := range storeChannel {
 		shared.mutex.RLock()
-		for _, subscriberChannel := range shared.subscribers {
-			select {
-			case subscriberChannel <- event:
-			default:
-				logging.Default().Warn("watch subscriber channel full, dropping event",
-					"prefix", shared.prefix,
-					"key", event.Fact.Key)
-			}
+		for _, subscriber := range shared.subscribers {
+			subscriber.deliverEvent(event, shared.prefix)
 		}
 		shared.mutex.RUnlock()
 	}
