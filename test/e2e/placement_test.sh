@@ -387,7 +387,7 @@ log "Scenario 9: tenant quota ALLOW (3 instances, quota=5)"
 cleanup_scenario
 create_tenant alpha 5
 
-http_code=$(api_apply_status 'service alpha/web { image nginx:1.27; instances 3 }')
+http_code=$(api_apply_status 'service alpha-web { image nginx:1.27; owner alpha; instances 3 }')
 if [[ "$http_code" == "200" ]]; then
     pass "tenant quota ALLOW → HTTP 200 (3 <= 5)"
 else
@@ -401,11 +401,11 @@ TOTAL=$((TOTAL + 1))
 log "Scenario 10: tenant quota DENY (3 existing + 10 requested > 5)"
 # Seed 3 observed instances so quota counter sees them.
 for seqnum in 1 2 3; do
-    seed_observed_instance "fake-alpha-${seqnum}" "alpha/web"
+    seed_observed_instance "fake-alpha-${seqnum}" "alpha-web"
 done
 sleep 1
 
-http_code=$(api_apply_status 'service alpha/overflow { image nginx:1.27; instances 10 }')
+http_code=$(api_apply_status 'service alpha-overflow { image nginx:1.27; owner alpha; instances 10 }')
 if [[ "$http_code" == "403" ]]; then
     pass "tenant quota DENY → HTTP 403 (quota exceeded)"
 else
@@ -421,7 +421,7 @@ cleanup_scenario
 $ETCD put "${PFX}/desired/tenant/beta" "" >/dev/null
 $ETCD put "${PFX}/desired/tenant/beta/state" "deleting" >/dev/null
 
-http_code=$(api_apply_status 'service beta/svc1 { image nginx:1.27; instances 1 }')
+http_code=$(api_apply_status 'service beta-svc1 { image nginx:1.27; owner beta; instances 1 }')
 if [[ "$http_code" == "403" ]]; then
     pass "deleting tenant → HTTP 403 (rejected)"
 else
@@ -437,11 +437,11 @@ cleanup_scenario
 set_node_restrict deploy-node-1 gpu-pool
 create_tenant gamma 3
 
-http_code=$(api_apply_status 'service gamma/app { image nginx:1.27; instances 2 }')
+http_code=$(api_apply_status 'service gamma-app { image nginx:1.27; owner gamma; instances 2 }')
 if [[ "$http_code" == "200" ]]; then
     # Wait for scheduler to place instances.
     sleep 5
-    nodes=$(get_placed_nodes gamma/app | tr '\n' ',')
+    nodes=$(get_placed_nodes gamma-app | tr '\n' ',')
     if [[ -n "$nodes" ]] && [[ "$nodes" != *"deploy-node-1"* ]]; then
         pass "restrict+quota → HTTP 200, placed on non-restricted nodes: $nodes"
     elif [[ -z "$nodes" ]]; then
