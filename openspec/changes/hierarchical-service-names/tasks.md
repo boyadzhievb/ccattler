@@ -213,7 +213,8 @@ tasks that were 5.3-5.6 are now 10.2-10.5.
 
 ## 10. Verification and review
 
-- [ ] 10.1 `gofmt`, `golangci-lint run ./...` (default and `cloudprovider` tags), `go test ./... -count=1`
+- [x] 10.1 `gofmt`, `golangci-lint run ./...` (default and `cloudprovider` tags), `go test ./... -count=1`
+  - Closed by the main session 2026-12-07 on the later full runs: 11.8 (at 2f18d87) and 12.4 (at 8a54eb8) both exit 0 in all 20 packages with lint clean; the ec13dbb timeout below is M293's known test bug, recorded and not rerun. Main-session check of group 12 at c2e4796: `go test -race -count=1 ./store ./api` ok; the round 2 reviewer's overflow probe found 45 misordered events on 27cc3d6 and none in 3 runs on c2e4796 (throwaway worktrees, removed).
   - 2026-12-07 (at ec13dbb): `gofmt -l` on all tracked Go files → none. `golangci-lint run ./...` → 0 issues; with `--build-tags cloudprovider` → 0 issues.
   - `go test ./... -count=1` → every package ok except `integration`: `TestStatefulServiceThreeInstancesOrderedStartup` timed out (`stateful_test.go:59: timed out waiting for: postgres-0 created`, 5 s `waitFor`). Run alone without any code change (`go test -count=1 ./integration -run 'TestStatefulServiceThreeInstancesOrderedStartup$'`) it passes.
   - The test uses a flat `postgres` service and nothing M230 changed (no owner, no nested name, no visibility). Classified as a test bug (timing under full-suite load), per the rule: recorded, not rerun until green. Left unticked for the main session to decide. Output: /tmp/claude-1000/s/117735332628/scratchpad/go_test_all.txt.
