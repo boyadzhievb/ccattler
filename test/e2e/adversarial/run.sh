@@ -148,8 +148,8 @@ RUN_ID="$(date +%s)"
 
 # Read one store key through GET /api/state?key= as a test user. The API
 # server audits every read with the key as target, so this plants an audit
-# entry in the tenant named by a key segment. 200 and 404 both mean the read
-# was authorized and audited; anything else stops the run.
+# entry visible to the team that owns the key's service. 200 and 404 both
+# mean the read was authorized and audited; anything else stops the run.
 read_state_key_as() {
   local identity="$1" key="$2"
   local token="${TOKENS[$identity]:-}"

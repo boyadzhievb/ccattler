@@ -132,25 +132,45 @@
       must_contain: ["forbidden"]
 
 - name: audit-reader-own-tenant
-  description: "M216: a reader with a team sees its own tenant's entries and not another team's"
+  description: "M216/M230: a reader with a team sees audit entries about services its team owns and not another team's"
   identity: adv-reader
-  # Each read is audited with the key as target; the tenant filter matches
-  # the team name as a key segment.
+  files:
+    # instances 0: the services never run; they exist only to carry an owner.
+    - path: /tmp/adv-audit-owners.cca
+      content: |
+        service adv-audit-front {
+            image nginx:1.27
+            instances 0
+            owner frontend
+        }
+        service adv-audit-pay {
+            image nginx:1.27
+            instances 0
+            owner payments
+        }
+  # Each read is audited with the key as target. Since M230 an entry about a
+  # service matches team X when the service's owner fact is X (or X is a whole
+  # segment of the principal's name). `tag` is a registered field root, so the
+  # service is the key's first segment. The markers are planted before the
+  # apply: the filter resolves the owner when the audit is read.
   marker_reads:
     - as: adv-writer
-      key: "desired/service/payments/adv-marker-@RUN@"
+      key: "desired/service/adv-audit-pay/tag/adv-marker-@RUN@"
     - as: adv-reader
-      key: "desired/service/frontend/adv-marker-@RUN@"
+      key: "desired/service/adv-audit-front/tag/adv-marker-@RUN@"
   steps:
+    - command: "apply /tmp/adv-audit-owners.cca"
+      as: adv-admin
+      expect_exit: 0
     - command: "audit --limit 500"
       expect_exit: 0
-      must_contain: ["frontend/adv-marker-@RUN@"]
-      must_not_contain: ["payments/adv-marker-@RUN@"]
+      must_contain: ["adv-audit-front/tag/adv-marker-@RUN@"]
+      must_not_contain: ["adv-audit-pay/tag/adv-marker-@RUN@"]
     # The hidden entry exists: the refusal above is not vacuous.
     - command: "audit --limit 500"
       as: adv-admin
       expect_exit: 0
-      must_contain: ["payments/adv-marker-@RUN@"]
+      must_contain: ["adv-audit-pay/tag/adv-marker-@RUN@"]
 
 # --- M217: scale bounds (spec service-scaling) ---
 
