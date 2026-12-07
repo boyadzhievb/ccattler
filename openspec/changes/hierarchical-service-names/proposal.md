@@ -74,6 +74,9 @@ today.
   changes `tenant-scoped-secrets`, `secret-name-migration`).
 - Who may manage a service: applies and scaling are authorized at cluster scope only
   (security/fact_authorizer.go:35); team grants only read. Unchanged.
+- Who may read the audit log (user decision 2026-12-07, option A): `/api/audit` keeps M216's access, cluster-scope
+  `workload.read` filtered by the reader's team, so a team-scoped grant gets 403. M230 changes only how an entry
+  about a service is matched to a team (by owner). A team-level audit view needs its own change and security review.
 - Option B, a separate key level for fields (`desired/service/{name}/spec/{field}`) with a store migration.
 
 ## Comparison

@@ -152,6 +152,8 @@ before filtering, whether or not delivered) updates the memo before later events
 the service platform-owned. `/api/status`: `collectServiceOwners` already reads owners; `FilterServiceNamesByTeams`
 drops the name fallback. `/api/audit`: an entry whose target is a service (a service-keyed fact or a declared
 service name) is in a tenant exactly when that service's owner is the tenant; other targets keep the segment match.
+Who may read `/api/audit` does not change (M216: cluster-scope `workload.read`, filtered by the reader's team; user
+decision 2026-12-07, below).
 The cost is measured on 500 services (task 8.4).
 Alternative: one full `desired/service/` scan per request. Rejected: most requests are narrow, and the owner is
 usually in the scanned result.
@@ -295,3 +297,17 @@ splitting rules, name-derived tenants and its DNS facts; no other facts were rew
   (runtime and `buildContainerHostname`, controllers/hostname_dns.go:57, stay in step); flat names are unchanged.
   Per-ordinal stateful DNS (`network/dns/instance/`, `db-0.cca.local`) is written but never read, for flat services
   too: it becomes its own bug milestone, M295, which also defines its nested form.
+- **2026-12-07, user decision (option A): audit access stays as M216 set it.** The lead-developer found (task 7.3)
+  that `/api/audit` needs cluster-scope `workload.read` and filters by the reader's team (api/server.go:1317), so a
+  reader with `workload.read` only at `team/payments`, as the first spec text assumed, gets 403. Decided: M230 does
+  not change who may read the audit log. Service-related entries are matched to a team by the explicit owner, not
+  the service name; entries not about a service keep M216's segment match; the spec no longer promises audit access
+  to team-scoped grants, and tests prove both the 403 and the owner match (task 8.7). A team-level audit view, with
+  its own scope and security review, is a separate change and not part of M230.
+- 2026-12-07 (lead-developer, task 8.4; checked by the main session, for review): an owner key outside a watch's
+  prefix (a watch on `desired/service/checkout/image`) gets no owner events, so the stream memo reads that owner from
+  the store at each event: the current owner, which can be newer than the event. The `/api/audit` follow stream
+  does the same. Five choices within D11, (a)-(e), are listed in tasks.md 8.4.
+- 2026-12-07 (lead-developer, task 8.2; open, with the user): the DSL has no `export` or `uses` declaration (`cca
+  lint`: `unknown declaration "export"`), so the `export` and `uses` cases of the service-naming scenario "Nested
+  references" cannot be written; `design/dsl-reference.md:127` documents an `export` block the parser rejects.

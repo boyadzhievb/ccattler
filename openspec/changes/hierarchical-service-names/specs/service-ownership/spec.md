@@ -36,21 +36,40 @@ group.
 - Test: `tenant/TestOwnerReadErrorIsNotPlatformOwned`
 
 ### Requirement: Team readers see only what their tenant owns
-A reader with `workload.read` at `team/{tenant}` SHALL see a service's desired facts, its status entry and the audit
-entries about it exactly when the service's owner is that tenant. A platform-owned service SHALL be visible only to
-cluster-scope grants; a grant at `team/platform` SHALL NOT see it. (The other fact families are M296.)
+A reader with `workload.read` at `team/{tenant}` SHALL see a service's desired facts and status entry exactly when
+the service's owner is that tenant; a platform-owned service only at cluster scope, never at `team/platform`. Who may
+read `/api/audit` stays as M216 set it; for an audit reader limited to a team, an entry about a service SHALL match by
+the service's owner, never by its name. (Other fact families: M296.)
 
 #### Scenario: An owned flat service is visible to its team
 - **GIVEN** `checkout` with `owner payments`, and readers with `workload.read` at `team/payments` and `team/frontend`
-- **WHEN** both read `/api/state` and `/api/watch` for `desired/service/`, `/api/status` and `/api/audit`
-- **THEN** the payments reader gets `checkout`'s desired facts, its status entry and its apply audit entry; the frontend reader gets none of them
+- **WHEN** both read `/api/state` and `/api/watch` for `desired/service/`, and `/api/status`
+- **THEN** the payments reader gets `checkout`'s desired facts and its status entry; the frontend reader gets neither
 - Test: `api/TestTeamReaderSeesServicesItsTenantOwns`
 
 #### Scenario: A platform-owned service is visible only at cluster scope
 - **GIVEN** `web` without an owner, and readers at `team/payments`, `team/platform` and cluster scope
-- **WHEN** each reads state, watch, status and audit
-- **THEN** only the cluster-scope reader gets `web`'s desired facts, status entry and audit entries
+- **WHEN** each reads state, watch and status
+- **THEN** only the cluster-scope reader gets `web`'s desired facts and status entry
 - Test: `api/TestPlatformOwnedServiceVisibleOnlyAtClusterScope`
+
+#### Scenario: A team-scoped grant cannot read the audit log
+- **GIVEN** a reader whose only grant is `workload.read` at `team/payments`
+- **WHEN** it reads `/api/audit`, with and without `follow`
+- **THEN** the server answers 403 and returns no entry
+- Test: `api/TestTeamScopedGrantCannotReadAuditLog`
+
+#### Scenario: Audit entries about a service follow its owner
+- **GIVEN** audit entries about `checkout` (owner `payments`) and `web` (no owner); audit readers with cluster-scope `workload.read` and team `payments`, `frontend` or `platform`, and a `cluster.admin` reader
+- **WHEN** each reads `/api/audit`
+- **THEN** the payments reader gets `checkout`'s entries and not `web`'s; the frontend and platform readers get neither; the `cluster.admin` reader gets both
+- Test: `api/TestTeamReaderSeesServicesItsTenantOwns`, `api/TestPlatformOwnedServiceVisibleOnlyAtClusterScope`
+
+#### Scenario: Audit entries not about a service keep the segment match
+- **GIVEN** an audit entry whose target is not a service
+- **WHEN** an audit reader limited to team `payments` reads `/api/audit`
+- **THEN** it gets the entry exactly when `payments` is a whole path segment of the entry's target or principal, as before M230
+- Test: `api/TestAuditTenantFilterFailsClosedAndMatchesWholeSegments`
 
 #### Scenario: The owner changes during a watch
 - **GIVEN** a watch at `team/payments` open while `checkout` is owned by `payments`
