@@ -367,12 +367,13 @@ tenant payments {
 # ---------------------------------------------------------------------------
 # network — traffic rules between services
 # ---------------------------------------------------------------------------
-# Default: all traffic denied. Explicit allow/deny rules with service paths
-# and optional port restrictions. Uses nftables on each node.
+# Default: all traffic denied. Explicit allow/deny rules between services
+# (one-label names, or "any") with optional port restrictions. Uses nftables
+# on each node.
 
 network {
-    allow frontend/web -> payments/checkout port 443
-    deny frontend/web -> payments/database
+    allow site -> checkout port 443
+    deny site -> database
 }
 
 # ---------------------------------------------------------------------------

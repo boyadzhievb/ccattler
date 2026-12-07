@@ -37,14 +37,22 @@ func Lint(file *File) []LintDiagnostic {
 	return diagnostics
 }
 
-// lintServiceNames reports, as an error, each service name apply would refuse,
-// with the same rule and message as the compiler (types.ValidateServiceName,
-// M230 D3).
+// lintServiceNames reports, as an error, each service name and network rule
+// reference apply would refuse, with the same rules and messages as the
+// compiler (types.ValidateServiceName, validateNetworkRuleReferences; M230
+// D3', D13).
 func lintServiceNames(file *File) []LintDiagnostic {
 	var diagnostics []LintDiagnostic
 	for _, serviceDecl := range file.Services {
 		if nameError := types.ValidateServiceName(serviceDecl.Name); nameError != nil {
 			diagnostics = append(diagnostics, LintDiagnostic{Severity: "error", Message: nameError.Error(), Line: serviceDecl.Line})
+		}
+	}
+	for _, networkDecl := range file.Networks {
+		for _, rule := range networkDecl.Rules {
+			if referenceError := validateNetworkRuleReferences(rule); referenceError != nil {
+				diagnostics = append(diagnostics, LintDiagnostic{Severity: "error", Message: referenceError.Error(), Line: rule.Line})
+			}
 		}
 	}
 	return diagnostics

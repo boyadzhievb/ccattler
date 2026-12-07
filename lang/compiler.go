@@ -1788,7 +1788,10 @@ func compileNetworkDeclaration(networkDecl NetworkDecl, sourceLines []string) ([
 				SourceLine: sourceLineAt(sourceLines, rule.Line),
 			}
 		}
-		ruleName := fmt.Sprintf("%s-to-%s-%d", sanitizeRuleName(rule.Source), sanitizeRuleName(rule.Target), ruleIndex)
+		if referenceError := validateNetworkRuleReferences(rule); referenceError != nil {
+			return nil, &ParseError{Line: rule.Line, Message: referenceError.Error(), SourceLine: sourceLineAt(sourceLines, rule.Line)}
+		}
+		ruleName := fmt.Sprintf("%s-to-%s-%d", rule.Source, rule.Target, ruleIndex)
 		ruleValue := fmt.Sprintf("%s:%s:%d:%s", rule.Source, rule.Target, rule.Port, rule.Action)
 		facts = append(facts, Fact{
 			Key:   types.KeyNetworkPolicyRule(ruleName),
@@ -1798,10 +1801,19 @@ func compileNetworkDeclaration(networkDecl NetworkDecl, sourceLines []string) ([
 	return facts, nil
 }
 
-// sanitizeRuleName replaces slashes in service names with dashes to produce
-// valid fact key segments.
-func sanitizeRuleName(serviceName string) string {
-	return strings.ReplaceAll(serviceName, "/", "-")
+// validateNetworkRuleReferences refuses a network rule whose source or target
+// is neither a wildcard nor a valid service name: such a reference could never
+// match a service, so the rule would be dead (M230 D13).
+func validateNetworkRuleReferences(rule NetworkRuleDecl) error {
+	for _, serviceReference := range []string{rule.Source, rule.Target} {
+		if isWildcardIdentifier(serviceReference) {
+			continue
+		}
+		if nameError := types.ValidateServiceName(serviceReference); nameError != nil {
+			return fmt.Errorf("network rule %s %s -> %s references an invalid service: %w", rule.Action, rule.Source, rule.Target, nameError)
+		}
+	}
+	return nil
 }
 
 // GateKeyWriter seals an inline gate private key after the gate facts are

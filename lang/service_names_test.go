@@ -4,6 +4,7 @@
 package lang
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -101,6 +102,11 @@ func TestCompileRefusesNestedServiceReferences(t *testing.T) {
 		compiledFacts, compileError := Compile(parsedFile)
 		if compileError == nil || len(compiledFacts) != 0 || !strings.Contains(compileError.Error(), refusedReference) {
 			t.Errorf("rule %q: %d facts, error %v; want a refusal naming %s and no facts", networkRule, len(compiledFacts), compileError, refusedReference)
+		}
+		if !slices.ContainsFunc(Lint(parsedFile), func(diagnostic LintDiagnostic) bool {
+			return diagnostic.Severity == "error" && strings.Contains(diagnostic.Message, refusedReference)
+		}) {
+			t.Errorf("rule %q: cca lint reports no error naming %s", networkRule, refusedReference)
 		}
 	}
 	parsedFile, parseError := Parse(servicesText + "network {\n  allow web -> checkout port 443\n  deny any -> checkout\n}\n")
