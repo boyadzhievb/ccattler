@@ -6,6 +6,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,11 +30,12 @@ func seedNetworkFacts(t *testing.T, factStore store.StateStore, seedFacts map[st
 	}
 }
 
-// isOtherControllersDNSKey reports whether factKey is in, or is the root of,
-// the hostname-dns or stateful-dns sub-namespaces of network/dns/.
+// isOtherControllersDNSKey reports whether factKey is in the hostname-dns or
+// stateful-dns sub-namespaces of network/dns/. Their roots without the slash
+// (network/dns/hostname) are old service DNS facts of services so named.
 func isOtherControllersDNSKey(factKey string) bool {
 	for _, subNamespace := range []string{types.ScanNetworkDNSHostnames, types.ScanNetworkDNSInstances} {
-		if strings.HasPrefix(factKey, subNamespace) || factKey == strings.TrimSuffix(subNamespace, "/") {
+		if strings.HasPrefix(factKey, subNamespace) {
 			return true
 		}
 	}
@@ -105,10 +107,30 @@ func TestNetworkControllerRemovesServiceDNSFacts(t *testing.T) {
 		types.KeyDesiredService("instance/x"):             "",
 		types.KeyDesiredServiceExpose("instance/x", 8080): "",
 	})
+	// Flat services named like the sub-namespaces, with their old DNS facts
+	// at the sub-namespace roots (spec "A service named like a DNS sub-namespace").
+	flatSubNamespaceServices := []string{"hostname", "instance"}
+	for serviceIndex, serviceName := range flatSubNamespaceServices {
+		serviceVIP := fmt.Sprintf("10.200.0.%d", serviceIndex+2)
+		seedNetworkFacts(t, factStore, map[string]string{
+			types.KeyDesiredService(serviceName):             "",
+			types.KeyDesiredServiceExpose(serviceName, 8080): "",
+			types.KeyNetworkVIPService(serviceName):          serviceVIP,
+			types.KeyNetworkVIPServicePort(serviceName):      "8080",
+			legacyServiceDNSKey(serviceName):                 serviceVIP,
+		})
+	}
 
 	changes, reconcileError := helperReconcileNetworkController(ctx, factStore, NewNetworkController())
 	if reconcileError != nil {
 		t.Fatal(reconcileError)
+	}
+	for _, serviceName := range flatSubNamespaceServices {
+		if !slices.ContainsFunc(changes, func(change Change) bool {
+			return change.Type == store.OpDelete && change.Key == legacyServiceDNSKey(serviceName)
+		}) {
+			t.Errorf("old service DNS fact %s of flat service %s not deleted (changes %v)", legacyServiceDNSKey(serviceName), serviceName, changes)
+		}
 	}
 	for _, change := range changes {
 		if isOtherControllersDNSKey(change.Key) {

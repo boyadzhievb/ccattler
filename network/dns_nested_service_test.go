@@ -56,6 +56,27 @@ func TestDNSServerResolvesNestedServiceName(t *testing.T) {
 	}
 }
 
+// TestDNSServerResolvesFlatServiceNamesOnly: spec service-discovery, "A flat
+// service resolves" and "A multi-label name is not a service name" (M230
+// D14). checkout.cca.local answers checkout's VIP; checkout.payments.cca.local
+// is not mapped to the stored payments/checkout and, with no hostname record
+// under that name, answers NXDOMAIN.
+func TestDNSServerResolvesFlatServiceNamesOnly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serverAddress := startTestDNSServer(t, ctx, map[string]string{
+		types.KeyNetworkVIPService("checkout"):          "10.200.0.1",
+		types.KeyNetworkVIPService("payments/checkout"): "10.200.0.2",
+	})
+	if _, answeredIP := queryDNSAnswer(t, serverAddress, 0xD230, "checkout.cca.local"); answeredIP != "10.200.0.1" {
+		t.Errorf("checkout.cca.local answered %q, want VIP 10.200.0.1", answeredIP)
+	}
+	responseCode, answeredIP := queryDNSAnswer(t, serverAddress, 0xE230, "checkout.payments.cca.local")
+	if responseCode != dnsResponseCodeNXDomain || answeredIP != "" {
+		t.Errorf("checkout.payments.cca.local: RCODE %d answer %q, want NXDOMAIN without an answer", responseCode, answeredIP)
+	}
+}
+
 // TestDNSServerResolvesNestedContainerHostname: a nested service's container
 // hostname record (db-abc1234567.payments for payments/db) is answered by the
 // DNS server after the VIP lookup misses (M230 4b, user decision 2026-12-02).

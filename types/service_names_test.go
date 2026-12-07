@@ -394,3 +394,31 @@ func TestValidateServiceNameFieldRoots(t *testing.T) {
 		}
 	}
 }
+
+// ownerHintText is the part of the D3' error that suggests a flat name with an
+// owner instead of a nested one.
+const ownerHintText = "owner"
+
+// TestValidateServiceNameIsOneLabel: spec service-naming, "Valid names",
+// "Nested name" and "Name that is not a DNS label" (M230 D3'). A service name
+// is one DNS label; a name with "/" is refused naming it and suggesting owner.
+func TestValidateServiceNameIsOneLabel(t *testing.T) {
+	for _, validName := range []string{"checkout", "web", "payments-api", "image", "port", strings.Repeat("c", 63)} {
+		if validationError := ValidateServiceName(validName); validationError != nil {
+			t.Errorf("ValidateServiceName(%q) = %v, want nil", validName, validationError)
+		}
+	}
+	for _, nestedName := range []string{"payments/checkout", "web/image", "payments/checkout/api"} {
+		validationError := ValidateServiceName(nestedName)
+		if validationError == nil || !strings.Contains(validationError.Error(), strconv.Quote(nestedName)) ||
+			!strings.Contains(validationError.Error(), ownerHintText) {
+			t.Errorf("ValidateServiceName(%q) = %v, want an error naming it and suggesting %s", nestedName, validationError, ownerHintText)
+		}
+	}
+	for _, invalidLabel := range []string{"check.out", "Checkout", "check_out", "check out", strings.Repeat("c", 64), "", "-web"} {
+		validationError := ValidateServiceName(invalidLabel)
+		if validationError == nil || !strings.Contains(validationError.Error(), strconv.Quote(invalidLabel)) {
+			t.Errorf("ValidateServiceName(%q) = %v, want an error naming it", invalidLabel, validationError)
+		}
+	}
+}

@@ -63,6 +63,35 @@ func TestApplyRefusedOverStoredNameCollision(t *testing.T) {
 	}
 }
 
+// TestApplyNotRefusedNextToStoredNestedName: spec service-naming, "Apply next
+// to a stored nested name". A stored payments/checkout shares no key with
+// payments, so applying payments succeeds on both paths and every
+// payments/checkout fact keeps its value.
+func TestApplyNotRefusedNextToStoredNestedName(t *testing.T) {
+	nestedFacts := map[string]string{
+		types.KeyDesiredService("payments/checkout"): "", types.KeyDesiredServiceImage("payments/checkout"): "checkout:1",
+		types.KeyDesiredServiceInstances("payments/checkout"):         "3",
+		types.KeyIntentUserServiceInstances("payments/checkout"):      "3",
+		types.KeyDesiredServiceConfigEnv("payments/checkout", "MODE"): "nested",
+	}
+	for applyPath, testServer := range newApplyLimitTestServers(t) {
+		for factKey, factValue := range nestedFacts {
+			if _, putError := testServer.factStore.Put(context.Background(), factKey, []byte(factValue)); putError != nil {
+				t.Fatal(putError)
+			}
+		}
+		statusCode, body := applyAsUser(testServer.apiServer, "admin", serviceConfiguration("payments", 2), 0)
+		if statusCode != http.StatusOK {
+			t.Errorf("%s: apply of payments next to a stored payments/checkout: HTTP %d %s, want 200", applyPath, statusCode, body)
+		}
+		for factKey, factValue := range nestedFacts {
+			if storedFact, getError := testServer.factStore.Get(context.Background(), factKey); getError != nil || string(storedFact.Value) != factValue {
+				t.Errorf("%s: %s after the apply: %v (error %v), want %q", applyPath, factKey, storedFact, getError, factValue)
+			}
+		}
+	}
+}
+
 // TestApplyRefusesServiceNameWithFieldRoot: spec service-naming, "Name with a
 // reserved segment" (M230). Applying web next to web/image, or payments/port
 // alone, must be refused on both apply paths and write nothing.
