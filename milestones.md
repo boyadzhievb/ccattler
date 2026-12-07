@@ -312,6 +312,19 @@ Found on 2026-12-07 while revising M230; verified in the code.
 
 User decision 2026-12-07 ("M296 separate"): its own milestone, not part of M230. To be proposed as an OpenSpec change.
 
+### Phase 297 — Token Signing Key Test Fails Without a Code Change (M297, test bug)
+
+Found on 2026-12-07 during M230 task 11.4 (tasks.md 11.4 note).
+- **Seen:** `TestTokenSigningKeyNeverExposed` (api/token_signing_confinement_test.go:161) failed once in
+  `go test -race -count=1 ./api`. It passed in an isolated run with no code change and did not recur in the full
+  `go test ./... -count=1` of task 11.8. By the CLAUDE.md rule it is a test bug, not to be rerun until green.
+- **Not yet known:** whether the test is wrong (it searches responses and logs for encodings of a random key, so a
+  random value can match unrelated output) or the key does leak sometimes, which would be a product defect.
+- **Wanted:** find which; a reliable reproduction (`go test -race -count=N -run …`) before any fix; never weaken the
+  check.
+
+User decision 2026-12-07 (go on M230 round 2): filed like M293. To be proposed as an OpenSpec change.
+
 ### Phase 294 — The Worker Role Exposes the Join Token in Ansible Output and the Process List (M294, bug)
 
 Found on 2026-12-02 by the M291 security audit (out of M291's scope); verified in the code.
@@ -1203,6 +1216,7 @@ earlier plan to run M281 right after M280 is withdrawn. M291 goes right after M2
 | M294 — The Worker Role Exposes the Join Token in Ansible Output and the Process List | 294 | Bug fix (found by the M291 security audit, 2026-12-02): the Ansible worker role printed the worker's join token in verbose runs and passed it to `cca join` as a command argument, visible in the process list. The fix is decided with the user in the proposal. |
 | M295 — Stateful Per-Ordinal DNS Names Never Resolve | 295 | Bug fix (found 2026-12-02 during M230): stateful services' per-ordinal names like `db-0.cca.local` were written to the store but never served, so they answered NXDOMAIN. The fix is decided with the user in the proposal. |
 | M296 — Team Readers See Every Service's Non-Desired Facts | 296 | Bug fix (found 2026-12-07 during the M230 revision): a reader with a team-scoped `workload.read` grant got every service's effective, observed, endpoint, intent, network and derived facts through `/api/state` and `/api/watch`; only desired service facts were filtered by tenant. The fix is decided with the user in the proposal. |
+| M297 — Token Signing Key Test Fails Without a Code Change | 297 | Test bug (found 2026-12-07 during M230): `TestTokenSigningKeyNeverExposed` failed once in a race run of the api package, on code that then passed. The cause (the test or a real key leak) is found and fixed. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
 | M281 — The Testbed Load Balancer Forwards to Gates | 281 | Testbed: HAProxy replaces Caddy on the testbed host and forwards TCP 80/443 unchanged to the gate nodes, as a cloud network load balancer would (user decision 2026-11-25), instead of reading routes, backends and overlay subnets from the API with a token. No API credential to renew and no internal network map outside the cluster. |
 | M276 — Security and Trust Proven by Evidence | 276 | Security and trust (requested 2026-11-24; M277 merged in): a user can check that CCattler is not malware without trusting the project: reproducible, signed releases with provenance and an SBOM verified by install.sh, no outbound connection except configured ones (egress check, air-gapped install), a documented host footprint with an install-then-uninstall test, hardened units, OpenSSF Scorecard and an "Is CCattler safe to try?" page. Then every threat in the threat model maps to a control and every control to a named test or deploy check. An exhaustive route × capability authorization matrix, fuzzing of untrusted input, govulncheck and gosec in CI, adversarial deploy checks (no plaintext secrets, no admin certificate from a join token, no workload access to the debug API), a hardening benchmark checked by `cca security-check` (like kube-bench), a public security model, a disclosure process (SECURITY.md, private reporting, advisories), then a published external audit. |
