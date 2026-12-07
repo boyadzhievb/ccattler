@@ -203,7 +203,8 @@ tasks that were 5.3-5.6 are now 10.2-10.5.
     - NETWORK_GRAPH.md: `handleDNSQuery` looks up a VIP for one label only; the nested hostname form is gone; line numbers refreshed.
     - AUDIT_GRAPH.md: the audit tenant filter by owner (`auditTenantFilter`), plus handler line numbers.
   - No graph mentions the removed `ExtractTenantFromName`, `ServiceDNSName`, `ServiceNameFromDNSName`, `sanitizeRuleName`, `extractTenantFromHierarchicalName`, `auditEntryInTenant` or `countTenantInstances` (grep of design/).
-- [ ] 9.3 Flow 32 in design/runtime-invariant-flows.md and design/etcd-schema.md §3: the one-label rule, the owner fact, stored names (D5')
+- [x] 9.3 Flow 32 in design/runtime-invariant-flows.md and design/etcd-schema.md §3: the one-label rule, the owner fact, stored names (D5')
+  - 2026-12-07: Flow 32 rewritten. It covers the problem (adds the name-derived tenant), the invariant (one label and owner only), the name rule (D3') with references (D13), the owner and the one resolver (D11), the reserved segments, the splitters kept for stored names, stored names split into colliding and non-colliding (D5', D6, never deleted or reinterpreted), and one-label DNS with flat container hostnames (D14). The Spec line now names `service-ownership`. etcd-schema.md §3 "Service names and field roots": one-label names, the owner fact with an example key, `owner` among the roots, and stored nested names. `go test -count=1 ./... -run Doc` → no failures.
 
 ## 10. Verification and review
 

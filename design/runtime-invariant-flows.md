@@ -1669,40 +1669,49 @@ Spec: `openspec/specs/service-scaling` (change archived as `openspec/changes/arc
 
 ## Flow 32: Service Names and Fact Keys (M230)
 
-**Problem**: service facts are `desired/service/{name}/{field}` and a name may
-contain `/`, so the declaration of `web/image` is the same key as service
+**Problem**: service facts are `desired/service/{name}/{field}` and a name could
+contain `/`, so the declaration of `web/image` was the same key as service
 `web`'s image. Applying both left `web`'s image empty (M217 security audit),
 and the code that splits keys back used four different rules (field lists from
 the end and from the start, the first `/`, and a map of known names whose
-iteration order decided between `payments` and `payments/checkout`). The same
-layout hid nested services from the network controller (no VIP, no DNS), and a
-service named `payments/port` would own `payments`' VIP port key.
+iteration order decided between `payments` and `payments/checkout`). A
+service's tenant was also read from the first segment of its name, so the name
+decided who saw and paid for it.
 
-**Invariant**: every service-keyed fact belongs to exactly one service, and
-every reader agrees which. Hierarchical names stay a first-class feature and
-get counts, a VIP and a DNS name like flat ones.
+**Invariant**: a new service name is one DNS label, unique across the cluster;
+its tenant comes only from its owner fact. Every service-keyed fact belongs to
+exactly one service and every reader agrees which, including for names stored
+before the rule, which are never deleted, renamed or reinterpreted.
 
 ```
-name rule (types.ValidateServiceName):
-  every segment          a DNS label: lowercase letters, digits, '-', ≤63 chars
-  first segment          never checked against the reserved set
-                         (team or flat name; "image" is a valid flat name)
-  every later segment    not reserved: a service field root, or a per-service
-                         sub-key of another key space keyed by service name:
-                         "port"  network/vip/service/{name}/port
-                         "allow" export/{name}/allow/{tenant}
-                         "uses"  import/{consumer}/uses/{name}
+name rule (types.ValidateServiceName, D3'):
+  one DNS label          lowercase letters, digits, '-', ≤63 chars; no "/"
+  refused with           the name and a hint: flat name + "owner <team>"
+  references             network allow/deny source and target (wildcards "*"
+                         and "any" excepted), same rule (D13)
+
+owner (D11):
+  desired/service/{name}/owner   written only when the configuration says
+                                 owner <tenant>; never derived from the name
+  no owner fact                  platform-owned: no tenant, visible only to
+                                 cluster-scope grants, no quota or fair share,
+                                 never removed by tenant deletion, GC or
+                                 export cleanup
+  one resolver                   TenantRegistry.ResolveTenantForService:
+                                 not found → platform-owned; other error →
+                                 returned (visibility hides, quota and policy
+                                 gate refuse, cleanup skips, isolation denies)
 
 field roots: the first field segment of every service key constructor in
 package types; one set in types/service_names.go, kept complete by
-types/TestEveryServiceKeyConstructorUsesARegisteredRoot. It checks every key
-format in package types that holds a service name: the segment after the name
-is a root (service fact families), reserved, impossible in a name (not a DNS
-label: pending_operation, applied_hash), or the family is split from the end;
-a new constructor or family that breaks this fails the build's tests)
+types/TestEveryServiceKeyConstructorUsesARegisteredRoot. Reserved segments
+are the roots plus the per-service sub-keys "port" (network/vip/service/
+{name}/port), "allow" (export/{name}/allow/{tenant}) and "uses"
+(import/{consumer}/uses/{name}).
 
 split left to right (types.SplitServiceFactKey), for desired/, effective/,
-observed/, intent/user/, intent/autoscaler/ and derived/ service prefixes:
+observed/, intent/user/, intent/autoscaler/ and derived/ service prefixes;
+kept for names stored before the rule:
   strip prefix → keep first segment → first later segment that is a root
   starts the field path → no root: declaration marker
 
@@ -1718,28 +1727,35 @@ declared service = marker desired/service/{name} with an empty value
 
 write paths that check the name:
   lang.Compile          apply via policy gate and direct, cca apply --simulate,
-                        cca run, cca lint
+                        cca run, cca lint (also network rule references)
   POST /api/scale       (also refuses "/" through ValidateResourceName)
 
-names stored before the rule (cca server startup, every apply):
+names stored before the rule (cca server startup, every apply; D5', D6):
   scan desired/service/*/image keys (every compiled service has one; markers
-  can be overwritten) → candidate names that break the rule
-  startup  → log each: invalid name, colliding key desired/service/{prefix}/{root},
-             possibly damaged service {prefix}; keep running
-  apply    → a compiled key equal to a colliding key or under the invalid
-             name's subtree → 400 naming both; nothing written
-  never    → silently reattribute the invalid service's facts
-  removal  → M206 (prune that restores the surviving service's facts)
+  can be overwritten) → every candidate name that breaks the rule
+  colliding (a reserved segment after the first, e.g. web/image):
+    startup → log: name, colliding key desired/service/{prefix}/{root},
+              possibly damaged service {prefix}, the key's original owner
+              cannot be determined; keep running
+    apply   → a compiled key equal to the colliding key or under it → 400
+              naming both; nothing written
+  not colliding (payments/checkout):
+    startup → log: name, no longer valid; it keeps its own facts, VIP and
+              instances; platform-owned unless it has an owner fact
+    apply   → never refused because of it
+  never    → delete, rename, stop or reattribute a stored service's facts
+  removal  → M206 (prune)
 
-discovery (network controller, DNS server):
-  exposed ports through the splitter → nested services get a VIP
-  DNS name = segments reversed under the domain:
-    payments/checkout → checkout.payments.cca.local   (one to one: no dots in segments)
+discovery (network controller, DNS server; D14):
+  exposed ports through the splitter → every declared service gets a VIP
+  DNS: strip the cluster domain; one label left → VIP of that service;
+    more labels, or no VIP → hostname record as queried, else NXDOMAIN
+  container hostname = {service}-{first 10 ID chars} (types.ContainerHostname)
   no network/dns/{service} fact: the DNS server resolves through the VIP key;
   old ones are deleted once, hostname/ and instance/ records are left alone
 ```
 
-Spec: `service-naming`, `service-discovery` (change `hierarchical-service-names` until archived).
+Spec: `service-naming`, `service-ownership`, `service-discovery` (change `hierarchical-service-names` until archived).
 
 ## Checklist for New Features
 

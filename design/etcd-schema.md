@@ -175,29 +175,33 @@ Each fact is its own key. This enables:
 
 A service's facts are `{prefix}/service/{name}` (the declaration marker, empty value) and
 `{prefix}/service/{name}/{field path}`, for the prefixes `desired`, `effective`, `observed`, `intent/user`,
-`intent/autoscaler` and `derived`. A name may be hierarchical (`payments/checkout`, the first segment is the team), so
-the boundary between name and field is fixed by rule:
+`intent/autoscaler` and `derived`. A new service name is **one DNS label** (`checkout`), so the name is always the
+first segment and the rest is the field path. The team is not in the name: it is the owner fact
+`desired/service/{name}/owner`, written only when the configuration says `owner <tenant>`; without it the service is
+platform-owned.
 
-- The first segment of a field path is a **field root** (`image`, `instances`, `resources`, `scale`, `placement`, …).
-  The one set lives in `types/service_names.go`; a test checks every service key constructor in package `types`
-  against it.
-- Every segment of a name is a DNS label, and no segment after the first is a field root or a per-service sub-key of
-  another key space keyed by service name (`port`, `allow`, `uses`). `payments/checkout` and `payments/cpu` are valid;
-  `web/image` is not (its marker would be `web`'s image key), nor is `payments/port` (`payments`' VIP port key).
-- Readers split service keys only through `types.SplitServiceFactKey` (left to right: first segment, then the first
-  root starts the field; no root is the marker). Keys whose name is followed by a fixed number of segments
-  (`endpoint/service/{name}/{instance}/{port}`, `network/vip/service/{name}/port`) are split from the end.
+- The first segment of a field path is a **field root** (`image`, `instances`, `resources`, `scale`, `placement`,
+  `owner`, …). The one set lives in `types/service_names.go`; a test checks every service key constructor in package
+  `types` against it.
+- Names stored before the rule may hold `/` (`payments/checkout`). Readers keep splitting service keys only through
+  `types.SplitServiceFactKey` (left to right: first segment, then the first root starts the field; no root is the
+  marker), so such a service keeps its own facts. A stored name with a reserved segment after its first (`web/image`,
+  a root or `port`, `allow`, `uses`) shares a key with another service and is reported at startup. Keys whose name is
+  followed by a fixed number of segments (`endpoint/service/{name}/{instance}/{port}`,
+  `network/vip/service/{name}/port`) are split from the end.
 
 ```
-desired/service/payments/checkout                 → ""            marker of payments/checkout
-desired/service/payments/checkout/image           → "api:1"       payments/checkout, field image
-effective/service/payments/checkout/resources/cpu → "500"         payments/checkout, field resources/cpu
+desired/service/checkout                          → ""            marker of checkout
+desired/service/checkout/image                    → "api:1"       checkout, field image
+desired/service/checkout/owner                    → "payments"    checkout is owned by tenant payments
+effective/service/checkout/resources/cpu          → "500"         checkout, field resources/cpu
 desired/service/image/image                       → "nginx:1.28"  flat service "image", field image
+desired/service/payments/checkout/image           → "api:0"       stored before M230: payments/checkout, field image
 ```
 
-The write checks, the declaration marker and what happens to names stored before the rule are in Flow 32 of
-[runtime-invariant-flows.md](runtime-invariant-flows.md#flow-32-service-names-and-fact-keys-m230); the behaviour is
-specified in `service-naming`.
+The write checks, the owner rules, the declaration marker and what happens to names stored before the rule are in
+Flow 32 of [runtime-invariant-flows.md](runtime-invariant-flows.md#flow-32-service-names-and-fact-keys-m230); the
+behaviour is specified in `service-naming` and `service-ownership`.
 
 ### 4. Revisions & Optimistic Concurrency
 
