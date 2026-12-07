@@ -15,7 +15,7 @@ mapped to a service name; it is looked up only as a hostname record, as queried.
 - **GIVEN** a stored `payments/checkout` with a VIP, and no hostname record `checkout.payments`
 - **WHEN** a client queries `checkout.payments.cca.local`
 - **THEN** the answer is NXDOMAIN; a hostname record under the queried name still resolves as before
-- Test: `network/TestDNSServerResolvesFlatServiceNamesOnly`, `network/TestDNSServerResolvesNestedContainerHostname`
+- Test: `network/TestDNSServerResolvesFlatServiceNamesOnly`, `network/TestDNSServerAnswersHostnameRecordAsQueried`
 
 ### Requirement: Service DNS has no separate fact
 The network controller SHALL NOT write `network/dns/{service}` facts: the DNS server resolves a service through its

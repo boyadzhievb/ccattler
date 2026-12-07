@@ -150,8 +150,10 @@ name. `/api/state`: one memo per request, filled first from owner facts in the s
 missing service. `/api/watch`: one memo per stream; an event on `desired/service/{name}/owner` (seen by the handler
 before filtering, whether or not delivered) updates the memo before later events are filtered; a deleted owner makes
 the service platform-owned. `/api/status`: `collectServiceOwners` already reads owners; `FilterServiceNamesByTeams`
-drops the name fallback. `/api/audit`: an entry whose target is a service (a service-keyed fact or a declared
-service name) is in a tenant exactly when that service's owner is the tenant; other targets keep the segment match.
+drops the name fallback. `/api/audit`: an entry is in a tenant when its target is a service (a `desired/service/`
+fact key or `service/{name}`) owned by the tenant, or the tenant is a whole segment of the acting principal's name;
+other targets keep the segment match (rule as revised after review round 1, below). A team watch ends when it may
+have missed an event (dropped, overflow, compaction).
 Who may read `/api/audit` does not change (M216: cluster-scope `workload.read`, filtered by the reader's team; user
 decision 2026-12-07, below).
 The cost is measured on 500 services (task 8.4).
@@ -160,8 +162,8 @@ usually in the scanned result.
 
 ### D13. Service references follow the name rule
 `lang` checks every service reference with `types.ValidateServiceName`: both sides of network `allow` and `deny`
-rules, `export` declarations and `uses`. A reference with `/` could never match a service, so compiling it would hide
-a dead rule. Tenant names inside `export … { allow <tenant> }` are not service references.
+rules. A reference with `/` could never match a service, so compiling it would hide a dead rule. (The first text also
+named `export` and `uses`; the DSL has neither, user decision 2026-12-07 below.)
 
 ### D14. Nested DNS and nested hostnames go
 The DNS server strips the cluster domain and looks up a VIP only when one label remains; the hostname record lookup
@@ -308,6 +310,28 @@ splitting rules, name-derived tenants and its DNS facts; no other facts were rew
   prefix (a watch on `desired/service/checkout/image`) gets no owner events, so the stream memo reads that owner from
   the store at each event: the current owner, which can be newer than the event. The `/api/audit` follow stream
   does the same. Five choices within D11, (a)-(e), are listed in tasks.md 8.4.
-- 2026-12-07 (lead-developer, task 8.2; open, with the user): the DSL has no `export` or `uses` declaration (`cca
-  lint`: `unknown declaration "export"`), so the `export` and `uses` cases of the service-naming scenario "Nested
-  references" cannot be written; `design/dsl-reference.md:127` documents an `export` block the parser rejects.
+- 2026-12-07 (lead-developer, task 8.2): the DSL has no `export` or `uses` declaration (`cca lint`: `unknown
+  declaration "export"`), so the `export` and `uses` cases of the service-naming scenario "Nested references" cannot
+  be written; `design/dsl-reference.md:127` documents an `export` block the parser rejects. **User decision
+  2026-12-07:** both are removed from the scenario, the requirement and D13, and the unsupported `export` block is
+  removed from `design/dsl-reference.md` (task 11.7).
+- **2026-12-07, user decisions after review round 1** (findings verified in the code by the main session; tasks 11.x):
+  - **Audit view (restores the principal match):** an audit reader limited to team X gets an entry when its target is
+    a service owned by X, or X is a whole path segment of the acting principal's name (its canonical name after the
+    kind, split on `/`: `frontend` never matches `frontend-admin` or `notfrontend`; no substring match, the M216
+    bug); other targets keep M216's segment match. A target is a service only as a `desired/service/` fact key or
+    `service/{name}`, never because it equals a service's name (`dsl`, `cluster`); the policy gate's quota and
+    security denials log `service/{name}`.
+  - **Omitted owner (HIGH):** configuration is authoritative. An apply that declares a service without `owner`
+    deletes a stored owner fact, on both apply paths, so the quota gate and every component agree it is
+    platform-owned. Before, the stored owner stayed while the gate treated the service as platform-owned (a quota
+    bypass found by the correctness review and the security audit).
+  - **Missed watch events (HIGH):** a team watch keeps owners for the stream, so a dropped owner event (the watch
+    multiplexer drops when a reader's buffer is full; the stores send overflow or compaction) could keep a moved
+    service visible to its old tenant. A dropped event, an overflow or a compaction ends the affected team stream;
+    a new stream reads the owners before it delivers facts.
+  - **Ownership before deletion:** tenant deletion, garbage collection and quota resolve each service's owner once,
+    through one shared helper, and gather every owner they need successfully before deleting anything; a read error
+    deletes nothing in that run.
+  - Approved as described: the merged tenant CPU sum, typed policy-gate stage names, the renamed DNS hostname test.
+    The 14 LOW findings stay recorded (tasks.md 10.2) and are not part of this rework.

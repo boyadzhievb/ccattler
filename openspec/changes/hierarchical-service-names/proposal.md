@@ -34,8 +34,8 @@ today.
 
 - **Name rule.** A service name is one DNS label (lowercase letters, digits and `-`, at most 63 characters). A name
   with `/` is refused at every write boundary: configuration apply (policy gate and direct), `cca apply --simulate`,
-  `cca lint`, the scale API. A service reference that is not a valid name (network `allow`/`deny`, `export`, `uses`)
-  is refused at compile, since it could never match a service.
+  `cca lint`, the scale API. A service reference that is not a valid name (either side of a network `allow`/`deny`
+  rule) is refused at compile, since it could never match a service. The DSL has no `export` or `uses` declaration.
 - **Ownership is explicit.** `owner <tenant>` makes a service tenant-owned. An omitted owner means **platform
   scope**: no tenant, not a tenant named `platform`, and not the `platform` user group. Only cluster-scope grants see
   a platform-owned service; it uses no tenant quota or fair share; tenant deletion and tenant garbage collection never

@@ -9,9 +9,10 @@ ownership resolves it the same way, so that a service's name never decides who s
 
 ### Requirement: A service's tenant comes only from its owner
 A service SHALL be tenant-owned exactly when its configuration names `owner <tenant>`, stored as
-`desired/service/{name}/owner`. Without it the service SHALL be platform-owned: it has no tenant. Nothing SHALL derive
-a tenant from the service's name, and platform scope SHALL NOT mean a tenant named `platform` or the `platform` user
-group.
+`desired/service/{name}/owner`. Without it the service SHALL be platform-owned: it has no tenant, and an apply SHALL
+delete a stored owner fact. Nothing SHALL derive a tenant from the service's name, and platform scope SHALL NOT mean
+a tenant named `platform` or the `platform` user group. Owners SHALL be read for every affected service before
+anything is deleted.
 
 #### Scenario: Explicit owner
 - **WHEN** a configuration declares `checkout` with `owner payments`
@@ -22,6 +23,18 @@ group.
 - **WHEN** a configuration declares `web` without `owner`
 - **THEN** no owner fact is written, and every component treats `web` as platform-owned
 - Test: `lang/TestCompileWritesOwnerOnlyWhenGiven`, `tenant/TestOwnershipResolvedTheSameEverywhere`
+
+#### Scenario: Owner removed on re-apply
+- **GIVEN** `checkout` stored with `owner payments` and 4 instances, and `payments` with an instance quota of 10
+- **WHEN** a configuration declares `checkout` without `owner` and with 50 instances, through either apply path
+- **THEN** `desired/service/checkout/owner` is deleted, every component treats `checkout` as platform-owned, and `payments`' quota usage no longer counts it
+- Test: `api/TestReapplyWithoutOwnerRemovesStoredOwner`
+
+#### Scenario: An owner read error deletes nothing
+- **GIVEN** tenant `payments` being deleted, `checkout` and `orders` owned by `payments`, and the owner read of `orders` failing
+- **WHEN** tenant deletion or its garbage collection runs
+- **THEN** that run deletes no fact and reports the error; once the read works, both services are removed whole
+- Test: `tenant/TestOwnerReadErrorDeletesNothing`
 
 #### Scenario: Stored nested name without an owner fact
 - **GIVEN** a stored `payments/db` with no `desired/service/payments/db/owner` fact
@@ -37,9 +50,9 @@ group.
 
 ### Requirement: Team readers see only what their tenant owns
 A reader with `workload.read` at `team/{tenant}` SHALL see a service's desired facts and status entry exactly when
-the service's owner is that tenant; a platform-owned service only at cluster scope, never at `team/platform`. Who may
-read `/api/audit` stays as M216 set it; for an audit reader limited to a team, an entry about a service SHALL match by
-the service's owner, never by its name. (Other fact families: M296.)
+the service's owner is that tenant; a platform-owned service only at cluster scope, never at `team/platform`. A team
+watch that may have missed an event (dropped, overflow, compaction) SHALL end, and a new watch SHALL read the owners
+before it delivers facts. (Other fact families: M296.)
 
 #### Scenario: An owned flat service is visible to its team
 - **GIVEN** `checkout` with `owner payments`, and readers with `workload.read` at `team/payments` and `team/frontend`
@@ -53,6 +66,24 @@ the service's owner, never by its name. (Other fact families: M296.)
 - **THEN** only the cluster-scope reader gets `web`'s desired facts and status entry
 - Test: `api/TestPlatformOwnedServiceVisibleOnlyAtClusterScope`
 
+#### Scenario: The owner changes during a watch
+- **GIVEN** a watch at `team/payments` open while `checkout` is owned by `payments`
+- **WHEN** `checkout`'s owner changes to `frontend` and later `checkout` facts change
+- **THEN** the payments stream gets no `checkout` fact written after the owner change
+- Test: `api/TestWatchFollowsOwnerChange`
+
+#### Scenario: A team watch that misses an event ends
+- **GIVEN** a watch at `team/payments` open while `checkout` is owned by `payments`
+- **WHEN** an event for the stream is dropped because the reader is slow, or the store reports overflow or compaction
+- **THEN** the stream ends; a watch opened after `checkout`'s owner changed to `frontend` delivers no `checkout` fact
+- Test: `api/TestTeamWatchEndsWhenEventsAreMissed`
+
+### Requirement: A team's audit view follows owners and its own principals
+Who may read `/api/audit` SHALL stay as M216 set it. For an audit reader limited to team X, an entry SHALL match
+when its target is a service owned by X, or X is a whole path segment of the acting principal's name; other targets
+keep M216's whole-segment match. Only a `desired/service/` fact key or `service/{name}` SHALL count as a service
+target, never a target that merely equals a service's name.
+
 #### Scenario: A team-scoped grant cannot read the audit log
 - **GIVEN** a reader whose only grant is `workload.read` at `team/payments`
 - **WHEN** it reads `/api/audit`, with and without `follow`
@@ -60,22 +91,28 @@ the service's owner, never by its name. (Other fact families: M296.)
 - Test: `api/TestTeamScopedGrantCannotReadAuditLog`
 
 #### Scenario: Audit entries about a service follow its owner
-- **GIVEN** audit entries about `checkout` (owner `payments`) and `web` (no owner); audit readers with cluster-scope `workload.read` and team `payments`, `frontend` or `platform`, and a `cluster.admin` reader
+- **GIVEN** audit entries by `user:alice` about `checkout` (owner `payments`) and `web` (no owner); audit readers with cluster-scope `workload.read` and team `payments`, `frontend` or `platform`, and a `cluster.admin` reader
 - **WHEN** each reads `/api/audit`
 - **THEN** the payments reader gets `checkout`'s entries and not `web`'s; the frontend and platform readers get neither; the `cluster.admin` reader gets both
 - Test: `api/TestTeamReaderSeesServicesItsTenantOwns`, `api/TestPlatformOwnedServiceVisibleOnlyAtClusterScope`
+
+#### Scenario: A team sees its own principals' actions on other services
+- **GIVEN** `web` owned by `payments`, and entries on `desired/service/web/image` by `service:frontend/ci`, `service:frontend-admin/ci` and `user:notfrontend`
+- **WHEN** the frontend and payments audit readers read `/api/audit`
+- **THEN** the frontend reader gets only the `service:frontend/ci` entry; the payments reader gets all three
+- Test: `api/TestAuditMatchesOwnPrincipalsByWholeSegment`
+
+#### Scenario: Fixed audit targets are never services
+- **GIVEN** services `dsl` and `cluster` owned by `payments`, and entries by `user:frontend/bob` with targets `dsl` (an apply) and `cluster` (a scope check)
+- **WHEN** the payments and frontend audit readers read `/api/audit`
+- **THEN** the payments reader gets neither entry and the frontend reader gets both; the policy gate's quota and security denials name `service/{name}`
+- Test: `api/TestAuditFixedTargetsAreNeverServices`
 
 #### Scenario: Audit entries not about a service keep the segment match
 - **GIVEN** an audit entry whose target is not a service
 - **WHEN** an audit reader limited to team `payments` reads `/api/audit`
 - **THEN** it gets the entry exactly when `payments` is a whole path segment of the entry's target or principal, as before M230
 - Test: `api/TestAuditTenantFilterFailsClosedAndMatchesWholeSegments`
-
-#### Scenario: The owner changes during a watch
-- **GIVEN** a watch at `team/payments` open while `checkout` is owned by `payments`
-- **WHEN** `checkout`'s owner changes to `frontend` and later `checkout` facts change
-- **THEN** the payments stream gets no `checkout` fact written after the owner change
-- Test: `api/TestWatchFollowsOwnerChange`
 
 ### Requirement: Platform-owned services are outside tenant accounting
 A platform-owned service SHALL count toward no tenant's quota or fair share. Tenant deletion, tenant garbage

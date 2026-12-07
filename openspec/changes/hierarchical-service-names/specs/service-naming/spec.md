@@ -29,7 +29,7 @@ a flat name with `owner` instead. A flat name equal to a field root (`image`, `p
 ### Requirement: Every write path and reference checks the name
 Every path that creates or changes a service SHALL apply the same name rule: configuration apply through the API
 (policy gate and direct), `cca apply --simulate`, `cca lint`, and the scale API. A service reference that breaks the
-rule (network `allow` and `deny` rules, `export`, `uses`) SHALL be refused at compile, since it can never match a
+rule (either side of a network `allow` or `deny` rule) SHALL be refused at compile, since it can never match a
 service.
 
 #### Scenario: Lint and simulate
@@ -43,8 +43,7 @@ service.
 - Test: `api/TestScaleRefusesServiceNameWithFieldRoot`
 
 #### Scenario: Nested references
-- **WHEN** a configuration holds `allow frontend/web -> checkout port 443`, `deny web -> payments/database`,
-  `export platform/dns { allow frontend }` or `uses platform/dns`
+- **WHEN** a configuration holds `allow frontend/web -> checkout port 443` or `deny web -> payments/database`
 - **THEN** compile fails naming the reference, and no fact is written
 - Test: `lang/TestCompileRefusesNestedServiceReferences`
 
