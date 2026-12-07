@@ -126,6 +126,7 @@ stateful_dns.go, rollout.go, failure.go (scan-prefix lists).
 | collectNetworkingStatus (api/status.go) | 397 | network/vip | SplitServiceVIPKey | — | buildStatusFromStore |
 | collectCloudIdentityStatus (api/status.go) | 542 | desired | SplitServiceFactKey | cloud_identity/{id} | buildStatusFromStore |
 | collectEndpointStatus (api/status.go) | 577 | endpoint | SplitServiceEndpointKey | — | buildStatusFromStore |
+| auditTargetService (api/audit_tenant_filter.go) | 59 | desired (audit target) | SplitServiceFactKey | any | auditTenantFilter.allowsEntry |
 | collectServiceStatusEntries (cmd/cca/command_server.go) | 1287 | desired | SplitServiceFactKey | any | buildClusterStatusJSON |
 | collectNetworkingStatusEntries (cmd/cca/command_server.go) | 1356 | network/vip | SplitServiceVIPKey | — | buildClusterStatusJSON |
 | buildServiceVIPConfigs (agent/dataplane.go) | 93 | network/vip | SplitServiceVIPKey | — | DataPlaneReconciler.Reconcile |
@@ -138,16 +139,18 @@ stateful_dns.go, rollout.go, failure.go (scan-prefix lists).
 
 | Function | Line | Prefix | Splitter | Field | Callers |
 |---|---|---|---|---|---|
-| isFactVisibleToTenant (scoped_query.go) | 99 | desired | SplitServiceFactKey | any | IsFactVisibleToTeams |
-| computeTenantCPU (fair_scheduler.go) | 155 | desired | SplitServiceFactKey | marker, resources/cpu, instances | ComputeFairShares |
+| IsFactVisibleToTeams (scoped_query.go) | 86 | desired | SplitServiceFactKey | any (owner looked up through ServiceOwnerMemo, D12) | ScanVisibleToTeams, workloadVisibility.allowsFactKey |
+| RecordScannedFacts (owner_memo.go) | 63 | desired | SplitServiceFactKey | owner, any | ScanVisibleToTeams, NewStreamServiceOwnerMemo |
+| ObserveEvent (owner_memo.go) | 83 | desired | SplitServiceFactKey | owner | streamWatchEventsAsSSE |
+| computeTenantCPU (fair_scheduler.go) | 162 | desired | SplitServiceFactKey | marker, resources/cpu, instances | ComputeFairShares |
 | collectServiceFactKeys (garbage_collector.go) | 159 | effective, intent/*, derived, observed (by name) | SplitServiceFactKey, name filter | any | discoverDirectChildren |
 | discoverDirectChildren (garbage_collector.go) | 171 | desired | SplitServiceFactKey | any | CollectTenantResources |
 | discoverLeafResources (garbage_collector.go) | 271 | endpoint (by name) | SplitServiceEndpointKey, name filter | — | CollectTenantResources |
-| deleteOwnedServices (lifecycle.go) | 180 | desired | SplitServiceFactKey | any | DeleteTenant |
-| deleteExports (lifecycle.go) | 262 | export | SplitServiceKeyAtSubKey | marker, allow/{tenant} | DeleteTenant |
-| computeTenantCPUUsage (quota.go) | 225 | desired | SplitServiceFactKey | image, resources/cpu, instances | UpdateUsageFacts |
-| ListExportedServices (shared_service.go) | 146 | export | SplitServiceKeyAtSubKey | marker | (no production caller, pre-existing) |
-| ListServicesForTenant (tenant.go) | 165 | desired | SplitServiceFactKey | any | DeriveFirewallRules |
+| deleteOwnedServices (lifecycle.go) | 181 | desired | SplitServiceFactKey | any | DeleteTenant |
+| deleteExports (lifecycle.go) | 264 | export | SplitServiceKeyAtSubKey | marker, allow/{tenant} | DeleteTenant |
+| computeTenantCPUUsage (quota.go) | 240 | desired | SplitServiceFactKey | image, resources/cpu, instances | UpdateUsageFacts |
+| ListExportedServices (shared_service.go) | 151 | export | SplitServiceKeyAtSubKey | marker | (no production caller, pre-existing) |
+| ListServicesForTenant (tenant.go) | 169 | desired | SplitServiceFactKey | any | DeriveFirewallRules |
 
 ---
 
@@ -175,22 +178,32 @@ already returned by a splitter.
 
 ---
 
-## 4. Stored invalid names (D5, D6; types/stored_service_names.go)
+## 4. Stored invalid names (D5', D6; types/stored_service_names.go)
+
+New names are one DNS label (`types.ValidateServiceName`, D3'), so only names stored before M230 have `/`. The
+splitters above stay for them: reads split their keys as before, and nothing deletes, renames or reinterprets them.
 
 ```
-types.FindStoredServiceNameCollisions(desiredServiceFacts)          scan of desired/service/
+types.FindStoredInvalidServiceNames(desiredServiceFacts)            scan of desired/service/
 ├── candidate = desired/service/{candidate}/image whose key desired/service/{candidate} exists (any value, D4)
-└── describeServiceNameCollision(candidate)                          first reserved segment after the first
+│   and ValidateServiceName(candidate) fails (every stored name with "/")
+└── describeStoredInvalidServiceName(candidate)                      first reserved segment after the first
     ├── field root R    → colliding key desired/service/{damaged}/{R}
-    └── port/allow/uses → network/vip/service/{damaged}/port, export/{damaged}/allow, import/{damaged}/uses
-StoredServiceNameCollision.Covers(factKey)                           colliding key or a key under it
+    ├── port/allow/uses → network/vip/service/{damaged}/port, export/{damaged}/allow, import/{damaged}/uses
+    └── none            → no collision (payments/checkout): CollidingKey and DamagedService empty
+StoredInvalidServiceName.Collides()                                  CollidingKey != ""
+StoredInvalidServiceName.Covers(factKey)                             Collides() and the colliding key or a key under it
 
 cca server startup (executeServerCommand, after the store connects)
 └── reportStoredInvalidServiceNames (cmd/cca/stored_service_names.go)
-    └── logger.Warn: service, reserved_segment, colliding_key, possibly_damaged_service; server keeps running
+    ├── colliding → logger.Warn: service, reserved_segment, colliding_key, possibly_damaged_service;
+    │               message: the key's original owner cannot be determined
+    └── other     → logger.Warn: service; message: no longer valid, keeps its facts
+    server keeps running
 
 apply, both paths (applyViaPolicyGate via EvaluateAndCommit hook, applyDirect)
 └── applyInstanceLimitCheck.inspect (api/handler_scale.go)
     └── Server.refuseStoredNameCollisions (api/stored_service_names.go)   one Scan(ScanDesiredServices) per apply
+        ├── keeps only names that Collide()
         └── any compiled key Covered → 400 naming the stored name, colliding key and damaged service; scan error → 500
 ```

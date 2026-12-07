@@ -176,21 +176,21 @@ DNSServer.Start(ctx)                                           [blocks, goroutin
 ├── goroutine: <-ctx.Done() → close connection
 └── loop: ReadFromUDP → go handleDNSQuery
 
-DNSServer.handleDNSQuery(ctx, conn, addr, packet)             :107
-├── parseDNSQuestionName(packet, 12)                           :190
+DNSServer.handleDNSQuery(ctx, conn, addr, packet)             :110
+├── parseDNSQuestionName(packet, 12)                           :196
 │   └── extracts dotted domain name from DNS wire format
 ├── strip ".{domain}" suffix → nameBelowDomain
 ├── IF not in domain:
-│   └── sendNXDomainResponse(conn, addr, txid, question)       :160
-├── types.ServiceNameFromDNSName(nameBelowDomain)              [labels reversed, D9: checkout.payments → payments/checkout]
-├── resolver.ResolveVIP(ctx, serviceName)
-│   └── StoreBackedResolver.ResolveVIP                         [see §6]
-├── IF VIP not found:
-│   ├── resolver.ResolveHostname(ctx, nameBelowDomain)         [as queried: web-abc1234567, db-abc1234567.payments]
+│   └── sendNXDomainResponse(conn, addr, txid, question)       :166
+├── IF nameBelowDomain is one label (no ".", M230 D14):
+│   └── resolver.ResolveVIP(ctx, nameBelowDomain)               [checkout → network/vip/service/checkout; never a nested name]
+│       └── StoreBackedResolver.ResolveVIP                     [see §6]
+├── IF more than one label, or VIP not found:
+│   ├── resolver.ResolveHostname(ctx, nameBelowDomain)         [as queried: web-abc1234567]
 │   │   └── StoreBackedResolver.ResolveHostname                [per-instance hostname DNS]
 │   └── IF hostname not found:
 │       └── sendNXDomainResponse
-└── buildDNSARecordResponse(txid, question, ipv4)              :213
+└── buildDNSARecordResponse(txid, question, ipv4)              :219
     └── constructs A record: name pointer, type A, TTL=30s, 4-byte IP
     └── WriteToUDP(response, addr)
 ```
@@ -816,7 +816,7 @@ it connected to. The `bpf_skb_ct_lookup` direction check enforces this.
 | `network/vip/service/{name}` | NetworkController | DataPlaneReconciler, DNSServer, StoreBackedResolver | Service VIP address |
 | `network/vip/service/{name}/port` | NetworkController | DataPlaneReconciler | VIP exposed port |
 | `network/dns/{name}` | none (NetworkController deletes pre-M230 ones, D10) | — | Removed: DNS resolves `network/vip/service/{name}` |
-| `network/dns/hostname/{hostname}` | HostnameDNSController (`types.ContainerHostname`, nested: `db-{id}.payments`) | DNSServer (after the VIP miss) | Container hostname → IP |
+| `network/dns/hostname/{hostname}` | HostnameDNSController (`types.ContainerHostname`: `{service}-{id prefix}`) | DNSServer (after the VIP miss) | Container hostname → IP |
 | `network/dns/instance/{id}` | StatefulDNSController | none: no DNS path reads it (M295) | Per-instance DNS |
 | `network/node/{nodeID}/subnet` | VXLANReconciler | VXLANReconciler (peers) | Node /24 subnet |
 | `endpoint/service/{svc}/{id}/{port}` | EndpointController | NetworkController, DataPlaneReconciler, NetworkPolicyController, StoreBackedResolver | Backend endpoint |

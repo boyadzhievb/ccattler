@@ -332,7 +332,7 @@ executeAuditCommand(args)                                      :33
     GET /api/audit?principal=&action=&since=&limit=&denied=true
     │
     ▼
-    handleAudit()                                              api/server.go:1221
+    handleAudit()                                              api/server.go:1312
     ├── Scan "audit/" prefix from store
     ├── json.Unmarshal each → AuditEntry
     ├── apply filters:
@@ -340,10 +340,12 @@ executeAuditCommand(args)                                      :33
     │   ├── action match
     │   ├── since (timestamp)
     │   ├── denied-only flag
-    │   └── tenant scope (non-platform principals)             :1339
-    │       ├── entry.Target starts with "{tenant}/"
-    │       ├── entry.Target contains "/{tenant}/"
-    │       └── entry.Principal contains "{tenant}"
+    │   └── tenant scope (non-platform principals)             resolveAuditTenantFilter :1459
+    │       └── newAuditTenantFilter(factStore, tenant, NewServiceOwnerMemo)   api/audit_tenant_filter.go:34
+    │           └── matchesAuditFilter :1476 → auditTenantFilter.allowsEntry :44
+    │               ├── auditTargetService(target)  desired/service/ key, "service/{name}", or a declared name
+    │               ├── service target → ServiceOwnerMemo.OwnerOf == tenant (M230 D12; read error → hidden)
+    │               └── other target   → auditEntryHasTenantSegment :82 (whole path segment of target or principal)
     └── return JSON array
 ```
 
@@ -352,11 +354,11 @@ executeAuditCommand(args)                                      :33
 GET /api/audit?follow=true&...
     │
     ▼
-    handleAuditFollow()                                        api/server.go:1287
+    handleAuditFollow()                                        api/server.go:1388
     ├── Watch "audit/" prefix via store.Watch
     ├── for each new entry:
     │   ├── json.Unmarshal → AuditEntry
-    │   ├── apply filters
+    │   ├── apply filters (tenant filter with a stream memo: no owner events, each owner read)
     │   └── write SSE: "data: {json}\n\n"
     └── client reads line-by-line → formatted rows
 ```

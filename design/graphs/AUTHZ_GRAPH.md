@@ -77,6 +77,28 @@ Principal: `authorizingPrincipal(ctx)` — the service principal when `SetServic
 
 Workload visibility (state, watch, status): `requireWorkloadVisibility` → `resolveWorkloadVisibility` → `APIAuthorizer.GrantedScopes(principal, workload.read)`: `cluster` → all teams; exact `team/<name>` → that team; then `tenant.ScanVisibleToTeams` / `tenant.IsFactVisibleToTeams` / `tenant.FilterServiceNamesByTeams` (api/visibility.go, tenant/scoped_query.go).
 
+Service ownership (M230 D11, D12): a service's tenant comes only from `desired/service/{name}/owner`; no owner → platform-owned (visible only to cluster scope, no quota or fair share, never cleaned up by tenant deletion).
+```
+TenantRegistry.ResolveTenantForService(ctx, name)              tenant/tenant.go:58
+├── factStore.Get(desired/service/{name}/owner)
+├── ErrKeyNotFound → "" (platform-owned), nil
+└── other error → returned (visibility hides, quota gate refuses, GC/lifecycle skip, network isolation denies)
+
+ServiceOwnerMemo (tenant/owner_memo.go)                        one per request or stream; not shared
+├── NewServiceOwnerMemo                                        state request, audit query, single key
+├── NewStreamServiceOwnerMemo(ctx, store, watchPrefix)         after subscribe, before headers; scans owners under the prefix
+├── RecordScannedFacts(prefix, facts)                          owner facts; services without one under the prefix → ""
+├── ObserveEvent(event)                                        owner put/delete under the prefix → memo updated
+└── OwnerOf(ctx, name)                                         memo, else ResolveTenantForService (kept only if followed)
+
+handleState → ScanVisibleToTeams(prefix) → memo.RecordScannedFacts → IsFactVisibleToTeams(ctx, key, teams, memo)
+handleWatch → NewStreamServiceOwnerMemo → streamWatchEventsAsSSE: memo.ObserveEvent(event) → allowsFactKey(ctx, key, memo)
+handleStatus → collectServiceOwners → FilterServiceNamesByTeams (owner "" never matches a team)
+handleAudit / handleAuditFollow → auditTenantFilter.allowsEntry (AUDIT_GRAPH.md)
+PolicyGate.evaluateQuotaGate → QuotaAdmission.CheckInstanceAdmission(ctx, declared owner, n); error → refused
+PolicyGate.evaluateSecurityPolicyGate → declared owner only
+```
+
 Apply authorization: `PolicyGate.evaluateAuthorizationGate` uses `CapabilityFactAuthorizer.Authorize` (security/fact_authorizer.go) → `RequiredCapabilityForFactWrite(key)` → `APIAuthorizer.AuthorizeAPI`; the direct apply path uses `Server.authorizeCompiledFacts` with the same mapping.
 ```
 AuthorizedStore.Get(ctx, key)                                  [:76]
