@@ -47,7 +47,8 @@ type factWatcher struct {
 	eventChannel chan Event
 	// overflowDetected is set when an event could not be delivered because
 	// the channel buffer was full. The next successful send delivers an
-	// EventOverflow marker before the real event.
+	// EventOverflow marker before the real event; while the marker cannot be
+	// sent, later events are dropped too (deliverWatchEvent).
 	overflowDetected bool
 }
 
@@ -645,23 +646,13 @@ func (memStore *MemoryStore) broadcastEvent(event Event) {
 			}
 		}
 
-		if activeWatcher.overflowDetected {
-			select {
-			case activeWatcher.eventChannel <- Event{Type: EventOverflow}:
-				activeWatcher.overflowDetected = false
-			default:
-			}
-		}
-
-		select {
-		case activeWatcher.eventChannel <- event:
-		default:
-			if !activeWatcher.overflowDetected {
-				sanitizedKey := strings.NewReplacer("\n", "\\n", "\r", "\\r").Replace(event.Fact.Key)
-				sanitizedKey = secretKeyPattern.ReplaceAllString(sanitizedKey, "/secret/[REDACTED]")
-				log.Printf("WARNING: watch event dropped for key %s (channel buffer full)", sanitizedKey)
-			}
-			activeWatcher.overflowDetected = true
+		overflowWasOwed := activeWatcher.overflowDetected
+		var eventDropped bool
+		activeWatcher.overflowDetected, eventDropped = deliverWatchEvent(bufferedWatchChannel(activeWatcher.eventChannel), event, overflowWasOwed)
+		if eventDropped && !overflowWasOwed {
+			sanitizedKey := strings.NewReplacer("\n", "\\n", "\r", "\\r").Replace(event.Fact.Key)
+			sanitizedKey = secretKeyPattern.ReplaceAllString(sanitizedKey, "/secret/[REDACTED]")
+			log.Printf("WARNING: watch event dropped for key %s (channel buffer full)", sanitizedKey)
 		}
 	}
 }

@@ -358,21 +358,11 @@ func (etcdStore *EtcdStore) forwardEtcdWatchEvents(etcdWatchChannel clientv3.Wat
 				Prev: previousFact,
 			}
 
-			if eventsDropped {
-				select {
-				case outputChannel <- Event{Type: EventOverflow}:
-					eventsDropped = false
-				default:
-				}
-			}
-
-			select {
-			case outputChannel <- event:
-			default:
-				if !eventsDropped {
-					logging.Default().Warn("etcd watch event dropped (channel buffer full)", "key", currentFact.Key)
-				}
-				eventsDropped = true
+			overflowWasOwed := eventsDropped
+			var eventDropped bool
+			eventsDropped, eventDropped = deliverWatchEvent(bufferedWatchChannel(outputChannel), event, overflowWasOwed)
+			if eventDropped && !overflowWasOwed {
+				logging.Default().Warn("etcd watch event dropped (channel buffer full)", "key", currentFact.Key)
 			}
 		}
 	}

@@ -135,7 +135,7 @@ type StateStore interface {
 	// Watch creates a subscription that receives events for changes to the specified
 	// key (or key prefix, if opts.Prefix is true). The returned channel is closed
 	// when the store is closed. If the internal buffer fills, events may be dropped
-	// and an EventOverflow is sent. Consumers MUST treat EventOverflow as a signal
+	// and an EventOverflow is sent before any later event. Consumers MUST treat EventOverflow as a signal
 	// to perform a full resync — dropped events must never cause permanent state drift.
 	Watch(ctx context.Context, key string, opts WatchOption) (<-chan Event, error)
 
