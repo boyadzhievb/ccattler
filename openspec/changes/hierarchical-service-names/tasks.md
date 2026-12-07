@@ -209,6 +209,9 @@ tasks that were 5.3-5.6 are now 10.2-10.5.
 ## 10. Verification and review
 
 - [ ] 10.1 `gofmt`, `golangci-lint run ./...` (default and `cloudprovider` tags), `go test ./... -count=1`
+  - 2026-12-07 (at ec13dbb): `gofmt -l` on all tracked Go files → none. `golangci-lint run ./...` → 0 issues; with `--build-tags cloudprovider` → 0 issues.
+  - `go test ./... -count=1` → every package ok except `integration`: `TestStatefulServiceThreeInstancesOrderedStartup` timed out (`stateful_test.go:59: timed out waiting for: postgres-0 created`, 5 s `waitFor`). Run alone without any code change (`go test -count=1 ./integration -run 'TestStatefulServiceThreeInstancesOrderedStartup$'`) it passes.
+  - The test uses a flat `postgres` service and nothing M230 changed (no owner, no nested name, no visibility). Classified as a test bug (timing under full-suite load), per the rule: recorded, not rerun until green. Left unticked for the main session to decide. Output: /tmp/claude-1000/s/117735332628/scratchpad/go_test_all.txt.
 - [ ] 10.2 Independent review: `code-reviewer` (correctness, the spec scenarios against their tests, and a patterns review against design/Anti-pattern.md) and `security-audit` (ownership decides visibility; read errors fail closed). At most two rounds; the main session stops after each round and waits for the user's go. Every finding recorded as fixed or rejected with one line; LOW findings recorded, not fixed
 - [ ] 10.3 By hand on the deploy cluster: `checkout` with `owner payments` is seen by a `team/payments` reader in state, status and audit and not by another team; a service without `owner` is seen only at cluster scope; an apply of `payments/checkout` is refused with the `owner` hint; `checkout.cca.local` resolves to its VIP from a container; no `network/dns/{service}` fact is left
 - [ ] 10.4 The push E2E run after the change passes. Record the run ID
