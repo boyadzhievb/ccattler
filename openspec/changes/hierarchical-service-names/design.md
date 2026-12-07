@@ -335,3 +335,16 @@ splitting rules, name-derived tenants and its DNS facts; no other facts were rew
     deletes nothing in that run.
   - Approved as described: the merged tenant CPU sum, typed policy-gate stage names, the renamed DNS hostname test.
     The 14 LOW findings stay recorded (tasks.md 10.2) and are not part of this rework.
+- **2026-12-07, user decision (option A) after the 10.3 check: owner lookups for visibility write no audit
+  entries; fixed inside M230.** Found by the main session on the deploy cluster: the API server builds every
+  `ServiceOwnerMemo` on `apiServer.factStore`, the `AuthorizedStore` that audits each Get and Scan. On the audit
+  follow stream (whose memo keeps no owner) each entry about a service reads that service's owner, the read writes an
+  entry about the same service, and the stream filters that entry in turn: one seed read gave 785 owner-read entries
+  in 7 s, until the stream closed (scratchpad `m230_audit_follow_loop.md`). One-shot reads write one such entry per
+  service per request. Decided: the owner lookups that decide what a reader sees (the five memos in api/server.go:
+  state key, state scan, watch, audit query, audit follow) read the server's raw store, as the watch multiplexer and
+  the audit query already do; they are the server's own authorization metadata, not data returned to the reader.
+  `AuthorizedStore` gets no skip-audit flag
+  (no bypass path in the security layer). The reader's own request is audited as before. A regression test proves
+  that following the audit log writes nothing. The user approved one `code-reviewer` pass on this fix only (beyond
+  the two-round limit); tasks group 13.

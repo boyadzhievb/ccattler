@@ -274,6 +274,15 @@ tasks that were 5.3-5.6 are now 10.2-10.5.
     - First run on the deploy cluster (main session, 2026-12-07 19:09): the filter was right (the reader saw only the front marker, the admin both), but `cca audit` truncates TARGET at 50 runes (cmd/cca/command_audit.go:204), which cut off the run ID of the 57-char keys. A test bug in the case, fixed by shorter keys: services `adv-aud-front`/`adv-aud-pay`, markers `desired/service/adv-aud-{front,pay}/tag/am-@RUN@` (47/45 chars), with a comment keeping keys <= 50 chars.
     - Second run on the deploy cluster (main session, 2026-12-07, 7c3c312 cases.yml via `CASES_FILE_OVERRIDE`, `run.sh --env deploy --case 'audit-reader-*'`): 4 passed, 0 failed (`audit-reader-filtered`, `audit-reader-own-tenant` with all three assertions). The full Deploy Testbed run (10.5) replays it again from a wiped etcd
 
+## 13. Audit follow loop fix (user decision 2026-12-07, option A)
+
+- [ ] 13.1 Failing test first: `api/TestAuditFollowOwnerLookupsWriteNoAuditEntries`, wired like production (the API server's `factStore` is an `AuthorizedStore` over a memory store with a store-backed audit log; the raw store is set with `SetAuditStore`). An audit reader with team `payments` and cluster-scope `workload.read` follows `/api/audit?follow=true`; service `checkout` has `owner payments`; another principal reads one `checkout` key. Assert the stream delivers that entry, and after a settle period the audit log holds no entry with target `desired/service/checkout/owner` and stops growing. Also cover a one-shot `/api/audit`, a state read and a watch by a team reader: none writes an owner-read entry. Record it red on bfb72bf (the deploy probe gave 785 entries in 7 s)
+- [ ] 13.2 The five owner memos in api/server.go (state key :591, state scan :838, watch :841, audit query :1380, audit follow :1432) read the raw store. Use a named server field for owner lookups set at wiring (cmd/cca/command_server.go), not the audit-store field reused under another meaning; no skip-audit flag in `AuthorizedStore`. Reader requests are audited as before. Verify 13.1 and the existing ownership and audit tests (`go test -race ./api ./tenant ./security`)
+- [ ] 13.3 AUDIT_GRAPH.md and AUTHZ_GRAPH.md show the owner lookups on the raw store
+- [ ] 13.4 `gofmt`, `golangci-lint run ./...` (both tag sets), `go test ./... -count=1`
+- [ ] 13.5 One `code-reviewer` pass on the group 13 diff only (user-approved exception to the two-round limit); findings recorded here with fixed/rejected and a reason
+- [ ] 13.6 Main session: the deploy probe (`audit_follow_probe.sh`) on the fixed build gives no owner-read entries; then 10.5 runs on the final commit
+
 ## Workflow follow-up
 
 - Release with `scripts/release.sh M230 <version>` after 10.5, then archive this change (syncing `service-naming`, `service-discovery` and `service-ownership` into `openspec/specs/`, then `openspec validate --specs --strict`), and move the milestone's checklist and row to milestones-archive.md.

@@ -114,6 +114,12 @@ target, never a target that merely equals a service's name.
 - **THEN** it gets the entry exactly when `payments` is a whole path segment of the entry's target or principal, as before M230
 - Test: `api/TestAuditTenantFilterFailsClosedAndMatchesWholeSegments`
 
+#### Scenario: Following the audit log writes no audit entries
+- **GIVEN** an audit reader limited to team `payments` following `/api/audit?follow=true`, and service `checkout` owned by `payments`
+- **WHEN** another principal reads a `checkout` key once
+- **THEN** the reader gets that read's entry, and the owner lookups made to filter the stream, and those of state, watch and audit reads, write no audit entry
+- Test: `api/TestAuditFollowOwnerLookupsWriteNoAuditEntries`
+
 ### Requirement: Platform-owned services are outside tenant accounting
 A platform-owned service SHALL count toward no tenant's quota or fair share. Tenant deletion, tenant garbage
 collection and the export cleanup of a deleted tenant SHALL never delete or change a platform-owned service's facts
