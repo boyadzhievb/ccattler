@@ -295,6 +295,48 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
   - The reviewers run group 1's tests on the base commit and confirm they fail there.
   - Each finding is verified in the code and recorded here as fixed or rejected, with one line of reasoning.
   - Stop for the user's go after the round (at most 2 rounds).
+  - **Round 1 (2026-12-08, on de07c61).** Reports are `handoff/m296/review1_{code,security,patterns}.md`. Every
+    finding below was checked in the code by the main session; the decision on each is pending the user's go.
+    - **Correctness (code-reviewer), Medium: instance ID reuse.**
+      - Stateful IDs are `{service}-{n}` (controllers/instance.go:460) and job IDs are `{job}-{n}`
+        (controllers/job.go:139). This is M211's known bug.
+      - An open team stream keeps its first attribution of `checkout-0` (tenant/instance_attribution.go:169-207).
+        So after a job named `checkout` reuses the ID, the payments stream delivers the job's placement, allocation
+        and telemetry. The probe showed it: scratchpad `probe_reuse_out.txt`.
+      - This breaks the spec scenario "A job named like a service is not that service's instance" on
+        `/api/watch`. It is my design error: the design Context assumed "Instance IDs are not reused".
+    - **Security (security-audit), Medium: write budget.** The D2 compare-only `Transaction` is charged to the
+      shared etcd write limiter (store/etcd.go:379; 500/s, burst 1000). Controllers write through the same store
+      (cmd/cca/command_server.go:319, :653). So team watches or single-key reads can starve controller commits.
+      The reviewer's overlay tests show it.
+    - **Patterns F1, Medium: blind spots in the closed-world guard.**
+      - It doesn't see the `controllers.DeleteChange(key)` helper (controllers/sdk.go:163, 3 production callers).
+      - Its "scans `derived/instance/`" signal is per file, and `deleteResourceKeys` sits in a file without the
+        scan since efe1197.
+      - The probes passed the guard both ways. The code-reviewer saw the same and did not admit it, because no
+        production path deletes the marker today.
+    - **Patterns F2, Medium: an instance's key set is defined three times.** instance GC, `/api/gc` and the
+      collector each define it, and they disagree: the collector also leaves `observed/instance/{id}` (verified at
+      tenant/garbage_collector_instances.go:35). `/api/gc` and the collector also have near-copies of the
+      fenced-deletion wrapper, which M296 introduced.
+    - **Checked and not findings:**
+      - D2, D3, D5 and D7 are implemented as designed. The mutation tests were caught.
+      - Cluster readers and the multiplexer show no regression.
+      - The unguarded node-index delete is harmless: the scheduler writes it in a group with the fenced
+        placement.
+      - The 55 ms benchmark is a memory-store trie artifact (store/trie.go:106).
+      - The group 1 tests fail on 69b9a4f (the code-reviewer reran them in base_wt).
+    - **Discarded:**
+      - Two Codex findings: the startup gap (the watch replays from R1+1) and the unguarded allocation and node
+        index (decided in D7).
+      - An own instance deleted between the two startup scans: fail-closed, and a client can't tell it from a
+        deletion before the stream started.
+      - Error texts naming another tenant's instance ID: Low, suppressed.
+    - **Outside the diff, both checked:**
+      - The endpoint controller doesn't skip job instances (controllers/endpoint.go:107-150).
+      - Secret delivery reads the mapping before the marker (security/secret_delivery.go:156-168), the order D2
+        rejected.
+      - Both are consequences of M211's bare-name workload identity.
 - [ ] 8.6 A full Deploy Testbed run on the final commit: the job summary says `full run`, and the replay includes
   7.1's case. Record the run ID.
 
