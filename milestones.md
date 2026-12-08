@@ -934,6 +934,9 @@ Found during the M210 review (2026-11-12). Root cause, verified in code: (1) job
 - [ ] Controller `Change` gains a create-only put (transaction compare: key absent); instance and job instance creation use it; a conflict is reported, never overwritten
 - [ ] Typed workload reference for instances (`kind` + `name`) written by controllers only; delivery, agent and failure handling use it instead of the bare service string (also removes the node-writable identity used by delivery — coordinate with M181)
 - [ ] Startup/lint listing of existing clusters that already have a cross-kind name collision
+- [ ] (Added 2026-12-08 from the M296 security audit; user decision) The endpoint controller never routes a job instance through a same-named service's VIP. Today `buildDesiredEndpoints` (controllers/endpoint.go:107-150) checks only `fields["service"]` and the running state, not the job marker. Failing test first: a running job instance named like a service that exposes ports is not an endpoint of that service.
+- [ ] (Added 2026-12-08 from the M296 patterns review; user decision) Secret delivery doesn't authorize a job instance from its service mapping before checking job identity. Today `checkInstanceIsServiceInstance` (security/secret_delivery.go:156-168) reads the mapping, then the marker, the order M296 D2 rejected: a job instance deleted between the two reads passes. The decision must use one store revision (M296 D2's compare-only transaction) or the typed workload reference above. Failing test first, with the deletion committed between the reads.
+- [ ] Prove that a job can't inherit a same-named service's network or secret access, on top of M296 hiding such a job from team readers (M296 D9 handles reuse of an ID on the visibility side only).
 
 ### Phase 212 — Jobs Run on Real Agents (M212)
 

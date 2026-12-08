@@ -126,6 +126,8 @@ everywhere and a test enforces it.
   - owner events apply in revision order to a memo that was exact at R0;
   - a table entry holds for an instance created by R1, whatever happens after;
   - an instance created after R1 is resolved by D2 at its first event and kept.
+  - *Superseded in part by D9 (review round 1):* "whatever happens after" and "kept" assumed instance IDs are
+    never reused, which M211's ID collision breaks. Every put is now checked again.
 
   Owners outside the prefix are read at each lookup, as in M230. For team streams this replaces M230 D12's order
   (scan after subscribing).
@@ -175,6 +177,8 @@ details below).** It deletes all of an instance's keys in one `Transaction`, as 
 - **Exact key boundaries.** An instance's keys are its exact prefix or that prefix followed by `/`. The current
   `collectInstanceFactKeys` already does this for both observed and derived facts (api/handler_gc.go:194, :199); a
   test (`a1` next to `a10`) keeps it so.
+- *Superseded by D11 (review round 1):* the source scan below proved bypassable. The rule is now enforced at the
+  store boundary, and only the behavioural subtests stay.
 - **Closed-world test.** `controllers/TestJobMarkerIsDeletedOnlyWithItsMapping` exercises instance GC and `/api/gc`.
   Its source guard covers every path that can delete the job marker: a delete of the `job_owner` key, or a delete of
   keys taken from a `derived/instance/` scan, which can include the marker. Such a delete fails the guard when it is
@@ -213,6 +217,96 @@ route.
 
 *Rejected:* more per-surface tests. The leak this decision answers came through exactly that gap.
 
+### Review round 1 decisions (user, 2026-12-08)
+
+Round 1 found four Medium defects (tasks.md 8.5). The user approved these fixes on 2026-12-08, with the refinements
+below. D2, D3, D5 and D7's transaction are not reopened.
+
+**D9. A team stream re-checks an instance on every put; a changed answer ends the stream (finding 1).**
+- **The defect:** stateful IDs are `{service}-{n}` and job IDs are `{job}-{n}` (M211), so a job can take over a live
+  or deleted stateful instance's ID.
+  - The job's creation transaction overwrites the existing mapping. Its `CreateRevision` doesn't change, and
+    neither does the value when the names match.
+  - D4 kept the first answer for the stream's life, so the payments stream forwarded the job's placement,
+    allocation and telemetry.
+  - Watching for later-created facts or a changed mapping `CreateRevision` is not enough: an overwrite changes
+    neither.
+- **The rule:**
+  - Before a put event of an instance-keyed fact is forwarded, the stream re-runs D2 for that instance, once per
+    instance per store revision. A job marker's creation is such a put. D2 always sees the marker, whether or not
+    the stream's prefix carries `derived/instance/`.
+  - If D2's answer matches the cached one (same service, still not a job), the event is judged as before.
+  - If it differs (service to job, or one service to another), the stream forwards nothing more. It ends with the
+    D5 close frame, reason "visibility changed; reconnect".
+    - A client that keeps a view (`cca watch`, a dashboard) must list again, so a stale instance entry can't
+      survive on the client.
+    - The marker event itself is never forwarded: it is a job fact.
+  - A delete event is judged from the cache, so a team still gets its own instance's deletes after GC removed the
+    mapping (D4 retention). It carries a key and no value.
+  - The startup table (D3) is the first cached answer. It holds for scans, because every scanned fact was read at
+    or before R1.
+- **Test:** `api/TestTeamWatchHidesJobThatReusesAnInstanceID`, in the exact order:
+  1. a real stateful instance `checkout-0` (owner `payments`) is visible, and the stream caches it;
+  2. a job named `checkout` commits its creation transaction for ID `checkout-0`, writing the marker and
+     overwriting the mapping without re-creating it;
+  3. the job's placement, IP (`network/allocation/`) and telemetry are written.
+
+  Pass: the stream delivers none of them and ends with the "visibility changed" close frame. A second case with the
+  stateful instance GC'd first shows the same.
+- **Cost:** one compare-only transaction and up to two `Get`s per instance put per team stream. D10 keeps these off
+  the write budget. Rejected: re-checking only on later-created facts, which misses an overwrite (the user's
+  refinement).
+
+**D10. A transaction with no operations is not charged to the write limiter (finding 2).**
+- `EtcdStore.Transaction` (store/etcd.go:379) skips `writeLimiter.allowWrite()` only when `onSuccess` and
+  `onFailure` are both empty.
+- Any transaction with a put or delete is still charged.
+- Tests:
+  - `store/TestCompareOnlyTransactionSkipsWriteLimiter`: an exhausted limiter still answers compare-only
+    transactions;
+  - `store/TestWriteTransactionsStayRateLimited`: a transaction with any operation is refused when the limiter is
+    exhausted.
+
+**D11. The job-marker invariant is enforced at the store boundary (finding 3; replaces D7's source scan).**
+- A `StateStore` decorator enforces it. It lives above `store` (for example in `types`, which already imports
+  `store`), so `store` gains no domain knowledge. It refuses:
+  - a direct `Delete` of `derived/instance/{id}/job_owner`;
+  - any transaction whose success or failure branch deletes a marker without deleting
+    `observed/instance/{id}/service` in the same branch. Both branches are inspected separately.
+
+  A refusal is an error naming the instance, and nothing is written.
+- **Wiring:** `cmd/cca/command_server.go` wraps the store right where it is created (`createStateStoreFromServerConfig`,
+  :319), before any consumer gets it: controllers, the API server (with its raw owner store), the event and audit
+  logs, and the tenant collector. No production component keeps the unwrapped store.
+- **Tests:**
+  - behavioural tests for refused and accepted operations;
+  - a wiring test showing the production server's store (and the API server's raw owner store) is the guarded one;
+  - the behavioural subtests of `controllers/TestJobMarkerIsDeletedOnlyWithItsMapping` stay. Its AST source scan
+    is removed.
+
+  Agents are unaffected: they can't write `derived/instance/` (security/rbac.go:160).
+
+**D12. One instance key selector and one fenced deletion (finding 4).**
+- **The selector:** one pure function returns an instance's keys from scanned facts. They are:
+  - the `observed/instance/{id}` root and every `observed/instance/{id}/…` key;
+  - every `derived/instance/{id}/…` key, the job marker included;
+  - `network/allocation/{id}`, `placement/instance/{id}` and `placement/node/{node}/{id}`.
+
+  It matches exact boundaries (the ID itself, or the ID followed by `/`).
+- **Who uses it:** `InstanceGCController`, `/api/gc` and `DeleteTenantResources`.
+  - `/api/gc` and the collector also share one fenced deletion: build the transaction (`store.BuildFencedDeletion`),
+    run it, and report. Each instance is one transaction.
+  - On a conflict, a size over the 128-operation limit, or an error, that instance is left whole and reported.
+    It is never split, and never deleted key by key.
+  - The controller keeps returning one change group (architectural rule 5: controllers return proposed changes),
+    and the runner fences it. It uses the same selector.
+- **Result:** the collector now deletes the root key, the allocation and the node index too. M299 keeps only the
+  wire-or-remove decision.
+- **Tests:**
+  - the three deleters produce the same key set for the same instance;
+  - an `a1`/`a10` boundary case;
+  - an instance too large for one transaction is left whole.
+
 **Keys read, their writers and fencing.**
 - `desired/service/{name}/owner` is written only by apply (the compiler, D11) and deleted when a re-apply omits it.
 - `observed/instance/{id}/service` is written by:
@@ -234,7 +328,8 @@ a team reader:
 - a single instance key: one `Get` and one compare-only transaction (at most 3 attempts, each with one more `Get`),
   plus one owner `Get`;
 - a stream open: up to three scans and its own store watch;
-- a stream event: one owner `Get` when owners aren't followed, plus D2 for an instance the table doesn't know.
+- a stream event: one owner `Get` when owners aren't followed; for an instance put, a D2 re-check once per instance
+  per revision (D9), with no charge to the write budget (D10).
 
 `/api/gc` goes from one round trip per key to one per instance.
 

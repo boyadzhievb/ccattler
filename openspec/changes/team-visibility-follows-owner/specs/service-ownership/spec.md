@@ -94,6 +94,30 @@ write no audit entry.
 - **THEN** every `a10` key is still present
 - Test: `api/TestManualGCCollectsOnlyTheExactInstancesKeys`
 
+#### Scenario: A job that reuses an instance ID is never shown through a watch
+- **GIVEN** stateful service `checkout` (owner `payments`) with visible instance `checkout-0`, and a `team/payments` watch on `placement/instance/` that has already delivered `checkout-0`
+- **WHEN** a job named `checkout` commits its creation transaction for ID `checkout-0` (marker written, mapping overwritten without being re-created), then the job instance's placement, `network/allocation/` and telemetry are written; and in a second case the stateful instance is deleted before the job reuses the ID
+- **THEN** the stream delivers none of the job instance's facts and ends with a close frame whose reason says visibility changed
+- Test: `api/TestTeamWatchHidesJobThatReusesAnInstanceID`
+
+#### Scenario: Visibility lookups do not use the write budget
+- **GIVEN** an etcd store whose write limiter is exhausted
+- **WHEN** a compare-only transaction runs (a visibility lookup), and then a transaction with a put or delete runs
+- **THEN** the compare-only transaction is answered; the one with an operation is refused as rate-limited
+- Test: `store/TestCompareOnlyTransactionSkipsWriteLimiter`, `store/TestWriteTransactionsStayRateLimited`
+
+#### Scenario: The store refuses a job marker delete without its mapping
+- **GIVEN** the guarded store the production server uses
+- **WHEN** a caller deletes `derived/instance/{id}/job_owner` directly, or in a transaction branch (success or failure) without deleting `observed/instance/{id}/service` in the same branch; and when a branch deletes both
+- **THEN** the first two are refused and write nothing; the last is accepted; the production server and the API server's raw owner store use the guarded store
+- Test: `types/TestGuardedStoreRefusesMarkerDeleteWithoutMapping`, `cmd/cca/TestServerStoreIsGuarded`
+
+#### Scenario: Every instance deleter removes the same keys
+- **GIVEN** an instance with its `observed/instance/{id}` root, observed and derived fields (the job marker included), `network/allocation/{id}`, `placement/instance/{id}` and `placement/node/{node}/{id}`, and a neighbour `{id}0`
+- **WHEN** instance GC, `cca gc instances` and the tenant collector each select its keys
+- **THEN** all three select exactly those keys and none of the neighbour's; an instance too large for one transaction is left whole, never split
+- Test: `integration/TestInstanceDeletersRemoveTheSameKeys`
+
 #### Scenario: An instance without a readable service mapping is hidden
 - **GIVEN** an instance whose `observed/instance/{id}/service` fact is missing, and another whose mapping or job marker read fails with a store error
 - **WHEN** a `team/payments` reader reads their facts through state and watch
@@ -131,9 +155,9 @@ mapping's own delete arrives earlier.
 - Test: `api/TestTeamWatchFollowsOwnedInstanceUntilDeleted`
 
 ### Requirement: A forced end of a team watch is reported to the client
-When a team watch ends because it may have missed an event or could not read what decides an event's visibility, the
-server SHALL send a close frame with a reason before closing, and `cca watch` SHALL print the reason and exit
-non-zero. Such an end SHALL never look like a normal end of stream.
+When a team watch ends because it may have missed an event, could not read what decides an event's visibility, or
+found that an instance it delivered now belongs elsewhere, the server SHALL send a close frame with a reason before
+closing, and `cca watch` SHALL print the reason and exit non-zero. Such an end SHALL never look like a normal end.
 
 #### Scenario: The server reports why a team watch ended
 - **GIVEN** a `team/payments` watch on `observed/instance/`

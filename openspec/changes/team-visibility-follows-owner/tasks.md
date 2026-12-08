@@ -369,6 +369,35 @@ review round 2.
 - [ ] 9.5 Repeat 8.1 and 8.2 (lint, `go test ./... -count=1`, the benchmark) on the final commit and record them
   beside the first results.
 
+## 10. Review round 1 fixes (user decision 2026-12-08: findings 1, 2, 3A, 4; design D9-D12)
+
+Built together with group 9. Each finding is closed with a test recorded failing on 598067a (or on de07c61 for a
+probe-based case) and passing after the fix. Round 2 checks this (user: "all four findings explicitly closed").
+
+- [ ] 10.1 Failing tests first, each recorded red with its failing assertion:
+  - `api/TestTeamWatchHidesJobThatReusesAnInstanceID`: the exact order in D9, plus the case where the stateful
+    instance was deleted first;
+  - `store/TestCompareOnlyTransactionSkipsWriteLimiter` and `store/TestWriteTransactionsStayRateLimited`. The
+    second may pass on base; record it as a guard;
+  - `types/TestGuardedStoreRefusesMarkerDeleteWithoutMapping` and `cmd/cca/TestServerStoreIsGuarded`;
+  - `integration/TestInstanceDeletersRemoveTheSameKeys`.
+- [ ] 10.2 D9: a team stream re-runs D2 for an instance before forwarding a put, once per instance per revision.
+  - A changed answer ends the stream with the close frame and the reason "visibility changed; reconnect"; nothing
+    more is forwarded and the marker is never forwarded.
+  - Deletes are judged from the cache.
+  - `api/TestTeamWatchHidesJobThatReusesAnInstanceID` and the earlier watch tests pass.
+- [ ] 10.3 D10: `EtcdStore.Transaction` skips the write limiter only when both branches are empty. The two store tests
+  pass.
+- [ ] 10.4 D11: the guarded-store decorator, in `types` unless layering forbids it (record the reason if so).
+  - Wire it at `cmd/cca/command_server.go:319` before any consumer gets the store.
+  - Remove the AST source scan from `controllers/job_marker_deletion_test.go` and keep its behavioural subtests.
+  - The decorator and wiring tests pass.
+- [ ] 10.5 D12: one instance key selector for all three deleters, and one fenced deletion for `/api/gc` and the
+  collector; an instance over the transaction limit is left whole.
+  - `integration/TestInstanceDeletersRemoveTheSameKeys` and the GC tests pass.
+  - Update M299's phase text: the collector's missing keys are fixed by M296, and only wire-or-remove remains.
+- [ ] 10.6 Graphs: update AUTHZ_GRAPH (D9, D11), the store graph (D10) and INSTANCE_LIFECYCLE_GRAPH (D12).
+
 ## Workflow follow-up
 
 - Release with `scripts/release.sh M296 <version>` after 8.6, then archive this change (syncing `service-ownership`
