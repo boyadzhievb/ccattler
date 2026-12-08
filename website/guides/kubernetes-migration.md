@@ -225,7 +225,7 @@ Some Kubernetes concepts have no direct equivalent because CCattler's architectu
 |---|---|
 | Pod | Every service instance is a single container. Sidecars are separate services. |
 | ReplicaSet | The instance controller manages replicas directly from `instances`. |
-| Namespace | Tenants with hierarchical naming (`team/service`) replace namespaces. |
+| Namespace | Tenants replace namespaces: a service names its tenant with `owner`, and service names are flat and unique across the cluster. |
 | ConfigMap | Inline `config` block or config files. No separate object. |
 | PersistentVolumeClaim | `volume` block with `persistent true`. No claim/binding dance. |
 | RBAC Role/ClusterRole | Capability-based permissions (`workload.read`, `secret.use`). |

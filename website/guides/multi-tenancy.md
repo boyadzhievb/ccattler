@@ -108,13 +108,20 @@ declaration, and `cca lint` refuses one.
 
 ## Per-tenant visibility
 
-| Component | Tenant sees | Platform sees |
+A team member reads the cluster with a `workload.read` grant at `team/<tenant>` scope. Everything that can't be
+traced to a service its tenant owns is hidden from that grant:
+
+| What | Team reader (`team/<tenant>`) | Cluster-scope reader |
 |---|---|---|
-| Services | Own | All |
-| Secrets | Own | Metadata only |
-| Network policies | Own | All |
-| Audit logs | Own | All |
-| Node health | Aggregated | Full |
+| Services, their instances, VIPs, DNS names and endpoints | Its tenant's own services (by `owner`) | All |
+| Gates and config entries in `cca status` | Those of its own services | All |
+| Secrets | None: `cca secret list` needs `secret.metadata.read` at cluster scope | Names and grants with `secret.metadata.read`; values only with `secret.read` |
+| Node health | Aggregate: state, capacity, utilization, its own instance count | Full |
+| Node images (`cca images`), events, volumes, jobs, network policies, tenants, cloud and scheduler facts | None | All |
+| Audit log | Not readable with a team-scoped grant | All; a non-admin reader in a team sees its team's entries |
+
+A platform-owned service (no `owner`) is visible only to cluster-scope readers. A team watch that may have missed an
+event ends with a reason, and `cca watch` exits non-zero; reconnect to continue.
 
 ## Policy gates
 

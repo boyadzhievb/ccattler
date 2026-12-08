@@ -365,6 +365,11 @@ Found on 2026-12-08 during M296 task 5.1; verified in the code.
   - Unlike `/api/gc` and instance GC, the collector never deletes an instance's `placement/node/{node}/{id}` or
     `network/allocation/{id}` (seen by the M296 implementer, 2026-12-08). This was true before M296; if the
     collector is wired in, it must delete them.
+  - It also leaves the `observed/instance/{id}` root key: `len(parts) != 2` skips it
+    (tenant/garbage_collector_instances.go). An M296 patterns review probe showed the mapping gone and the root
+    key left.
+  - The three deleters (instance GC, `/api/gc`, the collector) each define an instance's key set, and they already
+    disagree. One shared key selector belongs here (patterns review F2, 2026-12-08).
 - **Wanted:** decide with the user to either wire the collector into `TenantLifecycle.DeleteTenant` (with failing
   tests for what tenant deletion must remove) or remove it with its tests, then make the docs match. CLAUDE.md's
   no-dead-code rule applies.
@@ -394,6 +399,27 @@ Requested 2026-12-08, after checking what the docs say about tenants.
   - Every command and output in the guide is run on the docs test host.
   - The security concept page's capability names are corrected.
   - M299's lifecycle wording and M296's visibility table are already handled in their own milestones.
+
+To be proposed as an OpenSpec change.
+
+### Phase 302 — Tenant Isolation Test Suite (M302, tests)
+
+Requested 2026-12-08 ("how are we going to test multitenancy and security between teams?").
+- **Seen:**
+  - Isolation is tested surface by surface: M230 and M296 API tests, the replay cases `audit-reader-own-tenant` and
+    `team-reader-sees-only-owned-facts`, and the `reader-cannot-*` cases.
+  - M296 adds an in-process canary matrix over every API route (design D8).
+  - Missing on a real cluster: a two-team suite, data-plane isolation, and quotas through the API
+    (`test/e2e/placement_test.sh` writes facts straight to etcd).
+- **Wanted:**
+  - A two-team replay suite with canary names (services, instances, jobs, secrets, volumes, gates, events), run in
+    every full Deploy Testbed run. Each team's reader and the admin read every CLI surface; no other-team canary may
+    appear, and the admin is the positive control.
+  - Data plane: a team's instance can't reach another team's service unless a network policy allows it, and can't
+    receive a secret granted only to another team's service.
+  - Quotas and fair share checked through `cca apply`.
+  - A write matrix once M301 lets teams apply.
+- **Depends on:** M296 (the canary fixtures and route classification); M179 for tenant-scoped secret names.
 
 To be proposed as an OpenSpec change.
 
@@ -1273,6 +1299,7 @@ stays after the open bugs.
 | M299 — The Tenant Garbage Collector Is Documented but Never Runs | 299 | Bug fix (found 2026-12-08 during M296): `tenant.GarbageCollector` has no production caller, while design/multi-tenancy.md describes tenant garbage collection as running. It is either wired into tenant deletion or removed, with the docs matching. |
 | M298 — Memory Store Watch Replay Drops Events Silently | 298 | Bug fix (found 2026-12-08 during M296): a memory-store watch that starts from a past revision dropped replayed events without an overflow marker once its buffer was full. A replay that does not fit now ends with the overflow marker, as the store contract requires. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
+| M302 — Tenant Isolation Test Suite | 302 | Tests (requested 2026-12-08): isolation between teams is proven on a real cluster. A two-team replay suite with canary names runs in every full Deploy Testbed run; data-plane tests show one team's service can't reach another's without a network policy and can't receive its secrets; quotas are checked through the API, not by writing etcd. A write matrix follows M301. |
 | M300 — Guide: Teams on One Cluster | 300 | Docs (requested 2026-12-08): a worked guide for two teams sharing a cluster, covering tenants, `owner`, users, direct capability grants at `team/<name>` scope, what each team member sees, and a quota refusal. It states that only cluster-scope principals can apply today. Every command in it is run on the docs test host. |
 | M281 — The Testbed Load Balancer Forwards to Gates | 281 | Testbed: HAProxy replaces Caddy on the testbed host and forwards TCP 80/443 unchanged to the gate nodes, as a cloud network load balancer would (user decision 2026-11-25), instead of reading routes, backends and overlay subnets from the API with a token. No API credential to renew and no internal network map outside the cluster. |
 | M276 — Security and Trust Proven by Evidence | 276 | Security and trust (requested 2026-11-24; M277 merged in): a user can check that CCattler is not malware without trusting the project: reproducible, signed releases with provenance and an SBOM verified by install.sh, no outbound connection except configured ones (egress check, air-gapped install), a documented host footprint with an install-then-uninstall test, hardened units, OpenSSF Scorecard and an "Is CCattler safe to try?" page. Then every threat in the threat model maps to a control and every control to a named test or deploy check. An exhaustive route × capability authorization matrix, fuzzing of untrusted input, govulncheck and gosec in CI, adversarial deploy checks (no plaintext secrets, no admin certificate from a join token, no workload access to the debug API), a hardening benchmark checked by `cca security-check` (like kube-bench), a public security model, a disclosure process (SECURITY.md, private reporting, advisories), then a published external audit. |

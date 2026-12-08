@@ -160,10 +160,10 @@ purpose. A cluster-scope reader SHALL keep getting them.
 - Test: `api/TestUnattributedFamiliesAreHiddenFromTeamReaders`
 
 ### Requirement: A team's status shows only its owned services' data
-For a team reader, `/api/status` SHALL list networking and endpoints only of services the tenant owns, never show a
-job instance as a service instance, and leave out volumes and cloud identities. Each node entry SHALL carry only
-aggregate health: ID, state, CPU and memory capacity, availability and utilization, and the count of the team's own
-placed instances; never per-node inventory such as images. A cluster-scope reader SHALL get the full status.
+For a team reader, `/api/status` SHALL list networking, endpoints and secrets only of services the tenant owns (a
+secret only when granted to one), never show a job instance, and leave out volumes and cloud identities. Each node
+entry SHALL carry only aggregate health: ID, state, CPU and memory capacity, availability, utilization and the
+team's own placed instance count; never images. A cluster-scope reader SHALL get the full status.
 
 #### Scenario: Status for a team reader
 - **GIVEN** `checkout` (owner `payments`) and `web` (owner `frontend`) with VIPs and endpoints, a job instance named `checkout`, a volume, a cloud identity, and two nodes with cached images running instances of both services
@@ -176,3 +176,21 @@ placed instances; never per-node inventory such as images. A cluster-scope reade
 - **WHEN** a `team/payments` reader reads `/api/status`
 - **THEN** each node entry's JSON holds only the aggregate health fields named above; a field outside that list fails the test until it is classified on purpose
 - Test: `api/TestTeamStatusNodeEntriesCarryOnlyAggregateHealth`
+
+#### Scenario: A team reader sees only its own services' secrets
+- **GIVEN** secret `pay-db` granted to `checkout` (owner `payments`), `front-key` granted to `web` (owner `frontend`), `ops-token` granted to platform-owned `admin`, and `unused` granted to no service
+- **WHEN** a `team/payments` reader and a cluster-scope reader read `/api/status`
+- **THEN** the payments reader's secrets list is exactly `pay-db`, granted to `checkout`; the cluster-scope reader gets all four
+- Test: `api/TestTeamStatusListsOnlyOwnedServicesSecrets`
+
+### Requirement: No read route crosses the tenant boundary
+Every registered API route SHALL be classified for a team reader: it either refuses a principal without a
+cluster-scope grant, or returns only data of services the reader's tenant owns. No response body or stream event
+for a `team/{tenant}` reader SHALL contain another tenant's or a platform service's names. A route added later SHALL
+fail the test until it is classified.
+
+#### Scenario: A canary matrix over every route
+- **GIVEN** tenants `payments` and `frontend` and platform-owned services, each with unique canary names on services, instances, jobs, secrets, volumes, gates, events and nodes' images, and a reader with `workload.read` at `team/payments`
+- **WHEN** the reader calls every registered route (opening each stream briefly while the fixtures change)
+- **THEN** no answer contains a `frontend` or platform canary; each cluster-only route answers 401 or 403; a route missing from the classification fails the test
+- Test: `api/TestTeamReaderCanaryMatrixOverEveryRoute`

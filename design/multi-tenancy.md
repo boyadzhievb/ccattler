@@ -142,14 +142,17 @@ APPLY → syntax validation → schema validation → RBAC/ABAC → quota check 
 
 ## Multi-Tenant Visibility
 
-| Component | Tenant sees | Platform sees |
-|-----------|-------------|---------------|
-| Services | Own | All |
-| Secrets | Own | Metadata only |
-| Volumes | Own | All |
-| Network policies | Own | All |
-| Audit logs | Own | All |
-| Node health | Aggregated | Full |
+| What | Team reader (`workload.read` at `team/<tenant>`) | Cluster-scope reader |
+|------|------------------------------------------------|----------------------|
+| Services, their instances, VIPs, DNS names and endpoints | Own (by `owner`) | All |
+| Gates and config entries in status | Own services' | All |
+| Secrets | None. `/api/secret` needs `secret.metadata.read` at cluster scope. The status secrets section is empty in production (the api-server role can't read `secrets/`), and for any store that can read it, M296 9.2 limits it to secrets granted to own services | Names and grants with `secret.metadata.read`, values with `secret.read` |
+| Node health | Aggregate (status only) | Full |
+| Node images, events, volumes, jobs, network policies, tenants, cloud, scheduler | None | All |
+| Audit log | Not readable with a team-scoped grant | All; a non-admin reader in a team gets its team's entries ([service-ownership spec](../openspec/specs/service-ownership/spec.md)) |
+
+Volumes and network policies have no owner model yet (M179, M209), so they stay hidden from team readers until
+they get one.
 
 ### Fact families for a team reader (M296)
 

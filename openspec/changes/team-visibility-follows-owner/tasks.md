@@ -298,6 +298,35 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
 - [ ] 8.6 A full Deploy Testbed run on the final commit: the job summary says `full run`, and the replay includes
   7.1's case. Record the run ID.
 
+## 9. Secrets in status, canary matrix, user-facing docs (user decisions 2026-12-08)
+
+Added after review round 1 had started. These tasks are built together with the round 1 fixes and checked in
+review round 2.
+
+- [ ] 9.1 Failing tests first: `api/TestTeamStatusListsOnlyOwnedServicesSecrets` and
+  `api/TestTeamReaderCanaryMatrixOverEveryRoute` (design D8).
+  - Record each red on the commit before 9.2, with its failing assertion. The matrix fails at least on the secret
+    names in `/api/status`; record every route it catches.
+- [ ] 9.2 `collectSecretStatus` for a team reader lists only secrets granted to a visible service, each with only
+  its visible grantees (design D6). `api/TestTeamStatusListsOnlyOwnedServicesSecrets` passes.
+- [ ] 9.3 The canary matrix passes. Any other route it catches is fixed here if it is a read of team-visible data.
+  Otherwise it is recorded and goes to the user before anything changes.
+- [x] 9.4 User-facing docs:
+  - the visibility table in `website/guides/multi-tenancy.md` and the summary table in `design/multi-tenancy.md`
+    match the decided behaviour (volumes, network policies, events and node images hidden; secrets limited to the
+    team's own services);
+  - `website/guides/kubernetes-migration.md:228` no longer says tenants use `team/service` names.
+  - Done in the main session, 2026-12-08:
+    - Both tables now list, per kind of data, what a `team/<tenant>` reader and a cluster-scope reader get.
+    - The secrets row says how it really works: `/api/secret` needs `secret.metadata.read` at cluster scope, and
+      the status section is empty in production.
+    - The audit row: a team-scoped grant is refused, and a non-admin in a team gets its team's entries.
+    - The guide also mentions platform-owned services and the watch close frame.
+  - `go test ./... -run TestDocCrossCheck -count=1` passes (api, integration); `openspec validate --strict` is
+    valid.
+- [ ] 9.5 Repeat 8.1 and 8.2 (lint, `go test ./... -count=1`, the benchmark) on the final commit and record them
+  beside the first results.
+
 ## Workflow follow-up
 
 - Release with `scripts/release.sh M296 <version>` after 8.6, then archive this change (syncing `service-ownership`

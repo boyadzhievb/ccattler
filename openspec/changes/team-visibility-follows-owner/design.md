@@ -153,6 +153,8 @@ everywhere and a test enforces it.
 snapshot it already has. A snapshot is one consistent read, so D3's argument applies to it.
 - Instances: service instances of owned services only.
 - Networking and endpoints: by visible service names.
+- Secrets (user decision 2026-12-08): only secrets granted to a visible service, each with only its visible
+  grantees. Today `collectSecretStatus` lists every secret and filters only `granted_to` (api/status.go:505-519).
 - Volumes and cloud identities: nil.
 - Node entries: aggregate health only (ID, state, CPU and memory capacity, availability and utilization, and the
   count of the team's own placed instances, which comes from the filtered list).
@@ -191,6 +193,25 @@ details below).** It deletes all of an instance's keys in one `Transaction`, as 
 - **Grant (2026-12-08, the user did not object).** The api-server role gets delete on `network/allocation/`
   (security/rbac.go:272); before, it could only read `network`, so `/api/gc`'s allocation delete was always refused.
   `security-audit` reviews the grant in 8.5.
+
+**D8. A canary matrix over every route (user decision 2026-12-08).** The secret-name leak got through because
+isolation was tested surface by surface. CLAUDE.md asks for a test, not only a rule, when an invariant keeps
+breaking, so one in-process test, `api/TestTeamReaderCanaryMatrixOverEveryRoute`, enforces the boundary for every
+route.
+- **Fixtures:**
+  - two tenants and platform-owned services;
+  - every name unique and recognisable (for example `cnry-front-…`, `cnry-plat-…`): services, instances, a job, a
+    secret, a volume, a gate, an event and node images.
+- **The route list:**
+  - The test takes it from the server's route registry, the same source as the route-authorization test.
+  - Each route is classified as cluster-only (it must answer 401 or 403) or team-visible (its body must hold no
+    `frontend` or platform canary).
+  - A route missing from the classification fails the test.
+- **Streams** (`/api/watch`, `/api/events/stream`, `/api/audit?follow=true`) are opened briefly while the fixtures
+  change, and every event is checked.
+- **Payments canaries** must appear on the team-visible routes, so the test can't pass on empty answers.
+
+*Rejected:* more per-surface tests. The leak this decision answers came through exactly that gap.
 
 **Keys read, their writers and fencing.**
 - `desired/service/{name}/owner` is written only by apply (the compiler, D11) and deleted when a re-apply omits it.

@@ -18,8 +18,15 @@ that holds:
   them, for other tenants and for platform-owned services.
 - **Events** need a cluster-scope grant on `/api/events/stream`, `/api/logs` and `/api/describe`, but the same event
   facts reach team readers through `/api/state?prefix=event/`.
-- **`/api/status`** filters services, instances, gates, secrets and config by owner, but returns every service's
+- **`/api/status`** filters services, instances, gates and config by owner, but returns every service's
   networking (VIP and DNS) and endpoints, every volume and every cloud identity unfiltered (api/status.go:203-210).
+  Its secrets section lists every secret it can read and filters only each secret's `granted_to` list
+  (api/status.go:505-519).
+  - In production nothing leaks: the status scan of `secrets/` is optional (api/status_snapshot.go:45), and the
+    api-server role has no `secrets/` rule, so the section is empty for every reader.
+  - But any status store that can read `secrets/` would give a team reader every tenant's secret names.
+  - The first version of this proposal said secrets were filtered by owner. That was wrong; it was found on
+    2026-12-08 while checking the docs, and the production effect was corrected the same day by the patterns review.
   Its instance filter matches the instance's service name only, so the instance of a job named like a team's
   service is shown to that team (api/status.go:239-251).
 
@@ -49,6 +56,13 @@ infrastructure and other tenants' activity.
   and watches from the next one, so nothing committed during startup is lost or misjudged. A team watch that may
   have missed an event, or could not decide one, ends with a close frame and a reason, which `cca watch` reports
   with a non-zero exit. Today it ends silently.
+- **Secrets in status (user decision 2026-12-08):** a team reader sees only secrets granted to services its tenant
+  owns.
+- **A canary matrix test (user decision 2026-12-08):**
+  - Fixtures: two tenants and platform services, with unique names.
+  - A team reader calls every registered API route; no response or stream may contain another tenant's or a
+    platform name, and routes that need cluster scope refuse it.
+  - A route added later fails the test until it is classified.
 - **`/api/gc` deletes each instance in one transaction,** as the instance GC controller does. Today it deletes key by
   key and goes on after a failure, which can leave a job instance's service mapping without its job marker.
 - The lookups that decide visibility read the API server's unaudited owner store, as M230 group 13 settled, so they
