@@ -182,6 +182,12 @@ details below).** It deletes all of an instance's keys in one `Transaction`, as 
     wording fails on existing correct single-key deletes of other derived keys (controllers/failure.go:401-402,
     controllers/instance.go:472, :477, controllers/nodefailure.go:300), so it was narrowed to the marker, which is
     what the invariant protects.
+  - *Decision 2026-12-08 (user, option A):* the guard found a third marker-deleting path, the tenant garbage
+    collector's `DeleteTenantResources` (tenant/garbage_collector.go:92), which deletes key by key. It has no
+    production caller, but it gets no exception. It deletes each instance's keys (marker, mapping and the rest) in
+    its own transaction, fenced on the scanned revisions like `/api/gc`. On a conflict or error it leaves that
+    instance whole and never falls back to single deletes. The owner-read deletion behaviour and its tests stay,
+    and so does `CollectTenantResources`. Whether to wire the collector in or remove it is M299, not M296.
 - **Grant (2026-12-08, the user did not object).** The api-server role gets delete on `network/allocation/`
   (security/rbac.go:272); before, it could only read `network`, so `/api/gc`'s allocation delete was always refused.
   `security-audit` reviews the grant in 8.5.

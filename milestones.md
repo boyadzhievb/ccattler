@@ -352,6 +352,23 @@ Found on 2026-12-08 by the M296 implementer; verified in the code.
 
 Recorded 2026-12-08 under the bugs-first rule; not part of M296. To be proposed as an OpenSpec change.
 
+### Phase 299 — The Tenant Garbage Collector Is Documented but Never Runs (M299, bug)
+
+Found on 2026-12-08 during M296 task 5.1; verified in the code.
+- **Seen:**
+  - `tenant.NewGarbageCollector` (tenant/garbage_collector.go:37) has no caller outside tests.
+  - Tenant deletion in production is `TenantLifecycle.DeleteTenant` (tenant/lifecycle.go:129).
+  - design/multi-tenancy.md:29-33 describes garbage collection as a component that reads owners and stops before
+    deleting on an error.
+  - M296 kept the collector correct (`DeleteTenantResources` deletes each instance in one transaction) but did not
+    decide its fate.
+- **Wanted:** decide with the user to either wire the collector into `TenantLifecycle.DeleteTenant` (with failing
+  tests for what tenant deletion must remove) or remove it with its tests, then make the docs match. CLAUDE.md's
+  no-dead-code rule applies.
+
+User decision 2026-12-08: separate from M296; `CollectTenantResources` is kept until then. To be proposed as an
+OpenSpec change.
+
 ### Phase 294 — The Worker Role Exposes the Join Token in Ansible Output and the Process List (M294, bug)
 
 Found on 2026-12-02 by the M291 security audit (out of M291's scope); verified in the code.
@@ -1210,6 +1227,7 @@ stays after the open bugs.
 | M294 — The Worker Role Exposes the Join Token in Ansible Output and the Process List | 294 | Bug fix (found by the M291 security audit, 2026-12-02): the Ansible worker role printed the worker's join token in verbose runs and passed it to `cca join` as a command argument, visible in the process list. The fix is decided with the user in the proposal. |
 | M295 — Stateful Per-Ordinal DNS Names Never Resolve | 295 | Bug fix (found 2026-12-02 during M230): stateful services' per-ordinal names like `db-0.cca.local` were written to the store but never served, so they answered NXDOMAIN. The fix is decided with the user in the proposal. |
 | M297 — Token Signing Key Test Fails Without a Code Change | 297 | Test bug (found 2026-12-07 during M230): `TestTokenSigningKeyNeverExposed` failed once in a race run of the api package, on code that then passed. The cause (the test or a real key leak) is found and fixed. |
+| M299 — The Tenant Garbage Collector Is Documented but Never Runs | 299 | Bug fix (found 2026-12-08 during M296): `tenant.GarbageCollector` has no production caller, while design/multi-tenancy.md describes tenant garbage collection as running. It is either wired into tenant deletion or removed, with the docs matching. |
 | M298 — Memory Store Watch Replay Drops Events Silently | 298 | Bug fix (found 2026-12-08 during M296): a memory-store watch that starts from a past revision dropped replayed events without an overflow marker once its buffer was full. A replay that does not fit now ends with the overflow marker, as the store contract requires. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
 | M281 — The Testbed Load Balancer Forwards to Gates | 281 | Testbed: HAProxy replaces Caddy on the testbed host and forwards TCP 80/443 unchanged to the gate nodes, as a cloud network load balancer would (user decision 2026-11-25), instead of reading routes, backends and overlay subnets from the API with a token. No API credential to renew and no internal network map outside the cluster. |
