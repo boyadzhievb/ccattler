@@ -307,6 +307,41 @@ below. D2, D3, D5 and D7's transaction are not reopened.
   - an `a1`/`a10` boundary case;
   - an instance too large for one transaction is left whole.
 
+### Review round 2 decisions (user, 2026-12-08)
+
+Round 2 (tasks.md 8.5): correctness approved, security had no findings, patterns found P1 and P2 (Medium) and five
+smaller items. The user approved the fixes below on 2026-12-08. Correctness and security are not reopened without a
+concrete regression or a new finding; D2, D3, D5 and D7 stay as they are. A team stream has no fixed lifetime cap: it
+still ends at credential expiry or after one hour for a credential without expiry, as before.
+
+**D13. The team stream's instance caches are bounded (P1).** The user's conditions:
+1. An instance's cached association is dropped only after the stream has processed the whole store revision that
+   deleted one of that instance's keys other than its service mapping.
+2. A delete of the service mapping alone never drops the association, so the instance's later deletion is still
+   attributed.
+3. After the drop, the instance's next event goes through D2 before anything is forwarded. The D9 re-check memo keeps
+   only the current store revision.
+
+**D14. One parser for the job-marker key (P2).** The `job_owner` field name and the parser that returns a marker
+key's instance ID live once in `types/keys_job.go`. The guarded store, the attribution table, the team stream filter,
+the failure controller and the job controller use them; no other copy of the key shape remains.
+
+**D15. Smaller items from round 2.**
+- The canary matrix fails when a route it classifies is no longer registered, not only when a registered route is
+  unclassified.
+- The `event/` checks get a positive control: an identity that may read events sees the canary's event, so the
+  team reader's empty result means hidden, not absent.
+- The wiring test runs the production code that builds the server's store and hands it to the components, not a
+  copy of that wiring.
+- `types.ErrInstanceChangedSinceScan` and `types.ErrInstanceTooLargeToDelete` are used with `errors.Is` to keep the
+  established log levels (a conflict skipped at Info, as `/api/gc` logged it before; other failures at the level each
+  caller used before M296), or they are unexported.
+- The `store.TransactionOperationLimit` comment says that compares count toward the limit, and that counting
+  compares and operations together is stricter than etcd, which checks each list separately.
+
+**Review of these fixes.** One `code-reviewer` pass limited to the fix diff (D13-D15), an exception to the
+two-round limit approved by the user on 2026-12-08. It is not another full review of M296.
+
 **Keys read, their writers and fencing.**
 - `desired/service/{name}/owner` is written only by apply (the compiler, D11) and deleted when a re-apply omits it.
 - `observed/instance/{id}/service` is written by:

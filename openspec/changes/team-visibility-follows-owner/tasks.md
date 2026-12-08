@@ -513,6 +513,24 @@ probe-based case) and passing after the fix. Round 2 checks this (user: "all fou
     store write limiter is in CALL_GRAPH (it has no separate store graph). INSTANCE_LIFECYCLE_GRAPH section 8 has
     the selector and the shared fenced deletion.
 
+## 11. Review round 2 fixes (user decision 2026-12-08: P1 option A, P2, smaller items; design D13-D15)
+
+Failing tests first wherever behaviour changes, each recorded red with its failing assertion on 7e6322a.
+
+- [ ] 11.1 D13: bound the team stream's instance caches under the user's three conditions. Tests: a stream that
+  processes thousands of short-lived instances keeps a bounded cache; the mapping deleted alone keeps the
+  association and the later deletion is still delivered; the next event after a drop goes through D2; and an
+  instance's facts reach the team reader until its deletion is delivered.
+- [ ] 11.2 D14: one job-marker parser in `types/keys_job.go`, used in all four places; `tenant`'s
+  `jobMarkerFieldPath` and the raw `"job_owner"` literals are gone.
+- [ ] 11.3 D15: the canary matrix fails in both directions and has an `event/` positive control; the wiring test
+  runs the production setup; the two exported errors are checked with `errors.Is` (established log levels) or
+  unexported; the `TransactionOperationLimit` comment is corrected.
+- [ ] 11.4 Update AUTHZ_GRAPH for D13 and D14; repeat 8.1 and 8.2 (lint with both tags, `go test ./... -count=1`) on
+  the final commit.
+- [ ] 11.5 Narrow `code-reviewer` pass on the 11.x diff only (user exception to the round limit, 2026-12-08). Record
+  its result here.
+
 ## Workflow follow-up
 
 - Release with `scripts/release.sh M296 <version>` after 8.6, then archive this change (syncing `service-ownership`
