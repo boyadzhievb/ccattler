@@ -174,8 +174,17 @@ details below).** It deletes all of an instance's keys in one `Transaction`, as 
   `collectInstanceFactKeys` already does this for both observed and derived facts (api/handler_gc.go:194, :199); a
   test (`a1` next to `a10`) keeps it so.
 - **Closed-world test.** `controllers/TestJobMarkerIsDeletedOnlyWithItsMapping` exercises instance GC and `/api/gc`.
-  Its source guard fails when code outside those two deletes `derived/instance/` keys, as a direct `Delete` or inside
-  a transaction or change group that doesn't also delete the mapping.
+  Its source guard covers every path that can delete the job marker: a delete of the `job_owner` key, or a delete of
+  keys taken from a `derived/instance/` scan, which can include the marker. Such a delete fails the guard when it is
+  outside those two paths, or when the same transaction or change group does not also delete the mapping. It covers
+  both a direct `Delete` and a delete inside a transaction or change group.
+  - *Decision 2026-12-08 (user, option A):* the guard was first worded for any `derived/instance/` delete. That
+    wording fails on existing correct single-key deletes of other derived keys (controllers/failure.go:401-402,
+    controllers/instance.go:472, :477, controllers/nodefailure.go:300), so it was narrowed to the marker, which is
+    what the invariant protects.
+- **Grant (2026-12-08, the user did not object).** The api-server role gets delete on `network/allocation/`
+  (security/rbac.go:272); before, it could only read `network`, so `/api/gc`'s allocation delete was always refused.
+  `security-audit` reviews the grant in 8.5.
 
 **Keys read, their writers and fencing.**
 - `desired/service/{name}/owner` is written only by apply (the compiler, D11) and deleted when a re-apply omits it.

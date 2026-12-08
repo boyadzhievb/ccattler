@@ -175,8 +175,9 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
   - `api/TestManualGCRemovesEachInstanceInOneTransaction`, `api/TestManualGCSkipsInstanceChangedSinceScan` and
     `api/TestManualGCCollectsOnlyTheExactInstancesKeys` pass.
   - `controllers/TestJobMarkerIsDeletedOnlyWithItsMapping` covers instance GC and `/api/gc`. Its source guard fails
-    when code outside them deletes `derived/instance/` keys, as a direct `Delete` or in a transaction or change group
-    without the mapping delete.
+    on a delete of the `job_owner` key, or of keys taken from a `derived/instance/` scan, that is outside those two
+    paths or lacks the mapping delete in the same transaction or change group, whether a direct `Delete` or a
+    transaction or group op. This narrowing is the user's decision A of 2026-12-08, recorded in design D7.
   - Record `go test ./api ./controllers -count=1`.
   - Status (open, not ticked): D7 is implemented (`deleteInstanceFactsAtomically` in `api/handler_gc.go`: compares on
     every scanned observed, derived and placement key, unguarded deletes of the allocation and the node index; the
