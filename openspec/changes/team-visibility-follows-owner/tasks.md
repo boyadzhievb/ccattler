@@ -337,6 +337,43 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
       - Secret delivery reads the mapping before the marker (security/secret_delivery.go:156-168), the order D2
         rejected.
       - Both are consequences of M211's bare-name workload identity.
+    - **Fixed in groups 9-10** (d485aad, bd666a9, 7efc69a). Each round 1 finding has a test recorded red on
+      6e07f0e and green on 7efc69a (handoff/m296/red_group9_10.txt).
+  - **Round 2 (2026-12-08, on 7efc69a, scope 6e07f0e..7efc69a).** Reports are
+    `handoff/m296/review2_{code,security,patterns}.md`.
+    - **Correctness (code-reviewer + Codex): APPROVE, no findings.**
+      - All four round 1 findings closed, with red then green rerun in `r2_red_wt` (6e07f0e):
+        - the ID-reuse test fails there with close reason "";
+        - the deleters test fails because the collector left 3 keys;
+        - the limiter tests fail as rate-limited;
+        - the guard tests don't build there.
+      - The implementer's four deviations were judged acceptable. Changing web-b2's rewrite to "web" doesn't weaken
+        the test: under D9 a moved mapping ends the stream.
+    - **Security (security-audit): no Critical, High or Medium.**
+      - The round 1 write-budget finding is closed (store/etcd.go:379-383).
+      - Not admitted:
+        - D9 doubles the per-put reads, measured at 2 extra Gets per instance put per stream: an existing per-event
+          cost, doubled;
+        - memo growth (186 B per instance ID). A long-lived stream needs an mTLS principal, which is always `node:<CN>`
+          (security/authn_mtls.go:44, verified), so it needs an operator to grant a node team scope. OIDC streams
+          end at token expiry, and local tokens are capped at 1 h.
+      - D11 bypass, D12, and the 9.2/9.3 classification all checked sound.
+    - **Patterns: REQUEST CHANGES, two Medium.** F1 and F2 from round 1 are closed.
+      - **P1:** a team stream's `recheckedAtRevision` and `attributionByInstance` drop an entry only on the delete
+        of `observed/instance/{id}` (tenant/instance_attribution.go:139,158-174). On other prefixes they grow for
+        the stream's life. Verified; it is a resource-use rule, with no correctness effect, and the security audit
+        did not admit its trigger.
+      - **P2:** the job-marker key parsing is in 4 places (types/guarded_store.go:73-85,
+        tenant/instance_attribution.go:35,101, and controllers/failure.go:178 and job.go:261 as raw strings).
+        Verified.
+      - **Lower items:**
+        - the canary matrix doesn't fail when a classified route is removed, and its `event/` check has no positive
+          assertion;
+        - the wiring test doesn't exercise `executeServerCommand`'s call of `createGuardedServerStore`;
+        - `ErrInstanceChangedSinceScan` and `ErrInstanceTooLargeToDelete` are exported but never checked, and the
+          log levels changed;
+        - the `TransactionOperationLimit` doc should say it counts compares too.
+    - Decisions on P1, P2 and the lower items are pending the user's go. This was the last allowed round.
 - [ ] 8.6 A full Deploy Testbed run on the final commit: the job summary says `full run`, and the replay includes
   7.1's case. Record the run ID.
 
