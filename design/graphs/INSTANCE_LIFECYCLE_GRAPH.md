@@ -597,12 +597,11 @@ InitController.Reconcile(ctx, facts)                         :46
 
 ### InstanceGCController.Reconcile → entry point
 ```
-InstanceGCController.Reconcile(ctx, facts)                   :74
+InstanceGCController.Reconcile(ctx, facts)                   :73
 ├── parseInstanceFieldsFromFacts(facts)
 ├── buildInstanceMapsFromFields(fieldsByInstanceID)
 ├── parseEffectiveServiceFacts(facts)
-├── countRunningInstancesByService(serviceByID, stateByID)   :146
-├── parsePlacementFacts(facts)                               :161
+├── countRunningInstancesByService(serviceByID, stateByID)   :156
 │
 ├── FOR EACH instance in stateByInstanceID:
 │   ├── IF serviceName == "" (orphaned):
@@ -617,13 +616,26 @@ InstanceGCController.Reconcile(ctx, facts)                   :74
 ├── sort candidates by instanceID
 │
 └── FOR EACH candidate (max 4 per cycle):
-    └── buildInstanceDeletionChanges(id, facts, placements)  :187
-        ├── DELETE observed/instance/{id}           (marker)
-        ├── DELETE observed/instance/{id}/*         (all sub-keys)
-        ├── DELETE derived/instance/{id}/*          (all markers)
-        ├── DELETE network/allocation/{id}          (agents leave it while placed elsewhere, M267 3f B3)
-        ├── DELETE placement/instance/{id}
-        └── DELETE placement/node/{nodeID}/{id}
+    └── buildInstanceDeletionChanges(id, facts)              :174   one change group "gc-{id}", fenced by the runner
+        └── types.SelectInstanceKeys(id, facts) (types/instance_keys.go:40)   the one selector (M296 D12)
+            ├── observed/instance/{id} and observed/instance/{id}/…   (scanned, exact boundary: a1 is not a10)
+            ├── derived/instance/{id}/…                               (scanned, the job marker included)
+            ├── placement/instance/{id}                               (scanned; its value names the node)
+            ├── network/allocation/{id}                               (unguarded; agents leave it, M267 3f B3)
+            └── placement/node/{node}/{id}                            (unguarded)
+```
+
+### The same keys in /api/gc and the tenant collector (M296 D12)
+```
+/api/gc executeInstanceGarbageCollection (api/handler_gc.go:58)
+DeleteTenantResources → deleteInstanceAtomically (tenant/garbage_collector_instances.go:79)
+└── types.SelectInstanceKeys → types.DeleteInstanceFenced (types/instance_keys.go:74)
+    ├── store.BuildFencedDeletion: each scanned key compared at its scanned revision, all keys deleted
+    ├── compares + deletes > store.TransactionOperationLimit (128) → ErrInstanceTooLargeToDelete
+    ├── compares fail → ErrInstanceChangedSinceScan
+    └── one transaction per instance; any error leaves the instance whole and is reported (logged, not
+        counted); never split, never key by key
+integration/TestInstanceDeletersRemoveTheSameKeys compares the three deleters.
 ```
 
 ### Constants

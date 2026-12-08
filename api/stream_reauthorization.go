@@ -54,6 +54,9 @@ const (
 	// streamClosedEventsMayBeMissed ends a team watch that missed an event or
 	// could not decide one's visibility (M296 D5).
 	streamClosedEventsMayBeMissed streamCloseReason = "events may have been missed; reconnect"
+	// streamClosedVisibilityChanged ends a team watch when an instance's
+	// attribution changed under it, so the client lists again (M296 D9).
+	streamClosedVisibilityChanged streamCloseReason = "visibility changed; reconnect"
 )
 
 // expiringAuthMethods carry a real credential expiry in ExpiresAt (JWT exp,

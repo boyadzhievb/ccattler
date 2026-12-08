@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/boyadzhievb/ccattler/store"
+	"github.com/boyadzhievb/ccattler/types"
 )
 
 // team_fact_stream.go opens a team reader's watch stream without a gap (M296
@@ -35,18 +36,28 @@ func NewTeamStreamFilter(teamNames []string, ownerMemo *ServiceOwnerMemo, instan
 }
 
 // AdmitEvent reports whether event may be delivered to the team reader. A
-// missed-event signal returns ErrTeamStreamMissedEvents and a failed lookup
-// its error: either way the stream must end (D5). Every event updates the
-// owners, and an instance's attribution is dropped only after every event of
-// the revision that deleted its observed/instance/{id} key.
+// missed-event signal returns ErrTeamStreamMissedEvents, a changed instance
+// attribution ErrTeamStreamVisibilityChanged and a failed lookup its error:
+// each ends the stream (D5, D9). Every event updates the owners. A put of an
+// instance fact first re-checks the instance (D9); a delete is judged from
+// the cache, which drops an instance only after every event of the revision
+// deleting its observed/instance/{id} key (D4). The job marker never passes.
 func (streamFilter *TeamStreamFilter) AdmitEvent(ctx context.Context, event store.Event) (bool, error) {
 	if event.Type == store.EventOverflow || event.Type == store.EventCompacted {
 		return false, ErrTeamStreamMissedEvents
 	}
 	streamFilter.instanceMemo.forgetInstancesDeletedBefore(event.Fact.Revision)
 	streamFilter.ownerMemo.ObserveEvent(event)
+	if attribution := classifyFactKey(event.Fact.Key); attribution.kind == factInstanceKeyed && event.Type == store.EventPut {
+		if recheckError := streamFilter.instanceMemo.recheckInstance(ctx, attribution.instanceID, event.Fact.Revision); recheckError != nil {
+			return false, recheckError
+		}
+	}
 	visible, lookupError := IsFactVisibleToTeams(ctx, event.Fact.Key, streamFilter.teamNames, streamFilter.ownerMemo, streamFilter.instanceMemo)
 	streamFilter.instanceMemo.observeInstanceDeletion(event)
+	if _, isJobMarker := types.JobMarkerInstanceID(event.Fact.Key); isJobMarker {
+		return false, lookupError // a job fact: never forwarded, whatever the cache says
+	}
 	return visible, lookupError
 }
 

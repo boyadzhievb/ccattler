@@ -114,7 +114,11 @@ func TestTeamWatchFollowsOwnedInstanceUntilDeleted(t *testing.T) {
 				t.Fatalf("payments stream did not deliver %s's put", newInstanceID)
 			}
 			for _, webKey := range keysUnder(watchPrefix, instanceFamilyKeys(webInstanceID)) {
-				_, _ = fixture.rawStore.Put(ctx, webKey, []byte("changed"))
+				changedValue := "changed"
+				if webKey == types.KeyObservedInstanceService(webInstanceID) {
+					changedValue = "web" // re-written, not moved: a moved instance ends the stream (D9)
+				}
+				_, _ = fixture.rawStore.Put(ctx, webKey, []byte(changedValue))
 			}
 			_, _ = fixture.rawStore.Transaction(ctx, nil, instanceDeletionOperations(newInstanceID), nil)
 			stopKey := types.KeyObservedInstanceState(checkoutInstanceID)

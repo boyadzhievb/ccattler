@@ -81,7 +81,7 @@ func KeyDerivedJobFailed(jobName string) string {
 // as owned by a job. This prevents the FailureController from replacing it.
 // Path: derived/instance/{instanceID}/job_owner
 func KeyDerivedJobInstanceOwner(instanceID string) string {
-	return fmt.Sprintf("%s/instance/%s/job_owner", PrefixDerived, instanceID)
+	return fmt.Sprintf("%s/instance/%s/%s", PrefixDerived, instanceID, jobOwnerFieldPath)
 }
 
 // ScanDesiredCronJobs is the prefix for scanning all desired cronjob facts.

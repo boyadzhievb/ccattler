@@ -362,17 +362,13 @@ Found on 2026-12-08 during M296 task 5.1; verified in the code.
     deleting on an error.
   - M296 kept the collector correct (`DeleteTenantResources` deletes each instance in one transaction) but did not
     decide its fate.
-  - Unlike `/api/gc` and instance GC, the collector never deletes an instance's `placement/node/{node}/{id}` or
-    `network/allocation/{id}` (seen by the M296 implementer, 2026-12-08). This was true before M296; if the
-    collector is wired in, it must delete them.
-  - It also leaves the `observed/instance/{id}` root key: `len(parts) != 2` skips it
-    (tenant/garbage_collector_instances.go). An M296 patterns review probe showed the mapping gone and the root
-    key left.
-  - The three deleters (instance GC, `/api/gc`, the collector) each define an instance's key set, and they already
-    disagree. One shared key selector belongs here (patterns review F2, 2026-12-08).
-- **Wanted:** decide with the user to either wire the collector into `TenantLifecycle.DeleteTenant` (with failing
-  tests for what tenant deletion must remove) or remove it with its tests, then make the docs match. CLAUDE.md's
-  no-dead-code rule applies.
+  - Fixed by M296 (D12, review round 1 finding 4): the collector's missing keys. It now selects an instance's keys
+    with the selector instance GC and `/api/gc` share (`types.SelectInstanceKeys`), so it also deletes the
+    `observed/instance/{id}` root, `network/allocation/{id}` and `placement/node/{node}/{id}`, in one fenced
+    transaction per instance (`integration/TestInstanceDeletersRemoveTheSameKeys`).
+- **Wanted (what remains):** only the wire-or-remove decision. Decide with the user to either wire the collector
+  into `TenantLifecycle.DeleteTenant` (with failing tests for what tenant deletion must remove) or remove it with
+  its tests, then make the docs match. CLAUDE.md's no-dead-code rule applies.
 
 User decision 2026-12-08: separate from M296; `CollectTenantResources` is kept until then. To be proposed as an
 OpenSpec change.

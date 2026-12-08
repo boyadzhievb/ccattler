@@ -32,12 +32,9 @@ func (garbageCollector *GarbageCollector) discoverInstances(ctx context.Context,
 	for _, fact := range instanceFacts {
 		relativePath := strings.TrimPrefix(fact.Key, types.ScanObservedInstances)
 		parts := strings.SplitN(relativePath, "/", 2)
-		if len(parts) != 2 {
-			continue
-		}
 		instanceID := parts[0]
-		factsByInstance[instanceID] = append(factsByInstance[instanceID], fact)
-		if parts[1] == "service" {
+		factsByInstance[instanceID] = append(factsByInstance[instanceID], fact) // the root observed/instance/{id} too (M296 D12)
+		if len(parts) == 2 && parts[1] == "service" {
 			instanceServices[instanceID] = string(fact.Value)
 		}
 	}
@@ -72,22 +69,19 @@ func factKeysOf(facts []store.Fact) []string {
 	return factKeys
 }
 
-// deleteInstanceAtomically deletes the instance's scanned facts and its
-// placement facts in one transaction, each compared at its scanned revision.
-// A change since the scan, a refusal or an error leaves the instance whole,
-// is logged, and counts nothing; there is no fallback to single deletes.
+// deleteInstanceAtomically deletes the keys types.SelectInstanceKeys selects
+// from the instance's scanned facts and placement in one fenced transaction
+// (types.DeleteInstanceFenced, shared with /api/gc, M296 D12). A conflict, an
+// oversized instance or an error leaves it whole, is logged and counts
+// nothing. It returns the scanned keys deleted; the unguarded allocation and
+// node index are deleted with them but not counted (they may not exist).
 func (garbageCollector *GarbageCollector) deleteInstanceAtomically(ctx context.Context, instance resourceNode, placementFacts []store.Fact) int {
-	compares, deletes := store.BuildFencedDeletion(slices.Concat(instance.scannedFacts, placementFacts), nil)
-	succeeded, transactionError := garbageCollector.factStore.Transaction(ctx, compares, deletes, nil)
-	if transactionError != nil {
-		logging.Default().Error("tenant gc: instance deletion failed", "instance", instance.resourceName, "error", transactionError.Error())
+	instanceKeys := types.SelectInstanceKeys(instance.resourceName, slices.Concat(instance.scannedFacts, placementFacts))
+	if deleteError := types.DeleteInstanceFenced(ctx, garbageCollector.factStore, instanceKeys); deleteError != nil {
+		logging.Default().Error("tenant gc: instance left whole", "instance", instance.resourceName, "error", deleteError.Error())
 		return 0
 	}
-	if !succeeded {
-		logging.Default().Info("tenant gc: instance changed since the scan, left whole", "instance", instance.resourceName)
-		return 0
-	}
-	return len(deletes)
+	return len(instanceKeys.ScannedFacts)
 }
 
 // collectPlacementFactsByInstance returns the scanned placement facts of the

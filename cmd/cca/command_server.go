@@ -296,6 +296,29 @@ func finalizeServerCommandConfig(parsedConfig serverCommandConfig, explicitListe
 	return parsedConfig, nil
 }
 
+// createGuardedServerStore opens the server's state store and wraps it with
+// the job-marker guard before any component gets it (M296 D11): every
+// controller, the API server, the logs and the collector use this one store.
+func createGuardedServerStore(parsedConfig serverCommandConfig) (store.StateStore, error) {
+	rawStore, storeCreationError := createStateStoreFromServerConfig(
+		parsedConfig.storeBackend, parsedConfig.etcdEndpoints, parsedConfig.storeKeyPrefix,
+		parsedConfig.etcdCertPath, parsedConfig.etcdKeyPath, parsedConfig.etcdCACertPath)
+	if storeCreationError != nil {
+		return nil, storeCreationError
+	}
+	return types.NewJobMarkerGuardedStore(rawStore), nil
+}
+
+// attachAPIServerLookupStores gives the API server its unaudited stores, all
+// the guarded server store: owner and instance lookups (raw so they write no
+// audit entry, M230 group 13), persisted audit entries and the watch
+// multiplexer. Called before the server serves.
+func attachAPIServerLookupStores(statusAPIServer *api.Server, factStore store.StateStore) {
+	statusAPIServer.SetServiceOwnerStore(factStore)
+	statusAPIServer.SetAuditStore(factStore)
+	statusAPIServer.SetWatchMultiplexer(api.NewWatchMultiplexer(factStore))
+}
+
 // executeServerCommand starts the control plane: all reconciliation controllers
 // and the HTTP API server. It connects to the shared state store and blocks
 // until Ctrl+C. No node agent or runtime — that runs separately via "cca agent".
@@ -316,9 +339,7 @@ func executeServerCommand(parsedConfig serverCommandConfig) {
 		os.Exit(1)
 	}
 
-	factStore, storeCreationError := createStateStoreFromServerConfig(
-		parsedConfig.storeBackend, parsedConfig.etcdEndpoints, parsedConfig.storeKeyPrefix,
-		parsedConfig.etcdCertPath, parsedConfig.etcdKeyPath, parsedConfig.etcdCACertPath)
+	factStore, storeCreationError := createGuardedServerStore(parsedConfig)
 	if storeCreationError != nil {
 		fmt.Fprintf(os.Stderr, "error creating %s store: %v\n", parsedConfig.storeBackend, storeCreationError)
 		os.Exit(1)
@@ -648,13 +669,9 @@ func configureAndStartAPIServer(
 	startAPIAuthorizationSync(ctx, factStore, apiAuthorizer)
 
 	statusAPIServer := buildClusterAPIServer(authorizedStore, authenticatorChain, tokenSigningIdentity, parsedConfig)
-	// Owner lookups for visibility read the raw store, set before serving:
-	// through the audited store they would feed the audit stream (M230 group 13).
-	statusAPIServer.SetServiceOwnerStore(factStore)
+	attachAPIServerLookupStores(statusAPIServer, factStore)
 	serveStatusAPIServer(statusAPIServer, parsedConfig.listenAddress, serverTLSConfig, enrollmentEnabled)
 	statusAPIServer.SetEventLog(eventLog)
-	statusAPIServer.SetAuditStore(factStore)
-	statusAPIServer.SetWatchMultiplexer(api.NewWatchMultiplexer(factStore))
 	statusAPIServer.SetAPIAuthorizer(apiAuthorizer)
 	statusAPIServer.SetAgentDebugClientTLS(buildMTLSClientTLSConfig(serverTLSConfig))
 

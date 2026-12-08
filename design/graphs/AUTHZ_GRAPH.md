@@ -147,13 +147,19 @@ handleWatch :830 → validateWatchRequest :871 → openWatchStream :893
     └── serviceOwnerStore.Watch(prefix, StartRevision = snapshot + 1)   direct, not the multiplexer (D4)
 streamWatchEventsAsSSE :921 → admitWatchEvent :949
 ├── cluster: skip isMissedEventsSignal :907, deliver readable keys
-└── team: TeamStreamFilter.AdmitEvent (team_fact_stream.go:42)
+└── team: TeamStreamFilter.AdmitEvent (team_fact_stream.go:45)
     ├── overflow / compaction → ErrTeamStreamMissedEvents
-    ├── forgetInstancesDeletedBefore(event revision) → ownerMemo.ObserveEvent → IsFactVisibleToTeams
-    │   → observeInstanceDeletion
+    ├── forgetInstancesDeletedBefore(event revision) → ownerMemo.ObserveEvent
+    ├── put of an instance-keyed fact → InstanceAttributionMemo.recheckInstance(id, revision) (instance_attribution.go:158)
+    │   D9: once per instance per store revision, re-runs D2 (resolveInstanceAtOneRevision); a found answer that
+    │   differs from the cached one (service → job, or another service) → ErrTeamStreamVisibilityChanged;
+    │   no mapping → the cached answer stands; a delete is judged from the cache only
+    ├── IsFactVisibleToTeams → observeInstanceDeletion
+    ├── the job marker derived/instance/{id}/job_owner (types.JobMarkerInstanceID) is never forwarded
     └── error, or the store watch closing while the request is open (errTeamWatchChannelClosed)
-        → endTeamWatchStream :959 → writeSSECloseFrame (api/stream_reauthorization.go:275)
-          "event: closed / data: {"reason":"events may have been missed; reconnect"}" (streamClosedEventsMayBeMissed)
+        → endTeamWatchStream :961 → writeSSECloseFrame (api/stream_reauthorization.go)
+          ErrTeamStreamVisibilityChanged → "visibility changed; reconnect" (streamClosedVisibilityChanged)
+          anything else → "events may have been missed; reconnect" (streamClosedEventsMayBeMissed)
     the stores send their own EventOverflow before any later event (store.deliverWatchEvent, used by
     MemoryStore.broadcastEvent and EtcdStore.forwardEtcdWatchEvents: while the marker is owed and cannot be
     sent, the event is dropped too)
@@ -163,22 +169,32 @@ handleStatus → buildStatusFromStore(factStore, serviceOwnerStore, …) (api/st
 ├── filterOwnedServiceInstances :252                           NewInstanceAttributionMemoFromSnapshot → ServiceOf
 └── restrictStatusToTeamServices :274                          networking/endpoints by visible names; volumes, identities nil
 
-handleGC → executeInstanceGarbageCollection (api/handler_gc.go:57) → per stopped instance:
-collectInstanceFactKeys :209 → deleteInstanceFactsAtomically :124 → store.BuildFencedDeletion (store/fenced_deletion.go:10): one Transaction
-├── compares: every scanned observed/instance/{id}[/…], derived/instance/{id}[/…], placement/instance/{id} @ scanned revision
+handleGC → executeInstanceGarbageCollection (api/handler_gc.go:58) → per stopped instance:
+types.SelectInstanceKeys → types.DeleteInstanceFenced (types/instance_keys.go:40, :74; M296 D12): one Transaction
+├── compares: every scanned observed/instance/{id}[/…], derived/instance/{id}/…, placement/instance/{id} @ scanned revision
 ├── deletes: those keys + network/allocation/{id} and placement/node/{node}/{id} (both unguarded)
-└── failed compare / error / RBAC refusal → logged, instance left whole and not reported
+└── over 128 operations / failed compare / error / RBAC refusal → logged, instance left whole and not reported
     the api-server role has delete on network/allocation/ for this (security/rbac.go:273)
 
 Tenant garbage collector (tenant/garbage_collector.go; no production caller, M299) DeleteTenantResources :104
-├── CollectTenantResources → … → discoverInstances (garbage_collector_instances.go:23): scanned observed + derived facts per instance
-├── reverse BFS: placement leaves skipped (collectPlacementFactsByInstance :96, deleted with their instance)
-├── instance → deleteInstanceAtomically :79 → store.BuildFencedDeletion(instance facts + placement/instance/{id}): one
-│   Transaction per instance, each key @ scanned revision; conflict or error → logged, instance whole, keys not counted,
-│   never single deletes (M296 D7, decision A)
+├── CollectTenantResources → … → discoverInstances (garbage_collector_instances.go:23): scanned root, observed and derived facts
+├── reverse BFS: placement leaves skipped (collectPlacementFactsByInstance, deleted with their instance)
+├── instance → deleteInstanceAtomically :79 → the same SelectInstanceKeys + DeleteInstanceFenced: one transaction per
+│   instance; conflict, size or error → logged, instance whole, keys not counted, never single deletes (D7, D12)
 └── other resources → deleteResourceKeys :134: Delete key by key, only deleted keys counted
-The closed-world test controllers/TestJobMarkerIsDeletedOnlyWithItsMapping allows the job marker's deletion only in instance
-GC's change group and in BuildFencedDeletion, whose callers are the two above.
+Selection and fencing for instance GC, /api/gc and the collector: INSTANCE_LIFECYCLE_GRAPH section 8.
+
+Job-marker guard (M296 D11, types/guarded_store.go): the server's one store
+cmd/cca executeServerCommand → createGuardedServerStore (command_server.go:302)
+└── createStateStoreFromServerConfig → types.NewJobMarkerGuardedStore (guarded_store.go:29)
+    every server component gets this store: controllers, initializeAuthorizationLayer (the AuthorizedStore's inner
+    store), the event log, the secret store, and attachAPIServerLookupStores (:316: owner/attribution lookups,
+    persisted audit entries, the watch multiplexer)
+    ├── Delete(derived/instance/{id}/job_owner) → ErrJobMarkerDeleteWithoutMapping, nothing written
+    └── Transaction: each branch (success, failure) on its own: a marker delete without the same branch deleting
+        observed/instance/{id}/service → ErrJobMarkerDeleteWithoutMapping before anything is written
+Tests: types/TestGuardedStoreRefusesMarkerDeleteWithoutMapping, cmd/cca/TestServerStoreIsGuarded; the deleters' behaviour:
+controllers/TestJobMarkerIsDeletedOnlyWithItsMapping (its source scan was removed in favour of this guard).
 handleAudit / handleAuditFollow → auditTenantFilter.allowsEntry (AUDIT_GRAPH.md)
 PolicyGate.evaluateQuotaGate → QuotaAdmission.CheckInstanceAdmission(ctx, declared owner, n); error → refused;
     denial audited as PolicyGateStageQuota on types.AuditServiceTarget(name) = "service/{name}"

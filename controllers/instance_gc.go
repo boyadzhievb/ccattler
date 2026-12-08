@@ -7,7 +7,6 @@ import (
 	"context"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/boyadzhievb/ccattler/logging"
@@ -77,7 +76,6 @@ func (instanceGCController *InstanceGCController) Reconcile(_ context.Context, f
 	desiredCounts, _, _ := parseEffectiveServiceFacts(facts)
 
 	runningCountByService := countRunningInstancesByService(serviceByInstanceID, stateByInstanceID)
-	placementByInstanceID := parsePlacementFacts(facts)
 
 	now := instanceGCController.NowFunc()
 	var candidates []gcCandidate
@@ -126,7 +124,7 @@ func (instanceGCController *InstanceGCController) Reconcile(_ context.Context, f
 		if deletedCount >= instanceGCController.MaxDeletionsPerCycle {
 			break
 		}
-		instanceChanges := buildInstanceDeletionChanges(candidate.instanceID, facts, placementByInstanceID)
+		instanceChanges := buildInstanceDeletionChanges(candidate.instanceID, facts)
 		changes = append(changes, instanceChanges...)
 		deletedCount++
 	}
@@ -168,45 +166,15 @@ func countRunningInstancesByService(
 	return counts
 }
 
-// parsePlacementFacts extracts placement/instance/{id} → nodeID mappings from
-// the fact list.
-func parsePlacementFacts(facts []store.Fact) map[string]string {
-	placements := make(map[string]string)
-	for _, fact := range store.FactsWithPrefix(facts, types.ScanPlacements) {
-		instanceID := strings.TrimPrefix(fact.Key, types.ScanPlacements)
-		if instanceID != "" && !strings.Contains(instanceID, "/") {
-			placements[instanceID] = string(fact.Value)
-		}
-	}
-	return placements
-}
-
-// buildInstanceDeletionChanges produces Delete changes for every fact key
-// belonging to the given instance: observed/instance/{id}/*, derived/instance/{id}/*,
-// network/allocation/{id}, placement/instance/{id}, and placement/node/{nodeID}/{id}.
-func buildInstanceDeletionChanges(instanceID string, facts []store.Fact, placementByInstanceID map[string]string) []Change {
-	observedPrefix := types.ScanObservedInstances + instanceID + "/"
-	derivedPrefix := types.ScanDerivedInstances + instanceID + "/"
-
+// buildInstanceDeletionChanges proposes one change group deleting every key
+// types.SelectInstanceKeys selects for the instance (the one selector M296 D12
+// shares with /api/gc and the tenant collector); the runner fences the group
+// on the scanned revisions. The allocation is included: an agent leaves it
+// while the instance is placed elsewhere (M267 3f B3).
+func buildInstanceDeletionChanges(instanceID string, facts []store.Fact) []Change {
 	var changes []Change
-
-	// Delete the instance marker key itself.
-	changes = append(changes, Change{Type: store.OpDelete, Key: types.KeyObservedInstance(instanceID)})
-
-	for _, fact := range facts {
-		if strings.HasPrefix(fact.Key, observedPrefix) || strings.HasPrefix(fact.Key, derivedPrefix) {
-			changes = append(changes, Change{Type: store.OpDelete, Key: fact.Key})
-		}
+	for _, instanceKey := range types.SelectInstanceKeys(instanceID, facts).AllKeys() {
+		changes = append(changes, Change{Type: store.OpDelete, Key: instanceKey})
 	}
-
-	// Delete placement facts and the network allocation, keyed by instance ID
-	// only: an agent leaves it while the instance is placed elsewhere (M267 3f B3).
-	changes = append(changes, Change{Type: store.OpDelete, Key: types.KeyNetworkAllocation(instanceID)})
-	changes = append(changes, Change{Type: store.OpDelete, Key: types.KeyPlacementInstance(instanceID)})
-	if nodeID, hasPlacement := placementByInstanceID[instanceID]; hasPlacement && nodeID != "" {
-		changes = append(changes, Change{Type: store.OpDelete, Key: types.KeyPlacementNodeInstance(nodeID, instanceID)})
-	}
-
-	groupID := "gc-" + instanceID
-	return groupedChanges(groupID, changes...)
+	return groupedChanges("gc-"+instanceID, changes...)
 }

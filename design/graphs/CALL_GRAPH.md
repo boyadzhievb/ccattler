@@ -391,6 +391,8 @@ compromised agents.
 ```
 EtcdStore.Put / Delete / PutWithLease / Transaction
 ├── checkClosed
+├── Transaction with onSuccess and onFailure both empty (compare-only, a visibility
+│   lookup, M296 D10) → skips the limiter; any put or delete in either branch is charged
 ├── writeLimiter.allowWrite()        ← token bucket check
 │   ├── refill tokens (elapsed × ratePerSecond, capped at burstSize)
 │   ├── if tokens < 1 → ErrWriteRateLimited, log periodically

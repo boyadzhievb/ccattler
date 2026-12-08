@@ -375,7 +375,7 @@ func TestGCGroupsChangesPerInstance(t *testing.T) {
 // instance tree GC deletes includes network/allocation/{id}: an agent leaves it
 // while the instance is placed on another node, so only GC removes it.
 func TestGCDeletesNetworkAllocationWithInstance(t *testing.T) {
-	deletionChanges := buildInstanceDeletionChanges("old-abc", nil, map[string]string{"old-abc": "node02"})
+	deletionChanges := buildInstanceDeletionChanges("old-abc", []store.Fact{{Key: types.KeyPlacementInstance("old-abc"), Value: []byte("node02")}})
 	if !slices.ContainsFunc(deletionChanges, func(change Change) bool {
 		return change.Type == store.OpDelete && change.Key == types.KeyNetworkAllocation("old-abc")
 	}) {

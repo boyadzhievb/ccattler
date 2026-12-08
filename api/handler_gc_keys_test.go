@@ -7,14 +7,16 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
 )
 
 // TestGCInstanceKeysIncludeNetworkAllocation: M267 review round 5 B3. The
-// on-demand GC deletes network/allocation/{id} with the instance tree.
+// on-demand GC deletes network/allocation/{id} with the instance tree; since
+// M296 D12 it selects keys with the shared types.SelectInstanceKeys.
 func TestGCInstanceKeysIncludeNetworkAllocation(t *testing.T) {
-	instanceKeys := collectInstanceFactKeys("old-abc", nil, nil, nil, map[string]string{"old-abc": "node02"})
-	if !slices.Contains(instanceKeys.unguardedKeys, types.KeyNetworkAllocation("old-abc")) {
-		t.Errorf("collectInstanceFactKeys %v lacks %s", instanceKeys.unguardedKeys, types.KeyNetworkAllocation("old-abc"))
+	instanceKeys := types.SelectInstanceKeys("old-abc", []store.Fact{{Key: types.KeyPlacementInstance("old-abc"), Value: []byte("node02")}})
+	if !slices.Contains(instanceKeys.UnguardedKeys, types.KeyNetworkAllocation("old-abc")) {
+		t.Errorf("the selected keys %v lack %s", instanceKeys.UnguardedKeys, types.KeyNetworkAllocation("old-abc"))
 	}
 }

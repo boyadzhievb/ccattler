@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -74,7 +75,6 @@ func (apiServer *Server) executeInstanceGarbageCollection(ctx context.Context) (
 
 	instanceFields := parseGCInstanceFields(observedFacts, derivedFacts)
 	desiredCounts := parseGCEffectiveServiceCounts(effectiveFacts)
-	placementMap := parseGCPlacementMap(placementFacts)
 
 	runningCounts := make(map[string]int)
 	serviceByInstance := make(map[string]string)
@@ -108,30 +108,17 @@ func (apiServer *Server) executeInstanceGarbageCollection(ctx context.Context) (
 			continue
 		}
 
-		instanceKeys := collectInstanceFactKeys(instanceID, observedFacts, derivedFacts, placementFacts, placementMap)
-		if apiServer.deleteInstanceFactsAtomically(ctx, instanceID, instanceKeys) {
-			deletedInstanceIDs = append(deletedInstanceIDs, instanceID)
+		// One transaction per instance, fenced on the scanned revisions (M296 D7,
+		// D12); a conflict, an oversized instance or an error leaves it whole.
+		instanceKeys := types.SelectInstanceKeys(instanceID, slices.Concat(observedFacts, derivedFacts, placementFacts))
+		if deleteError := types.DeleteInstanceFenced(ctx, apiServer.factStore, instanceKeys); deleteError != nil {
+			logging.Default().Warn("gc: instance left whole", "instance", instanceID, "error", deleteError.Error())
+			continue
 		}
+		deletedInstanceIDs = append(deletedInstanceIDs, instanceID)
 	}
 
 	return deletedInstanceIDs, nil
-}
-
-// deleteInstanceFactsAtomically deletes all of an instance's keys in one
-// transaction guarded by every scanned key's revision (M296 D7, as the
-// controller runner fences): a change since the scan, a refusal or an error
-// leaves the instance whole, is logged, and returns false.
-func (apiServer *Server) deleteInstanceFactsAtomically(ctx context.Context, instanceID string, instanceKeys gcInstanceKeys) bool {
-	compares, deletes := store.BuildFencedDeletion(instanceKeys.guardedFacts, instanceKeys.unguardedKeys)
-	succeeded, transactionError := apiServer.factStore.Transaction(ctx, compares, deletes, nil)
-	if transactionError != nil {
-		logging.Default().Warn("gc: instance deletion failed", "instance", instanceID, "error", transactionError.Error())
-		return false
-	}
-	if !succeeded {
-		logging.Default().Info("gc: instance changed since the scan, skipped", "instance", instanceID)
-	}
-	return succeeded
 }
 
 // parseGCInstanceFields builds a map of instanceID → field → value from
@@ -176,18 +163,6 @@ func parseGCEffectiveServiceCounts(facts []store.Fact) map[string]int {
 	return counts
 }
 
-// parseGCPlacementMap extracts placement/instance/{id} → nodeID.
-func parseGCPlacementMap(facts []store.Fact) map[string]string {
-	placements := make(map[string]string)
-	for _, fact := range facts {
-		instanceID := strings.TrimPrefix(fact.Key, types.ScanPlacements)
-		if instanceID != "" && !strings.Contains(instanceID, "/") {
-			placements[instanceID] = string(fact.Value)
-		}
-	}
-	return placements
-}
-
 // gcEffectiveState returns the effective state of an instance, considering
 // the controller_stopped marker.
 func gcEffectiveState(fields map[string]string) string {
@@ -195,38 +170,4 @@ func gcEffectiveState(fields map[string]string) string {
 		return "stopped"
 	}
 	return fields["state"]
-}
-
-// gcInstanceKeys are an instance's keys for its one deletion transaction.
-type gcInstanceKeys struct {
-	guardedFacts  []store.Fact // guardedFacts are the scanned observed, derived and placement facts, compared at their scanned revision
-	unguardedKeys []string     // unguardedKeys are deleted without a guard: the allocation and the node placement index
-}
-
-// collectInstanceFactKeys returns all store keys belonging to the given
-// instance across observed, derived, network allocation and placement
-// prefixes: its exact prefix or that prefix followed by "/" (a1 is not a10).
-func collectInstanceFactKeys(instanceID string, observedFacts []store.Fact, derivedFacts []store.Fact, placementFacts []store.Fact,
-	placementMap map[string]string) gcInstanceKeys {
-	var instanceKeys gcInstanceKeys
-	for _, scannedFacts := range []struct {
-		instancePrefix string       // instancePrefix is the instance's key prefix in this family
-		facts          []store.Fact // facts are the family's scanned facts
-	}{
-		{types.ScanObservedInstances + instanceID, observedFacts},
-		{types.ScanDerivedInstances + instanceID, derivedFacts},
-		{types.KeyPlacementInstance(instanceID), placementFacts},
-	} {
-		for _, fact := range scannedFacts.facts {
-			if fact.Key == scannedFacts.instancePrefix || strings.HasPrefix(fact.Key, scannedFacts.instancePrefix+"/") {
-				instanceKeys.guardedFacts = append(instanceKeys.guardedFacts, fact)
-			}
-		}
-	}
-
-	instanceKeys.unguardedKeys = append(instanceKeys.unguardedKeys, types.KeyNetworkAllocation(instanceID)) // left by agents while placed elsewhere (M267 3f B3)
-	if nodeID, hasPlacement := placementMap[instanceID]; hasPlacement && nodeID != "" {
-		instanceKeys.unguardedKeys = append(instanceKeys.unguardedKeys, types.KeyPlacementNodeInstance(nodeID, instanceID))
-	}
-	return instanceKeys
 }

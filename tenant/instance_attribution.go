@@ -136,11 +136,42 @@ type InstanceAttributionMemo struct {
 	attributionStore      store.StateStore               // attributionStore is the unaudited store every lookup reads
 	attributionByInstance map[string]instanceAttribution // attributionByInstance holds the known instances
 	pendingForgets        []pendingInstanceForget        // pendingForgets queues deleted instances in revision order (streams)
+	recheckedAtRevision   map[string]int64               // recheckedAtRevision is each instance's last D9 re-check revision (streams)
 }
+
+// ErrTeamStreamVisibilityChanged ends a team stream whose re-check found an
+// instance's attribution changed (a job reusing a service instance's ID, or
+// another service): the reader's view must be rebuilt (M296 D9).
+var ErrTeamStreamVisibilityChanged = errors.New("an instance's visibility changed")
 
 // NewInstanceAttributionMemo returns an empty memo reading attributionStore.
 func NewInstanceAttributionMemo(attributionStore store.StateStore) *InstanceAttributionMemo {
-	return &InstanceAttributionMemo{attributionStore: attributionStore, attributionByInstance: make(map[string]instanceAttribution)}
+	return &InstanceAttributionMemo{attributionStore: attributionStore, attributionByInstance: make(map[string]instanceAttribution),
+		recheckedAtRevision: make(map[string]int64)}
+}
+
+// recheckInstance re-runs the D2 check for instanceID once per store
+// revision, before a put of one of its facts is judged (M296 D9). A changed
+// answer returns ErrTeamStreamVisibilityChanged; a found answer is cached; a
+// missing mapping keeps the cached answer (deletes and late writes of a
+// removed instance are judged from it); a lookup error is returned.
+func (attributionMemo *InstanceAttributionMemo) recheckInstance(ctx context.Context, instanceID string, revision int64) error {
+	if attributionMemo.recheckedAtRevision[instanceID] == revision {
+		return nil
+	}
+	attribution, found, resolveError := resolveInstanceAtOneRevision(ctx, attributionMemo.attributionStore, instanceID)
+	if resolveError != nil {
+		return resolveError
+	}
+	attributionMemo.recheckedAtRevision[instanceID] = revision
+	if !found {
+		return nil
+	}
+	if cachedAttribution, known := attributionMemo.attributionByInstance[instanceID]; known && cachedAttribution != attribution {
+		return fmt.Errorf("%w: instance %s", ErrTeamStreamVisibilityChanged, instanceID)
+	}
+	attributionMemo.attributionByInstance[instanceID] = attribution
+	return nil
 }
 
 // NewInstanceAttributionMemoFromSnapshot returns a memo holding the D3 table
@@ -187,6 +218,7 @@ func (attributionMemo *InstanceAttributionMemo) forgetInstancesDeletedBefore(rev
 			break
 		}
 		delete(attributionMemo.attributionByInstance, pendingForget.instanceID)
+		delete(attributionMemo.recheckedAtRevision, pendingForget.instanceID)
 		forgottenCount++
 	}
 	attributionMemo.pendingForgets = attributionMemo.pendingForgets[forgottenCount:]

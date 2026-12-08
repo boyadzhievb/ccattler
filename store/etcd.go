@@ -376,7 +376,9 @@ func (etcdStore *EtcdStore) Transaction(ctx context.Context, compares []Compare,
 	if closedError := etcdStore.checkClosed(); closedError != nil {
 		return false, closedError
 	}
-	if !etcdStore.writeLimiter.allowWrite() {
+	// A compare-only transaction (a visibility lookup, M296 D10) writes
+	// nothing, so it is not charged to the write budget; any operation is.
+	if (len(onSuccess) > 0 || len(onFailure) > 0) && !etcdStore.writeLimiter.allowWrite() {
 		return false, ErrWriteRateLimited
 	}
 

@@ -955,10 +955,16 @@ func admitWatchEvent(requestContext context.Context, event store.Event, streamFi
 }
 
 // endTeamWatchStream logs why a team stream ends and sends the close frame,
-// so the client sees a forced end, never a normal end of stream (M296 D5).
+// so the client sees a forced end, never a normal end of stream: "visibility
+// changed" for a changed instance attribution (M296 D9), otherwise "events
+// may have been missed" (D5).
 func endTeamWatchStream(responseWriter http.ResponseWriter, flusher http.Flusher, endCause error) {
-	logging.Default().Info("team watch stream ended", "reason", string(streamClosedEventsMayBeMissed), "detail", endCause.Error())
-	writeSSECloseFrame(responseWriter, flusher, streamClosedEventsMayBeMissed)
+	closeReason := streamClosedEventsMayBeMissed
+	if errors.Is(endCause, tenant.ErrTeamStreamVisibilityChanged) {
+		closeReason = streamClosedVisibilityChanged
+	}
+	logging.Default().Info("team watch stream ended", "reason", string(closeReason), "detail", endCause.Error())
+	writeSSECloseFrame(responseWriter, flusher, closeReason)
 }
 
 // writeWatchEventAsSSE writes one fact event as an SSE data line.

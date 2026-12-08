@@ -29,10 +29,11 @@ var ErrStoreClosed = fmt.Errorf("store closed")
 // before production.
 var ErrTransactionTooLarge = fmt.Errorf("transaction too large")
 
-// memoryStoreTransactionOperationLimit mirrors etcd's default 128-operation
-// transaction cap so that tests using MemoryStore surface the same overflow
-// failures that would occur in production with etcd.
-const memoryStoreTransactionOperationLimit = 128
+// TransactionOperationLimit is etcd's default 128-operation transaction cap.
+// MemoryStore enforces it on compares plus operations, so tests surface the
+// overflow production would hit; callers that must never split a write
+// (one instance's fenced deletion, M296 D12) check it before sending.
+const TransactionOperationLimit = 128
 
 // factWatcher represents an active watch subscription on the store. Each watcher
 // monitors either a single exact key or all keys sharing a common prefix and
@@ -418,9 +419,9 @@ func (memStore *MemoryStore) Transaction(_ context.Context, compares []Compare, 
 	}
 
 	totalTransactionOperations := len(compares) + len(onSuccess) + len(onFailure)
-	if totalTransactionOperations > memoryStoreTransactionOperationLimit {
+	if totalTransactionOperations > TransactionOperationLimit {
 		return false, fmt.Errorf("%w: %d operations exceeds limit of %d",
-			ErrTransactionTooLarge, totalTransactionOperations, memoryStoreTransactionOperationLimit)
+			ErrTransactionTooLarge, totalTransactionOperations, TransactionOperationLimit)
 	}
 
 	memStore.dataMutex.Lock()
