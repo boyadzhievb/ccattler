@@ -23,7 +23,18 @@ type resourceNode struct {
 	resourceName string
 	// factKeys lists the store keys that comprise this resource's state.
 	factKeys []string
+	// scannedFacts are the scanned facts with their revisions, set for
+	// instances and placements: an instance is deleted fenced on them.
+	scannedFacts []store.Fact
 }
+
+// resourceTypeInstance and resourceTypePlacement are the resource types the
+// deletion handles specially: an instance and its placement go in one
+// fenced transaction (M296 D7).
+const (
+	resourceTypeInstance  = "instance"
+	resourceTypePlacement = "placement"
+)
 
 // GarbageCollector performs BFS-based garbage collection of tenant resources.
 // Starting from the tenant root, it discovers all owned resources layer by
@@ -88,7 +99,8 @@ func (garbageCollector *GarbageCollector) CollectTenantResources(ctx context.Con
 
 // DeleteTenantResources performs BFS collection then deletes all discovered
 // resources in reverse level order (leaves first, root last) to maintain
-// referential integrity.
+// referential integrity. Each instance goes with its placement in one fenced
+// transaction (deleteInstanceAtomically); only deleted keys are counted.
 func (garbageCollector *GarbageCollector) DeleteTenantResources(ctx context.Context, tenantName string) (*GarbageCollectionResult, error) {
 	resourceLevels, collectError := garbageCollector.CollectTenantResources(ctx, tenantName)
 	if collectError != nil {
@@ -98,20 +110,37 @@ func (garbageCollector *GarbageCollector) DeleteTenantResources(ctx context.Cont
 	result := &GarbageCollectionResult{
 		ResourcesByLevel: resourceLevels,
 	}
+	placementFactsByInstance := collectPlacementFactsByInstance(resourceLevels)
 
 	// Delete in reverse BFS order: deepest level first.
 	for levelIndex := len(resourceLevels) - 1; levelIndex >= 0; levelIndex-- {
 		for _, resource := range resourceLevels[levelIndex] {
-			for _, factKey := range resource.factKeys {
-				if deleteError := garbageCollector.factStore.Delete(ctx, factKey); deleteError != nil {
-					logging.Default().Error("failed to delete tenant resource", "key", factKey, "error", deleteError.Error())
-				}
-				result.TotalKeysDeleted++
+			switch resource.resourceType {
+			case resourceTypePlacement:
+				continue // collected only for collected instances: deleted in the instance's transaction
+			case resourceTypeInstance:
+				result.TotalKeysDeleted += garbageCollector.deleteInstanceAtomically(ctx, resource, placementFactsByInstance[resource.resourceName])
+			default:
+				result.TotalKeysDeleted += garbageCollector.deleteResourceKeys(ctx, resource)
 			}
 		}
 	}
 
 	return result, nil
+}
+
+// deleteResourceKeys deletes a non-instance resource's keys one by one and
+// returns how many were deleted; a failure is logged.
+func (garbageCollector *GarbageCollector) deleteResourceKeys(ctx context.Context, resource resourceNode) int {
+	deletedCount := 0
+	for _, factKey := range resource.factKeys {
+		if deleteError := garbageCollector.factStore.Delete(ctx, factKey); deleteError != nil {
+			logging.Default().Error("failed to delete tenant resource", "key", factKey, "error", deleteError.Error())
+			continue
+		}
+		deletedCount++
+	}
+	return deletedCount
 }
 
 // discoverTenantRootKeys finds all fact keys directly belonging to the tenant.
@@ -217,53 +246,6 @@ func (garbageCollector *GarbageCollector) discoverDirectChildren(ctx context.Con
 	return children, nil
 }
 
-// discoverInstances finds all instances belonging to the given services.
-func (garbageCollector *GarbageCollector) discoverInstances(ctx context.Context, serviceNames map[string]bool) []resourceNode {
-	if len(serviceNames) == 0 {
-		return nil
-	}
-
-	instanceFacts, _ := garbageCollector.factStore.Scan(ctx, types.ScanObservedInstances)
-	instanceServices := make(map[string]string)
-	instanceKeys := make(map[string][]string)
-
-	for _, fact := range instanceFacts {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanObservedInstances)
-		parts := strings.SplitN(relativePath, "/", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		instanceID := parts[0]
-		instanceKeys[instanceID] = append(instanceKeys[instanceID], fact.Key)
-		if parts[1] == "service" {
-			instanceServices[instanceID] = string(fact.Value)
-		}
-	}
-
-	// Also collect derived instance facts.
-	derivedInstanceFacts, _ := garbageCollector.factStore.Scan(ctx, types.ScanDerivedInstances)
-	for _, fact := range derivedInstanceFacts {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanDerivedInstances)
-		parts := strings.SplitN(relativePath, "/", 2)
-		if len(parts) >= 1 {
-			instanceID := parts[0]
-			instanceKeys[instanceID] = append(instanceKeys[instanceID], fact.Key)
-		}
-	}
-
-	var instances []resourceNode
-	for instanceID, serviceName := range instanceServices {
-		if serviceNames[serviceName] {
-			instances = append(instances, resourceNode{
-				resourceType: "instance",
-				resourceName: instanceID,
-				factKeys:     instanceKeys[instanceID],
-			})
-		}
-	}
-	return instances
-}
-
 // discoverLeafResources finds endpoints and placements for given services/instances.
 func (garbageCollector *GarbageCollector) discoverLeafResources(ctx context.Context, serviceNames map[string]bool, instanceIDs map[string]bool) []resourceNode {
 	var leaves []resourceNode
@@ -296,9 +278,10 @@ func (garbageCollector *GarbageCollector) discoverLeafResources(ctx context.Cont
 		instanceID := strings.SplitN(relativePath, "/", 2)[0]
 		if instanceIDs[instanceID] {
 			leaves = append(leaves, resourceNode{
-				resourceType: "placement",
+				resourceType: resourceTypePlacement,
 				resourceName: instanceID,
 				factKeys:     []string{fact.Key},
+				scannedFacts: []store.Fact{fact},
 			})
 		}
 	}
@@ -321,7 +304,7 @@ func extractServiceNames(nodes []resourceNode) map[string]bool {
 func extractInstanceIDs(nodes []resourceNode) map[string]bool {
 	instances := make(map[string]bool)
 	for _, node := range nodes {
-		if node.resourceType == "instance" {
+		if node.resourceType == resourceTypeInstance {
 			instances[node.resourceName] = true
 		}
 	}

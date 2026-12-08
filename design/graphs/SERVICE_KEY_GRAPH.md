@@ -144,9 +144,9 @@ stateful_dns.go, rollout.go, failure.go (scan-prefix lists).
 | ownersInScannedFacts (service_owner_scan.go) | 68 | desired | SplitServiceFactKey | owner, any | RecordScannedFacts (ScanVisibleToTeams, NewStreamServiceOwnerMemo), scanServiceOwners |
 | scanServiceOwners (service_owner_scan.go) | 28 | desired | SplitServiceFactKey | any (keys by service) | discoverDirectChildren, DeleteTenant, countActiveTenantInstances, sumTenantServiceCPU |
 | ObserveEvent (owner_memo.go) | 74 | desired | SplitServiceFactKey | owner | TeamStreamFilter.AdmitEvent |
-| collectServiceFactKeys (garbage_collector.go) | 164 | effective, intent/*, derived, observed (by name) | SplitServiceFactKey, name filter | any | discoverDirectChildren |
-| discoverDirectChildren (garbage_collector.go) | 178 | desired (through scanServiceOwners) | — | any | CollectTenantResources |
-| discoverLeafResources (garbage_collector.go) | 268 | endpoint (by name) | SplitServiceEndpointKey, name filter | — | CollectTenantResources |
+| collectServiceFactKeys (garbage_collector.go) | 193 | effective, intent/*, derived, observed (by name) | SplitServiceFactKey, name filter | any | discoverDirectChildren |
+| discoverDirectChildren (garbage_collector.go) | 207 | desired (through scanServiceOwners) | — | any | CollectTenantResources |
+| discoverLeafResources (garbage_collector.go) | 250 | endpoint (by name) | SplitServiceEndpointKey, name filter | — | CollectTenantResources |
 | deleteOwnedServices (lifecycle.go) | 186 | desired (through scanServiceOwners) | — | any | DeleteTenant |
 | deleteExports (lifecycle.go) | 250 | export | SplitServiceKeyAtSubKey | marker, allow/{tenant} | DeleteTenant |
 | sumTenantServiceCPU (quota.go) | 239 | desired (through scanServiceOwners) | SplitServiceFactKey | resources/cpu, instances | UpdateUsageFacts, ComputeFairShares |

@@ -169,7 +169,7 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
 
 ## 5. Manual GC (api/handler_gc.go)
 
-- [ ] 5.1 D7: each instance's keys are deleted in one `Transaction` that compares every scanned key at its scanned
+- [x] 5.1 D7: each instance's keys are deleted in one `Transaction` that compares every scanned key at its scanned
   revision, as the runner does. A failed transaction leaves the instance whole, is logged, and is not counted as
   deleted.
   - `api/TestManualGCRemovesEachInstanceInOneTransaction`, `api/TestManualGCSkipsInstanceChangedSinceScan` and
@@ -184,19 +184,32 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
     - the guard gets no exception, and the existing owner-read deletion tests still pass;
     - `tenant/TestTenantGCDeletesEachInstanceInOneTransaction` covers it.
   - Record `go test ./api ./controllers ./tenant -count=1`.
-  - Status (open, not ticked): D7 is implemented (`deleteInstanceFactsAtomically` in `api/handler_gc.go`: compares on
-    every scanned observed, derived and placement key, unguarded deletes of the allocation and the node index; the
-    api-server role gained delete on `network/allocation/`, `security/rbac.go`, for security-audit). The three api
-    tests pass; `go test ./api ./controllers -count=1` → ok.
-  - `controllers/TestJobMarkerIsDeletedOnlyWithItsMapping` is written (decision A) and left uncommitted. Red on a
-    69b9a4f worktree (`handoff/m296/red_group5_marker.txt`): the manual GC subtest fails (the marker is deleted by
-    a direct `Delete`), and the guard flags `api/handler_gc.go:executeInstanceGarbageCollection` and
-    `tenant/garbage_collector.go:DeleteTenantResources`. On the current code the instance GC and manual GC subtests
-    pass, and the single-key deletes in failure.go, instance.go and nodefailure.go pass the guard. The guard still
-    fails on `tenant/garbage_collector.go:105`: `DeleteTenantResources` deletes scanned `derived/instance/` keys
-    (the marker among them) one by one with no mapping delete in the same transaction. It has no production caller,
-    only tests. Open for a decision: remove the dead function, make it delete each instance in one transaction, or
-    exempt it with a recorded reason.
+  - Result:
+    - **`/api/gc`:** `deleteInstanceFactsAtomically` (`api/handler_gc.go`) compares every scanned observed,
+      derived and placement key and deletes the allocation and the node index unguarded. The three api tests pass.
+      The api-server role gained delete on `network/allocation/` (`security/rbac.go`, for security-audit in 8.5).
+    - **Shared helper:** both `/api/gc` and the tenant collector build their transaction with the shared
+      `store.BuildFencedDeletion` (`store/fenced_deletion.go`).
+    - **Tenant collector:** each instance goes with its `placement/instance/{id}` in one transaction fenced on the
+      scanned revisions (`tenant/garbage_collector_instances.go:deleteInstanceAtomically`). On a conflict or error it
+      logs, keeps the instance whole, does not count its keys, and never falls back to single deletes. Other
+      resources are still deleted key by key, now counting only deleted keys.
+    - **File move:** `discoverInstances` moved into the new file with the deletion. As a result
+      `garbage_collector.go` no longer scans `derived/instance/`, which is the guard's file-level signal.
+    - **Owner-read tests:** `TestOwnerReadErrorDeletesNothing` and the existing collector tests pass unchanged.
+    - **`tenant/TestTenantGCDeletesEachInstanceInOneTransaction`:** red on base_wt (69b9a4f) in
+      `handoff/m296/red_group5_tenant_gc.txt`. There the failed job transaction left 1 of 5 keys, the count was off
+      by 1, instance keys were deleted by single `Delete`s, and the stale instance was removed. It now passes.
+    - **`controllers/TestJobMarkerIsDeletedOnlyWithItsMapping`:** it has instance GC, manual GC, tenant GC and
+      source-guard subtests, and the guard has no exception.
+      - Allowed delete paths: instance GC's group and `BuildFencedDeletion`.
+      - `BuildFencedDeletion` callers form a closed list.
+      - Unclassified references to the marker key fail the guard.
+      - Two computed-key deletes are reviewed as unable to reach `derived/instance/`: endpoint.go and
+        rollout_facts.go.
+    - **Guard red runs:** on a 69b9a4f worktree (`red_group5_marker.txt`) the manual GC and tenant GC subtests and
+      the guard fail. A temporary violating probe file, since removed, failed the guard on the fixed code.
+    - **Gates:** `go test ./api ./controllers ./tenant ./store -count=1` → ok. Lint is clean with both tags.
 
 ## 6. Docs and graphs
 

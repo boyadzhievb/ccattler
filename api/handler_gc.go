@@ -122,15 +122,7 @@ func (apiServer *Server) executeInstanceGarbageCollection(ctx context.Context) (
 // controller runner fences): a change since the scan, a refusal or an error
 // leaves the instance whole, is logged, and returns false.
 func (apiServer *Server) deleteInstanceFactsAtomically(ctx context.Context, instanceID string, instanceKeys gcInstanceKeys) bool {
-	compares := make([]store.Compare, 0, len(instanceKeys.guardedFacts))
-	deletes := make([]store.Op, 0, len(instanceKeys.guardedFacts)+len(instanceKeys.unguardedKeys))
-	for _, scannedFact := range instanceKeys.guardedFacts {
-		compares = append(compares, store.Compare{Key: scannedFact.Key, Revision: scannedFact.Revision})
-		deletes = append(deletes, store.Op{Type: store.OpDelete, Key: scannedFact.Key})
-	}
-	for _, unguardedKey := range instanceKeys.unguardedKeys {
-		deletes = append(deletes, store.Op{Type: store.OpDelete, Key: unguardedKey})
-	}
+	compares, deletes := store.BuildFencedDeletion(instanceKeys.guardedFacts, instanceKeys.unguardedKeys)
 	succeeded, transactionError := apiServer.factStore.Transaction(ctx, compares, deletes, nil)
 	if transactionError != nil {
 		logging.Default().Warn("gc: instance deletion failed", "instance", instanceID, "error", transactionError.Error())

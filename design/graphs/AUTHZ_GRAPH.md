@@ -164,11 +164,21 @@ handleStatus → buildStatusFromStore(factStore, serviceOwnerStore, …) (api/st
 └── restrictStatusToTeamServices :274                          networking/endpoints by visible names; volumes, identities nil
 
 handleGC → executeInstanceGarbageCollection (api/handler_gc.go:57) → per stopped instance:
-collectInstanceFactKeys :217 → deleteInstanceFactsAtomically :124: one Transaction
+collectInstanceFactKeys :209 → deleteInstanceFactsAtomically :124 → store.BuildFencedDeletion (store/fenced_deletion.go:10): one Transaction
 ├── compares: every scanned observed/instance/{id}[/…], derived/instance/{id}[/…], placement/instance/{id} @ scanned revision
 ├── deletes: those keys + network/allocation/{id} and placement/node/{node}/{id} (both unguarded)
 └── failed compare / error / RBAC refusal → logged, instance left whole and not reported
     the api-server role has delete on network/allocation/ for this (security/rbac.go:273)
+
+Tenant garbage collector (tenant/garbage_collector.go; no production caller, M299) DeleteTenantResources :104
+├── CollectTenantResources → … → discoverInstances (garbage_collector_instances.go:23): scanned observed + derived facts per instance
+├── reverse BFS: placement leaves skipped (collectPlacementFactsByInstance :96, deleted with their instance)
+├── instance → deleteInstanceAtomically :79 → store.BuildFencedDeletion(instance facts + placement/instance/{id}): one
+│   Transaction per instance, each key @ scanned revision; conflict or error → logged, instance whole, keys not counted,
+│   never single deletes (M296 D7, decision A)
+└── other resources → deleteResourceKeys :134: Delete key by key, only deleted keys counted
+The closed-world test controllers/TestJobMarkerIsDeletedOnlyWithItsMapping allows the job marker's deletion only in instance
+GC's change group and in BuildFencedDeletion, whose callers are the two above.
 handleAudit / handleAuditFollow → auditTenantFilter.allowsEntry (AUDIT_GRAPH.md)
 PolicyGate.evaluateQuotaGate → QuotaAdmission.CheckInstanceAdmission(ctx, declared owner, n); error → refused;
     denial audited as PolicyGateStageQuota on types.AuditServiceTarget(name) = "service/{name}"
