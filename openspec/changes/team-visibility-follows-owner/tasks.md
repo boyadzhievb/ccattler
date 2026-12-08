@@ -227,6 +227,14 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
 
   Keep each key within 50 characters (M230's 12.5 lesson). Run it on the deploy cluster as `bojan` through
   `ssh bojan@localhost` and record the result.
+  - Written, not run (the main session runs it): case `team-reader-sees-only-owned-facts`. `adv-reader` holds
+    `api-reader` at cluster scope, so the case creates `adv-teamread` (team payments, `workload.read` at
+    `team/payments`; added to `cleanup_identities` in run.sh). A `cca watch observed/instance/` stream across the
+    apply must show `adv-tv-pay` and not `adv-tv-front`. A 20 s `cca watch event/` must deliver no `event/` key.
+    `cca images list` must find no nodes (it reads `/api/state?prefix=observed/node/`), with the admin's
+    `images list` as the positive control. `cca status` must list `adv-tv-pay` and not `adv-tv-front`. Cleanup
+    applies `instances 0` and deletes the user. `run_selftest.sh` passes and `bash -n run.sh` is clean.
+    Not covered: a positive control for the `event/` watch (events during those 20 s are not guaranteed).
 
 ## 8. Closing (main session, except 8.1-8.2)
 

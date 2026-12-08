@@ -261,6 +261,82 @@
       expect_exit: 0
       must_not_contain: ["adv/checkout"]
 
+# --- M296: a team reader gets only facts of services its tenant owns (spec service-ownership) ---
+
+# A reader granted workload.read at team/payments only (adv-reader's api-reader
+# grant is cluster-scoped, so it cannot show this). The stream watches instance
+# facts across the apply: it must deliver the payments service's instance and
+# none of frontend's. Node facts are hidden, so `cca images` (which finds nodes
+# through /api/state?prefix=observed/node/) shows nothing; event facts are
+# hidden from a team watch. Every key here stays within 50 characters.
+- name: team-reader-sees-only-owned-facts
+  description: "M296: a team/payments reader gets its own service's instance facts, none of frontend's, and no node or event facts"
+  identity: adv-admin
+  setup:
+    - "user create adv-teamread --team payments"
+    - "role grant user:adv-teamread --capability workload.read --scope team/payments"
+  capture_token: adv-teamread
+  files:
+    - path: /tmp/adv-team-view.cca
+      content: |
+        service adv-tv-pay {
+            image nginx:1.27
+            instances 1
+            owner payments
+        }
+        service adv-tv-front {
+            image nginx:1.27
+            instances 1
+            owner frontend
+        }
+    # Applied in cleanup: nothing keeps running after the case.
+    - path: /tmp/adv-team-view-stop.cca
+      content: |
+        service adv-tv-pay {
+            image nginx:1.27
+            instances 0
+            owner payments
+        }
+        service adv-tv-front {
+            image nginx:1.27
+            instances 0
+            owner frontend
+        }
+  stream:
+    - command: "watch observed/instance/"
+      as: adv-teamread
+      survive_seconds: 5
+      end_within: 60
+      expect_exit: 124
+      must_contain: ["adv-tv-pay"]
+      must_not_contain: ["adv-tv-front"]
+  steps:
+    - command: "apply /tmp/adv-team-view.cca"
+      as: adv-admin
+      expect_exit: 0
+    - command: "watch event/"
+      as: adv-teamread
+      timeout_seconds: 20
+      expect_exit: 124
+      must_not_contain: ["\"key\":\"event/"]
+    - command: "images list"
+      as: adv-teamread
+      expect_exit: 1
+      must_contain: ["no nodes with debug API found"]
+    # The node facts exist: the refusal above is not vacuous.
+    - command: "images list"
+      as: adv-admin
+      expect_exit: 0
+      must_contain: ["NODE "]
+    - command: "status"
+      as: adv-teamread
+      expect_exit: 0
+      must_contain: ["adv-tv-pay"]
+      must_not_contain: ["adv-tv-front"]
+  cleanup:
+    - "apply /tmp/adv-team-view-stop.cca"
+    - "user delete adv-teamread"
+
 # --- Authorization: role escalation ---
 
 - name: reader-cannot-grant-roles

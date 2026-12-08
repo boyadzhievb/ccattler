@@ -353,7 +353,7 @@ cleanup_identities() {
   echo "" >> "$TRANSCRIPT"
   echo "## Cleanup" >> "$TRANSCRIPT"
   echo "" >> "$TRANSCRIPT"
-  for name in adv-reader adv-writer adv-nongrant adv-ephemeral adv-reuse adv-streamer adv-follower; do
+  for name in adv-reader adv-writer adv-nongrant adv-ephemeral adv-reuse adv-streamer adv-follower adv-teamread; do
     run_cca user delete "$name" >/dev/null 2>&1 || true
     echo "- Deleted user \`$name\`" >> "$TRANSCRIPT"
   done
