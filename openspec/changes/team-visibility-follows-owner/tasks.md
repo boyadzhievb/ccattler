@@ -345,14 +345,36 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
 Added after review round 1 had started. These tasks are built together with the round 1 fixes and checked in
 review round 2.
 
-- [ ] 9.1 Failing tests first: `api/TestTeamStatusListsOnlyOwnedServicesSecrets` and
+- [x] 9.1 Failing tests first: `api/TestTeamStatusListsOnlyOwnedServicesSecrets` and
   `api/TestTeamReaderCanaryMatrixOverEveryRoute` (design D8).
   - Record each red on the commit before 9.2, with its failing assertion. The matrix fails at least on the secret
     names in `/api/status`; record every route it catches.
-- [ ] 9.2 `collectSecretStatus` for a team reader lists only secrets granted to a visible service, each with only
+  - Red on 6e07f0e (`handoff/m296/red_group9_10.txt`):
+    - **Secrets test:** "payments secrets [front-key ops-token pay-db unused], want exactly pay-db granted to
+      [checkout]".
+    - **Matrix:** "GET /api/status answered 200 with canaries [cnry-front cnry-plat]", with the same for
+      `/api/status?all=true`. Both leaks are only the secret names `cnry-front-secret` and `cnry-plat-secret`.
+  - The matrix caught no other route. All 39 routes registered in server.go are classified:
+    - team-visible: `/api/state`, `/api/watch`, `/api/status`;
+    - cluster-only (401/403 for GET, POST, PUT and DELETE): 29 routes, `/api/audit` among them, since a
+      team-scoped grant is refused there;
+    - public, with the body checked: the 7 allowlisted routes.
+  - **How the matrix runs:**
+    - Every readable root is checked through `/api/state` and `/api/watch` while the fixtures change.
+    - `/api/events/stream` and the audit follow are opened in the same window.
+    - Payments canaries must appear on every team-visible read except `derived/` and `event/`.
+  - **Two corrections to the new test**, made before the red was recorded:
+    - `/api/gate-key` is PUT-only, so all four methods are probed.
+    - A refused single key echoes the reader's own key in its 404, so that text is not counted as a leak.
+  - **Wiring:** the matrix server reads the raw store, so the `secrets/` scan succeeds. In production the api-server
+    role has no `secrets/` rule and the section is empty.
+- [x] 9.2 `collectSecretStatus` for a team reader lists only secrets granted to a visible service, each with only
   its visible grantees (design D6). `api/TestTeamStatusListsOnlyOwnedServicesSecrets` passes.
-- [ ] 9.3 The canary matrix passes. Any other route it catches is fixed here if it is a read of team-visible data.
+  - Result: `restrictStatusToTeamServices` (api/status.go) drops a secret whose grantees, already only visible
+    services, are empty. The test passes.
+- [x] 9.3 The canary matrix passes. Any other route it catches is fixed here if it is a read of team-visible data.
   Otherwise it is recorded and goes to the user before anything changes.
+  - Result: it passes after 9.2. It caught nothing else, so nothing goes to the user.
 - [x] 9.4 User-facing docs:
   - the visibility table in `website/guides/multi-tenancy.md` and the summary table in `design/multi-tenancy.md`
     match the decided behaviour (volumes, network policies, events and node images hidden; secrets limited to the

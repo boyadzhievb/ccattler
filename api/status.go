@@ -267,10 +267,10 @@ func filterOwnedServiceInstances(ctx context.Context, snapshot *statusFactSnapsh
 	return visibleInstances, nil
 }
 
-// restrictStatusToTeamServices keeps a team reader's networking and endpoint
-// entries for its visible services and drops volumes and cloud identities,
-// which no owned service accounts for (M296 D6). Node entries hold aggregate
-// health only, counted from the already filtered instances.
+// restrictStatusToTeamServices keeps a team reader's networking, endpoint and
+// secret entries for its visible services and drops volumes and cloud
+// identities (M296 D6). Node entries hold aggregate health only, counted
+// from the already filtered instances.
 func restrictStatusToTeamServices(clusterStatus *ClusterStatus, visibleServiceNames []string) {
 	visibleServiceSet := stringSet(visibleServiceNames)
 	clusterStatus.Networking = slices.DeleteFunc(clusterStatus.Networking, func(networkEntry NetworkStatus) bool {
@@ -278,6 +278,11 @@ func restrictStatusToTeamServices(clusterStatus *ClusterStatus, visibleServiceNa
 	})
 	clusterStatus.Endpoints = slices.DeleteFunc(clusterStatus.Endpoints, func(endpointEntry EndpointStatus) bool {
 		return !visibleServiceSet[endpointEntry.Service]
+	})
+	// Grantees are already only visible services: a secret granted to none is
+	// another team's or the platform's and is dropped (M296 D6).
+	clusterStatus.Secrets = slices.DeleteFunc(clusterStatus.Secrets, func(secretEntry SecretStatus) bool {
+		return len(secretEntry.GrantedTo) == 0
 	})
 	clusterStatus.Volumes = nil
 	clusterStatus.CloudIdentities = nil
