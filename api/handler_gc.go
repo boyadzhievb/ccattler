@@ -6,7 +6,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -109,16 +108,38 @@ func (apiServer *Server) executeInstanceGarbageCollection(ctx context.Context) (
 			continue
 		}
 
-		keysToDelete := collectInstanceFactKeys(instanceID, observedFacts, derivedFacts, placementMap)
-		for _, factKey := range keysToDelete {
-			if deleteError := apiServer.factStore.Delete(ctx, factKey); deleteError != nil && !errors.Is(deleteError, store.ErrKeyNotFound) {
-				logging.Default().Warn("gc: failed to delete fact", "key", factKey, "error", deleteError.Error())
-			}
+		instanceKeys := collectInstanceFactKeys(instanceID, observedFacts, derivedFacts, placementFacts, placementMap)
+		if apiServer.deleteInstanceFactsAtomically(ctx, instanceID, instanceKeys) {
+			deletedInstanceIDs = append(deletedInstanceIDs, instanceID)
 		}
-		deletedInstanceIDs = append(deletedInstanceIDs, instanceID)
 	}
 
 	return deletedInstanceIDs, nil
+}
+
+// deleteInstanceFactsAtomically deletes all of an instance's keys in one
+// transaction guarded by every scanned key's revision (M296 D7, as the
+// controller runner fences): a change since the scan, a refusal or an error
+// leaves the instance whole, is logged, and returns false.
+func (apiServer *Server) deleteInstanceFactsAtomically(ctx context.Context, instanceID string, instanceKeys gcInstanceKeys) bool {
+	compares := make([]store.Compare, 0, len(instanceKeys.guardedFacts))
+	deletes := make([]store.Op, 0, len(instanceKeys.guardedFacts)+len(instanceKeys.unguardedKeys))
+	for _, scannedFact := range instanceKeys.guardedFacts {
+		compares = append(compares, store.Compare{Key: scannedFact.Key, Revision: scannedFact.Revision})
+		deletes = append(deletes, store.Op{Type: store.OpDelete, Key: scannedFact.Key})
+	}
+	for _, unguardedKey := range instanceKeys.unguardedKeys {
+		deletes = append(deletes, store.Op{Type: store.OpDelete, Key: unguardedKey})
+	}
+	succeeded, transactionError := apiServer.factStore.Transaction(ctx, compares, deletes, nil)
+	if transactionError != nil {
+		logging.Default().Warn("gc: instance deletion failed", "instance", instanceID, "error", transactionError.Error())
+		return false
+	}
+	if !succeeded {
+		logging.Default().Info("gc: instance changed since the scan, skipped", "instance", instanceID)
+	}
+	return succeeded
 }
 
 // parseGCInstanceFields builds a map of instanceID → field → value from
@@ -184,29 +205,36 @@ func gcEffectiveState(fields map[string]string) string {
 	return fields["state"]
 }
 
+// gcInstanceKeys are an instance's keys for its one deletion transaction.
+type gcInstanceKeys struct {
+	guardedFacts  []store.Fact // guardedFacts are the scanned observed, derived and placement facts, compared at their scanned revision
+	unguardedKeys []string     // unguardedKeys are deleted without a guard: the allocation and the node placement index
+}
+
 // collectInstanceFactKeys returns all store keys belonging to the given
-// instance across observed, derived, network allocation and placement prefixes.
-func collectInstanceFactKeys(instanceID string, observedFacts []store.Fact, derivedFacts []store.Fact, placementMap map[string]string) []string {
-	observedPrefix := types.ScanObservedInstances + instanceID
-	derivedPrefix := types.ScanDerivedInstances + instanceID
-
-	var keysToDelete []string
-	for _, fact := range observedFacts {
-		if fact.Key == observedPrefix || strings.HasPrefix(fact.Key, observedPrefix+"/") {
-			keysToDelete = append(keysToDelete, fact.Key)
+// instance across observed, derived, network allocation and placement
+// prefixes: its exact prefix or that prefix followed by "/" (a1 is not a10).
+func collectInstanceFactKeys(instanceID string, observedFacts []store.Fact, derivedFacts []store.Fact, placementFacts []store.Fact,
+	placementMap map[string]string) gcInstanceKeys {
+	var instanceKeys gcInstanceKeys
+	for _, scannedFacts := range []struct {
+		instancePrefix string       // instancePrefix is the instance's key prefix in this family
+		facts          []store.Fact // facts are the family's scanned facts
+	}{
+		{types.ScanObservedInstances + instanceID, observedFacts},
+		{types.ScanDerivedInstances + instanceID, derivedFacts},
+		{types.KeyPlacementInstance(instanceID), placementFacts},
+	} {
+		for _, fact := range scannedFacts.facts {
+			if fact.Key == scannedFacts.instancePrefix || strings.HasPrefix(fact.Key, scannedFacts.instancePrefix+"/") {
+				instanceKeys.guardedFacts = append(instanceKeys.guardedFacts, fact)
+			}
 		}
 	}
-	for _, fact := range derivedFacts {
-		if fact.Key == derivedPrefix || strings.HasPrefix(fact.Key, derivedPrefix+"/") {
-			keysToDelete = append(keysToDelete, fact.Key)
-		}
-	}
 
-	keysToDelete = append(keysToDelete, types.KeyNetworkAllocation(instanceID)) // left by agents while placed elsewhere (M267 3f B3)
-	keysToDelete = append(keysToDelete, types.KeyPlacementInstance(instanceID))
+	instanceKeys.unguardedKeys = append(instanceKeys.unguardedKeys, types.KeyNetworkAllocation(instanceID)) // left by agents while placed elsewhere (M267 3f B3)
 	if nodeID, hasPlacement := placementMap[instanceID]; hasPlacement && nodeID != "" {
-		keysToDelete = append(keysToDelete, types.KeyPlacementNodeInstance(nodeID, instanceID))
+		instanceKeys.unguardedKeys = append(instanceKeys.unguardedKeys, types.KeyPlacementNodeInstance(nodeID, instanceID))
 	}
-
-	return keysToDelete
+	return instanceKeys
 }

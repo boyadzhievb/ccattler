@@ -13,8 +13,8 @@ import (
 // TestGCInstanceKeysIncludeNetworkAllocation: M267 review round 5 B3. The
 // on-demand GC deletes network/allocation/{id} with the instance tree.
 func TestGCInstanceKeysIncludeNetworkAllocation(t *testing.T) {
-	keysToDelete := collectInstanceFactKeys("old-abc", nil, nil, map[string]string{"old-abc": "node02"})
-	if !slices.Contains(keysToDelete, types.KeyNetworkAllocation("old-abc")) {
-		t.Errorf("collectInstanceFactKeys %v lacks %s", keysToDelete, types.KeyNetworkAllocation("old-abc"))
+	instanceKeys := collectInstanceFactKeys("old-abc", nil, nil, nil, map[string]string{"old-abc": "node02"})
+	if !slices.Contains(instanceKeys.unguardedKeys, types.KeyNetworkAllocation("old-abc")) {
+		t.Errorf("collectInstanceFactKeys %v lacks %s", instanceKeys.unguardedKeys, types.KeyNetworkAllocation("old-abc"))
 	}
 }

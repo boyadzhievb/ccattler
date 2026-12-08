@@ -269,6 +269,8 @@ func apiServerRole() Role {
 			{KeyPrefix: "observed/instance/", Operations: readWriteDelete},
 			{KeyPrefix: "derived/instance/", Operations: readWriteDelete},
 			{KeyPrefix: "placement/", Operations: readWriteDelete},
+			// /api/gc deletes an instance's allocation in its one transaction (M296 D7).
+			{KeyPrefix: "network/allocation/", Operations: []Permission{PermissionRead, PermissionDelete}},
 		},
 	}
 }

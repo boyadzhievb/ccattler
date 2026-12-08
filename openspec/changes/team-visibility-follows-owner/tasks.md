@@ -178,6 +178,14 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
     when code outside them deletes `derived/instance/` keys, as a direct `Delete` or in a transaction or change group
     without the mapping delete.
   - Record `go test ./api ./controllers -count=1`.
+  - Status (open, not ticked): D7 is implemented (`deleteInstanceFactsAtomically` in `api/handler_gc.go`: compares on
+    every scanned observed, derived and placement key, unguarded deletes of the allocation and the node index; the
+    api-server role gained delete on `network/allocation/`, `security/rbac.go`, for security-audit). The three api
+    tests pass; `go test ./api ./controllers -count=1` → ok. `controllers/TestJobMarkerIsDeletedOnlyWithItsMapping`
+    is not written: its guard as worded (design D7) fails on existing legitimate deletes of other
+    `derived/instance/` keys without the mapping (controllers/failure.go:401-402, controllers/instance.go:472/477,
+    controllers/nodefailure.go:300). Stopped for a decision (e.g. narrow the guard to the `job_owner` marker and
+    to deletes of keys taken from a `derived/instance/` scan).
 
 ## 6. Docs and graphs
 
