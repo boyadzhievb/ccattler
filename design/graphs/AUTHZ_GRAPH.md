@@ -122,7 +122,8 @@ Instance attribution (M296 D2/D3, tenant/instance_attribution.go; every read on 
 │   └── 3 failed attempts → errInstanceAttributionUnsettled
 ├── scanInstanceAttributions(ctx, store) :81                   D3: ScanWithRevision(derived/instance/) = R1,
 │   │                                                          then ScanWithRevision(observed/instance/)
-│   └── classifyScannedInstances(R1, markers, mappings) :98    mapping CreateRevision ≤ R1 → classified; later → D2
+│   └── classifyScannedInstances(R1, markers, mappings) :94    mapping CreateRevision ≤ R1 → classified; later → D2
+│                                                              (markers parsed by types.JobMarkerInstanceID)
 └── InstanceAttributionMemo                                    one per request, status build or stream
     ├── NewInstanceAttributionMemo :142 / NewInstanceAttributionMemoFromSnapshot :149 (status snapshot's R1 table)
     ├── loadSnapshotTable(ctx) :157                            scanInstanceAttributions into the memo
@@ -155,7 +156,9 @@ streamWatchEventsAsSSE :921 → admitWatchEvent :949
     │   differs from the cached one (service → job, or another service) → ErrTeamStreamVisibilityChanged;
     │   no mapping → the cached answer stands; a delete is judged from the cache only
     ├── IsFactVisibleToTeams → observeInstanceDeletion
-    ├── the job marker derived/instance/{id}/job_owner (types.JobMarkerInstanceID) is never forwarded
+    ├── the job marker derived/instance/{id}/job_owner is never forwarded
+    │   (types.JobMarkerInstanceID, types/keys_job.go:97: the one marker-key parser, with types.JobOwnerField, D14;
+    │   also used by the guarded store, classifyScannedInstances and the failure and job controllers)
     └── error, or the store watch closing while the request is open (errTeamWatchChannelClosed)
         → endTeamWatchStream :961 → writeSSECloseFrame (api/stream_reauthorization.go)
           ErrTeamStreamVisibilityChanged → "visibility changed; reconnect" (streamClosedVisibilityChanged)
@@ -169,27 +172,30 @@ handleStatus → buildStatusFromStore(factStore, serviceOwnerStore, …) (api/st
 ├── filterOwnedServiceInstances :252                           NewInstanceAttributionMemoFromSnapshot → ServiceOf
 └── restrictStatusToTeamServices :274                          networking/endpoints by visible names; volumes, identities nil
 
-handleGC → executeInstanceGarbageCollection (api/handler_gc.go:58) → per stopped instance:
-types.SelectInstanceKeys → types.DeleteInstanceFenced (types/instance_keys.go:40, :74; M296 D12): one Transaction
+handleGC → executeInstanceGarbageCollection (api/handler_gc.go:59) → per stopped instance:
+types.SelectInstanceKeys → deleteGCInstanceFenced :127 → types.DeleteInstanceFenced (types/instance_keys.go:40, :75;
+M296 D12): one Transaction
 ├── compares: every scanned observed/instance/{id}[/…], derived/instance/{id}/…, placement/instance/{id} @ scanned revision
 ├── deletes: those keys + network/allocation/{id} and placement/node/{node}/{id} (both unguarded)
-└── over 128 operations / failed compare / error / RBAC refusal → logged, instance left whole and not reported
+└── instance left whole and not reported: failed compare (errors.Is types.ErrInstanceChangedSinceScan) → Info
+    "gc: instance changed since the scan, skipped"; over 128 operations / error / RBAC refusal → Warn (D15)
     the api-server role has delete on network/allocation/ for this (security/rbac.go:273)
 
 Tenant garbage collector (tenant/garbage_collector.go; no production caller, M299) DeleteTenantResources :104
 ├── CollectTenantResources → … → discoverInstances (garbage_collector_instances.go:23): scanned root, observed and derived facts
 ├── reverse BFS: placement leaves skipped (collectPlacementFactsByInstance, deleted with their instance)
-├── instance → deleteInstanceAtomically :79 → the same SelectInstanceKeys + DeleteInstanceFenced: one transaction per
-│   instance; conflict, size or error → logged, instance whole, keys not counted, never single deletes (D7, D12)
+├── instance → deleteInstanceAtomically :80 → the same SelectInstanceKeys + DeleteInstanceFenced: one transaction per
+│   instance; conflict → Info, size or error → Error (D15); instance whole, keys not counted, never single deletes
 └── other resources → deleteResourceKeys :134: Delete key by key, only deleted keys counted
 Selection and fencing for instance GC, /api/gc and the collector: INSTANCE_LIFECYCLE_GRAPH section 8.
 
 Job-marker guard (M296 D11, types/guarded_store.go): the server's one store
-cmd/cca executeServerCommand → createGuardedServerStore (command_server.go:302)
-└── createStateStoreFromServerConfig → types.NewJobMarkerGuardedStore (guarded_store.go:29)
-    every server component gets this store: controllers, initializeAuthorizationLayer (the AuthorizedStore's inner
-    store), the event log, the secret store, and attachAPIServerLookupStores (:316: owner/attribution lookups,
-    persisted audit entries, the watch multiplexer)
+cmd/cca executeServerCommand → buildServerStoreComponents (command_server.go:325; D15: the test runs this function)
+├── createGuardedServerStore :302 → createStateStoreFromServerConfig → types.NewJobMarkerGuardedStore (guarded_store.go:28)
+├── initializeAuthorizationLayer (the AuthorizedStore's inner store, the audit log) and types.NewEventLog on it
+└── serverStoreComponents; executeServerCommand hands its factStore to every other component: controllers, the
+    secret store, and attachAPIServerLookupStores (:344: owner/attribution lookups, persisted audit entries, the
+    watch multiplexer)
     ├── Delete(derived/instance/{id}/job_owner) → ErrJobMarkerDeleteWithoutMapping, nothing written
     └── Transaction: each branch (success, failure) on its own: a marker delete without the same branch deleting
         observed/instance/{id}/service → ErrJobMarkerDeleteWithoutMapping before anything is written

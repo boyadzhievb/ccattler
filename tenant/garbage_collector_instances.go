@@ -5,6 +5,7 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -72,12 +73,18 @@ func factKeysOf(facts []store.Fact) []string {
 // deleteInstanceAtomically deletes the keys types.SelectInstanceKeys selects
 // from the instance's scanned facts and placement in one fenced transaction
 // (types.DeleteInstanceFenced, shared with /api/gc, M296 D12). A conflict, an
-// oversized instance or an error leaves it whole, is logged and counts
-// nothing. It returns the scanned keys deleted; the unguarded allocation and
-// node index are deleted with them but not counted (they may not exist).
+// oversized instance or an error leaves it whole and counts nothing; a
+// conflict is logged at Info, anything else at Error, the collector's level
+// for a failed deletion before M296. It returns the scanned keys deleted; the
+// unguarded allocation and node index are deleted with them but not counted.
 func (garbageCollector *GarbageCollector) deleteInstanceAtomically(ctx context.Context, instance resourceNode, placementFacts []store.Fact) int {
 	instanceKeys := types.SelectInstanceKeys(instance.resourceName, slices.Concat(instance.scannedFacts, placementFacts))
-	if deleteError := types.DeleteInstanceFenced(ctx, garbageCollector.factStore, instanceKeys); deleteError != nil {
+	deleteError := types.DeleteInstanceFenced(ctx, garbageCollector.factStore, instanceKeys)
+	if errors.Is(deleteError, types.ErrInstanceChangedSinceScan) {
+		logging.Default().Info("tenant gc: instance changed since the scan, skipped", "instance", instance.resourceName)
+		return 0
+	}
+	if deleteError != nil {
 		logging.Default().Error("tenant gc: instance left whole", "instance", instance.resourceName, "error", deleteError.Error())
 		return 0
 	}

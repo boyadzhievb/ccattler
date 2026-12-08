@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,10 @@ const (
 
 // canaryReader is the team/payments reader of the matrix.
 const canaryReader = "cnry-reader"
+
+// canaryClusterReader holds workload.read at cluster scope: the positive
+// control that the canary events exist and the event routes show them.
+const canaryClusterReader = "cnry-cluster-reader"
 
 // canaryChangeRevision ends every value the fixture change writes.
 const canaryChangeRevision = "7"
@@ -150,8 +155,9 @@ func changeCanaryFacts(t *testing.T, rawStore store.StateStore, revision string)
 }
 
 // newCanaryServer wires a server reading the raw store (so the secrets/ scan
-// succeeds, as with any store role that can read it) and the reader's grant
-// of workload.read at team/payments, with the team attribute.
+// succeeds, as with any store role that can read it), the reader's grant of
+// workload.read at team/payments, with the team attribute, and the cluster
+// reader's grant of workload.read at cluster scope.
 func newCanaryServer(t *testing.T) (*Server, store.StateStore, http.Handler) {
 	t.Helper()
 	rawStore := store.NewMemoryStore()
@@ -162,6 +168,7 @@ func newCanaryServer(t *testing.T) (*Server, store.StateStore, http.Handler) {
 		buckets: map[string]*tokenBucket{}, timeNow: time.Now}
 	apiAuthorizer := security.NewAPIAuthorizer()
 	apiAuthorizer.Grant("user:"+canaryReader, security.CapabilityWorkloadRead, security.TeamScope("payments"))
+	apiAuthorizer.Grant("user:"+canaryClusterReader, security.CapabilityWorkloadRead, security.ScopeCluster)
 	apiServer.SetAPIAuthorizer(apiAuthorizer)
 	apiServer.SetAuditStore(rawStore)
 	reader := security.Principal{Kind: security.PrincipalKindUser, Name: canaryReader,
@@ -181,16 +188,23 @@ func leakedCanaries(body string) []string {
 }
 
 // TestTeamReaderCanaryMatrixOverEveryRoute: spec service-ownership, "A canary
-// matrix over every route" (design D8). Every route registered in server.go
-// is classified; a team/payments reader gets 401/403 from cluster-only
-// routes, and no frontend or platform canary from any route or stream, while
-// payments canaries appear on the team-visible reads.
+// matrix over every route" (design D8, D15). Every route registered in
+// server.go is classified and every classified route is registered; a
+// team/payments reader gets 401/403 from cluster-only routes, and no frontend
+// or platform canary from any route or stream, while payments canaries appear
+// on the team-visible reads. A cluster reader sees the payments event through
+// the event routes, so the team reader's empty event/ result means hidden.
 func TestTeamReaderCanaryMatrixOverEveryRoute(t *testing.T) {
-	_, rawStore, readerHandler := newCanaryServer(t)
+	apiServer, rawStore, readerHandler := newCanaryServer(t)
 	testServer := httptest.NewServer(readerHandler)
 	defer testServer.Close()
+	clusterReader := security.Principal{Kind: security.PrincipalKindUser, Name: canaryClusterReader}
+	clusterReaderServer := httptest.NewServer(principalHandler(apiServer, clusterReader))
+	defer clusterReaderServer.Close()
 
-	for _, route := range collectRegisteredRoutes(t) {
+	registeredRoutes := collectRegisteredRoutes(t)
+	assertEveryClassifiedRouteIsRegistered(t, registeredRoutes)
+	for _, route := range registeredRoutes {
 		routeClass, classified := canaryRouteClassification[route]
 		if !classified {
 			t.Errorf("route %s is not classified in canaryRouteClassification", route)
@@ -206,7 +220,41 @@ func TestTeamReaderCanaryMatrixOverEveryRoute(t *testing.T) {
 		}
 	}
 	assertTeamVisibleReads(t, testServer.URL)
-	assertTeamStreams(t, testServer.URL, rawStore)
+	assertClusterReaderSeesPaymentsEvent(t, clusterReaderServer.URL)
+	assertTeamStreams(t, testServer.URL, clusterReaderServer.URL, rawStore)
+}
+
+// assertEveryClassifiedRouteIsRegistered fails for each classified route
+// that server.go no longer registers (the other direction of the matrix, as
+// in TestDocCrossCheckAuthzRouteTable).
+func assertEveryClassifiedRouteIsRegistered(t *testing.T, registeredRoutes []string) {
+	t.Helper()
+	isRegistered := make(map[string]bool, len(registeredRoutes))
+	for _, registeredRoute := range registeredRoutes {
+		isRegistered[registeredRoute] = true
+	}
+	classifiedRoutes := make([]string, 0, len(canaryRouteClassification))
+	for classifiedRoute := range canaryRouteClassification {
+		classifiedRoutes = append(classifiedRoutes, classifiedRoute)
+	}
+	sort.Strings(classifiedRoutes)
+	for _, classifiedRoute := range classifiedRoutes {
+		if !isRegistered[classifiedRoute] {
+			t.Errorf("route %s is classified in canaryRouteClassification but not registered in server.go", classifiedRoute)
+		}
+	}
+}
+
+// assertClusterReaderSeesPaymentsEvent is the event/ positive control for
+// plain reads: the cluster reader gets the payments event from the same
+// state read that shows the team reader nothing.
+func assertClusterReaderSeesPaymentsEvent(t *testing.T, clusterReaderURL string) {
+	t.Helper()
+	paymentsEventKey := types.PrefixEvent + "/" + canaryPayments + "-event"
+	code, body := canaryRequest(t, clusterReaderURL, http.MethodGet, "/api/state?prefix=event/")
+	if code != http.StatusOK || !strings.Contains(body, paymentsEventKey) {
+		t.Errorf("GET /api/state?prefix=event/ as the cluster reader answered %d without %s: %s", code, paymentsEventKey, body)
+	}
 }
 
 // canaryRequest sends one request as the reader, bounded by the stream
@@ -247,7 +295,9 @@ func assertClusterOnlyRoute(t *testing.T, serverURL string, route string) {
 }
 
 // teamVisibleReads are the team-visible plain reads the matrix sends; each
-// marked true must show a payments canary.
+// marked true must show a payments canary. event/ is hidden from team readers
+// by design (user decision 2026-12-08), so it shows none; the cluster reader's
+// positive control proves the canary event is there to hide.
 var teamVisibleReads = map[string]bool{
 	"/api/status": true, "/api/status?all=true": true,
 	"/api/state?prefix=desired/": true, "/api/state?prefix=effective/": true, "/api/state?prefix=observed/": true,
@@ -287,9 +337,18 @@ var canaryWatchPrefixes = map[string]string{
 	"event/": "",
 }
 
+// clusterEventStreams are the event streams the cluster reader opens as the
+// positive control, each with the text of the payments change it must send.
+var clusterEventStreams = map[string]string{
+	"/api/watch?prefix=event/": `"key":"` + types.PrefixEvent + "/" + canaryPayments + "-event-" + canaryChangeRevision + `"`,
+	"/api/events/stream":       `"target":"` + canaryPayments + `-svc-0"`,
+}
+
 // assertTeamStreams opens every watch prefix, the event stream and the audit
-// follow while the fixtures change, and checks every line they send.
-func assertTeamStreams(t *testing.T, serverURL string, rawStore store.StateStore) {
+// follow while the fixtures change, and checks every line they send. The
+// cluster reader's event streams, open over the same change, must send the
+// payments event (the positive control for event/).
+func assertTeamStreams(t *testing.T, serverURL string, clusterReaderURL string, rawStore store.StateStore) {
 	t.Helper()
 	streamPaths := []string{"/api/events/stream", "/api/audit?follow=true"}
 	for watchPrefix := range canaryWatchPrefixes {
@@ -297,9 +356,19 @@ func assertTeamStreams(t *testing.T, serverURL string, rawStore store.StateStore
 	}
 	streamBodies := make(map[string]<-chan string, len(streamPaths))
 	for _, streamPath := range streamPaths {
-		streamBodies[streamPath] = readCanaryStream(t, serverURL, streamPath)
+		streamBodies[streamPath] = readCanaryStream(t, serverURL, streamPath,
+			paymentsChangeLine(canaryWatchPrefixes[strings.TrimPrefix(streamPath, "/api/watch?prefix=")]))
+	}
+	clusterStreamBodies := make(map[string]<-chan string, len(clusterEventStreams))
+	for streamPath, paymentsEventText := range clusterEventStreams {
+		clusterStreamBodies[streamPath] = readCanaryStream(t, clusterReaderURL, streamPath, lineContaining(paymentsEventText))
 	}
 	changeCanaryFacts(t, rawStore, canaryChangeRevision)
+	for streamPath, paymentsEventText := range clusterEventStreams {
+		if body := <-clusterStreamBodies[streamPath]; !strings.Contains(body, paymentsEventText) {
+			t.Errorf("stream %s did not send the cluster reader the payments event %s: %s", streamPath, paymentsEventText, body)
+		}
+	}
 	for _, streamPath := range streamPaths {
 		body := <-streamBodies[streamPath]
 		if leaked := leakedCanaries(body); len(leaked) > 0 {
@@ -311,10 +380,27 @@ func assertTeamStreams(t *testing.T, serverURL string, rawStore store.StateStore
 	}
 }
 
-// readCanaryStream opens a stream as the reader and returns a channel that
-// receives its body once the payments change of its prefix arrived, the
+// paymentsChangeLine returns the stop check for the payments change of
+// stopKey (every value written by changeCanaryFacts ends with
+// canaryChangeRevision), or nil when the stream has no stop key.
+func paymentsChangeLine(stopKey string) func(string) bool {
+	if stopKey == "" {
+		return nil
+	}
+	return func(line string) bool {
+		return strings.Contains(line, `"key":"`+stopKey+`"`) && strings.Contains(line, canaryChangeRevision+`","revision"`)
+	}
+}
+
+// lineContaining returns the stop check for a line holding text.
+func lineContaining(text string) func(string) bool {
+	return func(line string) bool { return strings.Contains(line, text) }
+}
+
+// readCanaryStream opens a stream on serverURL and returns a channel that
+// receives its body once a line satisfies isStopLine (nil: never), the
 // stream ended, or the deadline passed.
-func readCanaryStream(t *testing.T, serverURL string, streamPath string) <-chan string {
+func readCanaryStream(t *testing.T, serverURL string, streamPath string, isStopLine func(string) bool) <-chan string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), canaryStreamDeadline)
 	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, serverURL+streamPath, nil)
@@ -326,7 +412,6 @@ func readCanaryStream(t *testing.T, serverURL string, streamPath string) <-chan 
 		bodyChannel <- ""
 		return bodyChannel
 	}
-	stopKey := canaryWatchPrefixes[strings.TrimPrefix(streamPath, "/api/watch?prefix=")]
 	go func() {
 		defer cancel()
 		defer response.Body.Close()
@@ -335,9 +420,8 @@ func readCanaryStream(t *testing.T, serverURL string, streamPath string) <-chan 
 		lineScanner := bufio.NewScanner(response.Body)
 		for lineScanner.Scan() {
 			body.WriteString(lineScanner.Text() + "\n")
-			if stopKey != "" && strings.Contains(lineScanner.Text(), `"key":"`+stopKey+`"`) &&
-				strings.Contains(lineScanner.Text(), canaryChangeRevision+`","revision"`) {
-				break // every value written by changeCanaryFacts ends with canaryChangeRevision
+			if isStopLine != nil && isStopLine(lineScanner.Text()) {
+				break
 			}
 		}
 		bodyChannel <- body.String()

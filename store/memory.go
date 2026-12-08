@@ -29,10 +29,10 @@ var ErrStoreClosed = fmt.Errorf("store closed")
 // before production.
 var ErrTransactionTooLarge = fmt.Errorf("transaction too large")
 
-// TransactionOperationLimit is etcd's default 128-operation transaction cap.
-// MemoryStore enforces it on compares plus operations, so tests surface the
-// overflow production would hit; callers that must never split a write
-// (one instance's fenced deletion, M296 D12) check it before sending.
+// TransactionOperationLimit is etcd's default --max-txn-ops value, 128.
+// Compares count toward it: MemoryStore and the fenced instance deletion
+// (M296 D12) check the sum of compares and both branches' operations. That is
+// stricter than etcd, which checks the compares and each branch separately.
 const TransactionOperationLimit = 128
 
 // factWatcher represents an active watch subscription on the store. Each watcher

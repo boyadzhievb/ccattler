@@ -175,7 +175,7 @@ func (failureController *FailureController) Reconcile(_ context.Context, facts [
 	sortedInstanceIDs := sortedMapKeys(instanceFields)
 	for _, instanceID := range sortedInstanceIDs {
 		fields := instanceFields[instanceID]
-		if fields["job_owner"] != "" {
+		if fields[types.JobOwnerField] != "" {
 			continue
 		}
 		instanceChanges := failureController.processInstanceForRecovery(instanceID, fields, now, cycleCounters, crashLoopCounters)

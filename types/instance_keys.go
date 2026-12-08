@@ -63,9 +63,10 @@ func SelectInstanceKeys(instanceID string, scannedFacts []store.Fact) InstanceKe
 // failed: a key changed after the scan, so the instance was left whole.
 var ErrInstanceChangedSinceScan = errors.New("instance changed since the scan")
 
-// ErrInstanceTooLargeToDelete reports an instance with more keys than one
-// transaction holds: it is left whole, never split.
-var ErrInstanceTooLargeToDelete = errors.New("instance too large for one transaction")
+// errInstanceTooLargeToDelete reports an instance with more keys than one
+// transaction holds: it is left whole, never split. Callers log it as any
+// other failed deletion, so it is not exported (M296 D15).
+var errInstanceTooLargeToDelete = errors.New("instance too large for one transaction")
 
 // DeleteInstanceFenced deletes all of an instance's keys in one transaction,
 // each scanned key compared at its scanned revision. A size over the
@@ -74,7 +75,7 @@ var ErrInstanceTooLargeToDelete = errors.New("instance too large for one transac
 func DeleteInstanceFenced(ctx context.Context, factStore store.StateStore, instanceKeys InstanceKeys) error {
 	compares, deletes := store.BuildFencedDeletion(instanceKeys.ScannedFacts, instanceKeys.UnguardedKeys)
 	if operationCount := len(compares) + len(deletes); operationCount > store.TransactionOperationLimit {
-		return fmt.Errorf("%w: %d operations, limit %d", ErrInstanceTooLargeToDelete, operationCount, store.TransactionOperationLimit)
+		return fmt.Errorf("%w: %d operations, limit %d", errInstanceTooLargeToDelete, operationCount, store.TransactionOperationLimit)
 	}
 	succeeded, transactionError := factStore.Transaction(ctx, compares, deletes, nil)
 	if transactionError != nil {

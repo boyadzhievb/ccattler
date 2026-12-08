@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/boyadzhievb/ccattler/store"
 )
@@ -68,18 +67,4 @@ func checkMarkerDeletesHaveMappings(branch []store.Op) error {
 		}
 	}
 	return nil
-}
-
-// jobOwnerFieldPath is the job marker's field under derived/instance/{id}/.
-const jobOwnerFieldPath = "job_owner"
-
-// JobMarkerInstanceID returns the instance ID of a job marker key
-// derived/instance/{id}/job_owner, and false for any other key.
-func JobMarkerInstanceID(key string) (string, bool) {
-	instancePath, isDerivedInstance := strings.CutPrefix(key, ScanDerivedInstances)
-	if !isDerivedInstance {
-		return "", false
-	}
-	instanceID, isMarker := strings.CutSuffix(instancePath, "/"+jobOwnerFieldPath)
-	return instanceID, isMarker && instanceID != "" && !strings.Contains(instanceID, "/")
 }

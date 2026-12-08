@@ -258,7 +258,7 @@ func computeJobState(jobName string, instanceFields map[string]map[string]string
 	}
 
 	for _, fields := range instanceFields {
-		if fields["job_owner"] != jobName {
+		if fields[types.JobOwnerField] != jobName {
 			continue
 		}
 		instanceState := effectiveInstanceState(fields)

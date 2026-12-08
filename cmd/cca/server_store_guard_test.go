@@ -24,16 +24,18 @@ func storedInterfacePointer(holder any, fieldName string) uintptr {
 }
 
 // TestServerStoreIsGuarded: spec service-ownership, "The store refuses a job
-// marker delete without its mapping" (design D11). The server command's
-// store refuses a direct job marker delete, and the stores built from it
-// hold that same guarded store: the authorized store's inner store and the
-// API server's raw owner, audit and attribution store.
+// marker delete without its mapping" (design D11, D15). It runs
+// buildServerStoreComponents, the code executeServerCommand gets its store
+// and store-backed components from: the store refuses a direct job marker
+// delete, and the authorized store, audit log, event log and the API
+// server's raw owner and audit stores all hold that same guarded store.
 func TestServerStoreIsGuarded(t *testing.T) {
 	ctx := context.Background()
-	serverStore, storeError := createGuardedServerStore(serverCommandConfig{storeBackend: "memory"})
+	storeComponents, storeError := buildServerStoreComponents(serverCommandConfig{storeBackend: "memory"})
 	if storeError != nil {
 		t.Fatal(storeError)
 	}
+	serverStore := storeComponents.factStore
 	defer serverStore.Close()
 	markerKey := types.KeyDerivedJobInstanceOwner("j1")
 	if _, putError := serverStore.Put(ctx, markerKey, []byte("checkout")); putError != nil {
@@ -44,11 +46,17 @@ func TestServerStoreIsGuarded(t *testing.T) {
 	}
 
 	serverStorePointer := reflect.ValueOf(serverStore).Pointer()
-	_, _, authorizedStore := initializeAuthorizationLayer(serverStore)
-	if storedInterfacePointer(authorizedStore, "inner") != serverStorePointer {
-		t.Errorf("the authorized store does not wrap the guarded server store")
+	componentStores := map[string]uintptr{
+		"authorized store": storedInterfacePointer(storeComponents.authorizedStore, "inner"),
+		"audit log":        storedInterfacePointer(storeComponents.auditLog, "stateStore"),
+		"event log":        storedInterfacePointer(storeComponents.eventLog, "factStore"),
 	}
-	statusAPIServer := api.NewServer(authorizedStore)
+	for componentName, componentStorePointer := range componentStores {
+		if componentStorePointer != serverStorePointer {
+			t.Errorf("the %s does not hold the guarded server store", componentName)
+		}
+	}
+	statusAPIServer := api.NewServer(storeComponents.authorizedStore)
 	attachAPIServerLookupStores(statusAPIServer, serverStore)
 	for _, fieldName := range []string{"serviceOwnerStore", "auditStore"} {
 		if storedInterfacePointer(statusAPIServer, fieldName) != serverStorePointer {

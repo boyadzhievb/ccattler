@@ -309,6 +309,34 @@ func createGuardedServerStore(parsedConfig serverCommandConfig) (store.StateStor
 	return types.NewJobMarkerGuardedStore(rawStore), nil
 }
 
+// serverStoreComponents is the server's one guarded store and the components
+// built on it before anything else starts. executeServerCommand takes every
+// store-backed dependency from here (M296 D11, D15).
+type serverStoreComponents struct {
+	factStore       store.StateStore              // factStore is the guarded store every other component gets
+	rbacAuthorizer  *security.RBACAuthorizer      // rbacAuthorizer holds the builtin store-layer roles
+	auditLog        *security.StoreBackedAuditLog // auditLog persists audit entries in factStore
+	authorizedStore *security.AuthorizedStore     // authorizedStore is the API server's store, wrapping factStore
+	eventLog        *types.EventLog               // eventLog persists cluster events in factStore
+}
+
+// buildServerStoreComponents opens the guarded server store and builds the
+// authorization layer and the event log on it. The caller closes factStore.
+func buildServerStoreComponents(parsedConfig serverCommandConfig) (serverStoreComponents, error) {
+	factStore, storeCreationError := createGuardedServerStore(parsedConfig)
+	if storeCreationError != nil {
+		return serverStoreComponents{}, storeCreationError
+	}
+	rbacAuthorizer, auditLog, authorizedStore := initializeAuthorizationLayer(factStore)
+	return serverStoreComponents{
+		factStore:       factStore,
+		rbacAuthorizer:  rbacAuthorizer,
+		auditLog:        auditLog,
+		authorizedStore: authorizedStore,
+		eventLog:        types.NewEventLog(factStore, types.DefaultEventLogMaxEvents),
+	}, nil
+}
+
 // attachAPIServerLookupStores gives the API server its unaudited stores, all
 // the guarded server store: owner and instance lookups (raw so they write no
 // audit entry, M230 group 13), persisted audit entries and the watch
@@ -339,11 +367,12 @@ func executeServerCommand(parsedConfig serverCommandConfig) {
 		os.Exit(1)
 	}
 
-	factStore, storeCreationError := createGuardedServerStore(parsedConfig)
+	storeComponents, storeCreationError := buildServerStoreComponents(parsedConfig)
 	if storeCreationError != nil {
 		fmt.Fprintf(os.Stderr, "error creating %s store: %v\n", parsedConfig.storeBackend, storeCreationError)
 		os.Exit(1)
 	}
+	factStore := storeComponents.factStore
 	defer func() { _ = factStore.Close() }()
 
 	if parsedConfig.storeBackend == "etcd" {
@@ -354,13 +383,11 @@ func executeServerCommand(parsedConfig serverCommandConfig) {
 	defer cancel()
 	reportStoredInvalidServiceNames(ctx, factStore, logging.Default())
 
-	rbacAuthorizer, auditLog, authorizedStore := initializeAuthorizationLayer(factStore)
-
 	serverTLSConfig, clusterCertificateAuthority, enrollmentEnabled := resolveServerTLSConfiguration(ctx, parsedConfig)
 
 	runControllers := !parsedConfig.apiOnly
 	runAPIServer := !parsedConfig.controllersOnly
-	eventLog := types.NewEventLog(factStore, types.DefaultEventLogMaxEvents)
+	eventLog := storeComponents.eventLog
 	// One envelope codec for the secret store, the controllers that seal
 	// system-owned secrets (route-tls, gate-key-migration) and the keyring
 	// migration (Flow 29).
@@ -378,7 +405,7 @@ func executeServerCommand(parsedConfig serverCommandConfig) {
 	}
 
 	if runAPIServer {
-		configureAndStartAPIServer(ctx, factStore, authorizedStore, rbacAuthorizer, auditLog, eventLog, parsedConfig,
+		configureAndStartAPIServer(ctx, factStore, storeComponents.authorizedStore, storeComponents.rbacAuthorizer, storeComponents.auditLog, eventLog, parsedConfig,
 			serverTLSConfig, clusterCertificateAuthority, enrollmentEnabled, secretStore, keyringCodec, verifiedIdentity, tokenSigningIdentity)
 	}
 

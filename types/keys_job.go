@@ -3,7 +3,10 @@
 
 package types
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ScanDesiredJobs is the prefix for scanning all desired job definitions.
 const ScanDesiredJobs = PrefixDesired + "/job/"
@@ -81,7 +84,23 @@ func KeyDerivedJobFailed(jobName string) string {
 // as owned by a job. This prevents the FailureController from replacing it.
 // Path: derived/instance/{instanceID}/job_owner
 func KeyDerivedJobInstanceOwner(instanceID string) string {
-	return fmt.Sprintf("%s/instance/%s/%s", PrefixDerived, instanceID, jobOwnerFieldPath)
+	return fmt.Sprintf("%s/instance/%s/%s", PrefixDerived, instanceID, JobOwnerField)
+}
+
+// JobOwnerField is the job marker's field under derived/instance/{id}/; the
+// controllers read an instance's marker under this field name.
+const JobOwnerField = "job_owner"
+
+// JobMarkerInstanceID returns the instance ID of a job marker key
+// derived/instance/{id}/job_owner, and false for any other key. It is the one
+// parser of the marker key shape (M296 D14).
+func JobMarkerInstanceID(key string) (string, bool) {
+	instancePath, isDerivedInstance := strings.CutPrefix(key, ScanDerivedInstances)
+	if !isDerivedInstance {
+		return "", false
+	}
+	instanceID, isMarker := strings.CutSuffix(instancePath, "/"+JobOwnerField)
+	return instanceID, isMarker && instanceID != "" && !strings.Contains(instanceID, "/")
 }
 
 // ScanDesiredCronJobs is the prefix for scanning all desired cronjob facts.

@@ -28,13 +28,9 @@ const instanceAttributionMaxAttempts = 3
 // between the Get and the compare on every attempt.
 var errInstanceAttributionUnsettled = errors.New("instance service mapping changed during every attribution attempt")
 
-// jobMarkerFieldPath and serviceMappingFieldPath are the field paths of an
-// instance's job marker (under derived/instance/) and service mapping
-// (under observed/instance/).
-const (
-	jobMarkerFieldPath      = "job_owner"
-	serviceMappingFieldPath = "service"
-)
+// serviceMappingFieldPath is the field path of an instance's service mapping
+// under observed/instance/.
+const serviceMappingFieldPath = "service"
 
 // instanceAttribution is what an instance was found to be at one revision.
 type instanceAttribution struct {
@@ -98,7 +94,7 @@ func scanInstanceAttributions(ctx context.Context, attributionStore store.StateS
 func classifyScannedInstances(markerScanRevision int64, markerFacts []store.Fact, mappingFacts []store.Fact) map[string]instanceAttribution {
 	jobInstances := make(map[string]bool)
 	for _, markerFact := range markerFacts {
-		if instanceID, isMarker := instanceFieldKeyID(markerFact.Key, types.ScanDerivedInstances, jobMarkerFieldPath); isMarker {
+		if instanceID, isMarker := types.JobMarkerInstanceID(markerFact.Key); isMarker {
 			jobInstances[instanceID] = true
 		}
 	}

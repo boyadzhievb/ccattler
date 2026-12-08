@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -111,14 +112,29 @@ func (apiServer *Server) executeInstanceGarbageCollection(ctx context.Context) (
 		// One transaction per instance, fenced on the scanned revisions (M296 D7,
 		// D12); a conflict, an oversized instance or an error leaves it whole.
 		instanceKeys := types.SelectInstanceKeys(instanceID, slices.Concat(observedFacts, derivedFacts, placementFacts))
-		if deleteError := types.DeleteInstanceFenced(ctx, apiServer.factStore, instanceKeys); deleteError != nil {
-			logging.Default().Warn("gc: instance left whole", "instance", instanceID, "error", deleteError.Error())
-			continue
+		if apiServer.deleteGCInstanceFenced(ctx, instanceID, instanceKeys) {
+			deletedInstanceIDs = append(deletedInstanceIDs, instanceID)
 		}
-		deletedInstanceIDs = append(deletedInstanceIDs, instanceID)
 	}
 
 	return deletedInstanceIDs, nil
+}
+
+// deleteGCInstanceFenced deletes one instance in its fenced transaction and
+// reports whether it was deleted. An instance changed since the scan is
+// skipped at Info; any other failure is logged at Warn, as /api/gc logged
+// them before M296.
+func (apiServer *Server) deleteGCInstanceFenced(ctx context.Context, instanceID string, instanceKeys types.InstanceKeys) bool {
+	deleteError := types.DeleteInstanceFenced(ctx, apiServer.factStore, instanceKeys)
+	switch {
+	case deleteError == nil:
+		return true
+	case errors.Is(deleteError, types.ErrInstanceChangedSinceScan):
+		logging.Default().Info("gc: instance changed since the scan, skipped", "instance", instanceID)
+	default:
+		logging.Default().Warn("gc: instance deletion failed", "instance", instanceID, "error", deleteError.Error())
+	}
+	return false
 }
 
 // parseGCInstanceFields builds a map of instanceID → field → value from

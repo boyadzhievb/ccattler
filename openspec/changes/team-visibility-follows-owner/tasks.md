@@ -521,11 +521,31 @@ Failing tests first wherever behaviour changes, each recorded red with its faili
   processes thousands of short-lived instances keeps a bounded cache; the mapping deleted alone keeps the
   association and the later deletion is still delivered; the next event after a drop goes through D2; and an
   instance's facts reach the team reader until its deletion is delivered.
-- [ ] 11.2 D14: one job-marker parser in `types/keys_job.go`, used in all four places; `tenant`'s
+- [x] 11.2 D14: one job-marker parser in `types/keys_job.go`, used in all four places; `tenant`'s
   `jobMarkerFieldPath` and the raw `"job_owner"` literals are gone.
-- [ ] 11.3 D15: the canary matrix fails in both directions and has an `event/` positive control; the wiring test
+  Result: `types.JobOwnerField` and `types.JobMarkerInstanceID` moved to types/keys_job.go; used by the guarded
+  store, tenant classifyScannedInstances (jobMarkerFieldPath deleted), the team stream filter, controllers/failure.go
+  and controllers/job.go. No `"job_owner"` literal left in production Go (grep). No behaviour change: the existing
+  tests pass unchanged (`go test -race ./api ./tenant ./types ./store ./controllers ./cmd/cca ./integration` ok).
+  AUTHZ_GRAPH names the parser's location.
+- [x] 11.3 D15: the canary matrix fails in both directions and has an `event/` positive control; the wiring test
   runs the production setup; the two exported errors are checked with `errors.Is` (established log levels) or
   unexported; the `TransactionOperationLimit` comment is corrected.
+  Result: (a) canary matrix: assertEveryClassifiedRouteIsRegistered; red with a bogus classified route: "route
+  /api/bogus-removed-route is classified in canaryRouteClassification but not registered in server.go" (removed).
+  (b) event/ positive control: a cluster-scope workload.read reader sees the payments event through
+  /api/state?prefix=event/, /api/watch?prefix=event/ and /api/events/stream; red with the event fixtures renamed
+  ("... as the cluster reader answered 200 without event/cnry-pay-event", "stream /api/events/stream did not send
+  the cluster reader the payments event"; reverted). (c) wiring: buildServerStoreComponents (store, authorization
+  layer, audit log, event log) is called by executeServerCommand and the test; red with the guard skipped ("the
+  server store deleted a job marker alone (error <nil>); it is not guarded") and with the event log on another
+  store ("the event log does not hold the guarded server store"); both reverted. (d) ErrInstanceChangedSinceScan
+  checked with errors.Is: Info "skipped" in /api/gc (deleteGCInstanceFenced, other failures Warn, as c09bec9) and
+  the tenant collector (other failures Error, as 69b9a4f); errInstanceTooLargeToDelete unexported (no caller
+  treats it apart from other failures). TestManualGCLogsEachFailureKindAtItsLevel red with the old single level
+  ('logged at "WARN", want "INFO"'); TestTenantGCLogsEachFailureKindAtItsLevel red on d9beaf5 ('logged at
+  "ERROR", want "INFO"'). (e) TransactionOperationLimit comment corrected. gofmt -l empty; golangci-lint 0 issues
+  (default and cloudprovider).
 - [ ] 11.4 Update AUTHZ_GRAPH for D13 and D14; repeat 8.1 and 8.2 (lint with both tags, `go test ./... -count=1`) on
   the final commit.
 - [ ] 11.5 Narrow `code-reviewer` pass on the 11.x diff only (user exception to the round limit, 2026-12-08). Record

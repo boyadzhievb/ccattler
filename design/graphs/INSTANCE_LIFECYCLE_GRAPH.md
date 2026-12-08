@@ -627,14 +627,14 @@ InstanceGCController.Reconcile(ctx, facts)                   :73
 
 ### The same keys in /api/gc and the tenant collector (M296 D12)
 ```
-/api/gc executeInstanceGarbageCollection (api/handler_gc.go:58)
-DeleteTenantResources → deleteInstanceAtomically (tenant/garbage_collector_instances.go:79)
-└── types.SelectInstanceKeys → types.DeleteInstanceFenced (types/instance_keys.go:74)
+/api/gc executeInstanceGarbageCollection → deleteGCInstanceFenced (api/handler_gc.go:59, :127)
+DeleteTenantResources → deleteInstanceAtomically (tenant/garbage_collector_instances.go:80)
+└── types.SelectInstanceKeys → types.DeleteInstanceFenced (types/instance_keys.go:75)
     ├── store.BuildFencedDeletion: each scanned key compared at its scanned revision, all keys deleted
-    ├── compares + deletes > store.TransactionOperationLimit (128) → ErrInstanceTooLargeToDelete
-    ├── compares fail → ErrInstanceChangedSinceScan
+    ├── compares + deletes > store.TransactionOperationLimit (128) → errInstanceTooLargeToDelete
+    ├── compares fail → ErrInstanceChangedSinceScan (callers: errors.Is → Info, skipped)
     └── one transaction per instance; any error leaves the instance whole and is reported (logged, not
-        counted); never split, never key by key
+        counted; other failures at Warn in /api/gc, Error in the collector, D15); never split, never key by key
 integration/TestInstanceDeletersRemoveTheSameKeys compares the three deleters.
 ```
 
