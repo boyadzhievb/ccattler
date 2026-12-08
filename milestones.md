@@ -362,6 +362,9 @@ Found on 2026-12-08 during M296 task 5.1; verified in the code.
     deleting on an error.
   - M296 kept the collector correct (`DeleteTenantResources` deletes each instance in one transaction) but did not
     decide its fate.
+  - Unlike `/api/gc` and instance GC, the collector never deletes an instance's `placement/node/{node}/{id}` or
+    `network/allocation/{id}` (seen by the M296 implementer, 2026-12-08). This was true before M296; if the
+    collector is wired in, it must delete them.
 - **Wanted:** decide with the user to either wire the collector into `TenantLifecycle.DeleteTenant` (with failing
   tests for what tenant deletion must remove) or remove it with its tests, then make the docs match. CLAUDE.md's
   no-dead-code rule applies.

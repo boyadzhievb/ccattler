@@ -263,11 +263,24 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
 
 ## 8. Closing (main session, except 8.1-8.2)
 
-- [ ] 8.1 Run `gofmt -l .` (empty) and `golangci-lint run ./...` with the default and `cloudprovider` tags. Record
+- [x] 8.1 Run `gofmt -l .` (empty) and `golangci-lint run ./...` with the default and `cloudprovider` tags. Record
   both.
-- [ ] 8.2 Run `go test ./... -count=1` and record the result; M293's known timeout is recorded, not rerun. Repeat
+  - Main session, on e28dca3 (2026-12-08): `gofmt -l .` printed nothing; `golangci-lint run ./...` and
+    `golangci-lint run --build-tags cloudprovider ./...` both reported 0 issues.
+- [x] 8.2 Run `go test ./... -count=1` and record the result; M293's known timeout is recorded, not rerun. Repeat
   1.3's benchmark on the final commit, put it beside the base numbers in the same scratchpad file, and record the
   change here.
+  - Main session, on e28dca3: `go test ./... -count=1` exit 0. 20 packages ok, 2 without tests (chaos, infra),
+    none failed; M293 did not occur.
+  - Benchmark, 5 runs each: `handoff/m296/bench.txt` (base 69b9a4f) and `handoff/m296/bench_final_e28dca3.txt`.
+    - The `desired/service/` team scan is unchanged: about 105 ms, 1.9 MB and 24.3k allocs per op.
+    - The `placement/instance/` team scan (500 services × 2 instances) went from 7.9 ms, 459 KB and 2.0k allocs
+      to about 55 ms, 742 KB and 6.3k allocs. The base number didn't filter instance facts at all.
+    - The cause is not profiled; it is left to review 8.5, which judges it against design.md's benchmark
+      trade-off.
+  - Push runs on c09bec9 (groups 1-4, 5.1 not yet fixed), all success: Test 48056685313, E2E 48056684880, Security
+    48056684896, Authentication 48056684842, CodeQL 48056685010, Trivy 48056685105. These are iteration runs,
+    not 8.4.
 - [ ] 8.3 By hand on the deploy cluster, with a `team/payments` reader token and a cluster-scope token:
   - every family in the spec through `/api/state` and `/api/watch`;
   - `/api/status`;
