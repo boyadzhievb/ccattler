@@ -252,7 +252,14 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
     `cca images list` must find no nodes (it reads `/api/state?prefix=observed/node/`), with the admin's
     `images list` as the positive control. `cca status` must list `adv-tv-pay` and not `adv-tv-front`. Cleanup
     applies `instances 0` and deletes the user. `run_selftest.sh` passes and `bash -n run.sh` is clean.
-    Not covered: a positive control for the `event/` watch (events during those 20 s are not guaranteed).
+  - Event check, revised 2026-12-08 at the coordinator's request:
+    - Three streams run over the same window, which includes the apply: the team reader's instance watch, the
+      team reader's `watch event/`, and the cluster-scope admin's `watch event/`.
+    - The admin's watch must deliver at least one `"key":"event/` line, otherwise the case fails. The team
+      reader's watch must deliver none.
+    - `run.sh` now starts every `stream:` entry at once and asserts each one; before, it ran only `stream[0]`. An
+      `adv-admin` stream uses the local token.
+    - A stubbed `vmherd` smoke run of the two functions passed. `run_selftest.sh` passes.
 
 ## 8. Closing (main session, except 8.1-8.2)
 

@@ -178,56 +178,76 @@ stage_case_files() {
   done
 }
 
-# Start a case's stream (stream: [{command, as, survive_seconds, end_within,
-# expect_exit, must_contain}]) in the background as its user. On the VM it
-# runs under timeout, so a stream that never ends exits 124 instead of
-# hanging the run. It must still be running after survive_seconds (it
-# survived at least one 30 s re-check).
+# Start a case's streams (stream: [{command, as, survive_seconds, end_within,
+# expect_exit, must_contain, must_not_contain}]) in the background, all at
+# once, so they watch the same window. adv-admin streams use the local
+# token, the others their user's token. On the VM each runs under timeout,
+# so a stream that never ends exits 124 instead of hanging the run. Each must
+# still be running after its survive_seconds (the longest is waited once).
 start_case_stream() {
-  local index="$1" case_identity="$2" stream_as token survive_seconds stream_command
-  STREAM_OUTPUT_FILE=""
-  [[ "$(yq ".[$index].stream // [] | length" "$CASES_FILE")" -gt 0 ]] || return 0
-  stream_command=$(yq ".[$index].stream[0].command" "$CASES_FILE")
-  stream_as=$(yq ".[$index].stream[0].as // \"$case_identity\"" "$CASES_FILE")
-  survive_seconds=$(yq ".[$index].stream[0].survive_seconds // 5" "$CASES_FILE")
-  STREAM_END_WITHIN=$(yq ".[$index].stream[0].end_within // 90" "$CASES_FILE")
-  token="${TOKENS[$stream_as]:-}"
-  [[ -n "$token" ]] || fatal "no token for stream identity $stream_as"
-  STREAM_OUTPUT_FILE=$(mktemp)
-  local stream_limit=$((survive_seconds + STREAM_END_WITHIN))
-  ( vmherd ssh "$CTRL_VM" -- "sudo CCA_TOKEN=$token timeout $stream_limit $CCA $stream_command" \
-      > "$STREAM_OUTPUT_FILE" 2>&1; echo "$?" > "$STREAM_OUTPUT_FILE.exit" ) &
-  sleep "$survive_seconds"
-  STREAM_ENDED_EARLY=false
-  [[ -f "$STREAM_OUTPUT_FILE.exit" ]] && STREAM_ENDED_EARLY=true
-  echo "- Stream \`cca $stream_command\` as $stream_as, still running after ${survive_seconds}s: $([[ $STREAM_ENDED_EARLY == true ]] && echo no || echo yes)" >> "$TRANSCRIPT"
+  local index="$1" case_identity="$2" stream_count stream_index stream_as token survive_seconds stream_command
+  local longest_survive=0 token_prefix output_file
+  STREAM_OUTPUT_FILES=()
+  STREAM_END_WITHINS=()
+  stream_count=$(yq ".[$index].stream // [] | length" "$CASES_FILE")
+  for ((stream_index=0; stream_index<stream_count; stream_index++)); do
+    stream_command=$(yq ".[$index].stream[$stream_index].command" "$CASES_FILE")
+    stream_as=$(yq ".[$index].stream[$stream_index].as // \"$case_identity\"" "$CASES_FILE")
+    survive_seconds=$(yq ".[$index].stream[$stream_index].survive_seconds // 5" "$CASES_FILE")
+    STREAM_END_WITHINS+=("$(yq ".[$index].stream[$stream_index].end_within // 90" "$CASES_FILE")")
+    token_prefix=""
+    if [[ "$stream_as" != "adv-admin" ]]; then
+      token="${TOKENS[$stream_as]:-}"
+      [[ -n "$token" ]] || fatal "no token for stream identity $stream_as"
+      token_prefix="CCA_TOKEN=$token "
+    fi
+    output_file=$(mktemp)
+    STREAM_OUTPUT_FILES+=("$output_file")
+    local stream_limit=$((survive_seconds + STREAM_END_WITHINS[stream_index]))
+    ( vmherd ssh "$CTRL_VM" -- "sudo ${token_prefix}timeout $stream_limit $CCA $stream_command" \
+        > "$output_file" 2>&1; echo "$?" > "$output_file.exit" ) &
+    echo "- Stream $stream_index \`cca $stream_command\` as $stream_as started" >> "$TRANSCRIPT"
+    ((survive_seconds > longest_survive)) && longest_survive=$survive_seconds
+  done
+  ((stream_count > 0)) || return 0
+  sleep "$longest_survive"
+  STREAM_ENDED_EARLY=()
+  for ((stream_index=0; stream_index<stream_count; stream_index++)); do
+    STREAM_ENDED_EARLY+=(false)
+    [[ -f "${STREAM_OUTPUT_FILES[stream_index]}.exit" ]] && STREAM_ENDED_EARLY[stream_index]=true
+    echo "- Stream $stream_index still running after ${longest_survive}s: $([[ ${STREAM_ENDED_EARLY[stream_index]} == true ]] && echo no || echo yes)" >> "$TRANSCRIPT"
+  done
 }
 
-# Wait for the case's stream to end (at most end_within seconds after the
-# steps) and assert its exit code and output like a step.
+# Wait for each of the case's streams to end (at most its end_within seconds
+# after the steps) and assert its exit code and output like a step.
 finish_case_stream() {
-  local index="$1" waited=0 stream_exit stream_output case_name
-  [[ -n "${STREAM_OUTPUT_FILE:-}" ]] || return 0
+  local index="$1" stream_index waited stream_exit stream_output case_name output_file
+  ((${#STREAM_OUTPUT_FILES[@]} > 0)) || return 0
   case_name=$(yq ".[$index].name" "$CASES_FILE")
-  while [[ ! -f "$STREAM_OUTPUT_FILE.exit" && $waited -lt $((STREAM_END_WITHIN + 10)) ]]; do
-    sleep 1
-    waited=$((waited + 1))
+  for stream_index in "${!STREAM_OUTPUT_FILES[@]}"; do
+    output_file="${STREAM_OUTPUT_FILES[stream_index]}"
+    waited=0
+    while [[ ! -f "$output_file.exit" && $waited -lt $((STREAM_END_WITHINS[stream_index] + 10)) ]]; do
+      sleep 1
+      waited=$((waited + 1))
+    done
+    stream_exit=$(cat "$output_file.exit" 2>/dev/null || echo 124)
+    stream_output=$(cat "$output_file")
+    rm -f "$output_file" "$output_file.exit"
+    echo "Stream $stream_index ended ${waited}s after the steps → exit $stream_exit" >> "$TRANSCRIPT"
+    echo '```' >> "$TRANSCRIPT"
+    tail -10 <<< "$stream_output" >> "$TRANSCRIPT"
+    echo '```' >> "$TRANSCRIPT"
+    if [[ "${STREAM_ENDED_EARLY[stream_index]}" == true ]]; then
+      echo "  FAIL  $case_name: stream $stream_index ended before the action (it did not survive a re-check)"
+      echo "**FAIL**: stream $stream_index ended before the action" >> "$TRANSCRIPT"
+      ((FAIL++))
+      continue
+    fi
+    assert_step "$index" "$stream_index" "$stream_exit" "$stream_output" "stream"
   done
-  stream_exit=$(cat "$STREAM_OUTPUT_FILE.exit" 2>/dev/null || echo 124)
-  stream_output=$(cat "$STREAM_OUTPUT_FILE")
-  rm -f "$STREAM_OUTPUT_FILE" "$STREAM_OUTPUT_FILE.exit"
-  STREAM_OUTPUT_FILE=""
-  echo "Stream ended ${waited}s after the steps → exit $stream_exit" >> "$TRANSCRIPT"
-  echo '```' >> "$TRANSCRIPT"
-  tail -10 <<< "$stream_output" >> "$TRANSCRIPT"
-  echo '```' >> "$TRANSCRIPT"
-  if [[ "$STREAM_ENDED_EARLY" == true ]]; then
-    echo "  FAIL  $case_name: stream ended before the action (it did not survive a re-check)"
-    echo "**FAIL**: stream ended before the action" >> "$TRANSCRIPT"
-    ((FAIL++))
-    return 0
-  fi
-  assert_step "$index" 0 "$stream_exit" "$stream_output" "stream"
+  STREAM_OUTPUT_FILES=()
 }
 
 # Start a case's held streams (held_streams: {command, as, count}): count
