@@ -18,10 +18,11 @@ import (
 // scanned owner facts, then from the resolver; a read error is never stored.
 // Not safe for concurrent use: one request or one stream goroutine owns it.
 type ServiceOwnerMemo struct {
-	registry       *TenantRegistry   // registry resolves owners the memo does not hold
-	ownerByService map[string]string // ownerByService holds known owners ("" = platform-owned)
-	isStreamMemo   bool              // isStreamMemo is true for a watch stream: only followed owners are kept
-	followedPrefix string            // followedPrefix is the stream's watch prefix; its owner events update the memo
+	registry         *TenantRegistry   // registry resolves owners the memo does not hold
+	ownerByService   map[string]string // ownerByService holds known owners ("" = platform-owned)
+	isStreamMemo     bool              // isStreamMemo is true for a watch stream: only followed owners are kept
+	followedPrefix   string            // followedPrefix is the stream's watch prefix; its owner events update the memo
+	snapshotRevision int64             // snapshotRevision is the store revision of the followed owners' scan, 0 when none (M296 D4)
 }
 
 // NewServiceOwnerMemo returns a memo for one read (state request, audit
@@ -33,7 +34,8 @@ func NewServiceOwnerMemo(factStore store.StateStore) *ServiceOwnerMemo {
 // NewStreamServiceOwnerMemo returns a memo for one stream on watchPrefix,
 // created after the watch is subscribed. It keeps an owner only when its owner
 // key is under the prefix, so ObserveEvent sees every later change; those
-// owners are read now, other owners at each lookup. A failed read is returned.
+// owners are read now, at snapshotRevision, other owners at each lookup. A
+// failed read is returned.
 func NewStreamServiceOwnerMemo(ctx context.Context, factStore store.StateStore, watchPrefix string) (*ServiceOwnerMemo, error) {
 	ownerMemo := &ServiceOwnerMemo{registry: NewTenantRegistry(factStore), ownerByService: make(map[string]string),
 		isStreamMemo: true, followedPrefix: watchPrefix}
@@ -41,11 +43,12 @@ func NewStreamServiceOwnerMemo(ctx context.Context, factStore store.StateStore, 
 	if !coversOwners {
 		return ownerMemo, nil
 	}
-	scannedFacts, scanError := factStore.Scan(ctx, ownerScanPrefix)
+	scanResult, scanError := factStore.ScanWithRevision(ctx, ownerScanPrefix)
 	if scanError != nil {
 		return nil, fmt.Errorf("reading service owners for the stream: %w", scanError)
 	}
-	ownerMemo.RecordScannedFacts(ownerScanPrefix, scannedFacts)
+	ownerMemo.RecordScannedFacts(ownerScanPrefix, scanResult.Facts)
+	ownerMemo.snapshotRevision = scanResult.Revision
 	return ownerMemo, nil
 }
 

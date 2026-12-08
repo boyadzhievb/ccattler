@@ -55,12 +55,14 @@ func (writer *streamCaptureWriter) capturedBody() string {
 }
 
 // runTeamStream runs streamWatchEventsAsSSE for team payments in a goroutine
-// and returns a channel closed when the stream ends.
-func runTeamStream(ctx context.Context, eventChannel <-chan store.Event, writer *streamCaptureWriter, ownerMemo *tenant.ServiceOwnerMemo) <-chan struct{} {
+// and returns a channel closed when the stream ends. Instance attributions
+// (M296) are read from factStore.
+func runTeamStream(ctx context.Context, eventChannel <-chan store.Event, writer *streamCaptureWriter, ownerMemo *tenant.ServiceOwnerMemo, factStore store.StateStore) <-chan struct{} {
 	streamEnded := make(chan struct{})
+	streamFilter := tenant.NewTeamStreamFilter([]string{"payments"}, ownerMemo, tenant.NewInstanceAttributionMemo(factStore))
 	go func() {
 		defer close(streamEnded)
-		streamWatchEventsAsSSE(ctx, eventChannel, writer, writer, workloadVisibility{teams: []string{"payments"}}, ownerMemo)
+		streamWatchEventsAsSSE(ctx, eventChannel, writer, writer, streamFilter)
 	}()
 	return streamEnded
 }
@@ -93,7 +95,7 @@ func TestTeamWatchEndsWhenEventsAreMissed(t *testing.T) {
 		}
 		_, _ = factStore.Put(ctx, types.KeyDesiredServiceOwner("checkout"), []byte("frontend"))
 		writer := newStreamCaptureWriter()
-		streamEnded := runTeamStream(ctx, eventChannel, writer, ownerMemo)
+		streamEnded := runTeamStream(ctx, eventChannel, writer, ownerMemo, factStore)
 		for range defaultWatchSubscriberBuffer { // the buffered events are delivered
 			select {
 			case <-writer.flushed:
@@ -132,7 +134,7 @@ func TestTeamWatchEndsWhenEventsAreMissed(t *testing.T) {
 		eventChannel <- store.Event{Type: store.EventPut, Fact: store.Fact{Key: leakedFact, Value: []byte("frontend-only")}}
 		close(eventChannel)
 		writer := newStreamCaptureWriter()
-		<-runTeamStream(ctx, eventChannel, writer, ownerMemo)
+		<-runTeamStream(ctx, eventChannel, writer, ownerMemo, factStore)
 		if strings.Contains(writer.capturedBody(), leakedFact) {
 			t.Errorf("a payments stream opened after the move got %s", leakedFact)
 		}
@@ -158,7 +160,7 @@ func assertTeamStreamEndsOn(t *testing.T, missedEventType store.EventType, leake
 	eventChannel <- store.Event{Type: missedEventType}
 	eventChannel <- store.Event{Type: store.EventPut, Fact: store.Fact{Key: leakedFact, Value: []byte("frontend-only")}}
 	writer := newStreamCaptureWriter()
-	streamEnded := runTeamStream(ctx, eventChannel, writer, ownerMemo)
+	streamEnded := runTeamStream(ctx, eventChannel, writer, ownerMemo, factStore)
 	select {
 	case <-streamEnded:
 	case <-ctx.Done():

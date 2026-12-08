@@ -9,7 +9,6 @@ import (
 
 	"github.com/boyadzhievb/ccattler/security"
 	"github.com/boyadzhievb/ccattler/store"
-	"github.com/boyadzhievb/ccattler/types"
 )
 
 // IsPlatformPrincipal returns true if the principal should see all resources.
@@ -58,19 +57,32 @@ func isOwnerOneOfTeams(ownerTenant string, teamNames []string) bool {
 	return ownerTenant != "" && slices.Contains(teamNames, ownerTenant)
 }
 
-// ScanVisibleToTeams scans the prefix and keeps only the facts visible to one
-// of the given teams (IsFactVisibleToTeams), with the caller's one-read owner
-// memo filled from the scanned owner facts (D12). The caller decides the teams
-// and the memo's store (the API server's unaudited owner store, M230 group 13).
-func ScanVisibleToTeams(ctx context.Context, factStore store.StateStore, ownerMemo *ServiceOwnerMemo, prefix string, teamNames []string) ([]store.Fact, error) {
+// ScanVisibleToTeams scans the prefix on factStore (the reader's own,
+// audited request) and keeps only the facts visible to one of the teams.
+// Owners come from the memo filled with the scanned owner facts (D12); a
+// prefix that can hold instance facts first loads the D3 table into
+// instanceMemo. Any lookup error fails the whole scan (Flow 25).
+func ScanVisibleToTeams(ctx context.Context, factStore store.StateStore, ownerMemo *ServiceOwnerMemo, instanceMemo *InstanceAttributionMemo, prefix string, teamNames []string) ([]store.Fact, error) {
+	if len(teamNames) == 0 {
+		return nil, nil
+	}
 	facts, err := factStore.Scan(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
 	ownerMemo.RecordScannedFacts(prefix, facts)
+	if prefixOverlapsInstanceFamily(prefix) {
+		if _, tableError := instanceMemo.loadSnapshotTable(ctx); tableError != nil {
+			return nil, tableError
+		}
+	}
 	var visibleFacts []store.Fact
 	for _, fact := range facts {
-		if IsFactVisibleToTeams(ctx, fact.Key, teamNames, ownerMemo) {
+		visible, lookupError := IsFactVisibleToTeams(ctx, fact.Key, teamNames, ownerMemo, instanceMemo)
+		if lookupError != nil {
+			return nil, lookupError
+		}
+		if visible {
 			visibleFacts = append(visibleFacts, fact)
 		}
 	}
@@ -78,18 +90,30 @@ func ScanVisibleToTeams(ctx context.Context, factStore store.StateStore, ownerMe
 }
 
 // IsFactVisibleToTeams reports whether a fact key is visible to any of the
-// given teams. A desired/service/ fact is visible when its service's owner is
-// one of the teams; an owner read error hides it (fail closed). Other prefixes
-// are visible to every team (their per-service filtering is M296). No teams
-// sees nothing.
-func IsFactVisibleToTeams(ctx context.Context, factKey string, teamNames []string, ownerMemo *ServiceOwnerMemo) bool {
+// given teams (M296 D1): the key is classified by the allowlist; a
+// service-keyed fact follows its service's owner, an instance-keyed fact the
+// owner of the service it is a service instance of (D2, D3); any other key,
+// a job or unmapped instance, and no teams see nothing. A lookup error is
+// returned with false, for the caller to fail closed (D5).
+func IsFactVisibleToTeams(ctx context.Context, factKey string, teamNames []string, ownerMemo *ServiceOwnerMemo, instanceMemo *InstanceAttributionMemo) (bool, error) {
 	if len(teamNames) == 0 {
-		return false
+		return false, nil
 	}
-	serviceName, _, isServiceKey := types.SplitServiceFactKey(factKey, types.ScanDesiredServices)
-	if !isServiceKey {
-		return true
+	attribution := classifyFactKey(factKey)
+	serviceName := attribution.serviceName
+	switch attribution.kind {
+	case factUnattributed:
+		return false, nil
+	case factInstanceKeyed:
+		instanceServiceName, isServiceInstance, lookupError := instanceMemo.ServiceOf(ctx, attribution.instanceID)
+		if lookupError != nil || !isServiceInstance {
+			return false, lookupError
+		}
+		serviceName = instanceServiceName
 	}
 	ownerTenant, ownerError := ownerMemo.OwnerOf(ctx, serviceName)
-	return ownerError == nil && isOwnerOneOfTeams(ownerTenant, teamNames)
+	if ownerError != nil {
+		return false, ownerError
+	}
+	return isOwnerOneOfTeams(ownerTenant, teamNames), nil
 }

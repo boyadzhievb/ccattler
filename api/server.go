@@ -598,7 +598,9 @@ func (apiServer *Server) handleState(responseWriter http.ResponseWriter, request
 		// A key outside the caller's teams answers like a missing key, so the
 		// response does not reveal which other teams' facts exist.
 		fact, err := apiServer.factStore.Get(requestContext, singleKey)
-		if err != nil || !visibility.allowsFactKey(requestContext, singleKey, tenant.NewServiceOwnerMemo(apiServer.serviceOwnerStore)) {
+		visible, lookupError := visibility.allowsFactKey(requestContext, singleKey,
+			tenant.NewServiceOwnerMemo(apiServer.serviceOwnerStore), tenant.NewInstanceAttributionMemo(apiServer.serviceOwnerStore))
+		if err != nil || lookupError != nil || !visible {
 			writeJSONError(responseWriter, fmt.Sprintf("key not found: %s", singleKey), http.StatusNotFound)
 			return
 		}
@@ -624,7 +626,8 @@ func (apiServer *Server) handleState(responseWriter http.ResponseWriter, request
 	if visibility.allTeams {
 		facts, err = apiServer.factStore.Scan(requestContext, prefix)
 	} else {
-		facts, err = tenant.ScanVisibleToTeams(requestContext, apiServer.factStore, tenant.NewServiceOwnerMemo(apiServer.serviceOwnerStore), prefix, visibility.teams)
+		facts, err = tenant.ScanVisibleToTeams(requestContext, apiServer.factStore, tenant.NewServiceOwnerMemo(apiServer.serviceOwnerStore),
+			tenant.NewInstanceAttributionMemo(apiServer.serviceOwnerStore), prefix, visibility.teams)
 	}
 	if err != nil {
 		writeJSONError(responseWriter, err.Error(), http.StatusInternalServerError)
@@ -839,19 +842,16 @@ func (apiServer *Server) handleWatch(responseWriter http.ResponseWriter, request
 		return
 	}
 	defer releaseStreamSlot()
-	eventChannel, flusher, setupOK := apiServer.setupWatchStream(responseWriter, request)
-	if !setupOK {
+	prefix, flusher, validRequest := validateWatchRequest(responseWriter, request)
+	if !validRequest {
 		return
 	}
-	// Owners are read after subscribing and before the stream opens, so every
-	// later owner change arrives as an event (D12). A cluster reader needs none.
-	ownerMemo := tenant.NewServiceOwnerMemo(apiServer.serviceOwnerStore)
-	if !visibility.allTeams {
-		var memoError error
-		if ownerMemo, memoError = tenant.NewStreamServiceOwnerMemo(request.Context(), apiServer.serviceOwnerStore, request.URL.Query().Get("prefix")); memoError != nil {
-			writeJSONError(responseWriter, "watch: "+memoError.Error(), http.StatusInternalServerError)
-			return
-		}
+	watchContext, cancelWatch := context.WithCancel(request.Context())
+	defer cancelWatch()
+	eventChannel, streamFilter, watchError := apiServer.openWatchStream(watchContext, prefix, visibility)
+	if watchError != nil {
+		writeJSONError(responseWriter, "watch: "+watchError.Error(), http.StatusInternalServerError)
+		return
 	}
 
 	activeWatches.Inc()
@@ -862,49 +862,44 @@ func (apiServer *Server) handleWatch(responseWriter http.ResponseWriter, request
 	responseWriter.Header().Set("Connection", "keep-alive")
 	flusher.Flush()
 
-	streamWatchEventsAsSSE(request.Context(), eventChannel, responseWriter, flusher, visibility, ownerMemo)
+	streamWatchEventsAsSSE(watchContext, eventChannel, responseWriter, flusher, streamFilter)
 }
 
-// setupWatchStream validates the watch request and subscribes to the store
-// watch. Returns the event channel, flusher, and true on success. Writes an
-// error response and returns false on failure. The caller holds the slot.
-func (apiServer *Server) setupWatchStream(responseWriter http.ResponseWriter, request *http.Request) (<-chan store.Event, http.Flusher, bool) {
+// validateWatchRequest checks the watch prefix and that the writer can
+// stream. Returns the prefix, the flusher and true, or writes an error
+// response and returns false.
+func validateWatchRequest(responseWriter http.ResponseWriter, request *http.Request) (string, http.Flusher, bool) {
 	prefix := request.URL.Query().Get("prefix")
 	if prefix == "" {
 		writeJSONError(responseWriter, "prefix parameter required", http.StatusBadRequest)
-		return nil, nil, false
+		return "", nil, false
 	}
 	if !isReadableStatePrefix(prefix) {
 		writeJSONError(responseWriter, "access denied: prefix is not readable through the watch API", http.StatusForbidden)
-		return nil, nil, false
+		return "", nil, false
 	}
-
 	flusher, ok := responseWriter.(http.Flusher)
 	if !ok {
 		writeJSONError(responseWriter, "streaming not supported", http.StatusInternalServerError)
-		return nil, nil, false
+		return "", nil, false
 	}
+	return prefix, flusher, true
+}
 
-	watchContext, cancelWatch := context.WithCancel(request.Context())
-	var eventChannel <-chan store.Event
-	var watchError error
+// openWatchStream subscribes the watch. A cluster-scope stream uses the
+// shared watch multiplexer (or the store) and needs no filter. A team stream
+// takes its snapshot and opens its own store watch from the snapshot's next
+// revision on the unaudited lookup store (M296 D4); its filter is returned.
+func (apiServer *Server) openWatchStream(watchContext context.Context, prefix string, visibility workloadVisibility) (<-chan store.Event, *tenant.TeamStreamFilter, error) {
+	if !visibility.allTeams {
+		return tenant.OpenTeamFactStream(watchContext, apiServer.serviceOwnerStore, prefix, visibility.teams)
+	}
 	if apiServer.watchMultiplexer != nil {
-		eventChannel, watchError = apiServer.watchMultiplexer.Subscribe(watchContext, prefix)
-	} else {
-		eventChannel, watchError = apiServer.factStore.Watch(watchContext, prefix, store.WatchOption{Prefix: true})
+		eventChannel, subscribeError := apiServer.watchMultiplexer.Subscribe(watchContext, prefix)
+		return eventChannel, nil, subscribeError
 	}
-	if watchError != nil {
-		cancelWatch()
-		writeJSONError(responseWriter, "watch: "+watchError.Error(), http.StatusInternalServerError)
-		return nil, nil, false
-	}
-
-	go func() {
-		<-request.Context().Done()
-		cancelWatch()
-	}()
-
-	return eventChannel, flusher, true
+	eventChannel, watchError := apiServer.factStore.Watch(watchContext, prefix, store.WatchOption{Prefix: true})
+	return eventChannel, nil, watchError
 }
 
 // isMissedEventsSignal reports whether event says the watch lost events: the
@@ -913,51 +908,79 @@ func isMissedEventsSignal(event store.Event) bool {
 	return event.Type == store.EventOverflow || event.Type == store.EventCompacted
 }
 
+// errTeamWatchChannelClosed ends a team stream whose store watch closed
+// while the request was still open: later events would be lost.
+var errTeamWatchChannelClosed = errors.New("the store watch closed")
+
 // streamWatchEventsAsSSE reads events from the watch channel and writes them
 // as Server-Sent Events until the channel closes or the request context ends.
-// Every event updates ownerMemo before it is filtered, so an owner change
-// moves visibility from the next event on (D12). A team stream ends when
-// events may have been missed (isMissedEventsSignal); a cluster one goes on.
+// A nil streamFilter is a cluster-scope stream: it skips missed-event
+// signals. A team stream asks its filter for every event (owner changes move
+// visibility from the next event on, D12) and ends with the close frame when
+// events may have been missed or a lookup failed (M296 D5).
 func streamWatchEventsAsSSE(requestContext context.Context, eventChannel <-chan store.Event, responseWriter http.ResponseWriter, flusher http.Flusher,
-	visibility workloadVisibility, ownerMemo *tenant.ServiceOwnerMemo) {
+	streamFilter *tenant.TeamStreamFilter) {
 	for {
 		select {
 		case <-requestContext.Done():
 			return
 		case event, open := <-eventChannel:
 			if !open {
+				if streamFilter != nil && requestContext.Err() == nil {
+					endTeamWatchStream(responseWriter, flusher, errTeamWatchChannelClosed)
+				}
 				return
 			}
-			if isMissedEventsSignal(event) {
-				if !visibility.allTeams {
-					return // the owners it filters by may be stale: the client reconnects (M230)
-				}
-				continue
+			deliver, admitError := admitWatchEvent(requestContext, event, streamFilter)
+			if admitError != nil {
+				endTeamWatchStream(responseWriter, flusher, admitError)
+				return
 			}
-			ownerMemo.ObserveEvent(event)
-			if !isReadableFactKey(event.Fact.Key) || !visibility.allowsFactKey(requestContext, event.Fact.Key, ownerMemo) {
-				continue
+			if deliver {
+				writeWatchEventAsSSE(responseWriter, flusher, event)
 			}
-			eventType := "put"
-			if event.Type == store.EventDelete {
-				eventType = "delete"
-			}
-			watchEvent := struct {
-				Type     string `json:"type"`
-				Key      string `json:"key"`
-				Value    string `json:"value"`
-				Revision int64  `json:"revision"`
-			}{
-				Type:     eventType,
-				Key:      event.Fact.Key,
-				Value:    string(event.Fact.Value),
-				Revision: event.Fact.Revision,
-			}
-			eventBytes, _ := json.Marshal(watchEvent)
-			_, _ = fmt.Fprintf(responseWriter, "data: %s\n\n", eventBytes)
-			flusher.Flush()
 		}
 	}
+}
+
+// admitWatchEvent decides whether event is delivered: a cluster stream
+// delivers every readable fact event; a team stream also needs its filter's
+// yes, and returns the filter's error when the stream must end.
+func admitWatchEvent(requestContext context.Context, event store.Event, streamFilter *tenant.TeamStreamFilter) (bool, error) {
+	if streamFilter == nil {
+		return !isMissedEventsSignal(event) && isReadableFactKey(event.Fact.Key), nil
+	}
+	visible, admitError := streamFilter.AdmitEvent(requestContext, event)
+	return visible && isReadableFactKey(event.Fact.Key), admitError
+}
+
+// endTeamWatchStream logs why a team stream ends and sends the close frame,
+// so the client sees a forced end, never a normal end of stream (M296 D5).
+func endTeamWatchStream(responseWriter http.ResponseWriter, flusher http.Flusher, endCause error) {
+	logging.Default().Info("team watch stream ended", "reason", string(streamClosedEventsMayBeMissed), "detail", endCause.Error())
+	writeSSECloseFrame(responseWriter, flusher, streamClosedEventsMayBeMissed)
+}
+
+// writeWatchEventAsSSE writes one fact event as an SSE data line.
+func writeWatchEventAsSSE(responseWriter http.ResponseWriter, flusher http.Flusher, event store.Event) {
+	eventType := "put"
+	if event.Type == store.EventDelete {
+		eventType = "delete"
+	}
+	watchEvent := struct {
+		Type     string `json:"type"`
+		Key      string `json:"key"`
+		Value    string `json:"value"`
+		Revision int64  `json:"revision"`
+	}{
+		Type:     eventType,
+		Key:      event.Fact.Key,
+		Value:    string(event.Fact.Value),
+		Revision: event.Fact.Revision,
+	}
+	eventBytes, _ := json.Marshal(watchEvent)
+	_, _ = fmt.Fprintf(responseWriter, "data: %s\n\n", eventBytes)
+	flusher.Flush()
 }
 
 // restartInstanceRequest is the JSON body for POST /api/restart.

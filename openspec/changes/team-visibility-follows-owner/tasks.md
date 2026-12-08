@@ -6,7 +6,7 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Write every test the spec names. The api tests are wired like production (an audited `factStore`, the raw
+- [x] 1.1 Write every test the spec names. The api tests are wired like production (an audited `factStore`, the raw
   store for lookups, the watch multiplexer set), as in `api/TestAuditFollowOwnerLookupsWriteNoAuditEntries`:
   - `api/TestTeamReaderSeesEveryServiceFamilyByOwner`, `api/TestTeamReaderSeesInstanceFactsThroughTheirService`;
   - `api/TestJobInstanceNamedLikeAServiceIsHiddenFromTeams`, `api/TestInstanceWithoutReadableServiceIsHidden`;
@@ -28,40 +28,100 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
 
   Run them on the base commit and record each one failing, with its failing assertion, here. A test that passes on
   the base commit is recorded with the reason, and its scenario is checked against the code before going on.
-- [ ] 1.2 The four kept scenarios still pass on the base commit (`TestTeamReaderSeesServicesItsTenantOwns`,
+
+  Result (base 69b9a4f plus the new test files, 2026-12-08; full output in
+  `handoff/m296/red_group1.txt`): 18 of 19 tests fail, 1 passes as the planned guard. The tenant tests reach the
+  package API through `tenant/visibility_adapter_test.go` (the only file changed when the API changes). Two test
+  bugs of my own were fixed before recording (a watch rewrote checkout's owner; gc was expected to delete telemetry,
+  which instance GC does not either); the rerun is in the same file.
+  - `TestJobCreatedDuringAttributionIsNeverAServiceInstance`: 8/8 subtests fail, "the payments reader got the job
+    instance's placement" / "scan returned" / "stream admitted", and "the attribution made no read ...".
+  - `TestJobDeletedDuringAttributionIsNeverAServiceInstance`: 9/9 subtests fail, same assertions.
+  - `TestTeamReaderSeesEveryServiceFamilyByOwner`: "payments scan of effective/service/: ... want exactly
+    checkout's"; "payments read of effective/service/web/instances: HTTP 200, want 404"; watch "delivered ... admin".
+  - `TestTeamReaderSeesInstanceFactsThroughTheirService`: scan of observed/instance/ returns web-b2, j1, orphan;
+    "payments read of observed/instance/web-b2: HTTP 200, want 404"; watch "delivered put observed/instance/web-b2".
+  - `TestJobInstanceNamedLikeAServiceIsHiddenFromTeams`: "payments read of the job instance's ...: HTTP 200, want
+    404"; scan and watch return checkout-j1.
+  - `TestInstanceWithoutReadableServiceIsHidden`: "payments read of placement/instance/orphan-o1: HTTP 200, want
+    404"; "payments read of placement/instance/checkout-e1: HTTP 200"; "scan with observed/instance/ failing: HTTP
+    200"; "watch delivered put placement/instance/checkout-e2".
+  - `TestManualGCRemovesEachInstanceInOneTransaction`: "gc reported checkout-j1 deleted although its deletion
+    failed"; "3 of 9 keys of checkout-j1 remain"; "after gc web-s1 keys remain: [network/allocation/web-s1]" (the
+    api-server store role may not delete `network/allocation/`, so today's key-by-key delete of it is refused).
+  - `TestManualGCSkipsInstanceChangedSinceScan`: both subtests "gc reported checkout-s2 deleted although it changed
+    after the scan".
+  - `TestManualGCCollectsOnlyTheExactInstancesKeys`: PASSES on base, as planned: `collectInstanceFactKeys`
+    (api/handler_gc.go:194, :199) already matches the exact ID or ID + "/". Recorded as a guard.
+  - `TestWatchInstanceFactsFollowOwnerChange`: "payments watch got checkout-a1's put = after written after checkout
+    moved to frontend".
+  - `TestInstanceAttributionLookupsWriteNoAuditEntries`: "payments scan of placement/instance/: keys [... web-b2],
+    want checkout-a1's and not web-b2's". Its audit assertions pass on base (base makes no attribution lookups);
+    the content assertion is what fails.
+  - `TestTeamWatchStartupHasNoGap`: "payments stream delivered web-c9's put"; "the stream read no mapping snapshot
+    before it subscribed".
+  - `TestTeamWatchFollowsOwnedInstanceUntilDeleted`: "payments stream delivered web-b2's put" (both prefixes).
+  - `TestTeamWatchEndsOnVisibilityLookupError`: 3/3 subtests "delivered put observed/instance/checkout-e5/service
+    although its lookup failed"; "did not end after the lookup failed".
+  - `TestForcedTeamWatchEndSendsCloseFrame`: 2/2 subtests "the payments stream did not end".
+  - `cmd/cca/TestWatchReportsForcedTeamStreamEnd`: "exit 0 stderr \"\", want 1 and the reason".
+  - `TestUnattributedFamiliesAreHiddenFromTeamReaders`: for all 10 prefixes "payments scan of ...: keys [...], want
+    none", "payments read of ...: HTTP 200, want 404", "payments watch of ... delivered".
+  - `TestTeamStatusShowsOnlyOwnedServicesData`: "payments networking [admin checkout web]"; "payments instances
+    [checkout-a1 checkout-j1]"; "payments got 1 volumes and 1 cloud identities"; "node counts map[node-1:2 ...]";
+    "checkout running count 2, want 1".
+  - `TestTeamStatusNodeEntriesCarryOnlyAggregateHealth`: "payments node node-1 counts 2 instances, want 1". Its
+    field-set assertion passes on base (NodeStatus holds only aggregate fields today); the count fails.
+- [x] 1.2 The four kept scenarios still pass on the base commit (`TestTeamReaderSeesServicesItsTenantOwns`,
   `TestPlatformOwnedServiceVisibleOnlyAtClusterScope`, `TestWatchFollowsOwnerChange`,
   `TestTeamWatchEndsWhenEventsAreMissed`). Record the command and result.
-- [ ] 1.3 Add an instance-family case to `api/state_visibility_benchmark_test.go`: a team scan of
+  - `go test ./api -count=1 -run 'TestTeamReaderSeesServicesItsTenantOwns|TestPlatformOwnedServiceVisibleOnlyAtClusterScope|TestWatchFollowsOwnerChange|TestTeamWatchEndsWhenEventsAreMissed' -v`
+    on base: 4 PASS, `ok` (in `handoff/m296/red_group1.txt`).
+- [x] 1.3 Add an instance-family case to `api/state_visibility_benchmark_test.go`: a team scan of
   `placement/instance/` over the existing 500 services with 2 instances each.
   - Record `go test ./api -run '^$' -bench StateScanAsTeamReader -benchmem -count=5` on the base commit, both cases,
     in a scratchpad file, and name the file here.
+  - Added `BenchmarkStateScanAsTeamReaderInstanceFamily` (shared seeding helper). Base numbers in
+    `handoff/m296/bench.txt`: desired/service/ ~105 ms/op, 1.93 MB/op, 24,345 allocs/op; placement/instance/
+    ~7.9 ms/op, 459 KB/op, 2,047 allocs/op.
 
 ## 2. Classification (tenant)
 
-- [ ] 2.1 D1: one allowlist table of attributable key families (service-keyed with their splitter, instance-keyed
+- [x] 2.1 D1: one allowlist table of attributable key families (service-keyed with their splitter, instance-keyed
   with their ID position) and one classifier over it.
   - `tenant/TestClassifyFactKeyFamilies` covers every family in the spec, cloud load-balancer keys (unattributed)
     and a made-up `observed/newarea/x` (unattributed).
   - The guard test `tenant/TestEveryReadableKeyFamilyIsClassifiedOnPurpose` checks every key builder and scan prefix
     in `types/` under a readable root: each is in the table or on the explicit hidden list.
-- [ ] 2.2 D2: the single-instance check.
+  - Result: `tenant/fact_attribution.go` (`attributableKeyFamilies`, `classifyFactKey`); both tests in
+    `tenant/fact_attribution_test.go` pass. The guard parses `types/*.go` (constants, `+`, `fmt.Sprintf`), renders
+    ≥300 keys, and its hidden list is `hiddenKeyFamilyPrefixes` in the test file.
+- [x] 2.2 D2: the single-instance check.
   - Its steps are: `Get` the mapping; run a compare-only `Transaction` (mapping at its mod revision, marker absent);
     on failure `Get` the marker; at most 3 attempts; all on the raw store.
   - `tenant/TestCompareOnlyTransactionWritesNothing` covers the memory store: no revision change, no event. The
     etcd store gets the same check if the store tests reach etcd.
   - The group 1 interleaving tests pass for the single-key path.
-- [ ] 2.3 D3: the table from `ScanWithRevision` of the markers (R1), then of the mappings. A mapping with
+  - Result: `resolveInstanceAtOneRevision` in `tenant/instance_attribution.go`; `TestCompareOnlyTransactionWritesNothing`
+    passes (memory store only: the unit tests do not reach etcd); the single-key interleaving subtests pass.
+- [x] 2.3 D3: the table from `ScanWithRevision` of the markers (R1), then of the mappings. A mapping with
   `CreateRevision` ≤ R1 is classified from it, and a later one goes through D2.
   - `tenant/TestInstanceTableClassifiesOnlyMappingsCreatedByMarkerScan` passes.
   - The group 1 interleaving tests pass for the scan path.
-- [ ] 2.4 `IsFactVisibleToTeams` uses the classifier and D2/D3, and returns lookup errors to its caller (D5) instead
+  - Result: `scanInstanceAttributions`/`classifyScannedInstances`; the test and the scan subtests pass.
+- [x] 2.4 `IsFactVisibleToTeams` uses the classifier and D2/D3, and returns lookup errors to its caller (D5) instead
   of a bare false. Update its doc comment and remove the "M296" note. Record `go test ./tenant -count=1`.
+  - Result: signature `(bool, error)` with an `*InstanceAttributionMemo`; note removed. `go test ./tenant -count=1`
+    → ok (97 tests and subtests pass, all 17 interleaving subtests among them).
 
 ## 3. State and watch (api)
 
-- [ ] 3.1 `handleState`: a single key uses D2 and answers 404 when hidden; a scan builds the D3 table when its prefix
+- [x] 3.1 `handleState`: a single key uses D2 and answers 404 when hidden; a scan builds the D3 table when its prefix
   overlaps an instance family, and answers 500 when that fails. Group 1's state tests pass; record them.
-- [ ] 3.2 `handleWatch` for a team reader, D4:
+  - Result: `TestTeamReaderSeesEveryServiceFamilyByOwner`, `TestTeamReaderSeesInstanceFactsThroughTheirService`,
+    `TestUnattributedFamiliesAreHiddenFromTeamReaders`, `TestInstanceWithoutReadableServiceIsHidden` pass. The state
+    and watch parts of `TestJobInstanceNamedLikeAServiceIsHiddenFromTeams` pass; its status part waits for group 4.
+- [x] 3.2 `handleWatch` for a team reader, D4:
   - take the snapshot (owners when followed, markers, mappings);
   - open a direct store watch with `StartRevision` = the first snapshot revision + 1, not through the multiplexer.
     Cluster-scope streams keep the multiplexer;
@@ -70,12 +130,23 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
 
   `api/TestTeamWatchStartupHasNoGap`, `api/TestTeamWatchFollowsOwnedInstanceUntilDeleted` and the stream path of the
   interleaving tests pass.
-- [ ] 3.3 D5: a team stream that misses an event, hits compaction or fails a lookup sends the close frame with the
+  - Result: `tenant.OpenTeamFactStream` (snapshot, then a direct `Watch` from the first snapshot revision + 1);
+    `Server.openWatchStream` keeps the multiplexer for cluster scope. The named tests and the stream subtests pass.
+- [x] 3.3 D5: a team stream that misses an event, hits compaction or fails a lookup sends the close frame with the
   reason "events may have been missed; reconnect", through the M216 frame path. `cca watch` prints it and exits
   non-zero. `api/TestForcedTeamWatchEndSendsCloseFrame`, `cmd/cca/TestWatchReportsForcedTeamStreamEnd` and
   `api/TestTeamWatchEndsOnVisibilityLookupError` pass.
-- [ ] 3.4 `api/TestInstanceAttributionLookupsWriteNoAuditEntries` and the M230 audit and watch tests pass. Record
+  - Result: `streamClosedEventsMayBeMissed` sent by `endTeamWatchStream` through the shared `writeSSECloseFrame`
+    (also used by `streamResponseWriter.writeCloseFrame`); an unexpected watch-channel close ends the same way. The
+    three tests pass.
+- [x] 3.4 `api/TestInstanceAttributionLookupsWriteNoAuditEntries` and the M230 audit and watch tests pass. Record
   `go test ./api ./cmd/cca -count=1`.
+  - Result: `go test ./cmd/cca -count=1` → ok. `go test ./api -count=1` → only the group 4/5 tests fail
+    (`TestTeamStatus*`, `TestManualGC*` except the a1/a10 guard, and the status part of
+    `TestJobInstanceNamedLikeAServiceIsHiddenFromTeams`); these files stay uncommitted until their groups pass.
+  - Test fixes during group 3 (my test bugs, re-recorded red on a 69b9a4f worktree in `red_group1.txt`): the watch
+    rewrites in `TestTeamReaderSeesInstanceFactsThroughTheirService` and `TestJobInstanceNamedLikeAServiceIsHiddenFromTeams`
+    no longer rewrite instance mappings (a rewrite moves the instance to another service).
 
 ## 4. Status (api/status.go)
 

@@ -29,9 +29,14 @@ func (visibility workloadVisibility) isEmpty() bool {
 
 // allowsFactKey reports whether a fact key is visible: everything for a
 // cluster-scope grant, otherwise the tenant package's per-key team filter,
-// which reads service owners through ownerMemo (D11, D12).
-func (visibility workloadVisibility) allowsFactKey(ctx context.Context, factKey string, ownerMemo *tenant.ServiceOwnerMemo) bool {
-	return visibility.allTeams || tenant.IsFactVisibleToTeams(ctx, factKey, visibility.teams, ownerMemo)
+// which reads owners through ownerMemo (D11, D12) and instance attributions
+// through instanceMemo (M296 D2). A lookup error is returned with false.
+func (visibility workloadVisibility) allowsFactKey(ctx context.Context, factKey string, ownerMemo *tenant.ServiceOwnerMemo,
+	instanceMemo *tenant.InstanceAttributionMemo) (bool, error) {
+	if visibility.allTeams {
+		return true, nil
+	}
+	return tenant.IsFactVisibleToTeams(ctx, factKey, visibility.teams, ownerMemo, instanceMemo)
 }
 
 // resolveWorkloadVisibility derives a principal's workload visibility from

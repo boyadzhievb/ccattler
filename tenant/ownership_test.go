@@ -83,7 +83,7 @@ func servicesOwnedBy(tenantName string) []string {
 // ScanVisibleToTeams returns to tenantName.
 func visibleServiceNames(t *testing.T, factStore store.StateStore, tenantName string) []string {
 	t.Helper()
-	visibleFacts, scanError := ScanVisibleToTeams(context.Background(), factStore, NewServiceOwnerMemo(factStore), types.ScanDesiredServices, []string{tenantName})
+	visibleFacts, scanError := ScanVisibleToTeams(context.Background(), factStore, NewServiceOwnerMemo(factStore), NewInstanceAttributionMemo(factStore), types.ScanDesiredServices, []string{tenantName})
 	if scanError != nil {
 		t.Fatal(scanError)
 	}

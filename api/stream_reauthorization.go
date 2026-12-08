@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -50,6 +51,9 @@ const (
 	streamClosedAccess          streamCloseReason = "access changed"                      // grant revoked or filter narrowed
 	streamClosedUnavailable     streamCloseReason = "credentials could not be re-checked" // store or IdP outage outlasted the tolerance
 	streamClosedLifetimeReached streamCloseReason = "stream lifetime reached"             // credential without expiry hit the lifetime cap
+	// streamClosedEventsMayBeMissed ends a team watch that missed an event or
+	// could not decide one's visibility (M296 D5).
+	streamClosedEventsMayBeMissed streamCloseReason = "events may have been missed; reconnect"
 )
 
 // expiringAuthMethods carry a real credential expiry in ExpiresAt (JWT exp,
@@ -263,11 +267,17 @@ func (trackingWriter *streamResponseWriter) Unwrap() http.ResponseWriter {
 // writeCloseFrame sends the final SSE event that tells the client why the
 // stream ended; the CLI prints it and exits non-zero.
 func (trackingWriter *streamResponseWriter) writeCloseFrame(closeReason streamCloseReason) {
+	writeSSECloseFrame(trackingWriter, trackingWriter, closeReason)
+}
+
+// writeSSECloseFrame writes the close frame ("event: closed" with the
+// reason) and flushes it: the one frame format every stream end uses.
+func writeSSECloseFrame(responseWriter io.Writer, flusher http.Flusher, closeReason streamCloseReason) {
 	closeFrameData, _ := json.Marshal(struct {
 		Reason streamCloseReason `json:"reason"` // Reason is the generic close reason.
 	}{Reason: closeReason})
-	_, _ = fmt.Fprintf(trackingWriter, "event: closed\ndata: %s\n\n", closeFrameData)
-	trackingWriter.Flush()
+	_, _ = fmt.Fprintf(responseWriter, "event: closed\ndata: %s\n\n", closeFrameData)
+	flusher.Flush()
 }
 
 // watchStreamAccess is the access check of /api/watch: the workload
