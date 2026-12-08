@@ -517,10 +517,23 @@ probe-based case) and passing after the fix. Round 2 checks this (user: "all fou
 
 Failing tests first wherever behaviour changes, each recorded red with its failing assertion on 7e6322a.
 
-- [ ] 11.1 D13: bound the team stream's instance caches under the user's three conditions. Tests: a stream that
-  processes thousands of short-lived instances keeps a bounded cache; the mapping deleted alone keeps the
-  association and the later deletion is still delivered; the next event after a drop goes through D2; and an
-  instance's facts reach the team reader until its deletion is delivered.
+- [ ] 11.1 D13 (A′, revision-consistent; user 2026-12-08): bound the team stream's instance caches. Failing tests
+  first. A test that passes on 7e6322a is recorded as a guard and shown red against the variant it rules out:
+  - **Bounded:** a `placement/` stream over thousands of short-lived instances, each deleted whole, keeps a bounded
+    attribution cache and a re-check memo holding only the current revision. Red on 7e6322a.
+  - **Scale-down:** on a "" stream, the agent's order is `state=stopped`, then the allocation delete, then the GC
+    transaction. Every delete of the GC transaction reaches the team. This is a guard; show it red against A as
+    first written.
+  - **Revision backlog (required evidence):** with the stream's events held back, commit R1 (the allocation delete
+    while the instance is alive) and then R2 (the whole tree, mapping included). Only then let the stream process
+    R1 and R2. Every R2 delete reaches the team under the cached association. Show it red against a latest-state
+    check.
+  - **Mapping alone:** deleting only the mapping keeps the association, and the later deletion of the rest is
+    delivered.
+  - **After a drop:** the instance's next event goes through D2. For example, a job reusing the ID after the drop
+    is hidden.
+  - **Narrow prefix:** a `network/allocation/` stream keeps the entry after the allocation delete (the accepted
+    residual).
 - [x] 11.2 D14: one job-marker parser in `types/keys_job.go`, used in all four places; `tenant`'s
   `jobMarkerFieldPath` and the raw `"job_owner"` literals are gone.
   Result: `types.JobOwnerField` and `types.JobMarkerInstanceID` moved to types/keys_job.go; used by the guarded

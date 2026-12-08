@@ -322,6 +322,37 @@ still ends at credential expiry or after one hour for a credential without expir
 3. After the drop, the instance's next event goes through D2 before anything is forwarded. The D9 re-check memo keeps
    only the current store revision.
 
+The mechanism, A′ (user, 2026-12-08, chosen over A as first written):
+- **Why not A as written:** A dropped the entry after any delete of a key other than the mapping. Normal teardown
+  deletes such keys while the instance is alive. On a scale-down the agent writes `state=stopped` and then releases
+  `network/allocation/{id}`; instance GC deletes the whole tree, mapping included, about ten minutes later. With the
+  entry already gone, D2 finds no mapping, so every delete of the GC transaction would be hidden from the team.
+  Deleting an allocation, a readiness key or a pull-status key does not prove the instance is gone.
+- **The rule:** a revision that deletes one of an instance's keys other than its mapping makes the instance a
+  candidate. The entry is dropped only once its mapping is also gone at a revision the stream has fully processed.
+- **Revision-consistent check:** absence observed by a latest-state read is not enough. A delayed stream may still be
+  finalizing R1 (an allocation delete) after R2 (the GC transaction) committed. A latest-state read then sees no
+  mapping, and dropping the entry at once would hide R2's deletes. The store has no read pinned to a past revision,
+  so the check is ordered by revision instead:
+  - When the stream finishes revision R, it reads each candidate's mapping with `ScanWithRevision` on the exact key.
+    The read's store revision is S, and S ≥ R.
+  - If the mapping is present, the instance is alive and the entry stays.
+  - If it is absent, the mapping was deleted at some revision D ≤ S. The entry is dropped only after the stream has
+    processed every event up to S. If D lies between R and S, the stream reaches D's deletes first and judges them
+    from the entry.
+  - When the stream itself processed the mapping's delete at or before R, it already knows the answer and may skip
+    the read.
+- **The root delete:** a delete of `observed/instance/{id}` is a candidate like any other key, with no special case.
+- **What it bounds, and what it doesn't:** A′ bounds the cache for streams that observe an instance's deletion:
+  every prefix that holds one of the instance's keys when GC deletes the tree, including "" and
+  `observed/instance/`. It does not bound cache growth for every possible prefix.
+  - A stream whose prefix holds none of the instance's keys by then keeps the entry, about 186 bytes, until the stream
+    ends. For example, `network/allocation/` loses its key when the agent releases it before GC.
+  - The user accepted this residual on 2026-12-08: retaining an entry is better than hiding a deletion. There is no
+    stream lifetime cap for it.
+  - The D3 table loaded at stream start also holds every instance alive then. That is bounded by the snapshot and
+    does not grow.
+
 **D14. One parser for the job-marker key (P2).** The `job_owner` field name and the parser that returns a marker
 key's instance ID live once in `types/keys_job.go`. The guarded store, the attribution table, the team stream filter,
 the failure controller and the job controller use them; no other copy of the key shape remains.
