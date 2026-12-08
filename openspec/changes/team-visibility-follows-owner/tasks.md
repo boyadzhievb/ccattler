@@ -182,15 +182,20 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
   - Status (open, not ticked): D7 is implemented (`deleteInstanceFactsAtomically` in `api/handler_gc.go`: compares on
     every scanned observed, derived and placement key, unguarded deletes of the allocation and the node index; the
     api-server role gained delete on `network/allocation/`, `security/rbac.go`, for security-audit). The three api
-    tests pass; `go test ./api ./controllers -count=1` → ok. `controllers/TestJobMarkerIsDeletedOnlyWithItsMapping`
-    is not written: its guard as worded (design D7) fails on existing legitimate deletes of other
-    `derived/instance/` keys without the mapping (controllers/failure.go:401-402, controllers/instance.go:472/477,
-    controllers/nodefailure.go:300). Stopped for a decision (e.g. narrow the guard to the `job_owner` marker and
-    to deletes of keys taken from a `derived/instance/` scan).
+    tests pass; `go test ./api ./controllers -count=1` → ok.
+  - `controllers/TestJobMarkerIsDeletedOnlyWithItsMapping` is written (decision A) and left uncommitted. Red on a
+    69b9a4f worktree (`handoff/m296/red_group5_marker.txt`): the manual GC subtest fails (the marker is deleted by
+    a direct `Delete`), and the guard flags `api/handler_gc.go:executeInstanceGarbageCollection` and
+    `tenant/garbage_collector.go:DeleteTenantResources`. On the current code the instance GC and manual GC subtests
+    pass, and the single-key deletes in failure.go, instance.go and nodefailure.go pass the guard. The guard still
+    fails on `tenant/garbage_collector.go:105`: `DeleteTenantResources` deletes scanned `derived/instance/` keys
+    (the marker among them) one by one with no mapping delete in the same transaction. It has no production caller,
+    only tests. Open for a decision: remove the dead function, make it delete each instance in one transaction, or
+    exempt it with a recorded reason.
 
 ## 6. Docs and graphs
 
-- [ ] 6.1 Update the docs:
+- [x] 6.1 Update the docs:
   - `design/multi-tenancy.md`, "Multi-Tenant Visibility": a row per family as decided, linking the
     `service-ownership` spec.
   - Flow 25: what must hold, and what must not happen, for team visibility per family, the same-revision instance
@@ -201,8 +206,16 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
   - Wherever `cca images` is documented for team readers: say it shows them nothing.
 
   `go test ./... -run 'TestDocCrossCheck' -count=1` passes; record it.
-- [ ] 6.2 Make the M296 row's changelog text in `milestones.md` match the delivered behaviour, with no claim beyond
+  - Result: `design/multi-tenancy.md` ("Fact families for a team reader", linking the spec), Flow 25 (the M296
+    bullet with the same-revision rule, gap-free watch, close frame, status and `/api/gc`, plus three "must not"
+    lines), `AUTHZ_GRAPH.md` (classifier, D2/D3, team stream snapshot and direct watch, close frame, `/api/gc`
+    transaction: the node index `placement/node/{node}/{id}` is deleted unguarded like the allocation),
+    `SERVICE_KEY_GRAPH.md` tenant and api rows, `cli-reference.md` (`cca images` shows a team reader nothing). No
+    other graph names `/api/gc`'s deletes. `go test ./... -run 'TestDocCrossCheck' -count=1` → ok.
+- [x] 6.2 Make the M296 row's changelog text in `milestones.md` match the delivered behaviour, with no claim beyond
   the spec.
+  - Result: the M296 row describes the attribution rule, hidden families, the forced watch end, the team status
+    and `cca gc instances` atomicity.
 
 ## 7. Replay case
 

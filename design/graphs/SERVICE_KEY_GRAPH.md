@@ -121,11 +121,11 @@ stateful_dns.go, rollout.go, failure.go (scan-prefix lists).
 | applyVolumeHomeNodeConstraints (scheduler.go) | 1936 | desired | splitServiceVolumeKey | volume/{volume} | Scheduler.Reconcile |
 | collectRolledBackImageWarnings (api/apply_rollback_warning.go) | 21 | desired (compiled) | SplitServiceFactKey | image | inspect (apply) |
 | buildServiceDescribe (api/describe.go) | 205 | endpoint | SplitServiceEndpointKey | — | handleDescribe |
-| parseGCEffectiveServiceCounts (api/handler_gc.go) | 154 | effective | SplitServiceFactKey | instances | executeInstanceGarbageCollection |
-| discoverSortedServiceNames (api/status.go) | 258 | desired | SplitServiceFactKey | marker | buildStatusFromStore |
-| collectNetworkingStatus (api/status.go) | 397 | network/vip | SplitServiceVIPKey | — | buildStatusFromStore |
-| collectCloudIdentityStatus (api/status.go) | 542 | desired | SplitServiceFactKey | cloud_identity/{id} | buildStatusFromStore |
-| collectEndpointStatus (api/status.go) | 577 | endpoint | SplitServiceEndpointKey | — | buildStatusFromStore |
+| parseGCEffectiveServiceCounts (api/handler_gc.go) | 175 | effective | SplitServiceFactKey | instances | executeInstanceGarbageCollection |
+| discoverSortedServiceNames (api/status.go) | 299 | desired | SplitServiceFactKey | marker | buildStatusFromStore |
+| collectNetworkingStatus (api/status.go) | 438 | network/vip | SplitServiceVIPKey | — | buildStatusFromStore |
+| collectCloudIdentityStatus (api/status.go) | 583 | desired | SplitServiceFactKey | cloud_identity/{id} | buildStatusFromStore |
+| collectEndpointStatus (api/status.go) | 618 | endpoint | SplitServiceEndpointKey | — | buildStatusFromStore |
 | auditTargetService (api/audit_tenant_filter.go) | 54 | desired (audit target; or "service/{name}") | SplitServiceFactKey | any | auditTenantFilter.allowsEntry |
 | collectServiceStatusEntries (cmd/cca/command_server.go) | 1287 | desired | SplitServiceFactKey | any | buildClusterStatusJSON |
 | collectNetworkingStatusEntries (cmd/cca/command_server.go) | 1356 | network/vip | SplitServiceVIPKey | — | buildClusterStatusJSON |
@@ -139,10 +139,11 @@ stateful_dns.go, rollout.go, failure.go (scan-prefix lists).
 
 | Function | Line | Prefix | Splitter | Field | Callers |
 |---|---|---|---|---|---|
-| IsFactVisibleToTeams (scoped_query.go) | 86 | desired | SplitServiceFactKey | any (owner looked up through ServiceOwnerMemo, D12) | ScanVisibleToTeams, workloadVisibility.allowsFactKey |
+| classifyFactKey (fact_attribution.go) | 136 | desired, effective, observed, derived, intent/user, intent/autoscaler (service/); endpoint; network/vip | SplitServiceFactKey, SplitServiceEndpointKey, SplitServiceVIPKey (per family in attributableKeyFamilies) | any | IsFactVisibleToTeams (M296 D1) |
+| IsFactVisibleToTeams (scoped_query.go) | 98 | every attributed family (through classifyFactKey) | — | any (owner through ServiceOwnerMemo, D12; instance service through InstanceAttributionMemo, M296) | ScanVisibleToTeams, workloadVisibility.allowsFactKey, TeamStreamFilter.AdmitEvent |
 | ownersInScannedFacts (service_owner_scan.go) | 68 | desired | SplitServiceFactKey | owner, any | RecordScannedFacts (ScanVisibleToTeams, NewStreamServiceOwnerMemo), scanServiceOwners |
 | scanServiceOwners (service_owner_scan.go) | 28 | desired | SplitServiceFactKey | any (keys by service) | discoverDirectChildren, DeleteTenant, countActiveTenantInstances, sumTenantServiceCPU |
-| ObserveEvent (owner_memo.go) | 71 | desired | SplitServiceFactKey | owner | streamWatchEventsAsSSE |
+| ObserveEvent (owner_memo.go) | 74 | desired | SplitServiceFactKey | owner | TeamStreamFilter.AdmitEvent |
 | collectServiceFactKeys (garbage_collector.go) | 164 | effective, intent/*, derived, observed (by name) | SplitServiceFactKey, name filter | any | discoverDirectChildren |
 | discoverDirectChildren (garbage_collector.go) | 178 | desired (through scanServiceOwners) | — | any | CollectTenantResources |
 | discoverLeafResources (garbage_collector.go) | 268 | endpoint (by name) | SplitServiceEndpointKey, name filter | — | CollectTenantResources |

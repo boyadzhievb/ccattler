@@ -105,14 +105,70 @@ ServiceOwnerMemo (tenant/owner_memo.go)                        one per request o
 ├── ObserveEvent(event)                                        owner put/delete under the prefix → memo updated
 └── OwnerOf(ctx, name)                                         memo, else ResolveTenantForService (kept only if followed)
 
-handleState → ScanVisibleToTeams(factStore, memo, prefix, teams) → memo.RecordScannedFacts → IsFactVisibleToTeams(ctx, key, teams, memo)
-handleWatch → NewStreamServiceOwnerMemo(serviceOwnerStore) → streamWatchEventsAsSSE: memo.ObserveEvent(event) → allowsFactKey(ctx, key, memo)
-    isMissedEventsSignal (api/server.go:902): overflow/compaction, or WatchMultiplexer's missedEventsSignal after a
-    dropped event (watchSubscriber.deliverEvent) → a team stream ends; a cluster stream skips it
+Fact attribution (M296 D1, tenant/fact_attribution.go): one allowlist `attributableKeyFamilies` :63
+classifyFactKey(key) :136 → lookupKeyFamily :156 (familyByPrefix map, longest prefix first via leadingSegments :169)
+├── service-keyed family ({desired,effective,observed,derived}/service/, intent/user|autoscaler/service/,
+│   endpoint/service/, network/vip/service/) → splitter → service name
+├── instance-keyed family (observed/instance/, derived/instance/, placement/instance/, placement/node/{node}/,
+│   network/allocation/, observed/telemetry/instance/) → instance ID at its segment
+└── anything else → unattributed (hidden from team readers)
+prefixOverlapsInstanceFamily(prefix) :183                      a scan or watch that can hold instance facts loads the D3 table
+
+Instance attribution (M296 D2/D3, tenant/instance_attribution.go; every read on Server.serviceOwnerStore, unaudited)
+├── resolveInstanceAtOneRevision(ctx, store, id) :49            D2, ≤ instanceAttributionMaxAttempts (3)
+│   ├── Get(observed/instance/{id}/service)                    absent → unattributed
+│   ├── Transaction(compares: mapping @ its ModRevision, derived/instance/{id}/job_owner @ 0; no ops)
+│   │   held → service instance; else Get(job_owner): present → job instance; absent → mapping moved, retry
+│   └── 3 failed attempts → errInstanceAttributionUnsettled
+├── scanInstanceAttributions(ctx, store) :81                   D3: ScanWithRevision(derived/instance/) = R1,
+│   │                                                          then ScanWithRevision(observed/instance/)
+│   └── classifyScannedInstances(R1, markers, mappings) :98    mapping CreateRevision ≤ R1 → classified; later → D2
+└── InstanceAttributionMemo                                    one per request, status build or stream
+    ├── NewInstanceAttributionMemo :142 / NewInstanceAttributionMemoFromSnapshot :149 (status snapshot's R1 table)
+    ├── loadSnapshotTable(ctx) :157                            scanInstanceAttributions into the memo
+    ├── ServiceOf(ctx, id) :169                                table, else D2 (kept once the mapping was found)
+    ├── observeInstanceDeletion(event) :197                    delete of observed/instance/{id} queues a forget
+    └── forgetInstancesDeletedBefore(revision) :183            forgets once every event of that revision was seen
+
+IsFactVisibleToTeams(ctx, key, teams, ownerMemo, instanceMemo) (tenant/scoped_query.go:98) → (bool, error)
+    classifyFactKey → service-keyed: OwnerOf; instance-keyed: ServiceOf (job or no mapping → hidden) → OwnerOf
+ScanVisibleToTeams(ctx, factStore, ownerMemo, instanceMemo, prefix, teams) :65
+    no teams → nothing; prefixOverlapsInstanceFamily → loadSnapshotTable; Scan(factStore, audited);
+    RecordScannedFacts; IsFactVisibleToTeams per fact; any lookup error fails the scan
+
+handleState → single key: allowsFactKey (api/visibility.go) → IsFactVisibleToTeams; hidden or lookup error → 404
+            → scan: ScanVisibleToTeams; error → 500
+handleWatch :830 → validateWatchRequest :871 → openWatchStream :893
+├── cluster scope → WatchMultiplexer.Subscribe (or factStore.Watch); streamFilter nil
+└── team → tenant.OpenTeamFactStream(ctx, serviceOwnerStore, prefix, teams) (tenant/team_fact_stream.go:57)
+    ├── NewStreamServiceOwnerMemo: followed owners via ScanWithRevision → R0
+    ├── prefix overlaps an instance family → loadSnapshotTable → R1
+    ├── first snapshot revision (R0, else R1, else Revision())
+    └── serviceOwnerStore.Watch(prefix, StartRevision = snapshot + 1)   direct, not the multiplexer (D4)
+streamWatchEventsAsSSE :921 → admitWatchEvent :949
+├── cluster: skip isMissedEventsSignal :907, deliver readable keys
+└── team: TeamStreamFilter.AdmitEvent (team_fact_stream.go:42)
+    ├── overflow / compaction → ErrTeamStreamMissedEvents
+    ├── forgetInstancesDeletedBefore(event revision) → ownerMemo.ObserveEvent → IsFactVisibleToTeams
+    │   → observeInstanceDeletion
+    └── error, or the store watch closing while the request is open (errTeamWatchChannelClosed)
+        → endTeamWatchStream :959 → writeSSECloseFrame (api/stream_reauthorization.go:275)
+          "event: closed / data: {"reason":"events may have been missed; reconnect"}" (streamClosedEventsMayBeMissed)
     the stores send their own EventOverflow before any later event (store.deliverWatchEvent, used by
     MemoryStore.broadcastEvent and EtcdStore.forwardEtcdWatchEvents: while the marker is owed and cannot be
     sent, the event is dropped too)
-handleStatus → collectServiceOwners → FilterServiceNamesByTeams (owner "" never matches a team)
+handleStatus → buildStatusFromStore(factStore, serviceOwnerStore, …) (api/status.go:185)
+├── loadStatusFactSnapshot: ScanWithRevision(derived/instance/) = R1 first, then the other scans concurrently
+├── collectServiceOwners → FilterServiceNamesByTeams (owner "" never matches a team)
+├── filterOwnedServiceInstances :252                           NewInstanceAttributionMemoFromSnapshot → ServiceOf
+└── restrictStatusToTeamServices :274                          networking/endpoints by visible names; volumes, identities nil
+
+handleGC → executeInstanceGarbageCollection (api/handler_gc.go:57) → per stopped instance:
+collectInstanceFactKeys :217 → deleteInstanceFactsAtomically :124: one Transaction
+├── compares: every scanned observed/instance/{id}[/…], derived/instance/{id}[/…], placement/instance/{id} @ scanned revision
+├── deletes: those keys + network/allocation/{id} and placement/node/{node}/{id} (both unguarded)
+└── failed compare / error / RBAC refusal → logged, instance left whole and not reported
+    the api-server role has delete on network/allocation/ for this (security/rbac.go:273)
 handleAudit / handleAuditFollow → auditTenantFilter.allowsEntry (AUDIT_GRAPH.md)
 PolicyGate.evaluateQuotaGate → QuotaAdmission.CheckInstanceAdmission(ctx, declared owner, n); error → refused;
     denial audited as PolicyGateStageQuota on types.AuditServiceTarget(name) = "service/{name}"
@@ -323,8 +379,9 @@ withStreamReauthorization(accessCheck, handler)        [registered for /api/watc
 │       on refusal/change → end(): log, audit stream.close (deny), cancel streamContext
 ├── handler(streamResponseWriter{write deadline Server.streamWriteTimeout 30 s}, request.WithContext(streamContext))
 │   [a write that misses the deadline breaks the connection; net/http cancels the request, the slot is freed]
-└── ended by the re-check → writeCloseFrame: "event: closed / data: {json reason}"
+└── ended by the re-check → writeCloseFrame → writeSSECloseFrame: "event: closed / data: {json reason}"
 ```
+A team watch's forced end (M296 D5) uses the same `writeSSECloseFrame` with `streamClosedEventsMayBeMissed`.
 CLI: `streamCloseTracker` (cmd/cca/stream_close.go) in `cca watch`, `events --follow`, `audit --follow` prints the reason and exits 1. `ErrAuthenticationUnavailable` is returned by `LocalUserRecordAuthenticator` (store read) and the webhook (unreachable, 5xx/other non-200, undecodable); a webhook 4xx is a refusal.
 
 ### Stream slots (api/stream_slots.go, M225)

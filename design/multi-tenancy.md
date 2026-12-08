@@ -150,3 +150,22 @@ APPLY → syntax validation → schema validation → RBAC/ABAC → quota check 
 | Network policies | Own | All |
 | Audit logs | Own | All |
 | Node health | Aggregated | Full |
+
+### Fact families for a team reader (M296)
+
+What a `workload.read` grant at `team/<name>` gets from `/api/state`, `/api/watch` and `/api/status`. The behaviour
+and its tests are in the [service-ownership spec](../openspec/specs/service-ownership/spec.md); how it is built is
+in [Flow 25](runtime-invariant-flows.md) and [AUTHZ_GRAPH](graphs/AUTHZ_GRAPH.md).
+
+| Family | Attributed by | A team reader gets it when |
+|--------|---------------|----------------------------|
+| `{desired,effective,observed,derived}/service/{name}/…`, `intent/user/service/{name}/…`, `intent/autoscaler/service/{name}/…` | the service name in the key | its tenant owns the service |
+| `endpoint/service/{name}/…`, `network/vip/service/{name}…` | the service name in the key | its tenant owns the service |
+| `observed/instance/{id}/…`, `derived/instance/{id}/…`, `placement/instance/{id}`, `placement/node/{node}/{id}`, `network/allocation/{id}`, `observed/telemetry/instance/{id}/…` | the instance's service mapping, at one store revision with the job marker | the instance is a service instance (no job marker) of a service its tenant owns |
+| Cloud load-balancer facts, nodes and node telemetry, events, routes, volumes, jobs, tenants, credentials, DNS, scheduler and any other family | nothing (unattributed) | never: hidden, so a family added later stays hidden until it is attributed on purpose |
+
+In `/api/status` a team reader gets the owned services, their service instances, their networking and endpoint
+entries, and node entries with aggregate health only (the instance count holds its own instances). Volumes and cloud
+identities are empty. `cca images` finds its nodes through `observed/node/`, which is hidden from a team reader, so it
+shows a team reader no images ("no nodes with debug API found"); with `--node` the debug proxy still needs
+`cluster.admin` (Flow 24).
