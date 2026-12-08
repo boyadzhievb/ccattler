@@ -310,7 +310,20 @@ Found on 2026-12-07 while revising M230; verified in the code.
   M230's ownership resolver (D11); instance-keyed facts (`observed/instance/{id}/…`) need an instance → service →
   owner mapping; failing tests first; design/multi-tenancy.md's "Tenant sees Own" holds for every family.
 
-User decision 2026-12-07 ("M296 separate"): its own milestone, not part of M230. To be proposed as an OpenSpec change.
+User decision 2026-12-07 ("M296 separate"): its own milestone, not part of M230.
+
+**Scope (user decision 2026-12-08, option A):** deny by default on `/api/state`, `/api/watch` and `/api/status`.
+A team reader gets a fact only when it belongs to a service its tenant owns, either service-keyed or through
+the instance's service, and never through a job instance. Everything else is hidden from team readers: nodes and
+their images, events, routes, volumes, jobs, tenants, cloud, scheduler, subnets and DNS. Status keeps aggregate
+node health. `cca images` shows a team reader nothing, by intent.
+
+Change: [`team-visibility-follows-owner`](openspec/changes/team-visibility-follows-owner/), with the checklist in its
+`tasks.md`. Proposed 2026-12-08. On the user's review the same day:
+- approved: the scope, D1, D4 (on condition of a gap-free start from the snapshot revision), D5 (a forced end the
+  client can see), D6 (aggregate node health only) and hidden cloud load-balancer facts;
+- amended: D2, now a same-revision read of the instance mapping and job marker instead of read order;
+- awaiting the user's confirmation: D3 and the new D7 (`/api/gc` atomic per instance).
 
 ### Phase 297 — Token Signing Key Test Fails Without a Code Change (M297, test bug)
 

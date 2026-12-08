@@ -1,0 +1,218 @@
+# Design
+
+## Context
+
+See proposal.md (Why). The current call trees are in `design/graphs/AUTHZ_GRAPH.md` (visibility and ownership,
+lines 74-115):
+- `handleState` and `handleWatch` call `requireWorkloadVisibility`, then `ScanVisibleToTeams` or
+  `workloadVisibility.allowsFactKey`, which calls `tenant.IsFactVisibleToTeams`.
+- `handleStatus` calls `buildStatusFromStore`, which calls `FilterServiceNamesByTeams`.
+- Owners come from `ServiceOwnerMemo` (tenant/owner_memo.go) on the unaudited `Server.serviceOwnerStore` (M230 D12,
+  group 13).
+
+Flows: Flow 25 (API authorization) and Flow 32 (service names and fact keys) in
+`design/runtime-invariant-flows.md`. Flow 25 gets the rules below.
+
+Constraints from the code:
+
+- **Store reads.** A store read gives one key (`Get`) or one prefix (`Scan`, `ScanWithRevision`). Each fact carries
+  `Revision` (last modified) and `CreateRevision`.
+  - `Transaction` evaluates its compares at one revision: key at a mod revision, or 0 for "absent".
+  - With no operations it changes nothing and advances no revision (memory store: `transactionWouldMutateState`;
+    etcd: a read-only txn). The authorized store checks read permission on compared keys.
+  - `Watch` can start at a revision (`WatchOption.StartRevision`), replaying from there (store/store.go:90).
+- **Instance mapping and job marker.**
+  - An instance's service is `observed/instance/{id}/service`. A job instance also has
+    `derived/instance/{id}/job_owner`.
+  - The job controller writes both in one group, which the runner commits in one transaction
+    (controllers/job.go:175).
+  - Instance GC deletes every key of an instance in one group (controllers/instance_gc.go:187). The manual
+    `/api/gc` does not: it deletes key by key, logs a failed delete and goes on (api/handler_gc.go:112).
+  - Agents can only read `derived/instance/` (security/rbac.go:160), so only the job controller writes the marker,
+    and only GC deletes it.
+- **Watches.** `/api/watch` subscribes through the shared `WatchMultiplexer` in production
+  (cmd/cca/command_server.go:657), whose `Subscribe(prefix)` can't start at a revision. A team stream that ends for
+  missed events returns with no close frame (api/server.go:931), so the client sees a silent end. Flow 25 forbids
+  that.
+- **Status.** `/api/status` loads one snapshot of every family it shows (`loadStatusFactSnapshot`); `types.Instance`
+  does not carry the job marker.
+
+## Goals / Non-Goals
+
+**Goals:**
+- One attribution rule, used by all three surfaces, so state, watch and status can never disagree.
+- Deny by default: a key family not listed as service- or instance-keyed is hidden from team readers.
+- Classification that can't be fooled by a commit landing between two reads.
+- No change for cluster-scope readers; a bounded, benchmarked cost for team readers.
+
+**Non-Goals:**
+- Changing the readable roots, the unreadable secret keys, or anything a cluster-scope reader gets.
+- Attributing cloud load-balancer facts (`observed/cloud/loadbalancer/service/{name}/…`). They are service-keyed but
+  stay hidden with the cloud family (user decision 2026-12-08): a service-looking key is not enough to make platform
+  cloud state visible to a tenant.
+- Changing who writes `observed/instance/{id}/service` (agent-writable until M181).
+
+## Decisions
+
+**D1. One classifier with an allowlist table.**
+- `tenant` gets a table mapping each attributable key family to its splitter:
+  - service-keyed: the `desired`, `effective`, `observed`, `derived`, `intent/user` and `intent/autoscaler` service
+    facts via `SplitServiceFactKey`; `endpoint/service/` via `SplitServiceEndpointKey`; `network/vip/service/` via
+    `SplitServiceVIPKey`;
+  - instance-keyed: `observed/instance/{id}`, `derived/instance/{id}`, `placement/instance/{id}`,
+    `placement/node/{node}/{id}`, `network/allocation/{id}` and `observed/telemetry/instance/{id}`.
+- Every other key is unattributed and hidden from team readers.
+- `IsFactVisibleToTeams` becomes: classify, find the service (directly, or through the instance by D2 or D3), check
+  the owner.
+- A guard test fails when a key family under a readable root is neither in the table nor on the explicit hidden list.
+
+*Rejected:* a denylist of infrastructure families. It leaks any family added later, which is the defect this
+milestone fixes.
+
+**D2. Classify an instance from both keys at one revision (user decision 2026-12-08: a same-revision read, not read
+order).** For one instance:
+1. `Get` the mapping. Absent: the instance is unattributed and its fact hidden. Present: note its value S and mod
+   revision R.
+2. Run a compare-only `Transaction` that holds when the mapping is still at R and the marker is absent. If it holds,
+   then at that one revision the mapping names S and there is no marker, so the instance is a service instance of S.
+3. If it fails, `Get` the marker. Present: a job instance (only the job controller writes a marker). Absent: the
+   mapping changed between steps 1 and 2 (an agent re-publish or a deletion), so start again from step 1. After 3
+   attempts in all, the lookup has failed (D5).
+
+How it handles the two orders the user named:
+- **Job creation.** A creation committed before step 1 puts the marker at step 2's revision, so step 3 finds a job.
+  A creation committed between steps 1 and 2 leaves step 1 without a mapping, so the fact is hidden.
+- **Deletion.** A deletion committed before step 2 makes the compare fail and the retry finds no mapping.
+- **Deterministic tests.** A store hook commits the creation, or the deletion, at each point between reads, on the
+  single-key, scan and stream paths.
+
+The rule needs one invariant: a marker is removed only in the same transaction as its mapping. D7 makes that hold
+everywhere and a test enforces it.
+
+*Rejected:*
+- Read order alone (marker first or mapping first). Each order has an interleaving that shows a job instance (user
+  review, 2026-12-08).
+- A new authoritative classification fact per instance. The user named it as the fallback if the store can't read
+  both keys at one revision, and it can. It would also add writes to three creation paths and a backfill for
+  existing instances.
+
+**D3. Scans classify instances from two scans tied to one revision.**
+- A team scan whose prefix overlaps an instance family first scans the facts.
+- Then it runs `ScanWithRevision("derived/instance/")` at revision R1, then `ScanWithRevision("observed/instance/")`
+  at revision R2, with R2 ≥ R1. It keeps only marker and mapping keys.
+- A mapping whose `CreateRevision` ≤ R1 has existed without a break from its creation to R2. A delete ends a key's
+  incarnation, and re-creating it gives a new `CreateRevision`. So the mapping existed at R1.
+- The marker scan says whether the marker existed at that same revision. Both keys are therefore known at R1: marker
+  present means a job; marker absent means a service instance of the name in the mapping.
+- An instance whose mapping was created after R1 goes through D2 if one of its facts is in the result.
+- The kind is fixed at R1. The name is the mapping value as read, which only an agent could change (M181).
+- A failed scan answers 500 (Flow 25: a store error is never an empty answer).
+- A single-key read uses D2 directly.
+
+*Rejected:*
+- D2 for every instance in a scan: 2N round trips, 1,200 at the 600-instance limit.
+- Batched compare transactions: they hit the 128-operation transaction limit, and a failed batch doesn't say which
+  instance changed.
+
+**D4. A team stream snapshots first, then watches from the next revision (user condition 2026-12-08).**
+- **Snapshot.** In this order:
+  1. the owners it follows, when the prefix covers owner keys (M230's `followedOwnerScanPrefix`), at R0;
+  2. the markers at R1;
+  3. the mappings at R2 (D3 classification).
+- **Subscription.** A direct store watch with `StartRevision` = the first snapshot's revision + 1 (R0 + 1, or R1 + 1
+  when no owners are followed). The multiplexer can't start at a revision, so team streams don't use it; cluster
+  streams still do.
+- **Replay.** Events replayed between that revision and R2 can't mislead the filter:
+  - owner events apply in revision order to a memo that was exact at R0;
+  - a table entry holds for an instance created by R1, whatever happens after;
+  - an instance created after R1 is resolved by D2 at its first event and kept.
+
+  Owners outside the prefix are read at each lookup, as in M230. For team streams this replaces M230 D12's order
+  (scan after subscribing).
+- **Retention.** An instance's attribution stays until the stream has processed every event of the revision that
+  deletes the instance's `observed/instance/{id}` key: the instance itself, which GC deletes with all its keys. The
+  mapping's own delete never drops it. On a prefix that doesn't carry that key, the entry stays for the stream's
+  life, bounded by the M216 lifetime cap and token expiry.
+- **Compaction.** A start revision that was compacted ends the stream (D5).
+
+*Rejected:*
+- Subscribing through the multiplexer and scanning afterwards (M230's order). An instance deleted between the two is
+  missing from the table, so its own delete would be hidden.
+- Replay inside the multiplexer: a per-subscriber history buffer in a shared component, for one caller.
+
+**D5. A forced end of a team stream is reported.**
+- A team stream ends when it may have missed an event (dropped, overflow, compaction) or when a lookup fails (D2
+  out of attempts, or an owner, marker, mapping or scan read error).
+- Before closing it sends the M216 close frame (`event: closed`, api/stream_reauthorization.go:265) with the reason
+  "events may have been missed; reconnect". `cca watch` already reads close frames (cmd/cca/command_status.go:2080),
+  prints the reason and exits non-zero.
+- This also gives M230's missed-event end the frame it lacks.
+- In a single read a lookup error hides the fact (a key answers 404), as in M230; a failed scan answers 500 (D3).
+
+**D6. Status reuses its snapshot.** For a team reader, `buildStatusFromStore` filters with the D1 rule over the
+snapshot it already has. A snapshot is one consistent read, so D3's argument applies to it.
+- Instances: service instances of owned services only.
+- Networking and endpoints: by visible service names.
+- Volumes and cloud identities: nil.
+- Node entries: aggregate health only (ID, state, CPU and memory capacity, availability and utilization, and the
+  count of the team's own placed instances, which comes from the filtered list).
+  - A test pins that JSON field set for team readers, so a field added to `NodeStatus` later can't reach them
+    unclassified.
+  - Images and other per-node inventory are never in it.
+
+**D7. `/api/gc` deletes each instance in one transaction.** It deletes all of an instance's keys in one
+`Transaction`, as instance GC's group does; an instance has about 30 keys, within the 128-operation limit.
+- A failed transaction leaves that instance whole, is logged, and the instance isn't counted as deleted.
+- `controllers/TestJobMarkerIsDeletedOnlyWithItsMapping` covers both deleters. A source guard fails when new code
+  deletes `derived/instance/` keys outside them.
+
+**Keys read, their writers and fencing.**
+- `desired/service/{name}/owner` is written only by apply (the compiler, D11) and deleted when a re-apply omits it.
+- `observed/instance/{id}/service` is written by:
+  - the instance controller (controllers/instance.go:464, :512);
+  - the job controller (controllers/job.go:180, grouped with the marker);
+  - the failure controller (controllers/failure.go:415, for a new ID);
+  - the agent (agent/agent.go:2271), which re-publishes the same value and is trusted until M181.
+
+  It is deleted by instance GC (one transaction) and `/api/gc` (one transaction after D7).
+- `derived/instance/{id}/job_owner` is written only by the job controller, in the creation transaction, and deleted
+  only with the mapping.
+
+The only write this change makes is D7's. Its fencing is the transaction: an instance is deleted whole or not at
+all.
+
+**Worst case per cycle.** No controller output changes, so the change budget is untouched. The per-request cost for
+a team reader:
+- an instance-family scan: two extra prefix scans;
+- a single instance key: one `Get` and one compare-only transaction (at most 3 attempts, each with one more `Get`),
+  plus one owner `Get`;
+- a stream open: up to three scans and its own store watch;
+- a stream event: one owner `Get` when owners aren't followed, plus D2 for an instance the table doesn't know.
+
+`/api/gc` goes from one round trip per key to one per instance.
+
+## Risks / Trade-offs
+
+- **[Risk]** Until M181, an agent can rewrite `observed/instance/{id}/service` for an instance on its node, or create
+  a mapping for an instance ID that doesn't exist, and so put agent-written facts into a team's view. It can't touch
+  the marker (`derived/instance/` is read-only for agents).
+  → The same agent can already write any observed fact; M181 closes the store-layer path. The security review
+  checks that M296 adds no other path.
+- **[Risk]** Each team stream holds its own store watch instead of sharing the multiplexer's.
+  → The concurrent watch limit caps them; the by-hand check (7.3) records the etcd watcher count with a few team
+  streams open.
+- **[Risk]** A stream's instance table grows by one entry per instance it sees (an ID and a service name, about 100
+  bytes).
+  → Entries go when the instance's deletion is processed (D4). The M216 lifetime cap and token expiry bound the
+  rest.
+- **[Trade-off]** A team scan of an instance family reads the whole `derived/instance/` and `observed/instance/`
+  areas.
+  → `BenchmarkStateScanAsTeamReader` gets an instance-family case, recorded before and after. If it costs more than
+  the status read of the same cluster, that is a review finding, not a reason to weaken D2 or D3.
+- **[Trade-off]** Team readers lose `cca images` and node and event reads.
+  → Intended (user decision 2026-12-08); `cca images` gets no special case.
+
+## Migration Plan
+
+None: no stored data changes. After the upgrade team-scoped readers get less, and their watches end with a close
+frame where they used to end silently. Cluster-scope readers see no difference. Rollback is the previous binary.
