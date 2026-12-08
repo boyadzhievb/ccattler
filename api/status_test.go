@@ -185,7 +185,7 @@ func mustLoadStatusFactSnapshot(t *testing.T, ctx context.Context, factStore sto
 // mustBuildClusterStatus builds the cluster-scope status or fails the test.
 func mustBuildClusterStatus(t *testing.T, ctx context.Context, factStore store.StateStore) ClusterStatus {
 	t.Helper()
-	clusterStatus, buildError := buildStatusFromStore(ctx, factStore, nil, true)
+	clusterStatus, buildError := buildStatusFromStore(ctx, factStore, factStore, nil, true)
 	if buildError != nil {
 		t.Fatalf("build status: %v", buildError)
 	}
@@ -207,6 +207,15 @@ func (failingStore *scanFailingStore) Scan(ctx context.Context, prefix string) (
 	return failingStore.StateStore.Scan(ctx, prefix)
 }
 
+// ScanWithRevision fails for configured prefixes and delegates otherwise (the
+// status build reads derived/instance/ this way since M296 D6).
+func (failingStore *scanFailingStore) ScanWithRevision(ctx context.Context, prefix string) (*store.ScanResult, error) {
+	if failingStore.failingPrefixes[prefix] {
+		return nil, errors.New("permission denied")
+	}
+	return failingStore.StateStore.ScanWithRevision(ctx, prefix)
+}
+
 // TestBuildStatusFailsOnRequiredScanError verifies a failed required scan is
 // an error, never a partial status that looks like an empty cluster.
 func TestBuildStatusFailsOnRequiredScanError(t *testing.T) {
@@ -217,7 +226,7 @@ func TestBuildStatusFailsOnRequiredScanError(t *testing.T) {
 		}
 		failingStore := &scanFailingStore{StateStore: store.NewMemoryStore(), failingPrefixes: map[string]bool{scanPrefix.prefix: true}}
 		seedStatusFixture(t, ctx, failingStore, statusFixtureSize{serviceCount: 1, instancesPerService: 1, nodeCount: 1, secretCount: 1})
-		if _, buildError := buildStatusFromStore(ctx, failingStore, nil, false); buildError == nil {
+		if _, buildError := buildStatusFromStore(ctx, failingStore, failingStore, nil, false); buildError == nil {
 			t.Errorf("scan of %s failed but status build returned no error", scanPrefix.prefix)
 		}
 	}
@@ -230,7 +239,7 @@ func TestBuildStatusWithoutSecretAccess(t *testing.T) {
 	ctx := context.Background()
 	failingStore := &scanFailingStore{StateStore: store.NewMemoryStore(), failingPrefixes: map[string]bool{security.SecretStorePrefix: true}}
 	seedStatusFixture(t, ctx, failingStore, statusFixtureSize{serviceCount: 1, instancesPerService: 1, nodeCount: 1, secretCount: 1})
-	clusterStatus, buildError := buildStatusFromStore(ctx, failingStore, nil, false)
+	clusterStatus, buildError := buildStatusFromStore(ctx, failingStore, failingStore, nil, false)
 	if buildError != nil {
 		t.Fatalf("build status: %v", buildError)
 	}
@@ -284,7 +293,7 @@ func TestBuildStatusTeamVisibilityUsesOwnerFacts(t *testing.T) {
 	seedStatusFixture(t, ctx, factStore, statusFixtureSize{serviceCount: 2, instancesPerService: 1, nodeCount: 1, secretCount: 0})
 	factStore.Put(ctx, types.KeyDesiredServiceOwner("svc01"), []byte("platform"))
 
-	teamStatus, buildError := buildStatusFromStore(ctx, factStore, &workloadVisibility{teams: []string{"payments"}}, true)
+	teamStatus, buildError := buildStatusFromStore(ctx, factStore, factStore, &workloadVisibility{teams: []string{"payments"}}, true)
 	if buildError != nil {
 		t.Fatalf("build status: %v", buildError)
 	}
@@ -323,7 +332,7 @@ func TestBuildStatusThroughAPIServerStoreRole(t *testing.T) {
 	apiServerStore := security.NewAuthorizedStore(rawStore, rbacAuthorizer, nil)
 	apiServerStore.SetServicePrincipal(security.APIServerPrincipal)
 
-	clusterStatus, buildError := buildStatusFromStore(ctx, apiServerStore, nil, false)
+	clusterStatus, buildError := buildStatusFromStore(ctx, apiServerStore, apiServerStore, nil, false)
 	if buildError != nil {
 		t.Fatalf("api-server role must read every required status prefix: %v", buildError)
 	}
@@ -361,7 +370,7 @@ func TestBuildStatusHierarchicalServiceNames(t *testing.T) {
 		t.Errorf("config entries mixed between parent and child: %+v", clusterStatus.Config)
 	}
 
-	paymentsStatus, buildError := buildStatusFromStore(ctx, factStore, &workloadVisibility{teams: []string{"payments"}}, true)
+	paymentsStatus, buildError := buildStatusFromStore(ctx, factStore, factStore, &workloadVisibility{teams: []string{"payments"}}, true)
 	if buildError != nil {
 		t.Fatalf("build status: %v", buildError)
 	}

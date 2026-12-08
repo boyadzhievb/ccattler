@@ -232,12 +232,12 @@ func TestBuildStatusFiltersGatesByTenant(t *testing.T) {
 	writeTestGate(ctx, factStore, "find", "find.example.com", "search")
 
 	paymentsVisibility := workloadVisibility{teams: []string{"payments"}}
-	tenantStatus, _ := buildStatusFromStore(ctx, factStore, &paymentsVisibility, false)
+	tenantStatus, _ := buildStatusFromStore(ctx, factStore, factStore, &paymentsVisibility, false)
 	if len(tenantStatus.Gates) != 1 || tenantStatus.Gates[0].Name != "pay" {
 		t.Errorf("tenant should see only gate pay, got %+v", tenantStatus.Gates)
 	}
 
-	platformStatus, _ := buildStatusFromStore(ctx, factStore, nil, false)
+	platformStatus, _ := buildStatusFromStore(ctx, factStore, factStore, nil, false)
 	if len(platformStatus.Gates) != 2 {
 		t.Errorf("platform should see 2 gates, got %d", len(platformStatus.Gates))
 	}

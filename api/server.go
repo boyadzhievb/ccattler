@@ -453,7 +453,7 @@ func (apiServer *Server) registerRoutes() {
 // instance/service/node counts without a separate status query.
 func (apiServer *Server) handleMetrics(responseWriter http.ResponseWriter, request *http.Request) {
 	ctx := request.Context()
-	status, statusError := buildStatusFromStore(ctx, apiServer.factStore, nil, false)
+	status, statusError := buildStatusFromStore(ctx, apiServer.factStore, apiServer.serviceOwnerStore, nil, false)
 	if statusError != nil {
 		writeJSONError(responseWriter, "metrics: "+statusError.Error(), http.StatusServiceUnavailable)
 		return
@@ -1281,7 +1281,7 @@ func (apiServer *Server) handleStatus(responseWriter http.ResponseWriter, reques
 	}
 
 	cacheGeneration := apiServer.statusCache.Generation()
-	status, statusError := buildStatusFromStore(requestContext, apiServer.factStore, &visibility, includeAllInstances)
+	status, statusError := buildStatusFromStore(requestContext, apiServer.factStore, apiServer.serviceOwnerStore, &visibility, includeAllInstances)
 	if statusError != nil {
 		writeJSONError(responseWriter, "status: "+statusError.Error(), http.StatusInternalServerError)
 		return

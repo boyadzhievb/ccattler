@@ -48,21 +48,32 @@ var statusScanPrefixes = []statusScanPrefix{
 // statusFactSnapshot holds every fact a status build reads, loaded with one
 // Scan per statusScanPrefixes entry. It answers exact-key and prefix lookups
 // from memory, replacing the per-instance, per-node and per-service store
-// reads. It is eventually consistent: scans are not pinned to one revision.
+// reads. Only the instance markers are read first, at markerScanRevision
+// (M296 D3); the other scans are not pinned to one revision.
 type statusFactSnapshot struct {
-	sortedFacts    []store.Fact      // sortedFacts holds all loaded facts sorted by key, for prefix ranges
-	factValueByKey map[string]string // factValueByKey maps each loaded key to its value, for exact-key lookups
+	sortedFacts        []store.Fact      // sortedFacts holds all loaded facts sorted by key, for prefix ranges
+	factValueByKey     map[string]string // factValueByKey maps each loaded key to its value, for exact-key lookups
+	markerScanRevision int64             // markerScanRevision is the revision of the derived/instance/ scan, read before every other scan
 }
 
-// loadStatusFactSnapshot runs all status scans concurrently and indexes the
-// results. A failed required scan returns an error, so a store outage or
-// denial never looks like an empty cluster; a failed optional scan leaves
-// its prefix unloaded and its section empty.
+// loadStatusFactSnapshot reads derived/instance/ first with its revision
+// (the D3 marker scan), then runs the other status scans concurrently, and
+// indexes the results. A failed required scan returns an error, so a store
+// outage or denial never looks like an empty cluster; a failed optional scan
+// leaves its prefix unloaded and its section empty.
 func loadStatusFactSnapshot(ctx context.Context, factStore store.StateStore) (*statusFactSnapshot, error) {
 	scanResults := make([][]store.Fact, len(statusScanPrefixes))
 	scanErrors := make([]error, len(statusScanPrefixes))
+	markerScan, markerScanError := factStore.ScanWithRevision(ctx, types.ScanDerivedInstances)
+	if markerScanError != nil {
+		return nil, fmt.Errorf("scan %s: %w", types.ScanDerivedInstances, markerScanError)
+	}
 	var scanWaitGroup sync.WaitGroup
 	for scanIndex, scanPrefix := range statusScanPrefixes {
+		if scanPrefix.prefix == types.ScanDerivedInstances {
+			scanResults[scanIndex] = markerScan.Facts
+			continue
+		}
 		scanWaitGroup.Add(1)
 		go func(scanIndex int, prefix string) {
 			defer scanWaitGroup.Done()
@@ -71,7 +82,7 @@ func loadStatusFactSnapshot(ctx context.Context, factStore store.StateStore) (*s
 	}
 	scanWaitGroup.Wait()
 
-	snapshot := &statusFactSnapshot{factValueByKey: make(map[string]string)}
+	snapshot := &statusFactSnapshot{factValueByKey: make(map[string]string), markerScanRevision: markerScan.Revision}
 	for scanIndex, scanPrefix := range statusScanPrefixes {
 		if scanErrors[scanIndex] != nil {
 			if scanPrefix.required {

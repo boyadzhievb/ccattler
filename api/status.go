@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -178,9 +179,11 @@ type EndpointStatus struct {
 
 // buildStatusFromStore assembles the ClusterStatus from a fixed set of store
 // scans (loadStatusFactSnapshot). Team visibility keeps only those teams'
-// services, instances and gates; nil or cluster scope sees all (Flow 25).
-// A failed required scan is an error, never an empty-looking cluster.
-func buildStatusFromStore(ctx context.Context, factStore store.StateStore, visibility *workloadVisibility, includeAllInstances bool) (ClusterStatus, error) {
+// services, their service instances and gates (instances attributed through
+// the snapshot, M296 D6, single checks on attributionStore); nil or cluster
+// scope sees all (Flow 25). A failed scan or lookup is an error.
+func buildStatusFromStore(ctx context.Context, factStore store.StateStore, attributionStore store.StateStore, visibility *workloadVisibility,
+	includeAllInstances bool) (ClusterStatus, error) {
 	snapshot, loadError := loadStatusFactSnapshot(ctx, factStore)
 	if loadError != nil {
 		return ClusterStatus{}, fmt.Errorf("load status facts: %w", loadError)
@@ -191,13 +194,17 @@ func buildStatusFromStore(ctx context.Context, factStore store.StateStore, visib
 		groupGateFactAttributes(types.ScanDesiredRoutes, snapshot.factsUnder(types.ScanDesiredRoutes)),
 		groupGateFactAttributes(types.ScanDerivedRoutes, snapshot.factsUnder(types.ScanDerivedRoutes)))
 
-	if visibility != nil && !visibility.allTeams {
+	isTeamView := visibility != nil && !visibility.allTeams
+	if isTeamView {
 		sortedServiceNames = tenant.FilterServiceNamesByTeams(sortedServiceNames, visibility.teams, collectServiceOwners(snapshot, sortedServiceNames))
-		allInstances = filterInstancesByServiceNames(allInstances, sortedServiceNames)
+		var attributionError error
+		if allInstances, attributionError = filterOwnedServiceInstances(ctx, snapshot, attributionStore, allInstances, sortedServiceNames); attributionError != nil {
+			return ClusterStatus{}, fmt.Errorf("attribute instances: %w", attributionError)
+		}
 		gateStatusList = filterGatesByServiceNames(gateStatusList, sortedServiceNames)
 	}
 
-	return ClusterStatus{
+	clusterStatus := ClusterStatus{
 		Services:        collectServiceStatus(snapshot, sortedServiceNames, allInstances),
 		Instances:       collectInstanceStatus(snapshot, allInstances, includeAllInstances),
 		Nodes:           collectNodeStatus(snapshot, allInstances),
@@ -208,7 +215,11 @@ func buildStatusFromStore(ctx context.Context, factStore store.StateStore, visib
 		CloudIdentities: collectCloudIdentityStatus(snapshot),
 		Endpoints:       collectEndpointStatus(snapshot),
 		Gates:           gateStatusList,
-	}, nil
+	}
+	if isTeamView {
+		restrictStatusToTeamServices(&clusterStatus, sortedServiceNames)
+	}
+	return clusterStatus, nil
 }
 
 // listSortedInstancesFromSnapshot builds every instance from its observed and
@@ -234,21 +245,51 @@ func collectServiceOwners(snapshot *statusFactSnapshot, serviceNames []string) m
 	return ownerByService
 }
 
-// filterInstancesByServiceNames returns only instances whose service name
-// is in the provided set. Used for tenant visibility filtering.
-func filterInstancesByServiceNames(allInstances []types.Instance, visibleServiceNames []string) []types.Instance {
-	serviceNameSet := make(map[string]bool, len(visibleServiceNames))
-	for _, serviceName := range visibleServiceNames {
-		serviceNameSet[serviceName] = true
-	}
-
+// filterOwnedServiceInstances keeps the service instances of the visible
+// services: each instance is attributed from the snapshot's D3 table (markers
+// read first, at markerScanRevision) or by the D2 check on attributionStore,
+// so a job instance named like a service is dropped (M296 D6).
+func filterOwnedServiceInstances(ctx context.Context, snapshot *statusFactSnapshot, attributionStore store.StateStore,
+	allInstances []types.Instance, visibleServiceNames []string) ([]types.Instance, error) {
+	instanceMemo := tenant.NewInstanceAttributionMemoFromSnapshot(attributionStore, snapshot.markerScanRevision,
+		snapshot.factsUnder(types.ScanDerivedInstances), snapshot.factsUnder(types.ScanObservedInstances))
+	visibleServiceSet := stringSet(visibleServiceNames)
 	var visibleInstances []types.Instance
 	for _, instance := range allInstances {
-		if serviceNameSet[instance.Service] {
+		serviceName, isServiceInstance, lookupError := instanceMemo.ServiceOf(ctx, instance.ID)
+		if lookupError != nil {
+			return nil, lookupError
+		}
+		if isServiceInstance && visibleServiceSet[serviceName] {
 			visibleInstances = append(visibleInstances, instance)
 		}
 	}
-	return visibleInstances
+	return visibleInstances, nil
+}
+
+// restrictStatusToTeamServices keeps a team reader's networking and endpoint
+// entries for its visible services and drops volumes and cloud identities,
+// which no owned service accounts for (M296 D6). Node entries hold aggregate
+// health only, counted from the already filtered instances.
+func restrictStatusToTeamServices(clusterStatus *ClusterStatus, visibleServiceNames []string) {
+	visibleServiceSet := stringSet(visibleServiceNames)
+	clusterStatus.Networking = slices.DeleteFunc(clusterStatus.Networking, func(networkEntry NetworkStatus) bool {
+		return !visibleServiceSet[networkEntry.ServiceName]
+	})
+	clusterStatus.Endpoints = slices.DeleteFunc(clusterStatus.Endpoints, func(endpointEntry EndpointStatus) bool {
+		return !visibleServiceSet[endpointEntry.Service]
+	})
+	clusterStatus.Volumes = nil
+	clusterStatus.CloudIdentities = nil
+}
+
+// stringSet returns the values as a set for O(1) membership checks.
+func stringSet(values []string) map[string]bool {
+	valueSet := make(map[string]bool, len(values))
+	for _, value := range values {
+		valueSet[value] = true
+	}
+	return valueSet
 }
 
 // discoverSortedServiceNames returns the deduplicated, alphabetically sorted

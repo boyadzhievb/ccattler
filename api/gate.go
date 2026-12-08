@@ -73,10 +73,7 @@ func buildGateStatusList(desiredAttributes, derivedAttributes gateFactAttributes
 // filterGatesByServiceNames returns only gates whose target service is in
 // the visible set. Used for tenant visibility filtering.
 func filterGatesByServiceNames(gateStatusList []GateStatus, visibleServiceNames []string) []GateStatus {
-	visibleServiceSet := make(map[string]bool, len(visibleServiceNames))
-	for _, serviceName := range visibleServiceNames {
-		visibleServiceSet[serviceName] = true
-	}
+	visibleServiceSet := stringSet(visibleServiceNames)
 	var visibleGates []GateStatus
 	for _, gateStatus := range gateStatusList {
 		if visibleServiceSet[gateStatus.Service] {

@@ -118,7 +118,7 @@ func countStatusBuildRoundTrips(t *testing.T, fixtureSize statusFixtureSize, vis
 	defer countingStore.Close()
 	seedStatusFixture(t, ctx, countingStore, fixtureSize)
 	countingStore.readRoundTrips.Store(0)
-	if _, buildError := buildStatusFromStore(ctx, countingStore, visibility, true); buildError != nil {
+	if _, buildError := buildStatusFromStore(ctx, countingStore, countingStore, visibility, true); buildError != nil {
 		t.Fatalf("build status: %v", buildError)
 	}
 	return countingStore.readRoundTrips.Load()
@@ -162,7 +162,7 @@ func BenchmarkStatusBuildWithDeployClusterLatency(b *testing.B) {
 
 	b.ResetTimer()
 	for iteration := 0; iteration < b.N; iteration++ {
-		if _, buildError := buildStatusFromStore(ctx, countingStore, nil, false); buildError != nil {
+		if _, buildError := buildStatusFromStore(ctx, countingStore, countingStore, nil, false); buildError != nil {
 			b.Fatalf("build status: %v", buildError)
 		}
 	}

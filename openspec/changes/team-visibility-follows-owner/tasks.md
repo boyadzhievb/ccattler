@@ -150,7 +150,7 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
 
 ## 4. Status (api/status.go)
 
-- [ ] 4.1 D6, for a team reader:
+- [x] 4.1 D6, for a team reader:
   - instances are service instances of owned services, classified from the snapshot by the group 2 rule;
   - networking and endpoints are filtered by visible service names;
   - volumes and cloud identities are nil;
@@ -158,6 +158,14 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
 
   `api/TestTeamStatusShowsOnlyOwnedServicesData` and `api/TestTeamStatusNodeEntriesCarryOnlyAggregateHealth` pass,
   and the cluster-scope status tests pass unchanged. Record them.
+  - Result: `loadStatusFactSnapshot` reads `derived/instance/` first with `ScanWithRevision` (R1);
+    `filterOwnedServiceInstances` uses `tenant.NewInstanceAttributionMemoFromSnapshot` (D2 fallbacks on the
+    unaudited `serviceOwnerStore`, a new `buildStatusFromStore` parameter); `restrictStatusToTeamServices` filters
+    networking/endpoints and drops volumes/identities. `NodeStatus` already held only aggregate fields; its count
+    now comes from the filtered list. Both tests and the status part of
+    `TestJobInstanceNamedLikeAServiceIsHiddenFromTeams` pass; `go test ./api -run 'Status|Gate|Metrics' -race` → ok.
+    The cluster tests pass unchanged; `scanFailingStore` gained a `ScanWithRevision` override (same failure rule),
+    since `derived/instance/` is now read that way.
 
 ## 5. Manual GC (api/handler_gc.go)
 
