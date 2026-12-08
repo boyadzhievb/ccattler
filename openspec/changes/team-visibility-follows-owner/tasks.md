@@ -14,7 +14,11 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
     `tenant/TestJobDeletedDuringAttributionIsNeverAServiceInstance`. A store hook commits the job's creation, or its
     deletion, after each store read of the attribution, on the single-key, scan and stream paths. One subtest per
     point; the subtest names say the path and the read the commit follows.
-  - `api/TestManualGCRemovesEachInstanceInOneTransaction`, `api/TestWatchInstanceFactsFollowOwnerChange`;
+  - `api/TestManualGCRemovesEachInstanceInOneTransaction` (a failed transaction leaves the marker, the mapping and
+    every other fact, and the response doesn't count the instance), `api/TestManualGCSkipsInstanceChangedSinceScan`,
+    `api/TestManualGCCollectsOnlyTheExactInstancesKeys` (expected to pass on the base commit: the boundary already
+    holds, so record it as a guard);
+  - `api/TestWatchInstanceFactsFollowOwnerChange`;
   - `api/TestInstanceAttributionLookupsWriteNoAuditEntries`, `api/TestTeamWatchStartupHasNoGap` (a hook between the
     stream's snapshot and its subscription);
   - `api/TestTeamWatchFollowsOwnedInstanceUntilDeleted`, `api/TestTeamWatchEndsOnVisibilityLookupError`;
@@ -86,11 +90,14 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
 
 ## 5. Manual GC (api/handler_gc.go)
 
-- [ ] 5.1 D7: each instance's keys are deleted in one `Transaction`. A failed transaction leaves the instance whole,
-  is logged, and is not counted as deleted.
-  - `api/TestManualGCRemovesEachInstanceInOneTransaction` passes.
-  - `controllers/TestJobMarkerIsDeletedOnlyWithItsMapping` covers instance GC and `/api/gc`; its source guard fails
-    when new code deletes `derived/instance/` keys outside them.
+- [ ] 5.1 D7: each instance's keys are deleted in one `Transaction` that compares every scanned key at its scanned
+  revision, as the runner does. A failed transaction leaves the instance whole, is logged, and is not counted as
+  deleted.
+  - `api/TestManualGCRemovesEachInstanceInOneTransaction`, `api/TestManualGCSkipsInstanceChangedSinceScan` and
+    `api/TestManualGCCollectsOnlyTheExactInstancesKeys` pass.
+  - `controllers/TestJobMarkerIsDeletedOnlyWithItsMapping` covers instance GC and `/api/gc`. Its source guard fails
+    when code outside them deletes `derived/instance/` keys, as a direct `Delete` or in a transaction or change group
+    without the mapping delete.
   - Record `go test ./api ./controllers -count=1`.
 
 ## 6. Docs and graphs

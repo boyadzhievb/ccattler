@@ -82,6 +82,18 @@ write no audit entry.
 - **THEN** the job instance's keys are either all still present or all gone, never a mapping without its marker, and the payments reader never gets its facts
 - Test: `api/TestManualGCRemovesEachInstanceInOneTransaction`
 
+#### Scenario: A stale manual GC scan deletes nothing that changed
+- **GIVEN** a stopped instance that `cca gc instances` has scanned as a candidate
+- **WHEN** any of the instance's scanned keys changes before the deletion commits (its state moves on, or its mapping is re-written)
+- **THEN** the instance is left whole and not reported as deleted
+- Test: `api/TestManualGCSkipsInstanceChangedSinceScan`
+
+#### Scenario: Manual GC collects only the exact instance's keys
+- **GIVEN** stopped instance `a1` and running instance `a10`, both with observed and derived facts
+- **WHEN** `cca gc instances` removes `a1`
+- **THEN** every `a10` key is still present
+- Test: `api/TestManualGCCollectsOnlyTheExactInstancesKeys`
+
 #### Scenario: An instance without a readable service mapping is hidden
 - **GIVEN** an instance whose `observed/instance/{id}/service` fact is missing, and another whose mapping or job marker read fails with a store error
 - **WHEN** a `team/payments` reader reads their facts through state and watch

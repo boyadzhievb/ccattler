@@ -323,7 +323,8 @@ Change: [`team-visibility-follows-owner`](openspec/changes/team-visibility-follo
 - approved: the scope, D1, D4 (on condition of a gap-free start from the snapshot revision), D5 (a forced end the
   client can see), D6 (aggregate node health only) and hidden cloud load-balancer facts;
 - amended: D2, now a same-revision read of the instance mapping and job marker instead of read order;
-- awaiting the user's confirmation: D3 and the new D7 (`/api/gc` atomic per instance).
+- confirmed by the user the same day: D3, and the new D7 (`/api/gc` deletes each instance in one transaction, fenced
+  on the scanned revisions), preferred over a classification fact with a backfill. Approved for implementation.
 
 ### Phase 297 — Token Signing Key Test Fails Without a Code Change (M297, test bug)
 

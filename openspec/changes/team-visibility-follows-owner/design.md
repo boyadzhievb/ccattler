@@ -160,11 +160,22 @@ snapshot it already has. A snapshot is one consistent read, so D3's argument app
     unclassified.
   - Images and other per-node inventory are never in it.
 
-**D7. `/api/gc` deletes each instance in one transaction.** It deletes all of an instance's keys in one
-`Transaction`, as instance GC's group does; an instance has about 30 keys, within the 128-operation limit.
-- A failed transaction leaves that instance whole, is logged, and the instance isn't counted as deleted.
-- `controllers/TestJobMarkerIsDeletedOnlyWithItsMapping` covers both deleters. A source guard fails when new code
-  deletes `derived/instance/` keys outside them.
+**D7. `/api/gc` deletes each instance in one transaction (D3 and D7 confirmed by the user 2026-12-08, with the test
+details below).** It deletes all of an instance's keys in one `Transaction`, as instance GC's group does.
+- **All or nothing.** A failed or refused transaction leaves the marker, the mapping and every other instance fact
+  untouched. It is logged, and the instance is not reported as deleted.
+- **Stale-scan fencing**, as the runner does it (controllers/runner.go:620-686):
+  - each scanned key of the instance (observed, derived and placement) is compared at its scanned mod revision, so
+    a change after the scan (a new state, a re-written mapping) makes the transaction fail and the instance is
+    skipped;
+  - `network/allocation/{id}` is deleted unguarded, as instance GC does.
+  - About 15 to 30 keys mean at most about 60 compares and deletes, within the 128-operation limit.
+- **Exact key boundaries.** An instance's keys are its exact prefix or that prefix followed by `/`. The current
+  `collectInstanceFactKeys` already does this for both observed and derived facts (api/handler_gc.go:194, :199); a
+  test (`a1` next to `a10`) keeps it so.
+- **Closed-world test.** `controllers/TestJobMarkerIsDeletedOnlyWithItsMapping` exercises instance GC and `/api/gc`.
+  Its source guard fails when code outside those two deletes `derived/instance/` keys, as a direct `Delete` or inside
+  a transaction or change group that doesn't also delete the mapping.
 
 **Keys read, their writers and fencing.**
 - `desired/service/{name}/owner` is written only by apply (the compiler, D11) and deleted when a re-apply omits it.
