@@ -388,8 +388,15 @@ review round 2.
     - The guide also mentions platform-owned services and the watch close frame.
   - `go test ./... -run TestDocCrossCheck -count=1` passes (api, integration); `openspec validate --strict` is
     valid.
-- [ ] 9.5 Repeat 8.1 and 8.2 (lint, `go test ./... -count=1`, the benchmark) on the final commit and record them
+- [x] 9.5 Repeat 8.1 and 8.2 (lint, `go test ./... -count=1`, the benchmark) on the final commit and record them
   beside the first results.
+  - Result on bd666a9 (groups 9 and 10):
+    - `gofmt -l .` empty; `golangci-lint run ./...` 0 issues, also with `--build-tags cloudprovider`.
+    - `go test ./... -count=1` exit 0: 20 packages ok, none failed; output in `handoff/m296/full_tests_bd666a9.txt`.
+    - Benchmark (3 runs, `handoff/m296/bench.txt`), roughly unchanged from e28dca3:
+      - `desired/service/`: 102-112 ms/op, 1.91-1.94 MB/op, 24.3k allocs/op;
+      - `placement/instance/`: 53-55 ms/op, 738-760 KB/op, 6.3k allocs/op.
+    - D9's re-check runs only on stream puts, so the scan benchmark doesn't measure it.
 
 ## 10. Review round 1 fixes (user decision 2026-12-08: findings 1, 2, 3A, 4; design D9-D12)
 
