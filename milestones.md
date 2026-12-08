@@ -372,6 +372,46 @@ Found on 2026-12-08 during M296 task 5.1; verified in the code.
 User decision 2026-12-08: separate from M296; `CollectTenantResources` is kept until then. To be proposed as an
 OpenSpec change.
 
+### Phase 300 — Guide: Teams on One Cluster (M300, docs)
+
+Requested 2026-12-08, after checking what the docs say about tenants.
+- **Seen:**
+  - website/guides/multi-tenancy.md and design/multi-tenancy.md cover the `tenant` block, `owner`, quotas, fair
+    scheduling, network policies, secrets, the lifecycle and visibility, in short snippets.
+  - No user doc shows how a team member gets access: a user, then a direct capability grant such as
+    `cca role grant <user> --capability workload.read --scope team/payments`.
+  - No doc says that `/api/apply` checks every fact at cluster scope (api/server.go:825), so only cluster-scope
+    principals can apply.
+  - website/concepts/security.md shows role examples whose capability names (`service.read`) don't exist.
+  - No worked example has two teams sharing a cluster.
+- **Wanted:**
+  - A guide, "Teams on one cluster", with a worked example. A platform admin creates `payments` and `frontend`
+    tenants with quotas, applies services with `owner`, creates a user per team, and grants `workload.read` at
+    `team/<name>` with direct capability grants. Then each member's `cca status`, `cca get` and `cca watch` show
+    only their team's services.
+  - The example also shows a quota refusal, and states plainly what a team can't do yet (apply: M301).
+  - No roles until the authorization redesign decisions (D1-D6) are made.
+  - Every command and output in the guide is run on the docs test host.
+  - The security concept page's capability names are corrected.
+  - M299's lifecycle wording and M296's visibility table are already handled in their own milestones.
+
+To be proposed as an OpenSpec change.
+
+### Phase 301 — Teams Apply Their Own Services (M301, feature)
+
+Requested 2026-12-08.
+- **Seen:** `/api/apply` (both paths) authorizes every compiled fact at `security.ScopeCluster` (api/server.go:825).
+  A `team/<name>` grant gives a read view only, so a cluster-scope principal applies configurations for every
+  team.
+- **Wanted:** a principal with a write grant at `team/<name>` can apply, change and remove services its tenant
+  owns. It can't touch another tenant's or a platform service, or claim one by setting `owner`; cluster-level facts
+  (tenants, quotas, nodes, gates, cloud) stay cluster-only. Failing tests first, and a security audit.
+- **Depends on:** the authorization redesign decisions D1-D6 (project memory and
+  design/plans/plan-authz-groups-direct-grants.md); probably M179 (tenant-scoped secrets) for services that use
+  secrets. A feature, so it comes after the open bugs.
+
+To be proposed as an OpenSpec change once D1-D6 are decided.
+
 ### Phase 294 — The Worker Role Exposes the Join Token in Ansible Output and the Process List (M294, bug)
 
 Found on 2026-12-02 by the M291 security audit (out of M291's scope); verified in the code.
@@ -1233,6 +1273,7 @@ stays after the open bugs.
 | M299 — The Tenant Garbage Collector Is Documented but Never Runs | 299 | Bug fix (found 2026-12-08 during M296): `tenant.GarbageCollector` has no production caller, while design/multi-tenancy.md describes tenant garbage collection as running. It is either wired into tenant deletion or removed, with the docs matching. |
 | M298 — Memory Store Watch Replay Drops Events Silently | 298 | Bug fix (found 2026-12-08 during M296): a memory-store watch that starts from a past revision dropped replayed events without an overflow marker once its buffer was full. A replay that does not fit now ends with the overflow marker, as the store contract requires. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
+| M300 — Guide: Teams on One Cluster | 300 | Docs (requested 2026-12-08): a worked guide for two teams sharing a cluster, covering tenants, `owner`, users, direct capability grants at `team/<name>` scope, what each team member sees, and a quota refusal. It states that only cluster-scope principals can apply today. Every command in it is run on the docs test host. |
 | M281 — The Testbed Load Balancer Forwards to Gates | 281 | Testbed: HAProxy replaces Caddy on the testbed host and forwards TCP 80/443 unchanged to the gate nodes, as a cloud network load balancer would (user decision 2026-11-25), instead of reading routes, backends and overlay subnets from the API with a token. No API credential to renew and no internal network map outside the cluster. |
 | M276 — Security and Trust Proven by Evidence | 276 | Security and trust (requested 2026-11-24; M277 merged in): a user can check that CCattler is not malware without trusting the project: reproducible, signed releases with provenance and an SBOM verified by install.sh, no outbound connection except configured ones (egress check, air-gapped install), a documented host footprint with an install-then-uninstall test, hardened units, OpenSSF Scorecard and an "Is CCattler safe to try?" page. Then every threat in the threat model maps to a control and every control to a named test or deploy check. An exhaustive route × capability authorization matrix, fuzzing of untrusted input, govulncheck and gosec in CI, adversarial deploy checks (no plaintext secrets, no admin certificate from a join token, no workload access to the debug API), a hardening benchmark checked by `cca security-check` (like kube-bench), a public security model, a disclosure process (SECURITY.md, private reporting, advisories), then a published external audit. |
 | M268 — Docs State What Is Done | 268 | Docs (three external reviews, 2026-11-23, read open milestones and planned security features as done): the milestone table gets a Status column (open, in progress, released with its version, set by `release.sh`), and the security model and threat model mark each control as implemented, tested, partly implemented, planned or accepted risk. |
@@ -1255,6 +1296,7 @@ stays after the open bugs.
 | M209 — Secret Name Migration | 209 | `cca secret migrate-names --plan` / `--apply`: a controller re-encrypts legacy `secrets/{name}` keys under tenant or cluster names, rewrites grants and creates shares, without restarting instances. Split from M179 on 2026-11-12; scheduled right after it. Depends: M179. |
 | M180 — HA Correctness | 180 | Leader election on an etcd lease instead of wall-clock timestamps, and the leader key revision is checked in every controller transaction. Multi-prefix scans read at one revision. Persisted JWT signing keyring shared by replicas, with a token-use claim. Before M184. |
 | M181 — Store Access Isolation | 181 | Agents can no longer read or write every etcd key. Near term: etcd roles mapped from certificate CN, or a separate etcd client CA for the control plane only. Target: agents go through an API gateway. Short-lived node certificates with rotation and revocation. Design doc first. |
+| M301 — Teams Apply Their Own Services | 301 | Feature (requested 2026-12-08): a principal with a write grant at `team/<name>` can apply, change and remove services its tenant owns, and nothing else. Today `/api/apply` checks every fact at cluster scope (api/server.go:825), so only cluster-scope principals can apply. Blocked until the authorization redesign decisions D1-D6 are made. |
 | M182 — Security Defense in Depth | 182 | Volume host paths checked against the storage root. Secret API bound to the container bridge with a source-IP check. Process runtime refused outside dev mode. nftables ruleset input validated. Scan pagination. A CI check that every controller constructor and API setter has a production caller. |
 | M183 — eBPF Data Plane Correctness | 183 | Correctness half of the original M151 (see checklist): tc SNAT conntrack fix validated over 10+ CI runs, egress SNAT verified, agent-restart BPF pin race fixed, TCP e2e tests for every packet-flow-matrix row. eBPF policy and nftables removal moved to M197. Depends: M128–M134. |
 | M184 — HA Control Plane Validation | 184 | First end-to-end HA validation on vmherd (see checklist): 3-node etcd quorum, leader-elected cca-server (`controllers/leader.go`, `ha_runner.go` already exist), control plane failover <30s, etcd member failure, recovery. Absorbs the former Control Plane HA milestone: also adds `cca server --join <existing>` if validation shows it is needed. Depends: M180. |
