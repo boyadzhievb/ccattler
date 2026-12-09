@@ -1,0 +1,120 @@
+# Tasks
+
+The `lead-developer` subagent implements groups 1-4. The etcd test run (5.3), the runs, the reviews and the release
+stay in the main session (CLAUDE.md, "Who does what"). Before changing code, read
+`design/graphs/CONTROLLER_DATA_FLOW_GRAPH.md` §1 (the runner) and the authorized store's entries in
+`design/graphs/AUDIT_GRAPH.md` (lines 494-497).
+
+## 1. Failing tests first
+
+- [ ] 1.1 Write every test the spec names:
+  - `controllers/TestReconcileNeverSeesHalfOfAnAtomicChange`:
+    - a test controller watches `alpha/` and `beta/`;
+    - a store double commits `alpha/item` and `beta/item` together in one transaction at each point of the
+      runner's read (before the first prefix, between prefixes, after the last);
+    - the controller records every fact set it is given.
+    - On the base commit the "between prefixes" point must show a mixed pair.
+  - `integration/TestSchedulerNeverActsOnInstanceRemovedDuringItsRead`: the real scheduler under the real runner,
+    with a stopped instance and its `controller_stopped` marker. A store hook commits instance GC's one-transaction
+    deletion between the scheduler's reads of `observed/instance/` and `derived/instance/` (the M262 case). Assert
+    no `derived/scheduler/unplaced/{id}/` key and no placement for the instance, inside `waitFor`.
+  - `store/TestScanPrefixesSeesOneRevisionUnderConcurrentWriter` (memory store) and
+    `store/TestEtcdScanPrefixesSeesOneRevisionUnderConcurrentWriter` (`//go:build etcd_integration`, in
+    store/etcd_test.go's style):
+    - the writer sets `alpha/counter` and `beta/counter` to the same new value in one transaction, many times, and
+      records each commit's revision;
+    - every read must show equal counters (all old or all new, never mixed), and the counter must equal the value
+      of the writer's last commit at or before the read's reported revision.
+  - `store/TestScanPrefixesRefusesMoreThanTheOperationLimit` and `store/TestEtcdScanPrefixesRefusesMoreThanTheOperationLimit`
+    (129 prefixes, and an empty list), `controllers/TestReconcileCommitsNothingWhenSnapshotReadFails`.
+  - `store/TestEtcdScanPrefixesFailsWholeWhenResponseTooLarge` (`etcd_integration`):
+    - an etcd client built with a small `MaxCallRecvMsgSize`, wrapped with `NewEtcdStoreFromClient`;
+    - two prefixes, each under that size alone and over it together;
+    - the read returns an error and no facts. A wrapping counter on the client's KV shows no further read was made.
+  - `security/TestAuthorizedStoreScanPrefixesChecksEveryPrefix` (both reads, and the audit entries).
+  - `cmd/cca/TestEveryServerControllerWatchFitsOneSnapshotRead`: walks `coreControllers()` plus the optional
+    controllers command_server.go adds (route TLS at :454, the cloud controllers at :462).
+
+  Run them on the base commit and record each one here with its failing assertion. Tests that call the new store
+  method don't compile there; record that. `TestReconcileCommitsNothingWhenSnapshotReadFails` may pass on the base
+  commit, since it guards today's behaviour: record it as a guard, with the reason. Never weaken a test recorded
+  failing.
+
+## 2. The store read (design D2, D3)
+
+- [ ] 2.1 Add `ScanPrefixesAtOneRevision(ctx, prefixes []string) (*ScanResult, error)` to `store.StateStore`, and
+  `MaxPrefixesPerSnapshotRead = TransactionOperationLimit` with a doc comment.
+  - `MemoryStore`: all prefixes and the revision under one read lock; copies made outside it.
+  - `EtcdStore`: one read-only `Txn` with an `OpGet(prefix, WithPrefix, WithSort(key, ascend))` per prefix. The
+    revision is the top-level `TxnResponse.Header.Revision`, not a range response's header. No write limiter.
+  - Both refuse more than the limit before reading, with an error that names the count and the limit.
+  - Any error returns no facts, never a partial result (design D2 "All or nothing"). There is no per-prefix
+    fall-back anywhere (D6).
+  - An empty list returns no facts.
+
+  Verify: the store tests from 1.1 pass (`go test ./store -run 'ScanPrefixes' -count=1`).
+- [ ] 2.2 The measurement test from design D6: `integration/TestSchedulerSnapshotReadSizeAtScale`, with
+  `//go:build etcd_integration`.
+  - Converge a simulated cluster on the memory store with 10 nodes and 100 instances.
+  - Copy the facts under `scheduler.Watch()` into etcd 100 times, with node and instance IDs rewritten: 100 nodes
+    and 10,000 instances.
+  - Run one `ScanPrefixesAtOneRevision` over `scheduler.Watch()`. Log three numbers:
+    - the transaction response's protobuf size (the same transaction issued on the test's client);
+    - the read time;
+    - the largest single-prefix `Get` response, for comparison.
+  - Fail when the response is over a tenth of `math.MaxInt32`, the smaller of the client and server limits.
+
+  Verify: it compiles with the tag (`go vet -tags etcd_integration ./integration`). The main session runs it in 5.3.
+
+## 3. Wrappers, test doubles, runner (design D4, D5)
+
+- [ ] 3.1 `security.AuthorizedStore.ScanPrefixesAtOneRevision` authorizes and audits each prefix as
+  `ScanWithRevision` does, and refuses the whole read on the first denied prefix. `chaos.PartitionedStore` checks
+  the partition, then delegates. Give the field-by-field test doubles the method: `agent/agent_test.go`
+  `watchClosingStore`, `integration/ha_resilience_test.go` `slowStore` (with the same delay as its other reads).
+  Verify: `go build ./... && go vet ./...` clean; `security/TestAuthorizedStoreScanPrefixesChecksEveryPrefix` passes.
+- [ ] 3.2 `scanFactsForController` makes one `ScanPrefixesAtOneRevision(ctx, controller.Watch())` call; nothing else
+  in the runner changes. Verify: the controllers, integration and cmd/cca tests from 1.1 pass, and
+  `go test ./controllers ./scheduler ./integration -count=1` passes.
+
+## 4. Docs and graphs
+
+- [ ] 4.1 CONTROLLER_DATA_FLOW_GRAPH §1: `scanFactsForController` → one `ScanPrefixesAtOneRevision` call, with the
+  moved line numbers. In AUDIT_GRAPH (lines 494-497), add `ScanPrefixesAtOneRevision` to the authorized store
+  methods that call `logAllowed`, `logDenied` and `PrincipalFromContext`. Verify: every name and line number in the
+  changed graph lines matches the code (grep).
+- [ ] 4.2 design/plans/reconciliation-consistency-contract.md: C1 "Today" becomes **Yes (M265)**, and its mechanism
+  becomes the one read-only transaction (D1). milestones.md Phase 180: tick "Multi-prefix controller scans read at
+  one pinned revision" with M265 and the commit. Verify: grep both lines.
+- [ ] 4.3 design/runtime-invariant-flows.md: add **Flow 38: A reconcile reads one snapshot (M265)** as in design.md
+  "Flow": the chain, what must hold, and the links to C2-C8 as not yet guaranteed. Verify: the flow names only
+  functions that exist (grep).
+
+## 5. Verification
+
+- [ ] 5.1 `gofmt -l .` is empty. `golangci-lint run ./...` and `golangci-lint run --build-tags cloudprovider ./...`
+  report 0 issues. Record the output.
+- [ ] 5.2 `go test ./... -count=1` passes, and `go test -race -count=1 ./store ./controllers ./integration ./security`
+  passes. Record the results. A known flaky test (M293, M297) is recorded, not rerun.
+- [ ] 5.3 (main session) Run the etcd tests against a local etcd:
+  - an etcd binary in the scratchpad, its SHA-256 checked against the release, and `ETCD_ENDPOINT` set;
+  - `go test -tags etcd_integration -run 'ScanPrefixes' -count=1 ./store`;
+  - `go test -tags etcd_integration -run TestSchedulerSnapshotReadSizeAtScale -count=1 -v ./integration`.
+
+  Record the etcd version, the output, and the three measured numbers in design.md D6. A response over the
+  acceptance bound stops the work and goes to the user (D6); it is never worked around.
+- [ ] 5.4 The push E2E run after the change passes. Record the run ID.
+- [ ] 5.5 Independent review round 1:
+  - `code-reviewer` with its Codex adversarial review;
+  - `security-audit` (the authorized store gets a new read path);
+  - the patterns review of the diff against design/Anti-pattern.md.
+
+  The reviewers run the 1.1 tests on the base commit. Each finding is checked in the code and recorded here as
+  fixed or rejected, with one line of reasoning. Stop for the user's go after the round (at most 2 rounds).
+- [ ] 5.6 A full Deploy Testbed run on the final commit: the job summary says `full run`. Record the run ID.
+
+## Workflow follow-up
+
+- Release with `scripts/release.sh M265 <next minor>`; the user pushes with `--tags`.
+- Archive the change (it syncs the new `reconciliation-consistency` spec) and run `openspec validate --specs --strict`.
+- Move Phase 265 and its row to milestones-archive.md.

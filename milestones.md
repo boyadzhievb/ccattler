@@ -615,7 +615,13 @@ store replay overflow) joins this change (bug bundle 2, user decision 2026-12-09
 
 Found in the M262 testbed check (2026-11-23), verified in the code. `Runner.scanFactsForController` (`controllers/runner.go`) scans each prefix of a controller's `Watch()` with its own `ScanWithRevision` call, so one reconcile can combine store revisions. Seen: instance GC deleted a stopped instance and its `controller_stopped` marker atomically (rev 4528), yet the scheduler then wrote unplaced facts for it (rev 4532): its cycle read `observed/instance/` before 4528 (instance pending) and `derived/instance/` after (no marker), a state that never existed. No guard rejected the commit: the runner guards only scanned keys inside the controller's own write domain (`appendInputKeyGuards`), and excludes read-only prefixes such as `observed/instance/` by design, to avoid contention with the agents. M262's cleanup removed the stray facts one cycle later, but the same mix can make any controller act on a state that never existed (for example place an instance being removed).
 
-Wanted: all prefixes of one reconcile are read at the same revision (scan the first prefix, then the others with etcd `WithRev` at that revision, as Kubernetes' list-at-resourceVersion does; the memory store gets the same option), and a test with a concurrent writer between two prefix scans proves it. Check the compaction case (a revision compacted between scans → rescan). To be proposed as an OpenSpec change. The same item is listed in Phase 180 (HA Correctness); it is scheduled here and marked there. Guarantee C1 of the consistency contract (M269).
+Wanted: all prefixes of one reconcile are read at the same revision (scan the first prefix, then the others with etcd `WithRev` at that revision, as Kubernetes' list-at-resourceVersion does; the memory store gets the same option), and a test with a concurrent writer between two prefix scans proves it. Check the compaction case (a revision compacted between scans → rescan).
+
+Change: [`controllers-read-one-revision`](openspec/changes/controllers-read-one-revision/), with the checklist in its
+`tasks.md`. Proposed 2026-12-09 (bug bundle 1). Its D1 replaces the `WithRev` mechanism above with one read-only
+transaction over all watched prefixes (one revision, one round trip, no compaction case). Approved by the user
+2026-12-09, with conditions: the transaction header's revision, all-or-nothing reads with no per-prefix fall-back, an
+atomic two-prefix writer test, and the response size measured at scale (design D1, D6). The same item is listed in Phase 180 (HA Correctness); it is scheduled here and marked there. Guarantee C1 of the consistency contract (M269).
 
 ### Phase 264 — Install Docs Have No Upgrade Step and Bury the Main Path (M264, docs)
 
