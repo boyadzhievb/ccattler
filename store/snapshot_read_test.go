@@ -173,19 +173,16 @@ func TestScanPrefixesSeesOneRevisionUnderConcurrentWriter(t *testing.T) {
 	verifyReadsMatchCommits(t, append([]counterCommit{{revision: seedRevision, counterValue: 0}}, commits...), reads)
 }
 
-// TestScanPrefixesRefusesMoreThanTheOperationLimit asserts a read over more
-// prefixes than etcd serves in one transaction is refused with an error that
-// names the count and the limit, and that an empty list returns no facts.
-func TestScanPrefixesRefusesMoreThanTheOperationLimit(t *testing.T) {
-	memoryStore := NewMemoryStore()
-	defer memoryStore.Close()
-	memoryStore.Put(testContext, "alpha/item", []byte("1"))
-
+// assertOverLimitSnapshotReadRefused asserts a read of one prefix more than
+// MaxPrefixesPerSnapshotRead is refused with no result and an error naming
+// the count and the limit (M265 D3).
+func assertOverLimitSnapshotReadRefused(t *testing.T, stateStore StateStore) {
+	t.Helper()
 	overLimitPrefixes := make([]string, snapshotOverLimitPrefixSize)
 	for prefixIndex := range overLimitPrefixes {
 		overLimitPrefixes[prefixIndex] = fmt.Sprintf("prefix-%03d/", prefixIndex)
 	}
-	scanResult, scanError := memoryStore.ScanPrefixesAtOneRevision(testContext, overLimitPrefixes)
+	scanResult, scanError := stateStore.ScanPrefixesAtOneRevision(testContext, overLimitPrefixes)
 	if scanError == nil {
 		t.Fatalf("expected %d prefixes refused, got %d facts", len(overLimitPrefixes), len(scanResult.Facts))
 	}
@@ -197,14 +194,31 @@ func TestScanPrefixesRefusesMoreThanTheOperationLimit(t *testing.T) {
 		t.Fatalf("error %q does not name the count %d and the limit %d",
 			scanError, snapshotOverLimitPrefixSize, MaxPrefixesPerSnapshotRead)
 	}
+}
 
-	emptyResult, emptyError := memoryStore.ScanPrefixesAtOneRevision(testContext, nil)
+// assertEmptySnapshotReadReturnsNoFacts asserts an empty prefix list reads
+// successfully and returns no facts.
+func assertEmptySnapshotReadReturnsNoFacts(t *testing.T, stateStore StateStore) {
+	t.Helper()
+	emptyResult, emptyError := stateStore.ScanPrefixesAtOneRevision(testContext, nil)
 	if emptyError != nil {
 		t.Fatalf("empty prefix list failed: %v", emptyError)
 	}
 	if len(emptyResult.Facts) != 0 {
 		t.Fatalf("empty prefix list returned %d facts", len(emptyResult.Facts))
 	}
+}
+
+// TestScanPrefixesRefusesMoreThanTheOperationLimit asserts a read over more
+// prefixes than etcd serves in one transaction is refused with an error that
+// names the count and the limit, and that an empty list returns no facts.
+func TestScanPrefixesRefusesMoreThanTheOperationLimit(t *testing.T) {
+	memoryStore := NewMemoryStore()
+	defer memoryStore.Close()
+	memoryStore.Put(testContext, "alpha/item", []byte("1"))
+
+	assertOverLimitSnapshotReadRefused(t, memoryStore)
+	assertEmptySnapshotReadReturnsNoFacts(t, memoryStore)
 }
 
 // TestScanPrefixesReturnsPrefixesInOrder asserts the facts come prefix by

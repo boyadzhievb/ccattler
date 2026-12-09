@@ -250,11 +250,10 @@ func (etcdStore *EtcdStore) ScanWithRevision(ctx context.Context, prefix string)
 	}, nil
 }
 
-// ScanPrefixesAtOneRevision reads every prefix in one read-only transaction,
-// one sorted range per prefix, which etcd serves at one revision. The
-// revision is the transaction header's, never a range's. Any failure,
-// including a response over the client's receive limit, returns no facts and
-// is never retried as one read per prefix (M265 D2, D6).
+// ScanPrefixesAtOneRevision reads every prefix in one read-only transaction
+// (one sorted range each), at the revision of the transaction header. Any
+// failure, even a response over the receive limit, returns no facts and is
+// never retried as one read per prefix (M265 D2, D6).
 func (etcdStore *EtcdStore) ScanPrefixesAtOneRevision(ctx context.Context, prefixes []string) (*ScanResult, error) {
 	if closedError := etcdStore.checkClosed(); closedError != nil {
 		return nil, closedError

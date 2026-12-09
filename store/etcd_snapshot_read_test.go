@@ -112,30 +112,12 @@ func TestEtcdScanPrefixesRefusesMoreThanTheOperationLimit(t *testing.T) {
 		t.Fatalf("seed: %v", putError)
 	}
 
-	overLimitPrefixes := make([]string, snapshotOverLimitPrefixSize)
-	for prefixIndex := range overLimitPrefixes {
-		overLimitPrefixes[prefixIndex] = fmt.Sprintf("prefix-%03d/", prefixIndex)
-	}
 	countingKV.readCalls.Store(0)
-	scanResult, scanError := etcdStore.ScanPrefixesAtOneRevision(testContext, overLimitPrefixes)
-	if scanError == nil || scanResult != nil {
-		t.Fatalf("expected %d prefixes refused with no result, got %+v, %v", len(overLimitPrefixes), scanResult, scanError)
-	}
-	if !strings.Contains(scanError.Error(), strconv.Itoa(snapshotOverLimitPrefixSize)) ||
-		!strings.Contains(scanError.Error(), strconv.Itoa(MaxPrefixesPerSnapshotRead)) {
-		t.Fatalf("error %q does not name the count and the limit", scanError)
-	}
+	assertOverLimitSnapshotReadRefused(t, etcdStore)
 	if readCalls := countingKV.readCalls.Load(); readCalls != 0 {
 		t.Fatalf("a refused read made %d etcd calls", readCalls)
 	}
-
-	emptyResult, emptyError := etcdStore.ScanPrefixesAtOneRevision(testContext, nil)
-	if emptyError != nil {
-		t.Fatalf("empty prefix list failed: %v", emptyError)
-	}
-	if len(emptyResult.Facts) != 0 {
-		t.Fatalf("empty prefix list returned %d facts", len(emptyResult.Facts))
-	}
+	assertEmptySnapshotReadReturnsNoFacts(t, etcdStore)
 }
 
 // TestEtcdScanPrefixesFailsWholeWhenResponseTooLarge asserts that a snapshot
