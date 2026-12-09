@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.108.0-beta <Badge type="tip" text="latest" /> {#v1-108-0-beta}
+## v1.109.0-beta <Badge type="tip" text="latest" /> {#v1-109-0-beta}
+
+**2026-12-09** — Team Readers See Every Service's Non-Desired Facts.
+
+- **Team Readers See Every Service's Non-Desired Facts** (M296) — Bug fix (found 2026-12-07 during the M230 revision): a reader with a team-scoped `workload.read` grant got every service's effective, observed, endpoint, intent, network and derived facts through `/api/state` and `/api/watch`; only desired service facts were filtered by tenant. A team reader now gets only facts attributable to a service its tenant owns: service facts by the name in the key, instance facts through the instance's service, and only for service instances (a job named like a service is not one), decided at one store revision. Node, event, volume, route, cloud load-balancer and other unattributed facts are hidden from team readers, so `cca images` shows them nothing. A team watch starts gap-free from its snapshot and ends with "events may have been missed; reconnect" (and `cca watch` exits non-zero) when it misses events or a lookup fails, and with "visibility changed; reconnect" when an instance it shows starts belonging to another service or a job. A team reader's `cca status` lists only its services, their instances, networking and endpoints, secrets granted to its services, and node entries with aggregate health. `cca gc instances` deletes each instance in one transaction and skips an instance that changed since its scan.
+
+---
+
+## v1.108.0-beta {#v1-108-0-beta}
 
 **2026-12-07** — Hierarchical Service Names Overwrite Other Services.
 
