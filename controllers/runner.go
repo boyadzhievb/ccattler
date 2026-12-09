@@ -598,18 +598,15 @@ func (controllerRunner *Runner) executePendingPostCommitOperations(ctx context.C
 	}
 }
 
-// scanFactsForController scans all fact prefixes declared in the controller's
-// Watch list and returns the combined facts.
+// scanFactsForController reads every prefix in the controller's Watch list
+// with one snapshot read, so the reconcile sees one store revision and never
+// half of an atomic change (M265, C1). A failed read returns no facts.
 func (controllerRunner *Runner) scanFactsForController(ctx context.Context, controller Controller) ([]store.Fact, error) {
-	var allFacts []store.Fact
-	for _, prefix := range controller.Watch() {
-		scanResult, scanError := controllerRunner.store.ScanWithRevision(ctx, prefix)
-		if scanError != nil {
-			return nil, scanError
-		}
-		allFacts = append(allFacts, scanResult.Facts...)
+	snapshot, scanError := controllerRunner.store.ScanPrefixesAtOneRevision(ctx, controller.Watch())
+	if scanError != nil {
+		return nil, scanError
 	}
-	return allFacts, nil
+	return snapshot.Facts, nil
 }
 
 // buildReconciliationTransaction converts proposed changes and the scanned

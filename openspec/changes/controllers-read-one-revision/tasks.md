@@ -7,7 +7,7 @@ stay in the main session (CLAUDE.md, "Who does what"). Before changing code, rea
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Write every test the spec names:
+- [x] 1.1 Write every test the spec names:
   - `controllers/TestReconcileNeverSeesHalfOfAnAtomicChange`:
     - a test controller watches `alpha/` and `beta/`;
     - a store double commits `alpha/item` and `beta/item` together in one transaction at each point of the
@@ -40,9 +40,29 @@ stay in the main session (CLAUDE.md, "Who does what"). Before changing code, rea
   commit, since it guards today's behaviour: record it as a guard, with the reason. Never weaken a test recorded
   failing.
 
+  **Done (lead-developer, 2026-12-09).** Files: controllers/snapshot_read_test.go, integration/snapshot_read_test.go,
+  store/snapshot_read_test.go, store/etcd_snapshot_read_test.go (`etcd_integration`), security/snapshot_read_test.go,
+  cmd/cca/snapshot_read_limit_test.go. Extra: `store/TestScanPrefixesReturnsPrefixesInOrder` (D2 order and overlap).
+  Each interleaving double counts its injected commit and the test asserts it happened inside the read call. Base
+  commit c75d263 results:
+  - Doesn't compile on c75d263 (`go vet`): store (`undefined: MaxPrefixesPerSnapshotRead`; so all store tests, both
+    tags), security (`authorizedStore.ScanPrefixesAtOneRevision undefined`), cmd/cca
+    (`undefined: store.MaxPrefixesPerSnapshotRead`), controllers and integration (the doubles' new-read overrides
+    call `StateStore.ScanPrefixesAtOneRevision`).
+  - Behaviour on c75d263, with only the doubles' `ScanPrefixesAtOneRevision` overrides stripped (the base runner
+    never calls them; the per-prefix injection and every assertion unchanged; script
+    /tmp/claude-1000/s/117735332628/scratchpad/m265-base-run.sh, a worktree of c75d263):
+    - `TestReconcileNeverSeesHalfOfAnAtomicChange/between_prefixes` **FAIL**: `reconcile 0 saw half of an atomic
+      change: alpha/item=1 beta/item=2`; the before/after points pass (as expected: the read sees all-new/all-old).
+    - `TestSchedulerNeverActsOnInstanceRemovedDuringItsRead` **FAIL**: `scheduler acted on instance web-stopped-1
+      removed during its read: wrote [derived/scheduler/unplaced/web-stopped-1/reason
+      derived/scheduler/unplaced/web-stopped-1/requirements]` (the M262 case reproduced).
+    - `TestReconcileCommitsNothingWhenSnapshotReadFails` **passes (guard)**: today a failed per-prefix scan already
+      aborts the attempt before Reconcile; the test keeps that true for the one read.
+
 ## 2. The store read (design D2, D3)
 
-- [ ] 2.1 Add `ScanPrefixesAtOneRevision(ctx, prefixes []string) (*ScanResult, error)` to `store.StateStore`, and
+- [x] 2.1 Add `ScanPrefixesAtOneRevision(ctx, prefixes []string) (*ScanResult, error)` to `store.StateStore`, and
   `MaxPrefixesPerSnapshotRead = TransactionOperationLimit` with a doc comment.
   - `MemoryStore`: all prefixes and the revision under one read lock; copies made outside it.
   - `EtcdStore`: one read-only `Txn` with an `OpGet(prefix, WithPrefix, WithSort(key, ascend))` per prefix. The
@@ -53,7 +73,15 @@ stay in the main session (CLAUDE.md, "Who does what"). Before changing code, rea
   - An empty list returns no facts.
 
   Verify: the store tests from 1.1 pass (`go test ./store -run 'ScanPrefixes' -count=1`).
-- [ ] 2.2 The measurement test from design D6: `integration/TestSchedulerSnapshotReadSizeAtScale`, with
+
+  **Done.** store/store.go (method, constant, `checkSnapshotPrefixCount` shared by both stores), store/memory.go,
+  store/etcd.go (`factsFromGetResponse` now shared by `Scan`, `ScanWithRevision` and the new read; revision =
+  `transactionResponse.Header.Revision`; a range count mismatch or a non-range response also fails whole).
+  `go test ./store -run ScanPrefixes -count=1`: ok (3 memory tests pass). Mutation check: releasing the read lock
+  between prefixes makes `TestScanPrefixesSeesOneRevisionUnderConcurrentWriter` fail (`read 0 at revision 101 saw a
+  mixed state: alpha=0 beta=2`); reverted. etcd variants compile (`go vet -tags etcd_integration ./store` clean);
+  run in 5.3.
+- [x] 2.2 The measurement test from design D6: `integration/TestSchedulerSnapshotReadSizeAtScale`, with
   `//go:build etcd_integration`.
   - Converge a simulated cluster on the memory store with 10 nodes and 100 instances.
   - Copy the facts under `scheduler.Watch()` into etcd 100 times, with node and instance IDs rewritten: 100 nodes
@@ -66,16 +94,33 @@ stay in the main session (CLAUDE.md, "Who does what"). Before changing code, rea
 
   Verify: it compiles with the tag (`go vet -tags etcd_integration ./integration`). The main session runs it in 5.3.
 
+  **Done.** integration/snapshot_read_size_test.go. Convergence uses the core controllers (`helperStartControllers`)
+  and 10 simulated agents, 10 services x 10 instances. The protobuf size is computed exactly from `proto.Size` of
+  the header and each `ResponseOp` plus the field envelopes (etcd 3.7's `clientv3.TxnResponse` is a defined type
+  with no proto methods; importing `etcdserverpb` would make an indirect module direct). The largest single-prefix
+  response is the largest `RangeResponse` of the same transaction, the message a `Get` of that prefix returns.
+  `go vet -tags etcd_integration ./store ./integration`: clean. The convergence half was run once without etcd
+  (temporary test, deleted): 1,200 facts under the scheduler's prefixes per copy in 17.5 s.
+
 ## 3. Wrappers, test doubles, runner (design D4, D5)
 
-- [ ] 3.1 `security.AuthorizedStore.ScanPrefixesAtOneRevision` authorizes and audits each prefix as
+- [x] 3.1 `security.AuthorizedStore.ScanPrefixesAtOneRevision` authorizes and audits each prefix as
   `ScanWithRevision` does, and refuses the whole read on the first denied prefix. `chaos.PartitionedStore` checks
   the partition, then delegates. Give the field-by-field test doubles the method: `agent/agent_test.go`
   `watchClosingStore`, `integration/ha_resilience_test.go` `slowStore` (with the same delay as its other reads).
   Verify: `go build ./... && go vet ./...` clean; `security/TestAuthorizedStoreScanPrefixesChecksEveryPrefix` passes.
-- [ ] 3.2 `scanFactsForController` makes one `ScanPrefixesAtOneRevision(ctx, controller.Watch())` call; nothing else
+
+  **Done.** Allowed reads audit one `scan` entry per prefix before the read; a denied prefix audits only the denial
+  (nothing was read). `go build ./... && go vet ./...`: clean (no other `StateStore` implementation needed the
+  method). `go test ./security -run TestAuthorizedStoreScanPrefixesChecksEveryPrefix -count=1`: ok.
+- [x] 3.2 `scanFactsForController` makes one `ScanPrefixesAtOneRevision(ctx, controller.Watch())` call; nothing else
   in the runner changes. Verify: the controllers, integration and cmd/cca tests from 1.1 pass, and
   `go test ./controllers ./scheduler ./integration -count=1` passes.
+
+  **Done.** The 1.1 tests pass: `TestReconcileNeverSeesHalfOfAnAtomicChange` (all 3 points),
+  `TestReconcileCommitsNothingWhenSnapshotReadFails`, `TestSchedulerNeverActsOnInstanceRemovedDuringItsRead`,
+  `TestEveryServerControllerWatchFitsOneSnapshotRead`. `go test ./controllers ./scheduler ./integration ./store
+  ./security ./agent ./cmd/cca -count=1`: all ok.
 
 ## 4. Docs and graphs
 
