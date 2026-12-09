@@ -2517,6 +2517,34 @@ the checklist in its `tasks.md`. Proposed 2026-12-08. On the user's review the s
     - The record is in the archived tasks.md.
   - Follow-ups: M211 (two lagging-stream cases of the bare-name workload identity), M297, M298, M299.
 
+### Phase 265 — Controllers Read Watched Prefixes at Different Revisions (M265, bug)
+
+Found in the M262 testbed check (2026-11-23), verified in the code. `Runner.scanFactsForController` (`controllers/runner.go`) scans each prefix of a controller's `Watch()` with its own `ScanWithRevision` call, so one reconcile can combine store revisions. Seen: instance GC deleted a stopped instance and its `controller_stopped` marker atomically (rev 4528), yet the scheduler then wrote unplaced facts for it (rev 4532): its cycle read `observed/instance/` before 4528 (instance pending) and `derived/instance/` after (no marker), a state that never existed. No guard rejected the commit: the runner guards only scanned keys inside the controller's own write domain (`appendInputKeyGuards`), and excludes read-only prefixes such as `observed/instance/` by design, to avoid contention with the agents. M262's cleanup removed the stray facts one cycle later, but the same mix can make any controller act on a state that never existed (for example place an instance being removed).
+
+Wanted: all prefixes of one reconcile are read at the same revision (scan the first prefix, then the others with etcd `WithRev` at that revision, as Kubernetes' list-at-resourceVersion does; the memory store gets the same option), and a test with a concurrent writer between two prefix scans proves it. Check the compaction case (a revision compacted between scans → rescan).
+
+Change: [`controllers-read-one-revision`](openspec/changes/archive/2026-12-09-controllers-read-one-revision/), with
+the checklist in its `tasks.md`. Proposed 2026-12-09 (bug bundle 1). Its D1 replaces the `WithRev` mechanism above with
+one read-only transaction over all watched prefixes (one revision, one round trip, no compaction case). Approved by
+the user 2026-12-09, with conditions: the transaction header's revision, all-or-nothing reads with no per-prefix
+fall-back, an atomic two-prefix writer test, and the response size measured at scale (design D1, D6). The same item
+is listed in Phase 180 (HA Correctness), where it is ticked. Guarantee C1 of the consistency contract (M269).
+- **Released as v1.110.0-beta (2026-12-09).**
+  - `StateStore.ScanPrefixesAtOneRevision`: one read-only etcd transaction, or one memory-store read lock, per
+    reconcile. New spec `reconciliation-consistency` (2 requirements, 8 scenarios).
+  - Closing run: Deploy Testbed 48387688181 (full, on 8271062, replay 44/0/0). Push E2E: 48386386816 on 412fff0.
+  - etcd 3.5.16 tests run locally (they need the `etcd_integration` tag, which CI doesn't use). Response size at
+    1,000 nodes, 1,000 services and 10,000 instances: 14.6 MB in 389 ms, against a bound of a tenth of 2 GiB
+    (design D6).
+  - Review: 2 rounds.
+    - Round 1: code-reviewer and Codex approved; security-audit clean; four pattern findings (P1-P4: the
+      controller-limit test's hand-copied list, the size test's hand-built transaction, a duplicated test block, a
+      5-line doc comment), all fixed. P1 added `serverControllers`, the one list of the server's controllers.
+    - Round 2 (on the fixes): code-reviewer and Codex approved.
+    - The record is in the archived tasks.md.
+  - Follow-up: M180 item, snapshot reads across an etcd leader change (clientv3 retries `Get` on `Unavailable`
+    but not `Txn`).
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
@@ -2729,5 +2757,6 @@ the checklist in its `tasks.md`. Proposed 2026-12-08. On the user's review the s
 | M278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown | 278 | Bug fix (found in the M267 round-9 review, 2026-11-24): when an instance's IP could not be resolved, its state was published without an IP and the old value stayed, so after a move the target could show `running` with the source's IP and traffic went there. Now the publish after an agent starts a container, and its retries, clear an IP the agent did not resolve, while containers adopted after an agent restart keep their known IP. One gap is accepted: a target agent that crashes between the start and its first publish. |
 | M230 — Hierarchical Service Names Overwrite Other Services | 230 | Bug fix (M217 security audit): a service named `web/image` or `web/instances` compiled its declaration to a key of service `web`, so applying it blanked `web`'s image or count. Service names are now one DNS label: a name with `/` is refused by apply, simulate, lint and scale, and so is a nested reference in network allow/deny. A service's tenant comes only from its `owner` field; without `owner` it is platform-scoped (only cluster-scope grants see or manage it, no tenant quota, never removed with a tenant), and an apply without `owner` removes a stored one. Team readers see a service's desired facts, status and audit entries by its owner, and a team watch ends when it misses an event. Stored names with `/` are reported at server start, and an apply that writes a key one of them collides on is refused. The unused `network/dns/{service}` facts are removed. Also fixed: cloud load balancer backends never found their node, nested services' endpoints were listed as the parent's, and tenant cleanup took services whose names merely started with the tenant's name. |
 | M296 — Team Readers See Every Service's Non-Desired Facts | 296 | Bug fix (found 2026-12-07 during the M230 revision): a reader with a team-scoped `workload.read` grant got every service's effective, observed, endpoint, intent, network and derived facts through `/api/state` and `/api/watch`; only desired service facts were filtered by tenant. A team reader now gets only facts attributable to a service its tenant owns: service facts by the name in the key, instance facts through the instance's service, and only for service instances (a job named like a service is not one), decided at one store revision. Node, event, volume, route, cloud load-balancer and other unattributed facts are hidden from team readers, so `cca images` shows them nothing. A team watch starts gap-free from its snapshot and ends with "events may have been missed; reconnect" (and `cca watch` exits non-zero) when it misses events or a lookup fails, and with "visibility changed; reconnect" when an instance it shows starts belonging to another service or a job. A team reader's `cca status` lists only its services, their instances, networking and endpoints, secrets granted to its services, and node entries with aggregate health. `cca gc instances` deletes each instance in one transaction and skips an instance that changed since its scan. |
+| M265 — Controllers Read Watched Prefixes at Different Revisions | 265 | Bug fix (found in the M262 testbed check, 2026-11-23): a controller read each watched prefix at a different store revision, so one reconcile could see a state that never existed (seen: the scheduler wrote unplaced facts for an instance GC had just removed). All prefixes of a reconcile are now read at one revision, in one read-only etcd transaction (one round trip instead of one per prefix). A read that fails, or that asks for more than 128 prefixes, commits nothing and is never split into separate reads. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.

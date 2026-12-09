@@ -611,18 +611,6 @@ Wanted: the agent skips the transaction when the stored state already equals the
 OpenSpec change: [`agent-unchanged-state-writes`](openspec/changes/agent-unchanged-state-writes/) (checklist in its `tasks.md`). Proposed 2026-11-23: the agent compares before it writes (D1), the controller runner drops puts whose value equals the scanned one, like the Kubernetes API server's no-op update (D2), and the memory store treats unchanged puts in transactions as etcd does (D3). Not yet approved; M298 (memory
 store replay overflow) joins this change (bug bundle 2, user decision 2026-12-09).
 
-### Phase 265 — Controllers Read Watched Prefixes at Different Revisions (M265, bug)
-
-Found in the M262 testbed check (2026-11-23), verified in the code. `Runner.scanFactsForController` (`controllers/runner.go`) scans each prefix of a controller's `Watch()` with its own `ScanWithRevision` call, so one reconcile can combine store revisions. Seen: instance GC deleted a stopped instance and its `controller_stopped` marker atomically (rev 4528), yet the scheduler then wrote unplaced facts for it (rev 4532): its cycle read `observed/instance/` before 4528 (instance pending) and `derived/instance/` after (no marker), a state that never existed. No guard rejected the commit: the runner guards only scanned keys inside the controller's own write domain (`appendInputKeyGuards`), and excludes read-only prefixes such as `observed/instance/` by design, to avoid contention with the agents. M262's cleanup removed the stray facts one cycle later, but the same mix can make any controller act on a state that never existed (for example place an instance being removed).
-
-Wanted: all prefixes of one reconcile are read at the same revision (scan the first prefix, then the others with etcd `WithRev` at that revision, as Kubernetes' list-at-resourceVersion does; the memory store gets the same option), and a test with a concurrent writer between two prefix scans proves it. Check the compaction case (a revision compacted between scans → rescan).
-
-Change: [`controllers-read-one-revision`](openspec/changes/controllers-read-one-revision/), with the checklist in its
-`tasks.md`. Proposed 2026-12-09 (bug bundle 1). Its D1 replaces the `WithRev` mechanism above with one read-only
-transaction over all watched prefixes (one revision, one round trip, no compaction case). Approved by the user
-2026-12-09, with conditions: the transaction header's revision, all-or-nothing reads with no per-prefix fall-back, an
-atomic two-prefix writer test, and the response size measured at scale (design D1, D6). The same item is listed in Phase 180 (HA Correctness); it is scheduled here and marked there. Guarantee C1 of the consistency contract (M269).
-
 ### Phase 264 — Install Docs Have No Upgrade Step and Bury the Main Path (M264, docs)
 
 Found testing v1.95.0-beta on 192.168.100.99 (2026-11-23).
@@ -1256,7 +1244,7 @@ the code they touch, to save a full cycle (proposal, reviews, closing run, relea
 follow this order. Each bundle is one change with failing tests first, at most 2 review rounds, one full Deploy
 Testbed run and one release; its proposal names every milestone it closes, and the changelog lists each one. Open
 design questions stay with the user in the bundle's proposal.
-1. M265 alone: one reconcile reads one revision (guarantee C1 of M269).
+1. M265 alone: one reconcile reads one revision (guarantee C1 of M269). **Released v1.110.0-beta (2026-12-09).**
 2. M266 + M298: the memory store behaves like etcd (unchanged puts in transactions, replay overflow). M266's
    unapproved proposal `agent-unchanged-state-writes` is extended with M298.
 3. M249 + M250: `cca login` and `--help` (`command_login.go`, `command_user.go`).
@@ -1280,7 +1268,6 @@ After the bundles: M264, M302, M300, then M281.
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
-| M265 — Controllers Read Watched Prefixes at Different Revisions | 265 | Bug fix (found in the M262 testbed check, 2026-11-23): a controller read each watched prefix at a different store revision, so one reconcile could see a state that never existed (seen: the scheduler wrote unplaced facts for an instance GC had just removed). All prefixes of a reconcile are now read at one revision, in one read-only etcd transaction (one round trip instead of one per prefix). A read that fails, or that asks for more than 128 prefixes, commits nothing and is never split into separate reads. |
 | M266 — Agents Rewrite Unchanged Instance State Every Second | 266 | Bug fix (found in the M262 testbed check, 2026-11-23): every agent rewrote each running instance's unchanged state once per second, an etcd write per instance per second that woke every controller watching instances. The agent now writes only a changed state, and the test store behaves like etcd for unchanged writes in transactions, so such loops fail unit tests. |
 | M298 — Memory Store Watch Replay Drops Events Silently | 298 | Bug fix (found 2026-12-08 during M296): a memory-store watch that starts from a past revision dropped replayed events without an overflow marker once its buffer was full. A replay that does not fit now ends with the overflow marker, as the store contract requires. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
