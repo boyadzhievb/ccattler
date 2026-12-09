@@ -637,7 +637,21 @@ Failing tests first wherever behaviour changes, each recorded red with its faili
   The six D13 tests pass; `go test -race ./tenant -run 'TestTeamStream|TestLaggingStream|Interleaving|Attribution'
   -count=3` ok; `go test -race ./api -count=1` ok. AUTHZ_GRAPH lines updated. `gofmt -l .` empty; golangci-lint 0
   issues (default and cloudprovider); `go test ./... -count=1` exit 0, no FAIL.
-- [ ] 11.7 Short re-review by the same reviewer of the 11.6 diff only. Record its result here.
+- [x] 11.7 Short re-review by the same reviewer of the 11.6 diff only. Record its result here.
+  - **Result (2026-12-09, 4a03eb1..bed40fa, with Codex):** APPROVE, no findings from either. It is appended to
+    `handoff/m296/review_r2fix_narrow.md` under "Re-review of the M1 fix".
+    - All four conditions hold.
+    - The result doesn't depend on map order, and an applied drop is removed at once.
+    - An instance cached again between being queued and being dropped goes through D2 or ends the stream. The
+      lagging case that remains is the one already recorded in M211.
+  - **Tests the reviewer ran:**
+    - On 88e0e34, both lagging-stream tests fail with "forwarded the job's puts". The failed-read test passes there,
+      as recorded for a guard.
+    - On bed40fa, all nine tests pass with `-race`. The failed-read guard fails when the error is swallowed, and
+      `TestLaggingStreamDropsInstanceAtItsOwnSeenMappingDelete` fails when the latest revision is kept instead of the
+      earliest.
+  - My check on bed40fa: `gofmt -l .` empty; golangci-lint 0 issues with the default and `cloudprovider` tags;
+    `go test ./... -count=1` exit 0; `-race` passes for the tenant stream tests (3 runs) and the api team-watch tests.
 
 ## Workflow follow-up
 
