@@ -517,7 +517,7 @@ probe-based case) and passing after the fix. Round 2 checks this (user: "all fou
 
 Failing tests first wherever behaviour changes, each recorded red with its failing assertion on 7e6322a.
 
-- [ ] 11.1 D13 (A′, revision-consistent; user 2026-12-08): bound the team stream's instance caches. Failing tests
+- [x] 11.1 D13 (A′, revision-consistent; user 2026-12-08): bound the team stream's instance caches. Failing tests
   first. A test that passes on 7e6322a is recorded as a guard and shown red against the variant it rules out:
   - **Bounded:** a `placement/` stream over thousands of short-lived instances, each deleted whole, keeps a bounded
     attribution cache and a re-check memo holding only the current revision. Red on 7e6322a.
@@ -534,6 +534,24 @@ Failing tests first wherever behaviour changes, each recorded red with its faili
     is hidden.
   - **Narrow prefix:** a `network/allocation/` stream keeps the entry after the allocation delete (the accepted
     residual).
+  - Result: tenant/instance_attribution.go: `streamRevisionState` (re-check memo, deletion candidates and deleted
+    mappings of the current revision only); `advanceStreamRevision` (called first by `AdmitEvent`) finishes R on the
+    first event of a later revision: `queueDropsOfDeletedInstances` reads each cached candidate's exact mapping key
+    with ScanWithRevision at S ≥ R (skipped when the stream saw the mapping deleted in R), keeps it when present,
+    else queues the drop at S; `dropInstancesSettledBefore` applies it once every event ≤ S was processed; a read
+    error ends the stream, nothing evicted. `observeInstanceKeyDeletion` replaces the root-only forget; the mapping
+    alone is never a candidate. Tests in tenant/team_stream_cache_bound_test.go:
+    Bounded (TestTeamStreamCacheStaysBoundedOverShortLivedInstances) red on 7e6322a: "the attribution cache grew to
+    2000 entries over 2000 short-lived instances, want at most 3", "the re-check memo grew to 2000 instances".
+    After a drop (TestTeamStreamResolvesInstanceAfterDropThroughD2) red on 7e6322a: "the stream ended: an
+    instance's visibility changed: instance checkout-b1". Guards (pass on 7e6322a), each red against its variant by
+    a reverted temporary edit: Scale-down (TestTeamStreamDeliversScaleDownGarbageCollection) and Narrow prefix
+    (TestTeamStreamOnNarrowPrefixKeepsEntryAfterAllocationRelease) red against A as first written ("hid the delete
+    of observed/instance/checkout-b1 ...", "the network/allocation/ stream dropped checkout-b1"); Revision backlog
+    (TestTeamStreamDeliversDeletesOfARevisionBacklog) red against a latest-state drop at once (every R2 delete
+    "hid"; also red against A); Mapping alone (TestTeamStreamKeepsAssociationAfterMappingDeleteAlone) red with the
+    mapping delete made a candidate. `go test -race ./tenant ./api -count=1` ok; the stream and interleaving tests
+    `-race -count=3` ok.
 - [x] 11.2 D14: one job-marker parser in `types/keys_job.go`, used in all four places; `tenant`'s
   `jobMarkerFieldPath` and the raw `"job_owner"` literals are gone.
   Result: `types.JobOwnerField` and `types.JobMarkerInstanceID` moved to types/keys_job.go; used by the guarded
@@ -559,8 +577,13 @@ Failing tests first wherever behaviour changes, each recorded red with its faili
   ('logged at "WARN", want "INFO"'); TestTenantGCLogsEachFailureKindAtItsLevel red on d9beaf5 ('logged at
   "ERROR", want "INFO"'). (e) TransactionOperationLimit comment corrected. gofmt -l empty; golangci-lint 0 issues
   (default and cloudprovider).
-- [ ] 11.4 Update AUTHZ_GRAPH for D13 and D14; repeat 8.1 and 8.2 (lint with both tags, `go test ./... -count=1`) on
+- [x] 11.4 Update AUTHZ_GRAPH for D13 and D14; repeat 8.1 and 8.2 (lint with both tags, `go test ./... -count=1`) on
   the final commit.
+  Result: AUTHZ_GRAPH's instance attribution and team stream sections show the D13 path (observeInstanceKeyDeletion,
+  advanceStreamRevision → queueDropsOfDeletedInstances / queueInstanceDrop / dropInstancesSettledBefore, the
+  accepted residual) and the moved line numbers; D14 was already there (98e2d21). On the 11.1 tree (the commit adds
+  only this record): `gofmt -l .` empty; `golangci-lint run ./...` and `--build-tags cloudprovider` 0 issues;
+  `go test ./... -count=1` exit 0, no FAIL.
 - [ ] 11.5 Narrow `code-reviewer` pass on the 11.x diff only (user exception to the round limit, 2026-12-08). Record
   its result here.
 

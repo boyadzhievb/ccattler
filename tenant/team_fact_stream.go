@@ -40,21 +40,23 @@ func NewTeamStreamFilter(teamNames []string, ownerMemo *ServiceOwnerMemo, instan
 // attribution ErrTeamStreamVisibilityChanged and a failed lookup its error:
 // each ends the stream (D5, D9). Every event updates the owners. A put of an
 // instance fact first re-checks the instance (D9); a delete is judged from
-// the cache, which drops an instance only after every event of the revision
-// deleting its observed/instance/{id} key (D4). The job marker never passes.
+// the cache, which drops an instance only once its mapping is gone at a
+// revision the stream has fully processed (D13). The job marker never passes.
 func (streamFilter *TeamStreamFilter) AdmitEvent(ctx context.Context, event store.Event) (bool, error) {
 	if event.Type == store.EventOverflow || event.Type == store.EventCompacted {
 		return false, ErrTeamStreamMissedEvents
 	}
-	streamFilter.instanceMemo.forgetInstancesDeletedBefore(event.Fact.Revision)
+	if advanceError := streamFilter.instanceMemo.advanceStreamRevision(ctx, event.Fact.Revision); advanceError != nil {
+		return false, advanceError
+	}
 	streamFilter.ownerMemo.ObserveEvent(event)
 	if attribution := classifyFactKey(event.Fact.Key); attribution.kind == factInstanceKeyed && event.Type == store.EventPut {
-		if recheckError := streamFilter.instanceMemo.recheckInstance(ctx, attribution.instanceID, event.Fact.Revision); recheckError != nil {
+		if recheckError := streamFilter.instanceMemo.recheckInstance(ctx, attribution.instanceID); recheckError != nil {
 			return false, recheckError
 		}
 	}
 	visible, lookupError := IsFactVisibleToTeams(ctx, event.Fact.Key, streamFilter.teamNames, streamFilter.ownerMemo, streamFilter.instanceMemo)
-	streamFilter.instanceMemo.observeInstanceDeletion(event)
+	streamFilter.instanceMemo.observeInstanceKeyDeletion(event)
 	if _, isJobMarker := types.JobMarkerInstanceID(event.Fact.Key); isJobMarker {
 		return false, lookupError // a job fact: never forwarded, whatever the cache says
 	}

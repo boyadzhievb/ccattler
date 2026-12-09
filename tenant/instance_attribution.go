@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/boyadzhievb/ccattler/store"
@@ -118,21 +120,39 @@ func instanceFieldKeyID(factKey string, prefix string, fieldPath string) (string
 	return instanceID, true
 }
 
-// pendingInstanceForget is an instance whose deletion a stream has seen, to
-// be forgotten once every event of that revision has been processed.
-type pendingInstanceForget struct {
-	instanceID       string // instanceID is the deleted instance
-	deletionRevision int64  // deletionRevision is the revision that deleted observed/instance/{id}
+// pendingInstanceDrop is an instance whose mapping was absent at a store
+// revision; its association is dropped once the stream has processed every
+// event up to that revision (M296 D13).
+type pendingInstanceDrop struct {
+	instanceID   string // instanceID is the instance to drop
+	dropRevision int64  // dropRevision is the revision S at which the mapping was absent
+}
+
+// streamRevisionState is what a stream knows about the store revision whose
+// events it is processing; it is cleared when a later revision starts.
+type streamRevisionState struct {
+	currentRevision    int64           // currentRevision is the revision of the events being processed
+	recheckedInstances map[string]bool // recheckedInstances were re-checked (D9) at currentRevision
+	deletionCandidates map[string]bool // deletionCandidates lost a key other than the mapping at currentRevision (D13)
+	deletedMappings    map[string]bool // deletedMappings had their mapping deleted at currentRevision
+}
+
+// newStreamRevisionState returns the empty state of revision.
+func newStreamRevisionState(revision int64) streamRevisionState {
+	return streamRevisionState{currentRevision: revision, recheckedInstances: make(map[string]bool),
+		deletionCandidates: make(map[string]bool), deletedMappings: make(map[string]bool)}
 }
 
 // InstanceAttributionMemo remembers instance attributions for one read or
 // one stream: from a D3 table when one was loaded, otherwise from the D2
-// check, kept once the mapping was found. Not safe for concurrent use.
+// check, kept once the mapping was found. A stream drops an association
+// once the instance is gone (D13). Not safe for concurrent use.
 type InstanceAttributionMemo struct {
 	attributionStore      store.StateStore               // attributionStore is the unaudited store every lookup reads
 	attributionByInstance map[string]instanceAttribution // attributionByInstance holds the known instances
-	pendingForgets        []pendingInstanceForget        // pendingForgets queues deleted instances in revision order (streams)
-	recheckedAtRevision   map[string]int64               // recheckedAtRevision is each instance's last D9 re-check revision (streams)
+	streamRevision        streamRevisionState            // streamRevision is the revision a stream is processing (streams)
+	pendingDrops          []pendingInstanceDrop          // pendingDrops queues drops in the order they were found (streams)
+	latestDropRevision    map[string]int64               // latestDropRevision is each queued instance's latest drop revision (streams)
 }
 
 // ErrTeamStreamVisibilityChanged ends a team stream whose re-check found an
@@ -143,23 +163,23 @@ var ErrTeamStreamVisibilityChanged = errors.New("an instance's visibility change
 // NewInstanceAttributionMemo returns an empty memo reading attributionStore.
 func NewInstanceAttributionMemo(attributionStore store.StateStore) *InstanceAttributionMemo {
 	return &InstanceAttributionMemo{attributionStore: attributionStore, attributionByInstance: make(map[string]instanceAttribution),
-		recheckedAtRevision: make(map[string]int64)}
+		streamRevision: newStreamRevisionState(0), latestDropRevision: make(map[string]int64)}
 }
 
-// recheckInstance re-runs the D2 check for instanceID once per store
-// revision, before a put of one of its facts is judged (M296 D9). A changed
-// answer returns ErrTeamStreamVisibilityChanged; a found answer is cached; a
-// missing mapping keeps the cached answer (deletes and late writes of a
-// removed instance are judged from it); a lookup error is returned.
-func (attributionMemo *InstanceAttributionMemo) recheckInstance(ctx context.Context, instanceID string, revision int64) error {
-	if attributionMemo.recheckedAtRevision[instanceID] == revision {
+// recheckInstance re-runs the D2 check for instanceID once in the revision
+// the stream is processing, before a put of one of its facts is judged (M296
+// D9). A changed answer returns ErrTeamStreamVisibilityChanged; a found answer
+// is cached; a missing mapping keeps the cached answer (deletes and late
+// writes of a removed instance are judged from it); a lookup error is returned.
+func (attributionMemo *InstanceAttributionMemo) recheckInstance(ctx context.Context, instanceID string) error {
+	if attributionMemo.streamRevision.recheckedInstances[instanceID] {
 		return nil
 	}
 	attribution, found, resolveError := resolveInstanceAtOneRevision(ctx, attributionMemo.attributionStore, instanceID)
 	if resolveError != nil {
 		return resolveError
 	}
-	attributionMemo.recheckedAtRevision[instanceID] = revision
+	attributionMemo.streamRevision.recheckedInstances[instanceID] = true
 	if !found {
 		return nil
 	}
@@ -205,31 +225,90 @@ func (attributionMemo *InstanceAttributionMemo) ServiceOf(ctx context.Context, i
 	return attribution.serviceName, attribution.isServiceInstance, nil
 }
 
-// forgetInstancesDeletedBefore drops the instances whose deletion revision
-// lies before revision: every event of that revision has been processed.
-func (attributionMemo *InstanceAttributionMemo) forgetInstancesDeletedBefore(revision int64) {
-	forgottenCount := 0
-	for _, pendingForget := range attributionMemo.pendingForgets {
-		if pendingForget.deletionRevision >= revision {
-			break
+// advanceStreamRevision is called with each stream event's revision before
+// the event is judged. When a later revision starts, the finished one's
+// deletion candidates are checked (queueDropsOfDeletedInstances) and its
+// re-check memo is cleared; then every drop whose revision lies before
+// revision is applied. A lookup error is returned and nothing is dropped.
+func (attributionMemo *InstanceAttributionMemo) advanceStreamRevision(ctx context.Context, revision int64) error {
+	if revision > attributionMemo.streamRevision.currentRevision {
+		if queueError := attributionMemo.queueDropsOfDeletedInstances(ctx); queueError != nil {
+			return queueError
 		}
-		delete(attributionMemo.attributionByInstance, pendingForget.instanceID)
-		delete(attributionMemo.recheckedAtRevision, pendingForget.instanceID)
-		forgottenCount++
+		attributionMemo.streamRevision = newStreamRevisionState(revision)
 	}
-	attributionMemo.pendingForgets = attributionMemo.pendingForgets[forgottenCount:]
+	attributionMemo.dropInstancesSettledBefore(revision)
+	return nil
 }
 
-// observeInstanceDeletion queues the instance for forgetting when event
-// deletes its observed/instance/{id} key; the mapping's own delete never does.
-func (attributionMemo *InstanceAttributionMemo) observeInstanceDeletion(event store.Event) {
+// queueDropsOfDeletedInstances checks each cached deletion candidate of the
+// finished revision R (D13): a mapping deleted in R itself is absent at R;
+// otherwise the exact mapping key is read with ScanWithRevision at S ≥ R. A
+// present mapping keeps the entry; an absent one queues its drop at R or S.
+func (attributionMemo *InstanceAttributionMemo) queueDropsOfDeletedInstances(ctx context.Context) error {
+	finishedRevision := attributionMemo.streamRevision
+	for _, instanceID := range slices.Sorted(maps.Keys(finishedRevision.deletionCandidates)) {
+		if _, cached := attributionMemo.attributionByInstance[instanceID]; !cached {
+			continue
+		}
+		if finishedRevision.deletedMappings[instanceID] {
+			attributionMemo.queueInstanceDrop(instanceID, finishedRevision.currentRevision)
+			continue
+		}
+		mappingKey := types.KeyObservedInstanceService(instanceID)
+		mappingScan, scanError := attributionMemo.attributionStore.ScanWithRevision(ctx, mappingKey)
+		if scanError != nil {
+			return fmt.Errorf("reading the service mapping of deleted instance %s: %w", instanceID, scanError)
+		}
+		mappingPresent := slices.ContainsFunc(mappingScan.Facts, func(fact store.Fact) bool { return fact.Key == mappingKey })
+		if !mappingPresent {
+			attributionMemo.queueInstanceDrop(instanceID, mappingScan.Revision)
+		}
+	}
+	return nil
+}
+
+// queueInstanceDrop queues instanceID's drop at dropRevision; a later queue
+// of the same instance supersedes an earlier one.
+func (attributionMemo *InstanceAttributionMemo) queueInstanceDrop(instanceID string, dropRevision int64) {
+	attributionMemo.latestDropRevision[instanceID] = dropRevision
+	attributionMemo.pendingDrops = append(attributionMemo.pendingDrops, pendingInstanceDrop{instanceID: instanceID, dropRevision: dropRevision})
+}
+
+// dropInstancesSettledBefore drops the queued instances whose drop revision
+// lies before revision: every event up to it has been processed. The queue
+// is in the order drops were found; a drop behind a later one waits, which
+// only keeps an entry longer. A superseded queue entry is skipped.
+func (attributionMemo *InstanceAttributionMemo) dropInstancesSettledBefore(revision int64) {
+	settledCount := 0
+	for _, pendingDrop := range attributionMemo.pendingDrops {
+		if pendingDrop.dropRevision >= revision {
+			break
+		}
+		if attributionMemo.latestDropRevision[pendingDrop.instanceID] == pendingDrop.dropRevision {
+			delete(attributionMemo.attributionByInstance, pendingDrop.instanceID)
+			delete(attributionMemo.latestDropRevision, pendingDrop.instanceID)
+		}
+		settledCount++
+	}
+	attributionMemo.pendingDrops = attributionMemo.pendingDrops[settledCount:]
+}
+
+// observeInstanceKeyDeletion records, when event deletes an instance-keyed
+// fact, the instance as a deletion candidate of the current revision; a
+// delete of its mapping alone is recorded as a deleted mapping, never as a
+// candidate (D13).
+func (attributionMemo *InstanceAttributionMemo) observeInstanceKeyDeletion(event store.Event) {
 	if event.Type != store.EventDelete {
 		return
 	}
-	instanceID, isInstanceKey := strings.CutPrefix(event.Fact.Key, types.ScanObservedInstances)
-	if !isInstanceKey || instanceID == "" || strings.Contains(instanceID, "/") {
+	attribution := classifyFactKey(event.Fact.Key)
+	if attribution.kind != factInstanceKeyed {
 		return
 	}
-	attributionMemo.pendingForgets = append(attributionMemo.pendingForgets,
-		pendingInstanceForget{instanceID: instanceID, deletionRevision: event.Fact.Revision})
+	if event.Fact.Key == types.KeyObservedInstanceService(attribution.instanceID) {
+		attributionMemo.streamRevision.deletedMappings[attribution.instanceID] = true
+		return
+	}
+	attributionMemo.streamRevision.deletionCandidates[attribution.instanceID] = true
 }

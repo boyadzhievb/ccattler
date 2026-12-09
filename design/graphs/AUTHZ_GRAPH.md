@@ -115,21 +115,35 @@ classifyFactKey(key) :136 → lookupKeyFamily :156 (familyByPrefix map, longest 
 prefixOverlapsInstanceFamily(prefix) :183                      a scan or watch that can hold instance facts loads the D3 table
 
 Instance attribution (M296 D2/D3, tenant/instance_attribution.go; every read on Server.serviceOwnerStore, unaudited)
-├── resolveInstanceAtOneRevision(ctx, store, id) :49            D2, ≤ instanceAttributionMaxAttempts (3)
+├── resolveInstanceAtOneRevision(ctx, store, id) :47            D2, ≤ instanceAttributionMaxAttempts (3)
 │   ├── Get(observed/instance/{id}/service)                    absent → unattributed
 │   ├── Transaction(compares: mapping @ its ModRevision, derived/instance/{id}/job_owner @ 0; no ops)
 │   │   held → service instance; else Get(job_owner): present → job instance; absent → mapping moved, retry
 │   └── 3 failed attempts → errInstanceAttributionUnsettled
-├── scanInstanceAttributions(ctx, store) :81                   D3: ScanWithRevision(derived/instance/) = R1,
+├── scanInstanceAttributions(ctx, store) :79                   D3: ScanWithRevision(derived/instance/) = R1,
 │   │                                                          then ScanWithRevision(observed/instance/)
-│   └── classifyScannedInstances(R1, markers, mappings) :94    mapping CreateRevision ≤ R1 → classified; later → D2
+│   └── classifyScannedInstances(R1, markers, mappings) :96    mapping CreateRevision ≤ R1 → classified; later → D2
 │                                                              (markers parsed by types.JobMarkerInstanceID)
 └── InstanceAttributionMemo                                    one per request, status build or stream
-    ├── NewInstanceAttributionMemo :142 / NewInstanceAttributionMemoFromSnapshot :149 (status snapshot's R1 table)
-    ├── loadSnapshotTable(ctx) :157                            scanInstanceAttributions into the memo
-    ├── ServiceOf(ctx, id) :169                                table, else D2 (kept once the mapping was found)
-    ├── observeInstanceDeletion(event) :197                    delete of observed/instance/{id} queues a forget
-    └── forgetInstancesDeletedBefore(revision) :183            forgets once every event of that revision was seen
+    ├── NewInstanceAttributionMemo :164 / NewInstanceAttributionMemoFromSnapshot :196 (status snapshot's R1 table)
+    ├── loadSnapshotTable(ctx) :204                            scanInstanceAttributions into the memo
+    ├── ServiceOf(ctx, id) :216                                table, else D2 (kept once the mapping was found)
+    └── streams only (D13, bounded cache; streamRevisionState :133 holds one revision's sets)
+        ├── observeInstanceKeyDeletion(event) :301             delete of an instance-keyed fact other than the mapping
+        │                                                      → deletion candidate of the current revision R
+        │                                                      (the root observed/instance/{id} too); a mapping
+        │                                                      delete alone → deletedMappings only, never a candidate
+        └── advanceStreamRevision(ctx, revision) :233          first event of a later revision finishes R:
+            ├── queueDropsOfDeletedInstances(ctx) :248         per cached candidate (sorted): mapping deleted in R
+            │   │                                              → absent at R; else ScanWithRevision(exact mapping
+            │   │                                              key) at S ≥ R: present → keep; absent → drop at S;
+            │   │                                              a read error ends the stream, nothing evicted
+            │   └── queueInstanceDrop(id, S) :273              a later queue of the id supersedes an earlier one
+            ├── reset: re-check memo and candidate sets hold only the new revision
+            └── dropInstancesSettledBefore(revision) :282      drop at S applied once every event ≤ S was processed;
+                                                               the instance's next event goes through D2 again
+            residual (accepted 2026-12-08): a prefix holding none of the instance's keys at GC (e.g.
+            network/allocation/ after release) keeps the entry until the stream ends
 
 IsFactVisibleToTeams(ctx, key, teams, ownerMemo, instanceMemo) (tenant/scoped_query.go:98) → (bool, error)
     classifyFactKey → service-keyed: OwnerOf; instance-keyed: ServiceOf (job or no mapping → hidden) → OwnerOf
@@ -141,7 +155,7 @@ handleState → single key: allowsFactKey (api/visibility.go) → IsFactVisibleT
             → scan: ScanVisibleToTeams; error → 500
 handleWatch :830 → validateWatchRequest :871 → openWatchStream :893
 ├── cluster scope → WatchMultiplexer.Subscribe (or factStore.Watch); streamFilter nil
-└── team → tenant.OpenTeamFactStream(ctx, serviceOwnerStore, prefix, teams) (tenant/team_fact_stream.go:57)
+└── team → tenant.OpenTeamFactStream(ctx, serviceOwnerStore, prefix, teams) (tenant/team_fact_stream.go:70)
     ├── NewStreamServiceOwnerMemo: followed owners via ScanWithRevision → R0
     ├── prefix overlaps an instance family → loadSnapshotTable → R1
     ├── first snapshot revision (R0, else R1, else Revision())
@@ -150,12 +164,12 @@ streamWatchEventsAsSSE :921 → admitWatchEvent :949
 ├── cluster: skip isMissedEventsSignal :907, deliver readable keys
 └── team: TeamStreamFilter.AdmitEvent (team_fact_stream.go:45)
     ├── overflow / compaction → ErrTeamStreamMissedEvents
-    ├── forgetInstancesDeletedBefore(event revision) → ownerMemo.ObserveEvent
-    ├── put of an instance-keyed fact → InstanceAttributionMemo.recheckInstance(id, revision) (instance_attribution.go:158)
-    │   D9: once per instance per store revision, re-runs D2 (resolveInstanceAtOneRevision); a found answer that
-    │   differs from the cached one (service → job, or another service) → ErrTeamStreamVisibilityChanged;
+    ├── InstanceAttributionMemo.advanceStreamRevision(event revision) (D13; error ends the stream) → ownerMemo.ObserveEvent
+    ├── put of an instance-keyed fact → InstanceAttributionMemo.recheckInstance(id) (instance_attribution.go:174)
+    │   D9: once per instance in the current revision, re-runs D2 (resolveInstanceAtOneRevision); a found answer
+    │   that differs from the cached one (service → job, or another service) → ErrTeamStreamVisibilityChanged;
     │   no mapping → the cached answer stands; a delete is judged from the cache only
-    ├── IsFactVisibleToTeams → observeInstanceDeletion
+    ├── IsFactVisibleToTeams → observeInstanceKeyDeletion (D13 candidates)
     ├── the job marker derived/instance/{id}/job_owner is never forwarded
     │   (types.JobMarkerInstanceID, types/keys_job.go:97: the one marker-key parser, with types.JobOwnerField, D14;
     │   also used by the guarded store, classifyScannedInstances and the failure and job controllers)
