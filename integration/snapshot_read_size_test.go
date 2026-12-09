@@ -26,9 +26,9 @@ import (
 
 // Scale of the M265 D6 measurement: a simulated cluster of measuredNodeCount
 // nodes running measuredServiceCount services of measuredInstancesPerService
-// instances is copied measuredClusterCopies times into etcd (100 nodes,
-// 10,000 instances). The response must stay within a tenth of the smaller of
-// the client's and server's message limits (both math.MaxInt32).
+// instances is copied measuredClusterCopies times into etcd (1,000 nodes,
+// 1,000 services, 10,000 instances). The response must stay within a tenth
+// of the smaller of the client's and server's message limits (math.MaxInt32).
 const (
 	measuredNodeCount               = 10
 	measuredServiceCount            = 10
@@ -97,13 +97,13 @@ func convergeSimulatedClusterFacts(t *testing.T) []store.Fact {
 	return snapshot.Facts
 }
 
-// clusterCopyReplacer returns a replacer that renames every node and instance
-// ID in facts with the copy's suffix, longest IDs first so no ID is a prefix
-// match of another.
+// clusterCopyReplacer returns a replacer that renames every node, instance and
+// service name in facts with the copy's suffix, so each copy is a whole
+// cluster; longest names first so no name is a prefix match of another.
 func clusterCopyReplacer(facts []store.Fact, copyIndex int) *strings.Replacer {
 	identifiers := make(map[string]bool)
 	for _, fact := range facts {
-		for _, scanPrefix := range []string{types.ScanObservedNodes, types.ScanObservedInstances} {
+		for _, scanPrefix := range []string{types.ScanObservedNodes, types.ScanObservedInstances, types.ScanDesiredServices} {
 			if relativeKey, isUnder := strings.CutPrefix(fact.Key, scanPrefix); isUnder {
 				identifiers[strings.SplitN(relativeKey, "/", 2)[0]] = true
 			}
@@ -163,20 +163,59 @@ func lengthDelimitedFieldBytes(bodyBytes int) int {
 	return protobufFieldTagBytes + varintBytes + bodyBytes
 }
 
-// measureSnapshotTransaction issues the snapshot read's transaction on the
-// test's client and returns its encoded protobuf size and the largest range,
-// which is the RangeResponse a Get of that prefix alone returns.
-func measureSnapshotTransaction(t *testing.T, etcdClient *clientv3.Client, namespace string, prefixes []string) (int, int) {
-	t.Helper()
-	rangeOperations := make([]clientv3.Op, 0, len(prefixes))
-	for _, prefix := range prefixes {
-		rangeOperations = append(rangeOperations, clientv3.OpGet(namespace+prefix,
-			clientv3.WithPrefix(), clientv3.WithSort(clientv3.SortByKey, clientv3.SortAscend)))
+// responseCapturingKV wraps an etcd client's KV and keeps the response of
+// every committed transaction, so the test measures the response of the real
+// EtcdStore read rather than a transaction it built itself.
+type responseCapturingKV struct {
+	clientv3.KV
+	// capturedResponses holds each committed transaction's response, in order.
+	capturedResponses []*clientv3.TxnResponse
+}
+
+// Txn returns a transaction whose Commit records its response.
+func (capturingKV *responseCapturingKV) Txn(ctx context.Context) clientv3.Txn {
+	return &responseCapturingTxn{Txn: capturingKV.KV.Txn(ctx), capturingKV: capturingKV}
+}
+
+// responseCapturingTxn keeps itself in the If/Then/Else chain so its Commit
+// is the one called, and hands the response to its KV.
+type responseCapturingTxn struct {
+	clientv3.Txn
+	// capturingKV receives the committed response.
+	capturingKV *responseCapturingKV
+}
+
+// If adds compares and keeps the capturing transaction in the chain.
+func (capturingTxn *responseCapturingTxn) If(compares ...clientv3.Cmp) clientv3.Txn {
+	capturingTxn.Txn = capturingTxn.Txn.If(compares...)
+	return capturingTxn
+}
+
+// Then adds the success operations and keeps the capturing transaction in the chain.
+func (capturingTxn *responseCapturingTxn) Then(operations ...clientv3.Op) clientv3.Txn {
+	capturingTxn.Txn = capturingTxn.Txn.Then(operations...)
+	return capturingTxn
+}
+
+// Else adds the failure operations and keeps the capturing transaction in the chain.
+func (capturingTxn *responseCapturingTxn) Else(operations ...clientv3.Op) clientv3.Txn {
+	capturingTxn.Txn = capturingTxn.Txn.Else(operations...)
+	return capturingTxn
+}
+
+// Commit commits and records the response when there is one.
+func (capturingTxn *responseCapturingTxn) Commit() (*clientv3.TxnResponse, error) {
+	transactionResponse, commitError := capturingTxn.Txn.Commit()
+	if transactionResponse != nil {
+		capturingTxn.capturingKV.capturedResponses = append(capturingTxn.capturingKV.capturedResponses, transactionResponse)
 	}
-	transactionResponse, transactionError := etcdClient.Txn(context.Background()).Then(rangeOperations...).Commit()
-	if transactionError != nil {
-		t.Fatalf("measure transaction: %v", transactionError)
-	}
+	return transactionResponse, commitError
+}
+
+// measureTransactionResponse returns a captured transaction response's encoded
+// protobuf size and its largest range, which is the RangeResponse a Get of
+// that prefix alone returns.
+func measureTransactionResponse(transactionResponse *clientv3.TxnResponse) (int, int) {
 	responseBytes := lengthDelimitedFieldBytes(proto.Size(transactionResponse.Header))
 	if transactionResponse.Succeeded {
 		responseBytes += protobufSucceededFieldBytes
@@ -190,7 +229,7 @@ func measureSnapshotTransaction(t *testing.T, etcdClient *clientv3.Client, names
 }
 
 // TestSchedulerSnapshotReadSizeAtScale measures the scheduler's snapshot read
-// at 100 nodes and 10,000 instances on etcd (M265 D6): the response size, the
+// at 1,000 nodes and 10,000 instances on etcd (M265 D6): the response size, the
 // read time and the largest single-prefix response, and fails when the
 // response is over a tenth of math.MaxInt32.
 func TestSchedulerSnapshotReadSizeAtScale(t *testing.T) {
@@ -207,19 +246,24 @@ func TestSchedulerSnapshotReadSizeAtScale(t *testing.T) {
 	defer etcdClient.Delete(context.Background(), namespace, clientv3.WithPrefix())
 	writeClusterCopiesToEtcd(t, etcdClient, namespace, convergedFacts)
 
-	schedulerPrefixes := scheduler.NewScheduler().Watch()
+	capturingKV := &responseCapturingKV{KV: etcdClient.KV}
+	etcdClient.KV = capturingKV
 	etcdStore := store.NewEtcdStoreFromClient(etcdClient, namespace)
 	readStart := time.Now()
-	snapshot, readError := etcdStore.ScanPrefixesAtOneRevision(context.Background(), schedulerPrefixes)
+	snapshot, readError := etcdStore.ScanPrefixesAtOneRevision(context.Background(), scheduler.NewScheduler().Watch())
 	readDuration := time.Since(readStart)
 	if readError != nil {
 		t.Fatalf("scheduler snapshot read: %v", readError)
 	}
-	responseBytes, largestRangeBytes := measureSnapshotTransaction(t, etcdClient, namespace, schedulerPrefixes)
+	if len(capturingKV.capturedResponses) != 1 {
+		t.Fatalf("expected the snapshot read to commit one transaction, captured %d", len(capturingKV.capturedResponses))
+	}
+	responseBytes, largestRangeBytes := measureTransactionResponse(capturingKV.capturedResponses[0])
 
-	t.Logf("scheduler snapshot read at %d nodes, %d instances: %d facts (%d per copy), response %d bytes, "+
-		"read time %s, largest single-prefix response %d bytes",
-		measuredNodeCount*measuredClusterCopies, measuredServiceCount*measuredInstancesPerService*measuredClusterCopies,
+	t.Logf("scheduler snapshot read at %d nodes, %d services, %d instances: %d facts (%d per copy), "+
+		"response %d bytes, read time %s, largest single-prefix response %d bytes",
+		measuredNodeCount*measuredClusterCopies, measuredServiceCount*measuredClusterCopies,
+		measuredServiceCount*measuredInstancesPerService*measuredClusterCopies,
 		len(snapshot.Facts), len(convergedFacts), responseBytes, readDuration, largestRangeBytes)
 	if acceptanceBytes := math.MaxInt32 / measuredResponseAcceptanceRatio; responseBytes > acceptanceBytes {
 		t.Fatalf("response %d bytes is over the acceptance bound %d (a tenth of math.MaxInt32): stop and ask the user (D6)",
