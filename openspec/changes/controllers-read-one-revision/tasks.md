@@ -152,10 +152,18 @@ stay in the main session (CLAUDE.md, "Who does what"). Before changing code, rea
 
 ## 5. Verification
 
-- [ ] 5.1 `gofmt -l .` is empty. `golangci-lint run ./...` and `golangci-lint run --build-tags cloudprovider ./...`
+- [x] 5.1 `gofmt -l .` is empty. `golangci-lint run ./...` and `golangci-lint run --build-tags cloudprovider ./...`
   report 0 issues. Record the output.
-- [ ] 5.2 `go test ./... -count=1` passes, and `go test -race -count=1 ./store ./controllers ./integration ./security`
+
+  **Done (611fd9b).** `gofmt -l .`: empty. `golangci-lint run ./...`: 0 issues. `golangci-lint run --build-tags
+  cloudprovider ./...`: 0 issues. Also `golangci-lint run --build-tags etcd_integration ./store ./integration`: 0
+  issues, and `go vet -tags etcd_integration ./store ./integration`: clean.
+- [x] 5.2 `go test ./... -count=1` passes, and `go test -race -count=1 ./store ./controllers ./integration ./security`
   passes. Record the results. A known flaky test (M293, M297) is recorded, not rerun.
+
+  **Done (611fd9b).** `go test ./... -count=1`: exit 0, every package ok, no flaky failure. `go test -race -count=1
+  ./store ./controllers ./integration ./security`: exit 0 (store 4.7 s, controllers 14.4 s, integration 20.1 s,
+  security 6.6 s). Each command ran once.
 - [ ] 5.3 (main session) Run the etcd tests against a local etcd:
   - an etcd binary in the scratchpad, its SHA-256 checked against the release, and `ETCD_ENDPOINT` set;
   - `go test -tags etcd_integration -run 'ScanPrefixes' -count=1 ./store`;
