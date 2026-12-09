@@ -2477,6 +2477,46 @@ three old defect fixes and the startup report stayed. `network/dns/{service}` wa
     entries in 7 s on the deploy cluster). The record is in the archived tasks.md, including the 15 LOWs.
   - Follow-ups: M296 (next in the queue), the M206 prune item, M295, M297.
 
+### Phase 296 — Team Readers See Every Service's Non-Desired Facts (M296, bug)
+
+Found on 2026-12-07 while revising M230; verified in the code.
+- **Seen:** for a reader with `workload.read` at `team/{tenant}`, `/api/state` and `/api/watch` filter facts with
+  `tenant.IsFactVisibleToTeams`, which checks only `desired/service/` keys and returns true for every other key
+  (tenant/scoped_query.go:99). The readable roots include effective, observed, endpoint, intent, network and derived
+  (api/state_access.go:19). So a payments reader gets other tenants' and platform services' effective counts,
+  observed instance facts, endpoints, VIPs and derived facts.
+- **Wanted (decided in the proposal):** every fact family a team reader can get follows the service's owner, through
+  M230's ownership resolver (D11); instance-keyed facts (`observed/instance/{id}/…`) need an instance → service →
+  owner mapping; failing tests first; design/multi-tenancy.md's "Tenant sees Own" holds for every family.
+
+User decision 2026-12-07 ("M296 separate"): its own milestone, not part of M230.
+
+**Scope (user decision 2026-12-08, option A):** deny by default on `/api/state`, `/api/watch` and `/api/status`.
+A team reader gets a fact only when it belongs to a service its tenant owns, either service-keyed or through
+the instance's service, and never through a job instance. Everything else is hidden from team readers: nodes and
+their images, events, routes, volumes, jobs, tenants, cloud, scheduler, subnets and DNS. Status keeps aggregate
+node health. `cca images` shows a team reader nothing, by intent.
+
+Change: [`team-visibility-follows-owner`](openspec/changes/archive/2026-12-09-team-visibility-follows-owner/), with
+the checklist in its `tasks.md`. Proposed 2026-12-08. On the user's review the same day:
+- approved: the scope, D1, D4 (on condition of a gap-free start from the snapshot revision), D5 (a forced end the
+  client can see), D6 (aggregate node health only) and hidden cloud load-balancer facts;
+- amended: D2, now a same-revision read of the instance mapping and job marker instead of read order;
+- confirmed by the user the same day: D3, and the new D7 (`/api/gc` deletes each instance in one transaction, fenced
+  on the scanned revisions), preferred over a classification fact with a backfill. Approved for implementation.
+- **Released as v1.109.0-beta (2026-12-09).**
+  - Closing run: 48317212593 (full, on 92ef56e, replay 44/0/0, with the new case `team-reader-sees-only-owned-facts`).
+    Push E2E: 48293242714. By-hand check on the deploy cluster: no leak in state, watch or status, the forced-end
+    close frame, and one etcd watcher per team stream, released at its end (task 8.3).
+  - Review: 2 rounds plus two user-approved narrow passes.
+    - Round 1: four MEDIUMs (instance ID reuse, the write budget, the marker guard's blind spots, three definitions of
+      an instance's keys), all fixed.
+    - Round 2: correctness and security clean; two pattern MEDIUMs (the stream cache grew for the stream's life,
+      job-marker parsing in four places), fixed by D13-D15.
+    - The narrow pass on that fix found the drop order (M1), fixed; the re-review approved.
+    - The record is in the archived tasks.md.
+  - Follow-ups: M211 (two lagging-stream cases of the bare-name workload identity), M297, M298, M299.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
@@ -2688,5 +2728,6 @@ three old defect fixes and the startup report stayed. `network/dns/{service}` wa
 | M291 — The Ansible Roles Open etcd and Other Ports in the Host Firewall | 291 | Bug fix (found by a trial EGM review of the M286 proposal, 2026-12-01): on hosts running ufw, the Ansible common role opened 2379/tcp (etcd clients), 9770/tcp, 4789/udp and the gate ports to any source, and it set the iptables FORWARD policy to ACCEPT on every host, though CCattler manages no host firewall. The roles now change no host firewall: the ufw and FORWARD-policy tasks are gone, the controlplane run shows the firewall commands setup.sh prints, and a test fails if a role touches the host firewall again. The deploy guide names the rules earlier releases left on upgraded hosts and how to remove them. |
 | M278 — A Moved Instance Keeps the Source's IP When Its Own IP Is Unknown | 278 | Bug fix (found in the M267 round-9 review, 2026-11-24): when an instance's IP could not be resolved, its state was published without an IP and the old value stayed, so after a move the target could show `running` with the source's IP and traffic went there. Now the publish after an agent starts a container, and its retries, clear an IP the agent did not resolve, while containers adopted after an agent restart keep their known IP. One gap is accepted: a target agent that crashes between the start and its first publish. |
 | M230 — Hierarchical Service Names Overwrite Other Services | 230 | Bug fix (M217 security audit): a service named `web/image` or `web/instances` compiled its declaration to a key of service `web`, so applying it blanked `web`'s image or count. Service names are now one DNS label: a name with `/` is refused by apply, simulate, lint and scale, and so is a nested reference in network allow/deny. A service's tenant comes only from its `owner` field; without `owner` it is platform-scoped (only cluster-scope grants see or manage it, no tenant quota, never removed with a tenant), and an apply without `owner` removes a stored one. Team readers see a service's desired facts, status and audit entries by its owner, and a team watch ends when it misses an event. Stored names with `/` are reported at server start, and an apply that writes a key one of them collides on is refused. The unused `network/dns/{service}` facts are removed. Also fixed: cloud load balancer backends never found their node, nested services' endpoints were listed as the parent's, and tenant cleanup took services whose names merely started with the tenant's name. |
+| M296 — Team Readers See Every Service's Non-Desired Facts | 296 | Bug fix (found 2026-12-07 during the M230 revision): a reader with a team-scoped `workload.read` grant got every service's effective, observed, endpoint, intent, network and derived facts through `/api/state` and `/api/watch`; only desired service facts were filtered by tenant. A team reader now gets only facts attributable to a service its tenant owns: service facts by the name in the key, instance facts through the instance's service, and only for service instances (a job named like a service is not one), decided at one store revision. Node, event, volume, route, cloud load-balancer and other unattributed facts are hidden from team readers, so `cca images` shows them nothing. A team watch starts gap-free from its snapshot and ends with "events may have been missed; reconnect" (and `cca watch` exits non-zero) when it misses events or a lookup fails, and with "visibility changed; reconnect" when an instance it shows starts belonging to another service or a job. A team reader's `cca status` lists only its services, their instances, networking and endpoints, secrets granted to its services, and node entries with aggregate health. `cca gc instances` deletes each instance in one transaction and skips an instance that changed since its scan. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.
