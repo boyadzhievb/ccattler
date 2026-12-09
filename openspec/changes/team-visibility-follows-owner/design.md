@@ -352,6 +352,20 @@ The mechanism, A′ (user, 2026-12-08, chosen over A as first written):
     stream lifetime cap for it.
   - The D3 table loaded at stream start also holds every instance alive then. That is bounded by the snapshot and
     does not grow.
+- **Drop order (narrow review M1; user, 2026-12-09):** store revisions define the order of drops, not the order in
+  which they were queued.
+  1. Every queued drop is examined, not only the head of the queue. Each drop whose revision the stream has fully
+     processed is applied.
+  2. Each instance is dropped at the earliest revision at which its mapping is confirmed absent: its own seen
+     mapping delete, or a read's S. No drop waits behind another instance's drop.
+  3. A failed or incomplete mapping lookup never drops anything. The error ends the stream with its reason (D5).
+  4. A drop is applied before the stream judges any event of a later revision. So the association is gone before
+     a later reuse of the ID is judged, and that reuse goes through D2.
+
+  Earlier, the drop loop stopped at the first queued entry not yet settled. A lagging stream could then keep a
+  deleted instance cached while a job reused its ID, and forward the job's facts (D9 keeps the cached answer when a
+  re-check finds no mapping). The narrow-prefix and live-ID cases under the same lag existed before this change.
+  They are workload-identity limits recorded in M211, not M296 fixes.
 
 **D14. One parser for the job-marker key (P2).** The `job_owner` field name and the parser that returns a marker
 key's instance ID live once in `types/keys_job.go`. The guarded store, the attribution table, the team stream filter,

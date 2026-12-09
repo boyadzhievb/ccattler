@@ -612,6 +612,18 @@ Failing tests first wherever behaviour changes, each recorded red with its faili
     - D15 in full.
     - The red records on 7e6322a and the variant records match.
   - Waiting for the user's go on the fix.
+  - **User decision 2026-12-09:** fix M1, then one short re-review by the same reviewer, limited to the queue-order
+    fix and its tests (11.6, 11.7). No third full round; nothing approved earlier is reopened. The two pre-existing
+    cases go to M211's checklist.
+- [ ] 11.6 M1 fix (design D13 "Drop order"): examine every queued drop and apply each settled one. Each instance is
+  dropped at the earliest revision at which its mapping is confirmed absent. A failed lookup drops nothing and ends
+  the stream with its reason. The drop is applied before any event of a later revision is judged. Tests:
+  - the reviewer's two repro tests as regression tests (red on 88e0e34, green after);
+  - a failed mapping read ends the stream, drops nothing and reports the reason (shown red with the error swallowed);
+  - the six D13 tests and the api team-watch tests still pass.
+
+  Repeat lint with both tags and `go test ./... -count=1`.
+- [ ] 11.7 Short re-review by the same reviewer of the 11.6 diff only. Record its result here.
 
 ## Workflow follow-up
 

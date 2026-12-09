@@ -933,6 +933,11 @@ Found during the M210 review (2026-11-12). Root cause, verified in code: (1) job
 - [ ] (Added 2026-12-08 from the M296 security audit; user decision) The endpoint controller never routes a job instance through a same-named service's VIP. Today `buildDesiredEndpoints` (controllers/endpoint.go:107-150) checks only `fields["service"]` and the running state, not the job marker. Failing test first: a running job instance named like a service that exposes ports is not an endpoint of that service.
 - [ ] (Added 2026-12-08 from the M296 patterns review; user decision) Secret delivery doesn't authorize a job instance from its service mapping before checking job identity. Today `checkInstanceIsServiceInstance` (security/secret_delivery.go:156-168) reads the mapping, then the marker, the order M296 D2 rejected: a job instance deleted between the two reads passes. The decision must use one store revision (M296 D2's compare-only transaction) or the typed workload reference above. Failing test first, with the deletion committed between the reads.
 - [ ] Prove that a job can't inherit a same-named service's network or secret access, on top of M296 hiding such a job from team readers (M296 D9 handles reuse of an ID on the visibility side only).
+- [ ] (Added 2026-12-09 from the M296 narrow review; user decision) Known workload-identity limits of M296's team watch, which exist since D9 and are not M296 fixes. A team stream that lags while a job reuses a deleted service instance's ID, and the job instance is deleted before the stream catches up, can forward the job's facts in two cases. Both come from D9 keeping the cached answer when a re-check finds no mapping.
+  - **Narrow prefix:** a prefix such as `placement/` that never sees the instance's mapping deleted.
+  - **Live ID:** a live service instance whose ID is taken over by a job.
+
+  Removing the shared `{name}-{n}` ID namespace (above) removes both. The reviewer's tests are in `handoff/m296/review_r2fix_repro/zz_review_preexisting_test.go` and can serve as failing tests.
 
 ### Phase 212 — Jobs Run on Real Agents (M212)
 
