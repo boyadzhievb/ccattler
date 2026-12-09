@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.109.0-beta <Badge type="tip" text="latest" /> {#v1-109-0-beta}
+## v1.110.0-beta <Badge type="tip" text="latest" /> {#v1-110-0-beta}
+
+**2026-12-09** — Controllers Read Watched Prefixes at Different Revisions.
+
+- **Controllers Read Watched Prefixes at Different Revisions** (M265) — Bug fix (found in the M262 testbed check, 2026-11-23): a controller read each watched prefix at a different store revision, so one reconcile could see a state that never existed (seen: the scheduler wrote unplaced facts for an instance GC had just removed). All prefixes of a reconcile are now read at one revision, in one read-only etcd transaction (one round trip instead of one per prefix). A read that fails, or that asks for more than 128 prefixes, commits nothing and is never split into separate reads.
+
+---
+
+## v1.109.0-beta {#v1-109-0-beta}
 
 **2026-12-09** — Team Readers See Every Service's Non-Desired Facts.
 

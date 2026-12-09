@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M296 — Team Readers See Every Service's Non-Desired Facts (v1.109.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M265 — Controllers Read Watched Prefixes at Different Revisions (v1.110.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 
