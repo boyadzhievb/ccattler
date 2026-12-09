@@ -237,7 +237,7 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
 
 ## 7. Replay case
 
-- [ ] 7.1 Add a case to `test/e2e/adversarial/cases.yml` for a team-scoped identity (check the `adv-reader` grants
+- [x] 7.1 Add a case to `test/e2e/adversarial/cases.yml` for a team-scoped identity (check the `adv-reader` grants
   first; if it has none, add one):
   - it gets its own service's instance facts and none of another team's;
   - `/api/state?prefix=observed/node/` and `event/` return no facts;
@@ -260,6 +260,9 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
     - `run.sh` now starts every `stream:` entry at once and asserts each one; before, it ran only `stream[0]`. An
       `adv-admin` stream uses the local token.
     - A stubbed `vmherd` smoke run of the two functions passed. `run_selftest.sh` passes.
+  - **Result:** the first testbed run failed on a test bug (vmherd's exit 1, see 8.6), fixed in bdeb222. Alone on
+    the deploy cluster: 7 passed (`handoff/m296/replay_7_1_fixed_case.md`). In full run 48317212593 on 92ef56e:
+    7 of 7 `team-reader-sees-only-owned-facts` checks passed.
 
 ## 8. Closing (main session, except 8.1-8.2)
 
@@ -308,7 +311,7 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
 - [x] 8.4 The push E2E run after the change passes. Record the run ID.
   - E2E Cluster Test 48293242714 on 8a49de3 (the last code change is bed40fa): success. Test, Security Tests, CodeQL
     and Trivy on 8a49de3 also succeeded.
-- [ ] 8.5 Independent review round 1: `code-reviewer` (with its Codex adversarial review), `security-audit` (an
+- [x] 8.5 Independent review round 1: `code-reviewer` (with its Codex adversarial review), `security-audit` (an
   authorization change) and the patterns review against `design/Anti-pattern.md`.
   - The reviewers run group 1's tests on the base commit and confirm they fail there.
   - Each finding is verified in the code and recorded here as fixed or rejected, with one line of reasoning.
@@ -392,7 +395,9 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
           log levels changed;
         - the `TransactionOperationLimit` doc should say it counts compares too.
     - Decisions on P1, P2 and the lower items are pending the user's go. This was the last allowed round.
-- [ ] 8.6 A full Deploy Testbed run on the final commit: the job summary says `full run`, and the replay includes
+    - **Closed (user decisions 2026-12-08):** P1 fixed by D13 (A′), P2 by D14, and the lower items by D15 (group
+      11). Then came the user-approved narrow review of that diff, with its M1 fix and the re-review (11.5-11.7).
+- [x] 8.6 A full Deploy Testbed run on the final commit: the job summary says `full run`, and the replay includes
   7.1's case. Record the run ID.
   - **Run 48293284141 on 8a49de3: failed, a test bug in 7.1's case.**
     - The deploy and every check group passed. Only `team-reader-sees-only-owned-facts` failed: "expected exit 124,
@@ -407,6 +412,12 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
     - Run alone on the deploy cluster as bojan (`run.sh --env deploy --case team-reader-sees-only-owned-facts`):
       7 passed, 0 failed. Transcript: `handoff/m296/replay_7_1_fixed_case.md`.
     - A new full run is needed on the fixed commit.
+  - **Run 48317212593 on 92ef56e (2026-12-09): success, the closing run.**
+    - Summary inputs: `RUN_KIND: full`; workloads airflow, whoami, whoami-multiport and gate-tls; no skipped check
+      group; replay of all cases. Deploy and replay outcomes: both success.
+    - The deploy's checks passed ("All checks passed", stability 16/16 instances).
+    - Replay: 44 passed, 0 failed, 0 skipped, including all 7 checks of `team-reader-sees-only-owned-facts`.
+    - The last code change is bed40fa; later commits change only the replay case and the records.
 
 ## 9. Secrets in status, canary matrix, user-facing docs (user decisions 2026-12-08)
 
@@ -615,7 +626,7 @@ Failing tests first wherever behaviour changes, each recorded red with its faili
   accepted residual) and the moved line numbers; D14 was already there (98e2d21). On the 11.1 tree (the commit adds
   only this record): `gofmt -l .` empty; `golangci-lint run ./...` and `--build-tags cloudprovider` 0 issues;
   `go test ./... -count=1` exit 0, no FAIL.
-- [ ] 11.5 Narrow `code-reviewer` pass on the 11.x diff only (user exception to the round limit, 2026-12-08). Record
+- [x] 11.5 Narrow `code-reviewer` pass on the 11.x diff only (user exception to the round limit, 2026-12-08). Record
   its result here.
   - **Result (2026-12-09, 7e6322a..88e0e34, with Codex):** REQUEST CHANGES, one Medium. Full review:
     `handoff/m296/review_r2fix_narrow.md`.
