@@ -196,6 +196,39 @@ stay in the main session (CLAUDE.md, "Who does what"). Before changing code, rea
 
   The reviewers run the 1.1 tests on the base commit. Each finding is checked in the code and recorded here as
   fixed or rejected, with one line of reasoning. Stop for the user's go after the round (at most 2 rounds).
+
+  **Round 1 (2026-12-09, on c75d263..e51de9c):**
+  - **code-reviewer: APPROVE, no admitted finding. Its Codex review (job review-mxgeoi2y-vrse1n): approve, no
+    findings.**
+    - In its own worktree of c75d263 it confirmed the 1.1 base results: both interleaving tests fail there with the
+      recorded assertions, the read-failure guard passes, and the rest don't compile.
+    - On HEAD, all the new tests pass with `-race`, and the etcd tests pass on 3.5.16.
+  - **security-audit: no admitted finding.**
+    - The only production caller is the runner, and it gets the guarded raw store. The authorized store's method
+      exists only because the interface requires it (main session confirmed with grep).
+    - Low, suppressed: a refused read audits only its first denied prefix.
+  - **Patterns review: 4 findings, all checked in the code and accepted, to be fixed by the lead-developer after the
+    user's go:**
+    - P1, cmd/cca/snapshot_read_limit_test.go:18-34: the controller list is copied by hand and misses
+      `AuthController`, which the server runs in its own runner (command_server.go:1017). The test doesn't meet its
+      spec scenario ("every controller the server runs"). Fix: one production function returns the server's
+      controllers (the leader-elected set and the API authorization sync); the server and the test both use it.
+      `ClusterAutoscaleController` runs only in `cca run`/`cca apply`, outside that scenario: not added.
+    - P2, integration/snapshot_read_size_test.go:169-176: the test rebuilds the production transaction by hand, so
+      a change to the range options would measure a request production no longer sends. Fix: capture the response
+      of the real `ScanPrefixesAtOneRevision` call through a KV wrapper. Also rewrite service names, so each copy is
+      a whole cluster (main-session note from 5.3), and fix the "100 nodes" comments at :29 and :193. The main
+      session then re-runs 5.3's measurement.
+    - P3, store/snapshot_read_test.go:184-207 and store/etcd_snapshot_read_test.go:115-138: about 20 duplicated
+      lines (the over-limit and empty-list checks). Fix: one shared helper in the untagged file.
+    - P4, store/etcd.go:253-257: a doc comment of 5 lines, over the 4-line rule. Fix: shorten it.
+  - **Checked and not admitted (HA, so it goes to M180):** code-reviewer's suspicion is confirmed in clientv3
+    v3.7.2 retry.go: `Get` uses the repeatable retry policy, retried on `Unavailable`; `Txn` uses the
+    non-repeatable one.
+    - With multi-member etcd, a leader change during the snapshot read fails that reconcile attempt instead of being
+      retried by the client. The runner retries after its back-off, and nothing commits.
+    - Single-member etcd (E2E, deploy cluster) is unaffected; the reviewer's etcd restart test survived both read
+      kinds.
 - [ ] 5.6 A full Deploy Testbed run on the final commit: the job summary says `full run`. Record the run ID.
 
 ## Workflow follow-up

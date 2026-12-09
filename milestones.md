@@ -1053,6 +1053,7 @@ work.
 - [ ] Leader election on an etcd lease (`GrantLease` exists) instead of wall-clock timestamps
 - [ ] Leader key revision compared in every controller transaction (fencing)
 - [x] Multi-prefix controller scans read at one pinned revision — **M265**: one read-only transaction per reconcile (`ScanPrefixesAtOneRevision`), runner commit 36725fe (2026-12-09; same item, found again in the M262 testbed check)
+- [ ] Controller snapshot reads across an etcd leader change (from M265 review round 1). clientv3 retries `Get` on `Unavailable` but not `Txn` (v3.7.2 retry.go). With multi-member etcd, a leader change during a read fails that reconcile attempt until the runner's back-off retries it. Measure how often this happens on HA etcd. If it matters, retry the read-only transaction whole in `EtcdStore` (safe: it writes nothing and keeps one revision).
 - [ ] Persisted JWT signing keyring shared by API replicas; `token_use` claim separates user and workload tokens
 - [ ] Integration test: deposed leader's transaction is rejected
 - [ ] Node heartbeats on etcd leases (architecture review 2026-11-10): agents write `time.Now()` (`agent/telemetry.go` `WriteHeartbeat`) and `NodeFailureController` compares it with the control plane's clock (30 s timeout), so clock skew > 30 s marks a healthy node unreachable and triggers mass rescheduling. Use `PutWithLease` + TTL (key expiry = failure, etcd is the only clock)
