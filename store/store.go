@@ -3,7 +3,10 @@
 
 package store
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 // Fact represents a single key-value entry in the state store.
 // Each fact tracks its current revision and the revision at which it was first created,
@@ -132,6 +135,12 @@ type StateStore interface {
 	// optimistic concurrency control: the caller can verify the store has not
 	// changed between the scan and a subsequent transaction.
 	ScanWithRevision(ctx context.Context, prefix string) (*ScanResult, error)
+	// ScanPrefixesAtOneRevision returns the facts of every prefix as they were
+	// at one store revision, reported in ScanResult.Revision: prefix by prefix
+	// in the order given, each sorted by key, overlapping facts once per prefix.
+	// More than MaxPrefixesPerSnapshotRead prefixes are refused before reading.
+	// Any failure returns an error and no facts; the read is never split.
+	ScanPrefixesAtOneRevision(ctx context.Context, prefixes []string) (*ScanResult, error)
 	// Watch creates a subscription that receives events for changes to the specified
 	// key (or key prefix, if opts.Prefix is true). The returned channel is closed
 	// when the store is closed. If the internal buffer fills, events may be dropped
@@ -162,6 +171,23 @@ type StateStore interface {
 
 	// Close shuts down the store, closing all active watch channels and releasing resources.
 	Close() error
+}
+
+// MaxPrefixesPerSnapshotRead is the most prefixes ScanPrefixesAtOneRevision
+// reads together. etcd serves them as one read-only transaction with one range
+// per prefix, and a transaction holds at most --max-txn-ops operations, so the
+// read shares TransactionOperationLimit (M265 D3).
+const MaxPrefixesPerSnapshotRead = TransactionOperationLimit
+
+// checkSnapshotPrefixCount refuses a snapshot read over more prefixes than
+// one etcd transaction serves, naming the count and the limit. Every store
+// checks before reading, because a split read is not one snapshot.
+func checkSnapshotPrefixCount(prefixes []string) error {
+	if len(prefixes) > MaxPrefixesPerSnapshotRead {
+		return fmt.Errorf("snapshot read of %d prefixes refused: one read serves at most %d",
+			len(prefixes), MaxPrefixesPerSnapshotRead)
+	}
+	return nil
 }
 
 // ReadValueOrEmpty returns the value stored at key, or "" when it is missing

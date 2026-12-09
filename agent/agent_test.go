@@ -1738,6 +1738,11 @@ func (watchStore *watchClosingStore) Scan(ctx context.Context, prefix string) ([
 func (watchStore *watchClosingStore) ScanWithRevision(ctx context.Context, prefix string) (*store.ScanResult, error) {
 	return watchStore.inner.ScanWithRevision(ctx, prefix)
 }
+
+// ScanPrefixesAtOneRevision delegates the one-revision read to the inner store.
+func (watchStore *watchClosingStore) ScanPrefixesAtOneRevision(ctx context.Context, prefixes []string) (*store.ScanResult, error) {
+	return watchStore.inner.ScanPrefixesAtOneRevision(ctx, prefixes)
+}
 func (watchStore *watchClosingStore) Transaction(ctx context.Context, compares []store.Compare, onSuccess []store.Op, onFailure []store.Op) (bool, error) {
 	return watchStore.inner.Transaction(ctx, compares, onSuccess, onFailure)
 }

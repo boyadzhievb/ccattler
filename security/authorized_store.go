@@ -157,6 +157,24 @@ func (authorizedStore *AuthorizedStore) ScanWithRevision(ctx context.Context, pr
 	return authorizedStore.inner.ScanWithRevision(ctx, prefix)
 }
 
+// ScanPrefixesAtOneRevision reads every prefix at one store revision,
+// checking read permission for each prefix first. The first denied prefix
+// refuses the whole read (fail-closed, nothing read) and is audited; when all
+// are allowed, each is audited as a scan before the one read.
+func (authorizedStore *AuthorizedStore) ScanPrefixesAtOneRevision(ctx context.Context, prefixes []string) (*store.ScanResult, error) {
+	principal := authorizedStore.authorizingPrincipal(ctx)
+	for _, prefix := range prefixes {
+		if err := authorizedStore.authorizer.Authorize(principal, PermissionRead, prefix); err != nil {
+			authorizedStore.logDenied(ctx, principal, "scan", prefix)
+			return nil, err
+		}
+	}
+	for _, prefix := range prefixes {
+		authorizedStore.logAllowed(ctx, principal, "scan", prefix)
+	}
+	return authorizedStore.inner.ScanPrefixesAtOneRevision(ctx, prefixes)
+}
+
 // Watch creates a watcher on the given key/prefix, checking watch permission.
 func (authorizedStore *AuthorizedStore) Watch(ctx context.Context, key string, opts store.WatchOption) (<-chan store.Event, error) {
 	principal := authorizedStore.authorizingPrincipal(ctx)

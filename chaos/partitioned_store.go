@@ -107,6 +107,15 @@ func (partitionedStore *PartitionedStore) ScanWithRevision(ctx context.Context, 
 	return partitionedStore.underlyingStore.ScanWithRevision(ctx, prefix)
 }
 
+// ScanPrefixesAtOneRevision returns every prefix's facts at one store
+// revision. Returns ErrPartitioned if partitioned.
+func (partitionedStore *PartitionedStore) ScanPrefixesAtOneRevision(ctx context.Context, prefixes []string) (*store.ScanResult, error) {
+	if err := partitionedStore.checkPartition(); err != nil {
+		return nil, err
+	}
+	return partitionedStore.underlyingStore.ScanPrefixesAtOneRevision(ctx, prefixes)
+}
+
 // Watch creates a subscription for changes to the specified key or prefix.
 // Returns ErrPartitioned if the store is partitioned at call time.
 // Pre-partition watches continue delivering events from the underlying store.

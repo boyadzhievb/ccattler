@@ -225,18 +225,7 @@ func (etcdStore *EtcdStore) Scan(ctx context.Context, prefix string) ([]Fact, er
 		return nil, getError
 	}
 
-	matchingFacts := make([]Fact, 0, len(getResponse.Kvs))
-	for _, keyValue := range getResponse.Kvs {
-		matchingFacts = append(matchingFacts, Fact{
-			Key:            etcdStore.unprefixedKey(string(keyValue.Key)),
-			Value:          keyValue.Value,
-			Revision:       keyValue.ModRevision,
-			CreateRevision: keyValue.CreateRevision,
-			LeaseID:        int64(keyValue.Lease),
-		})
-	}
-
-	return matchingFacts, nil
+	return etcdStore.factsFromGetResponse(getResponse), nil
 }
 
 // ScanWithRevision returns all facts matching the prefix along with the
@@ -255,6 +244,57 @@ func (etcdStore *EtcdStore) ScanWithRevision(ctx context.Context, prefix string)
 		return nil, getError
 	}
 
+	return &ScanResult{
+		Facts:    etcdStore.factsFromGetResponse(getResponse),
+		Revision: getResponse.Header.Revision,
+	}, nil
+}
+
+// ScanPrefixesAtOneRevision reads every prefix in one read-only transaction,
+// one sorted range per prefix, which etcd serves at one revision. The
+// revision is the transaction header's, never a range's. Any failure,
+// including a response over the client's receive limit, returns no facts and
+// is never retried as one read per prefix (M265 D2, D6).
+func (etcdStore *EtcdStore) ScanPrefixesAtOneRevision(ctx context.Context, prefixes []string) (*ScanResult, error) {
+	if closedError := etcdStore.checkClosed(); closedError != nil {
+		return nil, closedError
+	}
+	if countError := checkSnapshotPrefixCount(prefixes); countError != nil {
+		return nil, countError
+	}
+
+	rangeOperations := make([]clientv3.Op, 0, len(prefixes))
+	for _, prefix := range prefixes {
+		rangeOperations = append(rangeOperations, clientv3.OpGet(etcdStore.prefixedKey(prefix),
+			clientv3.WithPrefix(),
+			clientv3.WithSort(clientv3.SortByKey, clientv3.SortAscend),
+		))
+	}
+	transactionResponse, transactionError := etcdStore.etcdClient.Txn(ctx).Then(rangeOperations...).Commit()
+	if transactionError != nil {
+		return nil, transactionError
+	}
+	if len(transactionResponse.Responses) != len(prefixes) {
+		return nil, fmt.Errorf("snapshot read of %d prefixes returned %d ranges", len(prefixes), len(transactionResponse.Responses))
+	}
+
+	var snapshotFacts []Fact
+	for responseIndex, responseOperation := range transactionResponse.Responses {
+		rangeResponse := responseOperation.GetResponseRange()
+		if rangeResponse == nil {
+			return nil, fmt.Errorf("snapshot read: response %d for prefix %q is not a range", responseIndex, prefixes[responseIndex])
+		}
+		snapshotFacts = append(snapshotFacts, etcdStore.factsFromGetResponse((*clientv3.GetResponse)(rangeResponse))...)
+	}
+	return &ScanResult{
+		Facts:    snapshotFacts,
+		Revision: transactionResponse.Header.Revision,
+	}, nil
+}
+
+// factsFromGetResponse converts a range response's key-values into facts with
+// the store's namespace prefix stripped, in the response's order.
+func (etcdStore *EtcdStore) factsFromGetResponse(getResponse *clientv3.GetResponse) []Fact {
 	matchingFacts := make([]Fact, 0, len(getResponse.Kvs))
 	for _, keyValue := range getResponse.Kvs {
 		matchingFacts = append(matchingFacts, Fact{
@@ -265,11 +305,7 @@ func (etcdStore *EtcdStore) ScanWithRevision(ctx context.Context, prefix string)
 			LeaseID:        int64(keyValue.Lease),
 		})
 	}
-
-	return &ScanResult{
-		Facts:    matchingFacts,
-		Revision: getResponse.Header.Revision,
-	}, nil
+	return matchingFacts
 }
 
 // Watch creates a subscription that receives events for changes to the specified key

@@ -307,6 +307,30 @@ func (memStore *MemoryStore) ScanWithRevision(_ context.Context, prefix string) 
 	}, nil
 }
 
+// ScanPrefixesAtOneRevision returns every prefix's facts and the revision,
+// all collected under one read lock so no write lands between two prefixes
+// (M265 D2). Copies are made outside the lock, as in ScanWithRevision.
+func (memStore *MemoryStore) ScanPrefixesAtOneRevision(_ context.Context, prefixes []string) (*ScanResult, error) {
+	if memStore.isClosed.Load() {
+		return nil, ErrStoreClosed
+	}
+	if countError := checkSnapshotPrefixCount(prefixes); countError != nil {
+		return nil, countError
+	}
+	var factPointers []*Fact
+	memStore.dataMutex.RLock()
+	snapshotRevision := memStore.currentRevision.Load()
+	for _, prefix := range prefixes {
+		factPointers = append(factPointers, memStore.collectFactPointers(prefix)...)
+	}
+	memStore.dataMutex.RUnlock()
+
+	return &ScanResult{
+		Facts:    copyFactPointers(factPointers),
+		Revision: snapshotRevision,
+	}, nil
+}
+
 // snapshotMatchingFacts grabs pointers to matching facts under the read lock,
 // then releases the lock immediately. Fact structs pointed to by the returned
 // slice are immutable (Puts create new Fact structs, never modify in place),

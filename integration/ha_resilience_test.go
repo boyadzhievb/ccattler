@@ -59,6 +59,12 @@ func (slowStore *slowStore) ScanWithRevision(ctx context.Context, prefix string)
 	return slowStore.underlying.ScanWithRevision(ctx, prefix)
 }
 
+// ScanPrefixesAtOneRevision delays like the other reads, then delegates.
+func (slowStore *slowStore) ScanPrefixesAtOneRevision(ctx context.Context, prefixes []string) (*store.ScanResult, error) {
+	slowStore.delay()
+	return slowStore.underlying.ScanPrefixesAtOneRevision(ctx, prefixes)
+}
+
 func (slowStore *slowStore) Watch(ctx context.Context, key string, opts store.WatchOption) (<-chan store.Event, error) {
 	return slowStore.underlying.Watch(ctx, key, opts)
 }
