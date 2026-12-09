@@ -188,8 +188,12 @@ stay in the main session (CLAUDE.md, "Who does what"). Before changing code, rea
   - Checked by the main session on 1588c3c: `go build ./...`, and the five non-etcd spec tests (controllers ×2,
     integration, security, cmd/cca) pass. The integration test's `waitFor` completes only after a scheduler read
     that follows the injected deletion, so it can't pass without the scheduler reconciling.
-- [ ] 5.4 The push E2E run after the change passes. Record the run ID.
-- [ ] 5.5 Independent review round 1:
+- [x] 5.4 The push E2E run after the change passes. Record the run ID.
+
+  **Done:** E2E Cluster Test 48386386816 on 412fff0 (the pushed implementation, round 1 rework included): success,
+  attempt 1. The other push runs on 412fff0 also succeeded: Test 48386386810, Security Tests 48386386862,
+  Authentication Tests 48386387156, CodeQL 48386386851, Trivy 48386387291, Pages 48386386695.
+- [x] 5.5 Independent review round 1:
   - `code-reviewer` with its Codex adversarial review;
   - `security-audit` (the authorized store gets a new read path);
   - the patterns review of the diff against design/Anti-pattern.md.
@@ -264,6 +268,21 @@ stay in the main session (CLAUDE.md, "Who does what"). Before changing code, rea
       retried by the client. The runner retries after its back-off, and nothing commits.
     - Single-member etcd (E2E, deploy cluster) is unaffected; the reviewer's etcd restart test survived both read
       kinds.
+
+  **Round 2 (2026-12-09, user's "run codex reviewer"; on the rework 4fb68b7..58f3c22; the last allowed round):**
+  - **code-reviewer: APPROVE, no admitted finding. Its Codex review (job review-mxgiy051-yxiq80): approve, no
+    material findings.**
+  - P1: `serverControllers` gives `cca server` the same controllers in the same order with the same dependencies
+    as 4fb68b7: with and without `--vip-cidr`, route TLS on and off, with and without a cloud provider (nil
+    included), and the auth sync on every API replica.
+    - The only moved side effect is `createCloudProvider` now running before the gate-certificate issuer is
+      resolved. That changes only the order of startup log lines; with a bad `--gate-ca` the process exits anyway.
+      Not admitted.
+  - P2: the measurement reads through the real call and asserts exactly one transaction. P3: no assertion lost.
+    P4: comment only.
+  - The graph lines the rework changed match the code. `go build ./...`, `go test ./cmd/cca ./store`, the limit test
+    and `go vet -tags etcd_integration` all pass on HEAD.
+  - Review complete: 2 rounds, nothing open.
 - [ ] 5.6 A full Deploy Testbed run on the final commit: the job summary says `full run`. Record the run ID.
 
 ## Workflow follow-up
