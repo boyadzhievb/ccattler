@@ -281,7 +281,7 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
   - Push runs on c09bec9 (groups 1-4, 5.1 not yet fixed), all success: Test 48056685313, E2E 48056684880, Security
     48056684896, Authentication 48056684842, CodeQL 48056685010, Trivy 48056685105. These are iteration runs,
     not 8.4.
-- [ ] 8.3 By hand on the deploy cluster, with a `team/payments` reader token and a cluster-scope token:
+- [x] 8.3 By hand on the deploy cluster, with a `team/payments` reader token and a cluster-scope token:
   - every family in the spec through `/api/state` and `/api/watch`;
   - `/api/status`;
   - `cca images`, and `cca exec` into an owned instance;
@@ -289,6 +289,22 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
   - the etcd watcher count with three team streams open.
 
   The results go to a scratchpad file named here.
+  - **Done 2026-12-09**, on the deploy cluster from run 48293284141 (same product code as bdeb222). Results:
+    `handoff/m296/by_hand_8_3.md`, with the scripts and analyses beside it.
+    - **State:** pass 1 had 48 team keys and pass 2 had 68, with 0 not attributable to payments and 0 payments keys
+      missing. Pass 2 included the endpoint, VIP, telemetry and placement families. `event/` returned nothing to
+      the team.
+    - **Watch:** nine team watches across a scale change delivered 17 keys, all payments'. The `event/` watch got
+      nothing. m296-front's new instance appeared only in the cluster reader's watch.
+    - **Status:** only payments services and instances. Node entries have exactly D6's fields, with the team's own
+      counts (0/1/0 against the cluster reader's 9/5/4).
+    - **`cca images`:** the team gets "no nodes with debug API found"; the admin lists images.
+    - **`cca exec`:** the team is refused at cluster scope (api/node_debug_proxy.go:67, pre-existing). The admin's
+      exec into a running m296-pay instance exits 0.
+    - **Forced end:** revoking the grant ended the raw stream with `event: closed` `{"reason":"access changed"}`
+      and `cca watch` with "stream ended by the server: access changed", exit 1, 27 s after the revoke.
+    - **etcd watchers:** 143 before, 146 with three team streams, 143 after.
+    - **Limit:** no `network/allocation/` facts existed for the test instances.
 - [x] 8.4 The push E2E run after the change passes. Record the run ID.
   - E2E Cluster Test 48293242714 on 8a49de3 (the last code change is bed40fa): success. Test, Security Tests, CodeQL
     and Trivy on 8a49de3 also succeeded.
