@@ -5,8 +5,10 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/boyadzhievb/ccattler/store"
@@ -320,4 +322,141 @@ func TestTeamStreamOnNarrowPrefixKeepsEntryAfterAllocationRelease(t *testing.T) 
 		t.Errorf("the network/allocation/ stream dropped %s after its allocation was released while alive", boundTestInstanceID)
 	}
 	assertDeletesAdmitted(t, boundStream, []string{types.KeyNetworkAllocation(boundTestInstanceID)})
+}
+
+// laggingInstanceKeys are the bound-test keys of an instance plus its
+// readiness probe key, which the agent deletes while the instance is alive.
+func laggingInstanceKeys(instanceID string) []string {
+	return append(boundTestInstanceKeys(instanceID), types.KeyObservedInstanceProbeState(instanceID, types.ProbeReadiness))
+}
+
+// createLaggingInstance writes every lagging-test key of a checkout instance.
+func createLaggingInstance(t *testing.T, memoryStore *store.MemoryStore, instanceID string) {
+	t.Helper()
+	instanceFacts := make(map[string]string)
+	for _, instanceKey := range laggingInstanceKeys(instanceID) {
+		instanceFacts[instanceKey] = "placed"
+	}
+	instanceFacts[types.KeyObservedInstanceService(instanceID)] = "checkout"
+	putBoundTestFacts(t, memoryStore, instanceFacts)
+}
+
+// reusingJobKeys are the keys a job named checkout writes when it reuses
+// instanceID (its creation transaction, marker included) and /api/gc deletes.
+func reusingJobKeys(instanceID string) []string {
+	return []string{
+		types.KeyObservedInstanceService(instanceID), types.KeyDerivedJobInstanceOwner(instanceID),
+		types.KeyObservedInstance(instanceID), types.KeyObservedInstanceState(instanceID),
+	}
+}
+
+// commitReusingJob creates a job named checkout on instanceID, then deletes it.
+func commitReusingJob(t *testing.T, memoryStore *store.MemoryStore, instanceID string) {
+	t.Helper()
+	jobFacts := make(map[string]string)
+	for _, jobKey := range reusingJobKeys(instanceID) {
+		jobFacts[jobKey] = "job"
+	}
+	jobFacts[types.KeyObservedInstanceService(instanceID)] = "checkout"
+	putBoundTestFacts(t, memoryStore, jobFacts)
+	deleteBoundTestKeys(t, memoryStore, reusingJobKeys(instanceID))
+}
+
+// assertNoPutAdmitted fails when the stream admitted any put: after the
+// instances were deleted, every put belongs to the reusing job.
+func assertNoPutAdmitted(t *testing.T, boundStream *boundTestStream) {
+	t.Helper()
+	var admittedPuts []string
+	for _, admittedEvent := range boundStream.admittedEvents {
+		if strings.HasPrefix(admittedEvent, "put ") {
+			admittedPuts = append(admittedPuts, admittedEvent)
+		}
+	}
+	if len(admittedPuts) > 0 {
+		t.Errorf("the payments stream forwarded the job's puts %v (admitted %v)", admittedPuts, boundStream.admittedEvents)
+	}
+}
+
+// TestLaggingStreamDropsInstanceAtItsOwnSeenMappingDelete: D13 "drop order"
+// (narrow review M1). With an observed/instance/ stream's events held back,
+// checkout-b1 loses its readiness key (R1), is deleted whole (R2), and a job
+// reuses its ID and is deleted again. R1's read finds the mapping absent at
+// S after R2; the drop at R2, seen by the stream, must not wait for S, so
+// the job's facts go through D2 and are hidden.
+func TestLaggingStreamDropsInstanceAtItsOwnSeenMappingDelete(t *testing.T) {
+	memoryStore := newBoundTestStore(t)
+	createLaggingInstance(t, memoryStore, boundTestInstanceID)
+	boundStream := openBoundTestStream(t, memoryStore, types.ScanObservedInstances)
+	boundStream.mustDrain(t)
+	readinessKey := types.KeyObservedInstanceProbeState(boundTestInstanceID, types.ProbeReadiness)
+	deleteBoundTestKeys(t, memoryStore, []string{readinessKey})
+	deleteBoundTestKeys(t, memoryStore, slices.DeleteFunc(laggingInstanceKeys(boundTestInstanceID),
+		func(instanceKey string) bool { return instanceKey == readinessKey }))
+	commitReusingJob(t, memoryStore, boundTestInstanceID)
+	boundStream.mustDrain(t)
+	assertNoPutAdmitted(t, boundStream)
+}
+
+// TestLaggingStreamDropIsNotHeldBehindAnotherInstance: D13 "drop order"
+// (narrow review M1). With the stream's events held back, checkout-y1 loses
+// its readiness key and is deleted (its drop queued at a read's S), then
+// checkout-b1 is deleted whole (R2) and a job reuses its ID and is deleted.
+// checkout-b1's drop at R2 must not wait behind checkout-y1's later drop.
+func TestLaggingStreamDropIsNotHeldBehindAnotherInstance(t *testing.T) {
+	memoryStore := newBoundTestStore(t)
+	const otherInstanceID = "checkout-y1"
+	createLaggingInstance(t, memoryStore, boundTestInstanceID)
+	createLaggingInstance(t, memoryStore, otherInstanceID)
+	boundStream := openBoundTestStream(t, memoryStore, types.ScanObservedInstances)
+	boundStream.mustDrain(t)
+	deleteBoundTestKeys(t, memoryStore, []string{types.KeyObservedInstanceProbeState(otherInstanceID, types.ProbeReadiness)})
+	deleteBoundTestKeys(t, memoryStore, boundTestInstanceKeys(otherInstanceID))
+	deleteBoundTestKeys(t, memoryStore, laggingInstanceKeys(boundTestInstanceID))
+	commitReusingJob(t, memoryStore, boundTestInstanceID)
+	boundStream.mustDrain(t)
+	assertNoPutAdmitted(t, boundStream)
+}
+
+// errInjectedMappingRead is the error the failing store returns.
+var errInjectedMappingRead = errors.New("injected mapping read failure")
+
+// mappingReadFailingStore fails ScanWithRevision of one key once failKey is set.
+type mappingReadFailingStore struct {
+	*store.MemoryStore        // MemoryStore answers every other read
+	failKey            string // failKey is the prefix whose ScanWithRevision fails ("" = none)
+}
+
+// ScanWithRevision fails for failKey and reads the memory store otherwise.
+func (failingStore *mappingReadFailingStore) ScanWithRevision(ctx context.Context, prefix string) (*store.ScanResult, error) {
+	if failingStore.failKey != "" && prefix == failingStore.failKey {
+		return nil, errInjectedMappingRead
+	}
+	return failingStore.MemoryStore.ScanWithRevision(ctx, prefix)
+}
+
+// TestTeamStreamEndsOnFailedMappingReadAndDropsNothing: D13 "drop order"
+// rule 3 (D5). A "" stream sees checkout-b1's allocation delete; the read of
+// its mapping when the revision ends fails. AdmitEvent returns that error
+// (the stream ends), the entry is kept and no drop is queued.
+func TestTeamStreamEndsOnFailedMappingReadAndDropsNothing(t *testing.T) {
+	memoryStore := newBoundTestStore(t)
+	createBoundTestInstance(t, memoryStore, boundTestInstanceID)
+	failingStore := &mappingReadFailingStore{MemoryStore: memoryStore}
+	eventChannel, streamFilter, openError := OpenTeamFactStream(t.Context(), failingStore, "", boundTestTeams)
+	if openError != nil {
+		t.Fatalf("open stream: %v", openError)
+	}
+	boundStream := &boundTestStream{eventChannel: eventChannel, streamFilter: streamFilter}
+	failingStore.failKey = types.KeyObservedInstanceService(boundTestInstanceID)
+	deleteBoundTestKeys(t, memoryStore, []string{types.KeyNetworkAllocation(boundTestInstanceID)})
+	putBoundTestFacts(t, memoryStore, map[string]string{boundTestFillerKey: "later"})
+	if drainError := boundStream.drainBufferedEvents(t.Context()); !errors.Is(drainError, errInjectedMappingRead) {
+		t.Errorf("the stream ended with %v, want the failed mapping read %v", drainError, errInjectedMappingRead)
+	}
+	if _, kept := streamFilter.instanceMemo.attributionByInstance[boundTestInstanceID]; !kept {
+		t.Errorf("a failed mapping read dropped %s", boundTestInstanceID)
+	}
+	if queuedDrops := len(streamFilter.instanceMemo.dropRevisionByInstance); queuedDrops != 0 {
+		t.Errorf("a failed mapping read queued %d drops, want none", queuedDrops)
+	}
 }

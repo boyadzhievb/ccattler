@@ -615,7 +615,7 @@ Failing tests first wherever behaviour changes, each recorded red with its faili
   - **User decision 2026-12-09:** fix M1, then one short re-review by the same reviewer, limited to the queue-order
     fix and its tests (11.6, 11.7). No third full round; nothing approved earlier is reopened. The two pre-existing
     cases go to M211's checklist.
-- [ ] 11.6 M1 fix (design D13 "Drop order"): examine every queued drop and apply each settled one. Each instance is
+- [x] 11.6 M1 fix (design D13 "Drop order"): examine every queued drop and apply each settled one. Each instance is
   dropped at the earliest revision at which its mapping is confirmed absent. A failed lookup drops nothing and ends
   the stream with its reason. The drop is applied before any event of a later revision is judged. Tests:
   - the reviewer's two repro tests as regression tests (red on 88e0e34, green after);
@@ -623,6 +623,20 @@ Failing tests first wherever behaviour changes, each recorded red with its faili
   - the six D13 tests and the api team-watch tests still pass.
 
   Repeat lint with both tags and `go test ./... -count=1`.
+  Result: tenant/instance_attribution.go: the FIFO queue and its supersede map are replaced by one map,
+  `dropRevisionByInstance` (instance → earliest confirmed-absent revision: its own seen mapping delete or a read's
+  S). `queueInstanceDrop` keeps the minimum; `dropInstancesSettledBefore` examines every entry and applies each
+  below the revision of the event about to be judged (O(queued drops), one entry per instance, outcome independent
+  of map order). It still runs first in `AdmitEvent` (via advanceStreamRevision); a failed read still returns its
+  error before anything is dropped. Tests in tenant/team_stream_cache_bound_test.go:
+  TestLaggingStreamDropsInstanceAtItsOwnSeenMappingDelete and TestLaggingStreamDropIsNotHeldBehindAnotherInstance
+  (the reviewer's repros) red on 88e0e34: "the payments stream forwarded the job's puts [put
+  observed/instance/checkout-b1 put observed/instance/checkout-b1/service put observed/instance/checkout-b1/state]",
+  green after. TestTeamStreamEndsOnFailedMappingReadAndDropsNothing (guard, passes on 88e0e34) red with the error
+  swallowed: "the stream ended with <nil>, want the failed mapping read injected mapping read failure" (reverted).
+  The six D13 tests pass; `go test -race ./tenant -run 'TestTeamStream|TestLaggingStream|Interleaving|Attribution'
+  -count=3` ok; `go test -race ./api -count=1` ok. AUTHZ_GRAPH lines updated. `gofmt -l .` empty; golangci-lint 0
+  issues (default and cloudprovider); `go test ./... -count=1` exit 0, no FAIL.
 - [ ] 11.7 Short re-review by the same reviewer of the 11.6 diff only. Record its result here.
 
 ## Workflow follow-up

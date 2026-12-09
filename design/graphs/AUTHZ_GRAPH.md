@@ -125,23 +125,25 @@ Instance attribution (M296 D2/D3, tenant/instance_attribution.go; every read on 
 │   └── classifyScannedInstances(R1, markers, mappings) :96    mapping CreateRevision ≤ R1 → classified; later → D2
 │                                                              (markers parsed by types.JobMarkerInstanceID)
 └── InstanceAttributionMemo                                    one per request, status build or stream
-    ├── NewInstanceAttributionMemo :164 / NewInstanceAttributionMemoFromSnapshot :196 (status snapshot's R1 table)
-    ├── loadSnapshotTable(ctx) :204                            scanInstanceAttributions into the memo
-    ├── ServiceOf(ctx, id) :216                                table, else D2 (kept once the mapping was found)
-    └── streams only (D13, bounded cache; streamRevisionState :133 holds one revision's sets)
-        ├── observeInstanceKeyDeletion(event) :301             delete of an instance-keyed fact other than the mapping
+    ├── NewInstanceAttributionMemo :155 / NewInstanceAttributionMemoFromSnapshot :187 (status snapshot's R1 table)
+    ├── loadSnapshotTable(ctx) :195                            scanInstanceAttributions into the memo
+    ├── ServiceOf(ctx, id) :207                                table, else D2 (kept once the mapping was found)
+    └── streams only (D13, bounded cache; streamRevisionState :125 holds one revision's sets)
+        ├── observeInstanceKeyDeletion(event) :290             delete of an instance-keyed fact other than the mapping
         │                                                      → deletion candidate of the current revision R
         │                                                      (the root observed/instance/{id} too); a mapping
         │                                                      delete alone → deletedMappings only, never a candidate
-        └── advanceStreamRevision(ctx, revision) :233          first event of a later revision finishes R:
-            ├── queueDropsOfDeletedInstances(ctx) :248         per cached candidate (sorted): mapping deleted in R
+        └── advanceStreamRevision(ctx, revision) :224          first event of a later revision finishes R:
+            ├── queueDropsOfDeletedInstances(ctx) :239         per cached candidate (sorted): mapping deleted in R
             │   │                                              → absent at R; else ScanWithRevision(exact mapping
             │   │                                              key) at S ≥ R: present → keep; absent → drop at S;
             │   │                                              a read error ends the stream, nothing evicted
-            │   └── queueInstanceDrop(id, S) :273              a later queue of the id supersedes an earlier one
+            │   └── queueInstanceDrop(id, R or S) :266         dropRevisionByInstance keeps each instance's EARLIEST
+            │                                                  confirmed-absent revision (drop order, review M1)
             ├── reset: re-check memo and candidate sets hold only the new revision
-            └── dropInstancesSettledBefore(revision) :282      drop at S applied once every event ≤ S was processed;
-                                                               the instance's next event goes through D2 again
+            └── dropInstancesSettledBefore(revision) :277      examines every queued drop, applies each < revision
+                                                               (no drop waits behind another), before the event
+                                                               is judged: the next event of the ID goes through D2
             residual (accepted 2026-12-08): a prefix holding none of the instance's keys at GC (e.g.
             network/allocation/ after release) keeps the entry until the stream ends
 
@@ -165,7 +167,7 @@ streamWatchEventsAsSSE :921 → admitWatchEvent :949
 └── team: TeamStreamFilter.AdmitEvent (team_fact_stream.go:45)
     ├── overflow / compaction → ErrTeamStreamMissedEvents
     ├── InstanceAttributionMemo.advanceStreamRevision(event revision) (D13; error ends the stream) → ownerMemo.ObserveEvent
-    ├── put of an instance-keyed fact → InstanceAttributionMemo.recheckInstance(id) (instance_attribution.go:174)
+    ├── put of an instance-keyed fact → InstanceAttributionMemo.recheckInstance(id) (instance_attribution.go:165)
     │   D9: once per instance in the current revision, re-runs D2 (resolveInstanceAtOneRevision); a found answer
     │   that differs from the cached one (service → job, or another service) → ErrTeamStreamVisibilityChanged;
     │   no mapping → the cached answer stands; a delete is judged from the cache only

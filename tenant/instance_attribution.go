@@ -120,14 +120,6 @@ func instanceFieldKeyID(factKey string, prefix string, fieldPath string) (string
 	return instanceID, true
 }
 
-// pendingInstanceDrop is an instance whose mapping was absent at a store
-// revision; its association is dropped once the stream has processed every
-// event up to that revision (M296 D13).
-type pendingInstanceDrop struct {
-	instanceID   string // instanceID is the instance to drop
-	dropRevision int64  // dropRevision is the revision S at which the mapping was absent
-}
-
 // streamRevisionState is what a stream knows about the store revision whose
 // events it is processing; it is cleared when a later revision starts.
 type streamRevisionState struct {
@@ -148,11 +140,10 @@ func newStreamRevisionState(revision int64) streamRevisionState {
 // check, kept once the mapping was found. A stream drops an association
 // once the instance is gone (D13). Not safe for concurrent use.
 type InstanceAttributionMemo struct {
-	attributionStore      store.StateStore               // attributionStore is the unaudited store every lookup reads
-	attributionByInstance map[string]instanceAttribution // attributionByInstance holds the known instances
-	streamRevision        streamRevisionState            // streamRevision is the revision a stream is processing (streams)
-	pendingDrops          []pendingInstanceDrop          // pendingDrops queues drops in the order they were found (streams)
-	latestDropRevision    map[string]int64               // latestDropRevision is each queued instance's latest drop revision (streams)
+	attributionStore       store.StateStore               // attributionStore is the unaudited store every lookup reads
+	attributionByInstance  map[string]instanceAttribution // attributionByInstance holds the known instances
+	streamRevision         streamRevisionState            // streamRevision is the revision a stream is processing (streams)
+	dropRevisionByInstance map[string]int64               // dropRevisionByInstance is each instance's earliest revision with its mapping confirmed absent (streams)
 }
 
 // ErrTeamStreamVisibilityChanged ends a team stream whose re-check found an
@@ -163,7 +154,7 @@ var ErrTeamStreamVisibilityChanged = errors.New("an instance's visibility change
 // NewInstanceAttributionMemo returns an empty memo reading attributionStore.
 func NewInstanceAttributionMemo(attributionStore store.StateStore) *InstanceAttributionMemo {
 	return &InstanceAttributionMemo{attributionStore: attributionStore, attributionByInstance: make(map[string]instanceAttribution),
-		streamRevision: newStreamRevisionState(0), latestDropRevision: make(map[string]int64)}
+		streamRevision: newStreamRevisionState(0), dropRevisionByInstance: make(map[string]int64)}
 }
 
 // recheckInstance re-runs the D2 check for instanceID once in the revision
@@ -268,30 +259,28 @@ func (attributionMemo *InstanceAttributionMemo) queueDropsOfDeletedInstances(ctx
 	return nil
 }
 
-// queueInstanceDrop queues instanceID's drop at dropRevision; a later queue
-// of the same instance supersedes an earlier one.
+// queueInstanceDrop records that instanceID's mapping is confirmed absent at
+// dropRevision. An instance keeps the earliest such revision (its own seen
+// mapping delete or a read's S), whatever the order they were found in
+// (D13 "drop order"); one entry per instance.
 func (attributionMemo *InstanceAttributionMemo) queueInstanceDrop(instanceID string, dropRevision int64) {
-	attributionMemo.latestDropRevision[instanceID] = dropRevision
-	attributionMemo.pendingDrops = append(attributionMemo.pendingDrops, pendingInstanceDrop{instanceID: instanceID, dropRevision: dropRevision})
+	if queuedRevision, queued := attributionMemo.dropRevisionByInstance[instanceID]; queued && queuedRevision <= dropRevision {
+		return
+	}
+	attributionMemo.dropRevisionByInstance[instanceID] = dropRevision
 }
 
-// dropInstancesSettledBefore drops the queued instances whose drop revision
-// lies before revision: every event up to it has been processed. The queue
-// is in the order drops were found; a drop behind a later one waits, which
-// only keeps an entry longer. A superseded queue entry is skipped.
+// dropInstancesSettledBefore examines every queued drop and applies each
+// whose revision lies before revision: every event up to it has been
+// processed. No drop waits behind another; the outcome does not depend on
+// the map's iteration order. O(queued drops).
 func (attributionMemo *InstanceAttributionMemo) dropInstancesSettledBefore(revision int64) {
-	settledCount := 0
-	for _, pendingDrop := range attributionMemo.pendingDrops {
-		if pendingDrop.dropRevision >= revision {
-			break
+	for instanceID, dropRevision := range attributionMemo.dropRevisionByInstance {
+		if dropRevision < revision {
+			delete(attributionMemo.attributionByInstance, instanceID)
+			delete(attributionMemo.dropRevisionByInstance, instanceID)
 		}
-		if attributionMemo.latestDropRevision[pendingDrop.instanceID] == pendingDrop.dropRevision {
-			delete(attributionMemo.attributionByInstance, pendingDrop.instanceID)
-			delete(attributionMemo.latestDropRevision, pendingDrop.instanceID)
-		}
-		settledCount++
 	}
-	attributionMemo.pendingDrops = attributionMemo.pendingDrops[settledCount:]
 }
 
 // observeInstanceKeyDeletion records, when event deletes an instance-keyed
