@@ -6,42 +6,56 @@ package main
 import (
 	"testing"
 
+	"github.com/boyadzhievb/ccattler/cloud"
 	"github.com/boyadzhievb/ccattler/controllers"
 	"github.com/boyadzhievb/ccattler/scheduler"
 	"github.com/boyadzhievb/ccattler/store"
 )
 
-// everyServerController returns every controller `cca server` can run: the
-// core set, the ones startControllersWithLeaderElection always adds, and the
-// optional route TLS and cloud controllers. Only Watch() is called on them,
-// so their dependencies are nil.
+// everyServerController returns every controller `cca server` runs, from
+// the production serverControllers of both runners, with the optional route
+// TLS and cloud controllers enabled. Only Watch() is called on them, so the
+// other dependencies are nil.
 func everyServerController() []controllers.Controller {
-	return append(coreControllers(),
-		controllers.NewNodeFailureController(),
-		controllers.NewDrainController(),
-		controllers.NewNetworkController(),
-		controllers.NewNetworkPolicyController(),
-		controllers.NewWarmZeroController(),
-		controllers.NewStorageController(nil),
-		controllers.NewGateKeyMigrationController(nil),
-		controllers.NewKeyringMigrationController(nil),
-		controllers.NewKeyringRotationController(nil, controllers.DefaultKeyringRetireGrace),
-		controllers.NewRouteTLSController(nil, nil),
-		controllers.NewNodeLifecycleController(nil),
-		controllers.NewCloudLoadBalancerController(nil, nil),
-		controllers.NewCloudRouteController(nil, nil),
-	)
+	allOptionalControllers := serverControllerDependencies{
+		routeTLSController: controllers.NewRouteTLSController(nil, nil),
+		cloudProvider:      cloud.NewSimulatorCloudProvider(),
+	}
+	return append(serverControllers(leaderElectedRunner, allOptionalControllers),
+		serverControllers(apiAuthorizationSyncRunner, allOptionalControllers)...)
 }
 
 // TestEveryServerControllerWatchFitsOneSnapshotRead asserts every server
 // controller's watch list fits one snapshot read, so a controller that grows
 // past the limit fails in CI, not on a cluster (M265 D3).
 func TestEveryServerControllerWatchFitsOneSnapshotRead(t *testing.T) {
-	serverControllers := everyServerController()
-	if !containsSchedulerController(serverControllers) {
-		t.Fatal("the scheduler, the largest watch list, is missing from the server controllers")
+	serverControllerList := everyServerController()
+	for _, requiredController := range []struct {
+		name      string                            // what the failure message names
+		isPresent func(controllers.Controller) bool // matches the required controller
+	}{
+		{"the scheduler (the largest watch list)", func(controller controllers.Controller) bool {
+			_, isScheduler := controller.(*scheduler.Scheduler)
+			return isScheduler
+		}},
+		{"the API authorization sync", func(controller controllers.Controller) bool {
+			_, isAuth := controller.(*controllers.AuthController)
+			return isAuth
+		}},
+		{"route TLS", func(controller controllers.Controller) bool {
+			_, isRouteTLS := controller.(*controllers.RouteTLSController)
+			return isRouteTLS
+		}},
+		{"cloud routes", func(controller controllers.Controller) bool {
+			_, isCloudRoute := controller.(*controllers.CloudRouteController)
+			return isCloudRoute
+		}},
+	} {
+		if !containsController(serverControllerList, requiredController.isPresent) {
+			t.Fatalf("%s is missing from the server controllers", requiredController.name)
+		}
 	}
-	for _, controller := range serverControllers {
+	for _, controller := range serverControllerList {
 		if watchedPrefixes := len(controller.Watch()); watchedPrefixes > store.MaxPrefixesPerSnapshotRead {
 			t.Errorf("controller %s watches %d prefixes, over the one-read limit %d",
 				controller.Name(), watchedPrefixes, store.MaxPrefixesPerSnapshotRead)
@@ -49,10 +63,10 @@ func TestEveryServerControllerWatchFitsOneSnapshotRead(t *testing.T) {
 	}
 }
 
-// containsSchedulerController reports whether the list holds the scheduler.
-func containsSchedulerController(controllerList []controllers.Controller) bool {
+// containsController reports whether any controller in the list matches.
+func containsController(controllerList []controllers.Controller, matches func(controllers.Controller) bool) bool {
 	for _, controller := range controllerList {
-		if _, isScheduler := controller.(*scheduler.Scheduler); isScheduler {
+		if matches(controller) {
 			return true
 		}
 	}

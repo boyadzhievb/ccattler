@@ -430,43 +430,27 @@ func initializeAuthorizationLayer(factStore store.StateStore) (*security.RBACAut
 	return rbacAuthorizer, auditLog, authorizedStore
 }
 
-// startControllersWithLeaderElection assembles the full controller list (core
-// controllers plus optional cloud controllers) and starts them inside an HA
-// runner with leader election. The runner goroutine waits for the startup
+// startControllersWithLeaderElection builds the leader-elected controllers
+// (serverControllers: core, HA-only and the optional route TLS and cloud ones)
+// and starts them in an HA runner. The runner goroutine waits for the startup
 // resource migration (M243 D9) and then runs until the context is cancelled.
 func startControllersWithLeaderElection(ctx context.Context, factStore store.StateStore, eventLog *types.EventLog, parsedConfig serverCommandConfig, clusterCertificateAuthority *security.CertificateAuthority, keyringCodec *security.KeyringEnvelopeCodec) {
-	networkController := controllers.NewNetworkController()
-	if parsedConfig.vipCIDR != "" {
-		networkController = controllers.NewNetworkControllerWithCIDR(parsedConfig.vipCIDR)
-	}
-	controllerList := append(coreControllers(),
-		controllers.NewNodeFailureController(),
-		controllers.NewDrainController(),
-		networkController,
-		controllers.NewNetworkPolicyController(),
-		controllers.NewWarmZeroController(),
-		controllers.NewStorageController(factStore),
-		controllers.NewGateKeyMigrationController(keyringCodec),
-		controllers.NewKeyringMigrationController(keyringCodec),
-		controllers.NewKeyringRotationController(keyringCodec, parsedConfig.keyringRetireGrace))
-
-	if routeTLSController := buildRouteTLSController(parsedConfig, clusterCertificateAuthority, keyringCodec); routeTLSController != nil {
-		controllerList = append(controllerList, routeTLSController)
-	}
-
-	metricsCollector := controllers.NewMetricsCollector()
-
+	var cloudProviderInstance cloud.CloudProvider
 	if parsedConfig.cloudProviderName != "" {
-		cloudProviderInstance := createCloudProvider(ctx, parsedConfig.cloudProviderName, parsedConfig.cloudRegion)
+		cloudProviderInstance = createCloudProvider(ctx, parsedConfig.cloudProviderName, parsedConfig.cloudRegion)
 		if cloudProviderInstance != nil {
-			controllerList = append(controllerList,
-				controllers.NewNodeLifecycleController(cloudProviderInstance),
-				controllers.NewCloudLoadBalancerController(cloudProviderInstance, factStore),
-				controllers.NewCloudRouteController(cloudProviderInstance, factStore),
-			)
 			fmt.Printf("Cloud controllers enabled (provider: %s)\n", parsedConfig.cloudProviderName)
 		}
 	}
+	controllerList := serverControllers(leaderElectedRunner, serverControllerDependencies{
+		factStore:          factStore,
+		vipCIDR:            parsedConfig.vipCIDR,
+		keyringCodec:       keyringCodec,
+		keyringRetireGrace: parsedConfig.keyringRetireGrace,
+		routeTLSController: buildRouteTLSController(parsedConfig, clusterCertificateAuthority, keyringCodec),
+		cloudProvider:      cloudProviderInstance,
+	})
+	metricsCollector := controllers.NewMetricsCollector()
 
 	// Each time this server becomes leader it migrates again before its
 	// controllers start: an older leader may have written bare values (D9).
@@ -1014,7 +998,8 @@ func preflightCheckEtcdCertPaths(parsedConfig serverCommandConfig) {
 // APIAuthorizer. It runs on every API replica, not only on the controller
 // leader, because each process holds its own in-memory authorizer.
 func startAPIAuthorizationSync(ctx context.Context, factStore store.StateStore, apiAuthorizer *security.APIAuthorizer) {
-	authorizationSyncRunner := controllers.NewRunner(factStore, controllers.NewAuthController(apiAuthorizer))
+	authorizationSyncRunner := controllers.NewRunner(factStore, serverControllers(apiAuthorizationSyncRunner,
+		serverControllerDependencies{apiAuthorizer: apiAuthorizer})...)
 	go func() {
 		if runError := authorizationSyncRunner.Run(ctx); runError != nil && ctx.Err() == nil {
 			logging.Default().Error("authorization sync stopped", "error", runError.Error())

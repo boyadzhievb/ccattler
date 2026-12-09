@@ -239,8 +239,13 @@ executeReconciliationCycle(ctx, controller, deltaEvents) [controllers/runner.go:
 
 ### startControllersWithLeaderElection → production HA path
 ```
-startControllersWithLeaderElection(ctx, factStore, eventLog, config) [cmd/cca/command_server.go:341]
-├── coreControllers()                               [cmd/cca/helpers.go:294]
+startControllersWithLeaderElection(ctx, factStore, eventLog, config) [cmd/cca/command_server.go:437]
+├── IF cloudProviderName != "": createCloudProvider(ctx, name, region)   (nil: no cloud controllers)
+├── serverControllers(leaderElectedRunner, deps)    [cmd/cca/server_controllers.go:41, M265 P1]
+│     (also the source of startAPIAuthorizationSync's runner: serverControllers(apiAuthorizationSyncRunner,
+│      {apiAuthorizer}) → [NewAuthController(apiAuthorizer)], command_server.go:1001; and of
+│      TestEveryServerControllerWatchFitsOneSnapshotRead)
+├── coreControllers()                               [cmd/cca/helpers.go:293]
 │   ├── NewInstanceController()
 │   ├── NewScheduler()
 │   ├── NewEndpointController()
@@ -262,21 +267,26 @@ startControllersWithLeaderElection(ctx, factStore, eventLog, config) [cmd/cca/co
 │   ├── NewDrainController()
 │   ├── NewNetworkController() or NewNetworkControllerWithCIDR(vipCIDR)
 │   ├── NewNetworkPolicyController()
-│   └── NewWarmZeroController()
-├── IF cloudProviderName != "":
+│   ├── NewWarmZeroController()
+│   ├── NewStorageController(factStore)
+│   ├── NewGateKeyMigrationController(keyringCodec)
+│   ├── NewKeyringMigrationController(keyringCodec)
+│   └── NewKeyringRotationController(keyringCodec, keyringRetireGrace)
+├── IF buildRouteTLSController(...) != nil: the RouteTLSController
+├── IF cloudProvider != nil:
 │   ├── NewNodeLifecycleController(cloudProvider)
 │   ├── NewCloudLoadBalancerController(cloudProvider, factStore)
 │   └── NewCloudRouteController(cloudProvider, factStore)
 ├── NewHARunner(factStore, nodeID, metricsCollector,
-│       controllers.ResourceMigrationPrecondition(factStore), controllerList...)  [:377, R5-I1]
-├── haRunner.SetEventLog(eventLog)                                        [:379]
-└── go controllers.RunControllersAfterResourceMigration(ctx, factStore, start) [:385, goroutine; returns at once]
+│       controllers.ResourceMigrationPrecondition(factStore), controllerList...)  [:457, R5-I1]
+├── haRunner.SetEventLog(eventLog)                                        [:459]
+└── go controllers.RunControllersAfterResourceMigration(ctx, factStore, start) [:465, goroutine; returns at once]
     └── runControllersAfterResourceMigration        [controllers/resource_migration.go:228]
         → runAfterPreconditionSucceeds(ctx, ResourceMigrationPrecondition(store), …)
           [controllers/precondition_gate.go:64]
         ├── MigrateUnitlessResourceRecommendations, retried with back-off (1s doubling to 1min) until it
         │   succeeds or ctx ends (M243 D9, C2); the API server is not blocked
-        └── on success: start() → haRunner.Run(ctx)  [callback, cmd/cca/command_server.go:387]
+        └── on success: start() → haRunner.Run(ctx)  [callback, cmd/cca/command_server.go:467]
             └── each leadership acquisition → startControllers runs the precondition (the migration) before the runner
                 starts (see startControllers above; D9, review finding 3)
 ```
@@ -370,7 +380,8 @@ EventProjector.Run(ctx)                             [controllers/event_projector
 | `enforceWriteDomain` | `attemptSingleReconciliation` |
 | `validateAndCapChanges` | `attemptSingleReconciliation` |
 | `buildReconciliationTransaction` | `attemptSingleReconciliation` |
-| `coreControllers` | `startControllersWithLeaderElection`, `startControllerRunner` |
+| `coreControllers` | `serverControllers` (leader-elected runner), `startControllerRunner` |
+| `serverControllers` | `startControllersWithLeaderElection`, `startAPIAuthorizationSync` (M265 P1) |
 | `startControllersWithLeaderElection` | `runServerCommand` (if runControllers=true) |
 | `NewEventProjector` | `Runner.Run` (if eventLog != nil) |
 | `EventProjector.Run` | `Runner.Run` (goroutine) |

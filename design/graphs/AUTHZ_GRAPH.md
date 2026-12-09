@@ -579,7 +579,7 @@ InMemoryAuditLog.Entries()                                     [:83]
 | `resolveField` | evaluateSingleCondition |
 | `resolveSubjectField` | resolveField (objectName=="subject") |
 | `resolveResourceField` | resolveField (objectName=="resource") |
-| `AuthController.Reconcile` | Runner started by `startAPIAuthorizationSync` in every API process (cmd/cca/command_server.go, M173) |
+| `AuthController.Reconcile` | Runner started by `startAPIAuthorizationSync` in every API process, its controller list from `serverControllers(apiAuthorizationSyncRunner, …)` (cmd/cca/command_server.go, cmd/cca/server_controllers.go; M173, M265) |
 | `parseRoleCapabilitiesFromFacts` | AuthController.Reconcile |
 | `parseRoleScopesFromFacts` | AuthController.Reconcile |
 | `parseGroupMembersFromFacts` | AuthController.Reconcile |

@@ -578,9 +578,9 @@ coreControllers():
   16. audit-log-gc           controllers/audit_gc.go
 ```
 
-### Leader-election controllers (cmd/cca/command_server.go:370)
+### Leader-election controllers (cmd/cca/server_controllers.go:41, serverControllers)
 ```
-startControllersWithLeaderElection():
+startControllersWithLeaderElection() → serverControllers(leaderElectedRunner, deps):
   (HARunner.Run is started by controllers.RunControllersAfterResourceMigration once the M243 startup
    migration succeeded; see CONTROLLER_DATA_FLOW_GRAPH "Startup migration")
   17. node-failure           controllers/nodefailure.go
@@ -588,9 +588,12 @@ startControllersWithLeaderElection():
   19. network                controllers/network.go
   20. network-policy         controllers/network_policy.go
   21. warm-zero              controllers/warmzero.go
+  then storage, gate-key-migration, keyring-migration, keyring-rotation, and route TLS when a gate issuer exists
+startAPIAuthorizationSync() → serverControllers(apiAuthorizationSyncRunner, {apiAuthorizer}):
+  auth (controllers/auth.go), in every API process's own runner
 ```
 
-### Conditional cloud controllers (cmd/cca/command_server.go:384)
+### Conditional cloud controllers (serverControllers, cloudProvider != nil)
 ```
 IF --cloud-provider set:
   22. cloud-node-lifecycle   controllers/cloud_node_lifecycle.go
