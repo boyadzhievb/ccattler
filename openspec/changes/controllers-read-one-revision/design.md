@@ -137,6 +137,20 @@ at its revision, and restarting the snapshot when that revision is compacted. Th
     for comparison.
   - Acceptance: the response is at most a tenth of the smaller limit. Otherwise the work stops and goes to the user.
     A fall-back is not an option.
+  - **Correction (main session, 2026-12-09, at the 5.3 run):** "100 nodes" above is an arithmetic slip. 100 copies
+    of a 10-node cluster are 1,000 nodes, and the test measures 1,000 nodes and 10,000 instances. More nodes means
+    more facts, so the measurement errs high. Services are not rewritten either, so the 100 copies share 10
+    services; a separate run with service names rewritten as well measured the 1,000-service case (below).
+  - **Measured (2026-12-09, etcd 3.5.16, on 1588c3c):**
+
+    | Run | Facts | Response | Read time | Largest single prefix |
+    |---|---|---|---|---|
+    | The committed test (10 shared services) | 118,020 | 14,336,436 B (13.7 MiB) | 315 ms | 11,209,209 B |
+    | Services rewritten as well (1,000 services) | 120,000 | 14,600,582 B (13.9 MiB) | 300 ms | 11,259,409 B |
+
+    The bound is 214,748,364 B, so the response is about 1/15 of the bound and 1/147 of the limit. The largest
+    single prefix is already about 77% of the combined response, so the per-prefix scans' largest message was of
+    the same order: the one message is about 1.3 times the old largest one. Accepted.
 
 ## Flow
 

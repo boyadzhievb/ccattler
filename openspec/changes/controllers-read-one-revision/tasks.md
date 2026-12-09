@@ -164,13 +164,30 @@ stay in the main session (CLAUDE.md, "Who does what"). Before changing code, rea
   **Done (611fd9b).** `go test ./... -count=1`: exit 0, every package ok, no flaky failure. `go test -race -count=1
   ./store ./controllers ./integration ./security`: exit 0 (store 4.7 s, controllers 14.4 s, integration 20.1 s,
   security 6.6 s). Each command ran once.
-- [ ] 5.3 (main session) Run the etcd tests against a local etcd:
+- [x] 5.3 (main session) Run the etcd tests against a local etcd:
   - an etcd binary in the scratchpad, its SHA-256 checked against the release, and `ETCD_ENDPOINT` set;
   - `go test -tags etcd_integration -run 'ScanPrefixes' -count=1 ./store`;
   - `go test -tags etcd_integration -run TestSchedulerSnapshotReadSizeAtScale -count=1 -v ./integration`.
 
   Record the etcd version, the output, and the three measured numbers in design.md D6. A response over the
   acceptance bound stops the work and goes to the user (D6); it is never worked around.
+
+  **Done (main session, 2026-12-09, on 1588c3c).**
+  - etcd 3.5.16, the version Debian 13's `etcd-server` package ships. The release tarball's SHA-256 matched the
+    release's SHA256SUMS (`sha256sum -c`: OK). It ran on 127.0.0.1:23790.
+  - `-run 'ScanPrefixes' ./store`: all 6 pass (3 etcd, 3 memory). The whole etcd store suite, which covers the
+    refactored `Scan` and `ScanWithRevision`, also passes: `go test -tags etcd_integration -count=1 ./store`, ok.
+  - The measurement passes at 1,000 nodes and 10,000 instances: 118,020 facts, a 14,336,436-byte response, a 315 ms
+    read, and a largest single-prefix response of 11,209,209 bytes. The bound is 214,748,364 bytes.
+  - One extra run with service names rewritten as well (a temporary local edit, reverted): 1,000 services, 120,000
+    facts, 14,600,582 bytes, 300 ms, largest prefix 11,259,409 bytes.
+  - Numbers and the scale correction are in design.md D6. Output:
+    /tmp/claude-1000/s/117735332628/scratchpad/m265-5.3-store.txt,
+    /tmp/claude-1000/s/117735332628/scratchpad/m265-5.3-measure.txt and
+    /tmp/claude-1000/s/117735332628/scratchpad/m265-5.3-measure-with-services.txt.
+  - Checked by the main session on 1588c3c: `go build ./...`, and the five non-etcd spec tests (controllers ×2,
+    integration, security, cmd/cca) pass. The integration test's `waitFor` completes only after a scheduler read
+    that follows the injected deletion, so it can't pass without the scheduler reconciling.
 - [ ] 5.4 The push E2E run after the change passes. Record the run ID.
 - [ ] 5.5 Independent review round 1:
   - `code-reviewer` with its Codex adversarial review;
