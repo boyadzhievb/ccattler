@@ -249,6 +249,14 @@ stay in the main session (CLAUDE.md, "Who does what"). Before changing code, rea
         (`running instances during outage: got 6, want 9`, ha_resilience_test.go:236). That is the known flaky test
         recorded in milestones.md:1066 (same message, rebalancing during the test, fixed 200 ms sleep). It is
         recorded here and not rerun. The diff touches only `slowStore`'s new method there.
+    - **Main session's check of the rework (on 58f3c22):**
+      - P1: in `serverControllers`, controller order and the nil checks are unchanged. `buildRouteTLSController`
+        returns a pointer and `createCloudProvider` an interface, the same as the old checks.
+      - etcd 3.5.16: the whole etcd store suite passes, and so do the 6 `ScanPrefixes` tests.
+      - The measurement was re-run on the captured real response: 1,000 nodes, 1,000 services and 10,000 instances,
+        120,000 facts, a 14,600,482 B response, a 389 ms read, and a largest single prefix of 11,259,309 B.
+        Accepted (design D6). Output: /tmp/claude-1000/s/117735332628/scratchpad/m265-5.3-measure-r1.txt.
+      - `TestEveryServerControllerWatchFitsOneSnapshotRead` passes.
   - **Checked and not admitted (HA, so it goes to M180):** code-reviewer's suspicion is confirmed in clientv3
     v3.7.2 retry.go: `Get` uses the repeatable retry policy, retried on `Unavailable`; `Txn` uses the
     non-repeatable one.

@@ -147,6 +147,7 @@ at its revision, and restarting the snapshot when that revision is compacted. Th
     |---|---|---|---|---|
     | The committed test (10 shared services) | 118,020 | 14,336,436 B (13.7 MiB) | 315 ms | 11,209,209 B |
     | Services rewritten as well (1,000 services) | 120,000 | 14,600,582 B (13.9 MiB) | 300 ms | 11,259,409 B |
+    | After review P2 (58f3c22): the real call's response captured, services rewritten | 120,000 | 14,600,482 B (13.9 MiB) | 389 ms | 11,259,309 B |
 
     The bound is 214,748,364 B, so the response is about 1/15 of the bound and 1/147 of the limit. The largest
     single prefix is already about 77% of the combined response, so the per-prefix scans' largest message was of
