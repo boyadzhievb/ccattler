@@ -222,6 +222,33 @@ stay in the main session (CLAUDE.md, "Who does what"). Before changing code, rea
     - P3, store/snapshot_read_test.go:184-207 and store/etcd_snapshot_read_test.go:115-138: about 20 duplicated
       lines (the over-limit and empty-list checks). Fix: one shared helper in the untagged file.
     - P4, store/etcd.go:253-257: a doc comment of 5 lines, over the 4-line rule. Fix: shorten it.
+  - **Round 1 rework (lead-developer, 2026-12-09, user's go):**
+    - P1 **fixed** (7232871): new `serverControllers(runner, dependencies)` (cmd/cca/server_controllers.go) builds
+      both the leader-elected set and the API authorization sync's `AuthController`. Both server runners use it,
+      and the test walks both runners with route TLS and a simulator cloud provider enabled. It also asserts that
+      the scheduler, `AuthController`, route TLS and cloud routes are present. HA, AUTHZ and EXTENSIBILITY graphs
+      updated.
+    - P2 **fixed** (c920654): a `responseCapturingKV` and `responseCapturingTxn` wrapper on the test's client records
+      the `TxnResponse` of the real `EtcdStore.ScanPrefixesAtOneRevision`. The test asserts exactly one transaction
+      and measures that response. `clusterCopyReplacer` also renames `desired/service/` names (1,000 services), and
+      the comments now say 1,000 nodes. Checked without etcd: a renamed copy shows `.../service = svc-06-c007`. The
+      etcd re-run is the main session's.
+    - P3 **fixed** (8410bef): `assertOverLimitSnapshotReadRefused` and `assertEmptySnapshotReadReturnsNoFacts` in
+      store/snapshot_read_test.go keep every assertion. The etcd test keeps its zero-etcd-calls check between the
+      two helper calls.
+    - P4 **fixed** (8410bef): the comment is 4 lines and keeps the header revision, all or nothing, and no per-prefix
+      fall-back.
+    - Checks on 7232871 (each run once):
+      - `gofmt -l .` is empty.
+      - `golangci-lint` reports 0 issues for `./...`, for `--build-tags cloudprovider ./...`, and for
+        `--build-tags etcd_integration ./store ./integration`.
+      - `go vet -tags etcd_integration ./store ./integration` is clean.
+      - `go test ./... -count=1` passes (exit 0).
+      - `go test -race -count=1 ./store ./controllers ./integration ./security ./cmd/cca` passes for store,
+        controllers, security and cmd/cca. Integration FAILED in `TestControlPlaneRestart_NoDataLoss`
+        (`running instances during outage: got 6, want 9`, ha_resilience_test.go:236). That is the known flaky test
+        recorded in milestones.md:1066 (same message, rebalancing during the test, fixed 200 ms sleep). It is
+        recorded here and not rerun. The diff touches only `slowStore`'s new method there.
   - **Checked and not admitted (HA, so it goes to M180):** code-reviewer's suspicion is confirmed in clientv3
     v3.7.2 retry.go: `Get` uses the repeatable retry policy, retried on `Unavailable`; `Txn` uses the
     non-repeatable one.
