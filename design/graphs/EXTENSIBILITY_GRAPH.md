@@ -364,23 +364,24 @@ Agent.Run(ctx)                                       (agent/agent.go:291)
 
 ## State Store Interface (store/store.go)
 
-### Interface methods (store/store.go:117–165)
+### Interface methods (store/store.go:120–174)
 
 | Method | Signature | Line |
 |---|---|---|
-| `Get` | `(ctx, key string) (*Fact, error)` | `:120` |
-| `Put` | `(ctx, key string, value []byte) (int64, error)` | `:123` |
-| `Delete` | `(ctx, key string) error` | `:126` |
-| `Scan` | `(ctx, prefix string) ([]Fact, error)` | `:129` |
-| `ScanWithRevision` | `(ctx, prefix string) (*ScanResult, error)` | `:134` |
-| `Watch` | `(ctx, key string, opts WatchOption) (<-chan Event, error)` | `:140` |
-| `GrantLease` | `(ctx, ttlSeconds int64) (int64, error)` | `:145` |
-| `PutWithLease` | `(ctx, key string, value []byte, leaseID int64) (int64, error)` | `:148` |
-| `RenewLease` | `(ctx, leaseID int64) (int64, error)` | `:151` |
-| `RevokeLease` | `(ctx, leaseID int64) error` | `:153` |
-| `Transaction` | `(ctx, []Compare, []Op, []Op) (bool, error)` | `:158` |
-| `Revision` | `(ctx) (int64, error)` | `:161` |
-| `Close` | `() error` | `:164` |
+| `Get` | `(ctx, key string) (*Fact, error)` | `:123` |
+| `Put` | `(ctx, key string, value []byte) (int64, error)` | `:126` |
+| `Delete` | `(ctx, key string) error` | `:129` |
+| `Scan` | `(ctx, prefix string) ([]Fact, error)` | `:132` |
+| `ScanWithRevision` | `(ctx, prefix string) (*ScanResult, error)` | `:137` |
+| `ScanPrefixesAtOneRevision` | `(ctx, prefixes []string) (*ScanResult, error)`: all prefixes at one revision, at most `MaxPrefixesPerSnapshotRead` (`:180`), M265 | `:143` |
+| `Watch` | `(ctx, key string, opts WatchOption) (<-chan Event, error)` | `:149` |
+| `GrantLease` | `(ctx, ttlSeconds int64) (int64, error)` | `:154` |
+| `PutWithLease` | `(ctx, key string, value []byte, leaseID int64) (int64, error)` | `:157` |
+| `RenewLease` | `(ctx, leaseID int64) (int64, error)` | `:160` |
+| `RevokeLease` | `(ctx, leaseID int64) error` | `:162` |
+| `Transaction` | `(ctx, []Compare, []Op, []Op) (bool, error)` | `:167` |
+| `Revision` | `(ctx) (int64, error)` | `:170` |
+| `Close` | `() error` | `:173` |
 
 ### Implementations
 
@@ -393,13 +394,13 @@ Agent.Run(ctx)                                       (agent/agent.go:291)
 
 | Type | Line | Purpose |
 |---|---|---|
-| `Fact` | `:11` | Key, Value, Revision, CreateRevision, LeaseID |
-| `Event` | `:27` | Type (Put/Delete/Overflow/Compacted), Fact, Prev |
-| `EventType` | `:37` | EventPut=0, EventDelete=1, EventOverflow=2, EventCompacted=3 |
-| `Compare` | `:58` | Key, Revision (0 = must not exist) |
-| `Op` | `:66` | Type (OpPut/OpDelete), Key, Value |
-| `ScanResult` | `:105` | Facts, Revision |
-| `WatchOption` | `:86` | Prefix, StartRevision |
+| `Fact` | `:14` | Key, Value, Revision, CreateRevision, LeaseID |
+| `Event` | `:30` | Type (Put/Delete/Overflow/Compacted), Fact, Prev |
+| `EventType` | `:40` | EventPut=0, EventDelete=1, EventOverflow=2, EventCompacted=3 |
+| `Compare` | `:61` | Key, Revision (0 = must not exist) |
+| `Op` | `:69` | Type (OpPut/OpDelete), Key, Value |
+| `ScanResult` | `:108` | Facts, Revision |
+| `WatchOption` | `:89` | Prefix, StartRevision |
 
 ### MemoryStore constants
 

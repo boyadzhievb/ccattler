@@ -1052,7 +1052,7 @@ work.
   D2).
 - [ ] Leader election on an etcd lease (`GrantLease` exists) instead of wall-clock timestamps
 - [ ] Leader key revision compared in every controller transaction (fencing)
-- [ ] Multi-prefix controller scans read at one pinned revision — **scheduled as M265** (2026-11-23; same item, found again in the M262 testbed check)
+- [x] Multi-prefix controller scans read at one pinned revision — **M265**: one read-only transaction per reconcile (`ScanPrefixesAtOneRevision`), runner commit 36725fe (2026-12-09; same item, found again in the M262 testbed check)
 - [ ] Persisted JWT signing keyring shared by API replicas; `token_use` claim separates user and workload tokens
 - [ ] Integration test: deposed leader's transaction is rejected
 - [ ] Node heartbeats on etcd leases (architecture review 2026-11-10): agents write `time.Now()` (`agent/telemetry.go` `WriteHeartbeat`) and `NodeFailureController` compares it with the control plane's clock (30 s timeout), so clock skew > 30 s marks a healthy node unreachable and triggers mass rescheduling. Use `PutWithLease` + TTL (key expiry = failure, etcd is the only clock)

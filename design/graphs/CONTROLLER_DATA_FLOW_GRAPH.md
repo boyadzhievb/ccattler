@@ -17,14 +17,14 @@ Runner.Run(ctx)                                              :206
     └── runSingleController(ctx, controller)                 :248
         └── [retry loop with backoff: 100ms, 500ms, 1s, 2s, 5s, 30s]
             └── runControllerLoop(ctx, controller)           :284
-                ├── setupControllerWatches(ctx, ctrl, ...)   :300
+                ├── setupControllerWatches(ctx, ctrl, ...)   :310
                 │   └── FOR EACH prefix in ctrl.Watch():
                 │       ├── store.Watch(ctx, prefix)
-                │       └── forwardWatchEvents(ctx, ch, ...) [goroutine]  :313
+                │       └── forwardWatchEvents(ctx, ch, ...) [goroutine]  :323
                 │
                 ├── executeReconciliationCycle(ctx, ctrl, nil) [initial]  :419
                 │
-                └── runReconcileSelectLoop(ctx, ctrl, ...)   :352
+                └── runReconcileSelectLoop(ctx, ctrl, ...)   :362
                     └── SELECT:
                         ├── watchLost → restart controller
                         ├── resyncChannel (30s) → full reconcile
@@ -36,9 +36,10 @@ Runner.Run(ctx)                                              :206
 executeReconciliationCycle(ctx, controller, deltaEvents)     :419
 └── FOR attempt 0..maxReconciliationAttempts(5):
     └── attemptSingleReconciliation(ctx, ctrl, events)       :479
-        ├── scanFactsForController(ctx, ctrl)                :603
-        │   └── FOR EACH prefix in ctrl.Watch():
-        │       └── store.ScanWithRevision(ctx, prefix)
+        ├── scanFactsForController(ctx, ctrl)                :604
+        │   └── store.ScanPrefixesAtOneRevision(ctx, ctrl.Watch())  [one read, one revision, M265]
+        │       ├── etcd: one read-only Txn, one sorted range per prefix   store/etcd.go:258
+        │       └── memory: every prefix under one read lock               store/memory.go:313
         │
         ├── store.SortFacts(allFacts)
         │
@@ -50,18 +51,18 @@ executeReconciliationCycle(ctx, controller, deltaEvents)     :419
         │   │   └── ctrl.Reconcile(ctx, facts)
         │   └── metricsCollector.RecordReconciliation(...)   [if collector set]
         │
-        ├── enforceWriteDomain(ctrlName, changes)            :695
+        ├── enforceWriteDomain(ctrlName, changes)            :692
         │   └── drop changes outside controllerOutputPrefixes
         │
         ├── validateAndCapChanges(ctrlName, changes)         :558
-        │   ├── sortChangesByGroupAndKey(changes)            :731
-        │   ├── findDuplicateChangeKey(changes)              :785
+        │   ├── sortChangesByGroupAndKey(changes)            :728
+        │   ├── findDuplicateChangeKey(changes)              :782
         │   └── IF > 60 changes:
-        │       └── takeWholeGroups(changes, 60)             :747
+        │       └── takeWholeGroups(changes, 60)             :744
         │
-        ├── buildReconciliationTransaction(...)              :620
+        ├── buildReconciliationTransaction(...)              :617
         │   ├── per-change revision guards (CAS)
-        │   └── appendInputKeyGuards(...)                    :658
+        │   └── appendInputKeyGuards(...)                    :655
         │       └── guards input keys within write domain
         │
         ├── store.Transaction(ctx, compares, ops, nil)

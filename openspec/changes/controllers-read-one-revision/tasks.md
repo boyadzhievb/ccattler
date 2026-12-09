@@ -124,16 +124,31 @@ stay in the main session (CLAUDE.md, "Who does what"). Before changing code, rea
 
 ## 4. Docs and graphs
 
-- [ ] 4.1 CONTROLLER_DATA_FLOW_GRAPH §1: `scanFactsForController` → one `ScanPrefixesAtOneRevision` call, with the
+- [x] 4.1 CONTROLLER_DATA_FLOW_GRAPH §1: `scanFactsForController` → one `ScanPrefixesAtOneRevision` call, with the
   moved line numbers. In AUDIT_GRAPH (lines 494-497), add `ScanPrefixesAtOneRevision` to the authorized store
   methods that call `logAllowed`, `logDenied` and `PrincipalFromContext`. Verify: every name and line number in the
   changed graph lines matches the code (grep).
-- [ ] 4.2 design/plans/reconciliation-consistency-contract.md: C1 "Today" becomes **Yes (M265)**, and its mechanism
+
+  **Done.** §1 now shows the one read (etcd.go:258, memory.go:313) and every runner line number in §1 matches
+  runner.go (grep of each `func`; the stale :300/:313/:352/:620/:658/:695/:731/:747/:785 were corrected too).
+  AUDIT_GRAPH: rows 494, 495, 497 plus a call tree for `AuthorizedStore.ScanPrefixesAtOneRevision` (:164). The
+  interface listings the new method shifts were updated too: EXTENSIBILITY_GRAPH "State Store Interface" (method
+  and type lines re-grepped) and BACKUP_GRAPH's `StateStore` list.
+- [x] 4.2 design/plans/reconciliation-consistency-contract.md: C1 "Today" becomes **Yes (M265)**, and its mechanism
   becomes the one read-only transaction (D1). milestones.md Phase 180: tick "Multi-prefix controller scans read at
   one pinned revision" with M265 and the commit. Verify: grep both lines.
-- [ ] 4.3 design/runtime-invariant-flows.md: add **Flow 38: A reconcile reads one snapshot (M265)** as in design.md
+
+  **Done.** Contract line 48: mechanism = one read-only transaction (D1), Today **Yes (M265)**. milestones.md:1055
+  ticked with M265 and the runner commit 36725fe.
+- [x] 4.3 design/runtime-invariant-flows.md: add **Flow 38: A reconcile reads one snapshot (M265)** as in design.md
   "Flow": the chain, what must hold, and the links to C2-C8 as not yet guaranteed. Verify: the flow names only
   functions that exist (grep).
+
+  **Done.** Flow 38 appended. Every function and constant it names was grepped in controllers/ and store/
+  (`executeReconciliationCycle`, `attemptSingleReconciliation`, `scanFactsForController`,
+  `ScanPrefixesAtOneRevision`, `SortFacts`, `computeReconciliationChanges`, `enforceWriteDomain`,
+  `validateAndCapChanges`, `buildReconciliationTransaction`, `MaxPrefixesPerSnapshotRead`,
+  `TransactionOperationLimit`). C2-C8 are linked to their owners in the contract (M269, M180, M266/M298, M270).
 
 ## 5. Verification
 

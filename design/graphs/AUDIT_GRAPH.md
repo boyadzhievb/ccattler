@@ -105,6 +105,13 @@ AuthorizedStore.Scan(ctx, prefix)                              :109
 │   └── nil → logAllowed(ctx, principal, "scan", prefix)
 └── inner.Scan(ctx, prefix)
 
+AuthorizedStore.ScanPrefixesAtOneRevision(ctx, prefixes)       :164  (M265)
+├── authorizingPrincipal(ctx) → PrincipalFromContext(ctx)
+├── for each prefix: authorizer.Authorize(principal, PermissionRead, prefix)
+│   └── first error → logDenied(ctx, principal, "scan", prefix); return, nothing read
+├── for each prefix: logAllowed(ctx, principal, "scan", prefix)
+└── inner.ScanPrefixesAtOneRevision(ctx, prefixes)             one read, one revision
+
 AuthorizedStore.Watch(ctx, key, opts)                          :131
 ├── authorizer.Authorize(principal, PermissionWatch, key)
 │   ├── error → logDenied(ctx, principal, "watch", key)
@@ -491,10 +498,10 @@ watchPrefixWithReconnect (reconnect path)                      :80
 | `StoreBackedAuditLog.Entries` | API handler (handleAudit query) |
 | `persistEntry` | StoreBackedAuditLog.Log (goroutine) |
 | `resumeSequenceFromStore` | NewStoreBackedAuditLog |
-| `logAllowed` | AuthorizedStore.Get, Put, Delete, Scan, ScanWithRevision, Watch, Transaction |
-| `logDenied` | AuthorizedStore.Get, Put, Delete, Scan, ScanWithRevision, Watch, Transaction |
+| `logAllowed` | AuthorizedStore.Get, Put, Delete, Scan, ScanWithRevision, ScanPrefixesAtOneRevision, Watch, Transaction |
+| `logDenied` | AuthorizedStore.Get, Put, Delete, Scan, ScanWithRevision, ScanPrefixesAtOneRevision, Watch, Transaction |
 | `sanitizeForAudit` | logAllowed, logDenied |
-| `PrincipalFromContext` | AuthorizedStore.Get, Put, Delete, Scan, ScanWithRevision, Watch, Transaction |
+| `PrincipalFromContext` | AuthorizedStore.Get, Put, Delete, Scan, ScanWithRevision, ScanPrefixesAtOneRevision, Watch, Transaction |
 | `AuthMethodFromContext` | logAllowed, logDenied |
 | `EventProjector.Run` | Runner.Run (goroutine, runner.go:204) |
 | `watchPrefixWithReconnect` | EventProjector.Run (goroutine per prefix) |

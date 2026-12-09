@@ -45,7 +45,7 @@ commits. What a controller may rely on has never been written down, and the code
 
 | # | Guarantee | Runner / store mechanism | Today |
 |---|---|---|---|
-| C1 | One reconcile sees all watched prefixes at one store revision | first scan's revision, then `WithRev` for the others; compacted → restart the snapshot | **No** (M265) |
+| C1 | One reconcile sees all watched prefixes at one store revision | one read-only transaction per reconcile with a range per watched prefix (`StateStore.ScanPrefixesAtOneRevision`; etcd serves it at one revision, the memory store under one read lock); nothing older is read, so no compaction case (M265 design D1, approved 2026-12-09) | **Yes (M265)** |
 | C2 | A commit fails if any key the decision depended on changed since the snapshot | per-controller declared read set: changed keys (always), plus declared critical input prefixes guarded by revision; agents' high-churn prefixes excluded only when the controller declares it tolerates them | **Partial** (write-domain keys only) |
 | C3 | A decision based on absence is protected | create-only guard for keys the controller writes; for "nothing exists under prefix P" a per-prefix sentinel revision (M180 item) | **Partial** |
 | C4 | No unchanged writes | runner drops puts equal to the scanned value; agents compare before CAS; test store emits events for unchanged transactional puts | **No** (M266 proposed) |

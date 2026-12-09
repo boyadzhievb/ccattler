@@ -2128,3 +2128,34 @@ Root key rotation → nothing: it re-wraps the KEKs only
   no API serves; the JWKS carries public keys only.
 - Behaviour: `openspec/specs/api-token-signing`. Calls and keys: [graphs/AUTHN_GRAPH.md](graphs/AUTHN_GRAPH.md)
   "Token Signing Identity", [graphs/SECRETS_GRAPH.md](graphs/SECRETS_GRAPH.md) "Secret keyring and envelope codec".
+
+## Flow 38: A reconcile reads one snapshot (M265)
+
+**Chain:** trigger (watch event, 30 s resync, or the initial cycle) → `executeReconciliationCycle` →
+`attemptSingleReconciliation` → `scanFactsForController` → one `StateStore.ScanPrefixesAtOneRevision` over the
+controller's `Watch()` → `store.SortFacts` → `computeReconciliationChanges` (`Reconcile` / `ReconcileDelta`) →
+`enforceWriteDomain`, `validateAndCapChanges` → `buildReconciliationTransaction` (guards) → `Transaction` (commit)
+
+```
+scanFactsForController(ctx, controller)
+  → ScanPrefixesAtOneRevision(ctx, controller.Watch())
+      more than MaxPrefixesPerSnapshotRead (128 = TransactionOperationLimit) → error, nothing read
+      etcd:   one read-only Txn, one OpGet(prefix, WithPrefix, sorted by key) per prefix;
+              revision = the Txn header's revision (never a range's)
+      memory: every prefix and the revision under one dataMutex read lock; copies after it
+      AuthorizedStore: every prefix checked for read first; one denied → whole read refused, denial audited
+      any error (unavailable, cancelled, response over the receive limit) → no facts, no per-prefix fall-back
+  read error → the attempt returns it before Reconcile; nothing commits; the controller's back-off applies
+  facts → sorted → Reconcile → guards (each changed key's revision, input keys in the write domain) → commit
+```
+
+- **What must hold:** every fact a reconcile sees comes from one store revision, so a change committed in one
+  transaction is seen whole or not at all (C1 of
+  [plans/reconciliation-consistency-contract.md](plans/reconciliation-consistency-contract.md)). A failed read
+  commits nothing. The read is never split into per-prefix reads, because a split read is the bug.
+- **What must NOT happen:** the M262 case, where the scheduler read `observed/instance/` before instance GC's
+  one-transaction deletion and `derived/instance/` after it, then wrote unplaced facts for a removed instance.
+- **Not yet guaranteed (the rest of the contract):** C2, a commit that fails when a read-only input changed after
+  the read (M269); C3, absence guards (M180); C4, no unchanged writes (M266, M298); C5, budgets (M269); C6, leader
+  fencing (M180); C7, fair retries (M269); C8, convergence after compaction or watch loss (real-etcd tier, M270).
+- Behaviour: `openspec/specs/reconciliation-consistency`. Calls: [graphs/CONTROLLER_DATA_FLOW_GRAPH.md](graphs/CONTROLLER_DATA_FLOW_GRAPH.md) §1.

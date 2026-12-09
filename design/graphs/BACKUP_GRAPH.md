@@ -130,12 +130,13 @@ StatefulVolumeController.Reconcile(_, facts)        [controllers/stateful_volume
 
 ### StateStore → no snapshot methods
 ```
-StateStore interface                                [store/store.go:117]
+StateStore interface                                [store/store.go:120]
 ├── Get(ctx, key) → *Fact, error
 ├── Put(ctx, key, value) → revision, error
 ├── Delete(ctx, key) → error
 ├── Scan(ctx, prefix) → []Fact, error
 ├── ScanWithRevision(ctx, prefix) → *ScanResult, error
+├── ScanPrefixesAtOneRevision(ctx, prefixes) → *ScanResult, error   (one revision, M265; not a backup)
 ├── Watch(ctx, key, opts) → <-chan Event, error
 ├── GrantLease(ctx, ttlSeconds) → leaseID, error
 ├── PutWithLease(ctx, key, value, leaseID) → revision, error
