@@ -283,7 +283,16 @@ stay in the main session (CLAUDE.md, "Who does what"). Before changing code, rea
   - The graph lines the rework changed match the code. `go build ./...`, `go test ./cmd/cca ./store`, the limit test
     and `go vet -tags etcd_integration` all pass on HEAD.
   - Review complete: 2 rounds, nothing open.
-- [ ] 5.6 A full Deploy Testbed run on the final commit: the job summary says `full run`. Record the run ID.
+- [x] 5.6 A full Deploy Testbed run on the final commit: the job summary says `full run`. Record the run ID.
+
+  **Done:** Deploy Testbed 48387688181 on 8271062 (the final code; later commits only record results), attempt 1,
+  success (19:35-19:48 UTC, VMs reused).
+  - The job summary says `RUN_KIND: full`.
+  - Workloads `airflow,whoami,whoami-multiport,gate-tls` (the default), dataplane `ebpf`, `SKIP_CHECKS` empty.
+  - `DEPLOY_OUTCOME: success`, `REPLAY_OUTCOME: success`; replay "Results: 44 passed, 0 failed, 0 skipped".
+  - The only SKIPs are the two standing M281 deferrals (caddy-sync/Caddy on the testbed host, and the external
+    route path).
+  - Log: /tmp/claude-1000/s/117735332628/scratchpad/m265-deploy-48387688181.log.
 
 ## Workflow follow-up
 
