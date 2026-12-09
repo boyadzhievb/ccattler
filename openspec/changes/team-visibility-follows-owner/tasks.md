@@ -586,6 +586,32 @@ Failing tests first wherever behaviour changes, each recorded red with its faili
   `go test ./... -count=1` exit 0, no FAIL.
 - [ ] 11.5 Narrow `code-reviewer` pass on the 11.x diff only (user exception to the round limit, 2026-12-08). Record
   its result here.
+  - **Result (2026-12-09, 7e6322a..88e0e34, with Codex):** REQUEST CHANGES, one Medium. Full review:
+    `handoff/m296/review_r2fix_narrow.md`.
+  - **M1 (Medium, confirmed):** tenant/instance_attribution.go:285 `dropInstancesSettledBefore` stops at the first
+    queued drop whose revision is not yet processed. Drops can be queued out of revision order, so a correct
+    earlier drop waits behind a later one.
+    - **The case:** a lagging stream finishes R1, X's readiness delete, after S. By S, X was deleted whole at R2,
+      a job reused X's ID at T1, and `/api/gc` deleted the job at T2. So (X, S) is queued first and (X, R2) waits
+      behind it.
+    - **Impact:** X stays cached through T1..T2. D9 keeps the cached answer when a re-check finds no mapping, so
+      the payments stream forwards the job's facts. 7e6322a dropped X after R2 and hid them.
+    - **Reproduced:** the reviewer's `handoff/m296/review_r2fix_repro/zz_review_repro_test.go` fails on 88e0e34
+      (both tests: "forwarded the job's puts [...]"). I ran it in a scratch worktree, since removed. It passes on
+      7e6322a according to the reviewer.
+    - **My earlier claim was wrong.** I answered the stop-time check by saying an out-of-order drop "only keeps an
+      entry longer", which is safe. It is not safe, because of D9's rule.
+  - **Not admitted, recorded:**
+    - No test covers a failed mapping read in `queueDropsOfDeletedInstances`. The behaviour is correct (reviewer's
+      scratch test), but a mutation that swallows the error passes ./tenant and ./api.
+    - Under the same lag, 7e6322a already leaked a reusing job's facts on narrow prefixes (`placement/`) and on a
+      live-ID collision. That comes from D9's rule and M211, outside this diff.
+  - **Confirmed OK:**
+    - D13 apart from M1: drops only after S, a mapping delete alone is never a candidate, deterministic order.
+    - D14: one parser, no literal left.
+    - D15 in full.
+    - The red records on 7e6322a and the variant records match.
+  - Waiting for the user's go on the fix.
 
 ## Workflow follow-up
 
