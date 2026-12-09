@@ -182,7 +182,8 @@ stage_case_files() {
 # expect_exit, must_contain, must_not_contain}]) in the background, all at
 # once, so they watch the same window. adv-admin streams use the local
 # token, the others their user's token. On the VM each runs under timeout,
-# so a stream that never ends exits 124 instead of hanging the run. Each must
+# so a stream that never ends exits 124 instead of hanging the run; vmherd
+# ssh reports that as exit 1 with "exit status 124" in the output. Each must
 # still be running after its survive_seconds (the longest is waited once).
 start_case_stream() {
   local index="$1" case_identity="$2" stream_count stream_index stream_as token survive_seconds stream_command

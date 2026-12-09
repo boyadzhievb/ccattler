@@ -289,7 +289,9 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
   - the etcd watcher count with three team streams open.
 
   The results go to a scratchpad file named here.
-- [ ] 8.4 The push E2E run after the change passes. Record the run ID.
+- [x] 8.4 The push E2E run after the change passes. Record the run ID.
+  - E2E Cluster Test 48293242714 on 8a49de3 (the last code change is bed40fa): success. Test, Security Tests, CodeQL
+    and Trivy on 8a49de3 also succeeded.
 - [ ] 8.5 Independent review round 1: `code-reviewer` (with its Codex adversarial review), `security-audit` (an
   authorization change) and the patterns review against `design/Anti-pattern.md`.
   - The reviewers run group 1's tests on the base commit and confirm they fail there.
@@ -376,6 +378,19 @@ the main session (CLAUDE.md, "Who does what"). Before changing code, read `desig
     - Decisions on P1, P2 and the lower items are pending the user's go. This was the last allowed round.
 - [ ] 8.6 A full Deploy Testbed run on the final commit: the job summary says `full run`, and the replay includes
   7.1's case. Record the run ID.
+  - **Run 48293284141 on 8a49de3: failed, a test bug in 7.1's case.**
+    - The deploy and every check group passed. Only `team-reader-sees-only-owned-facts` failed: "expected exit 124,
+      got 1" for all three streams.
+    - Cause: each stream runs under `timeout` on the VM, and `vmherd ssh` reports the remote 124 as its own exit 1,
+      printing "Error: exit status 124". The case was written without a run on the testbed (the selftest stubs
+      vmherd). Because the exit check failed first, the streams' content checks never ran.
+    - The case's steps passed: the team reader's `images list` found no nodes, the admin's listed nodes, and the
+      team's `cca status` showed adv-tv-pay and not adv-tv-front.
+    - Fix: each stream expects exit 1 plus "exit status 124", so a stream still has to live until the timeout. The
+      run.sh comment now says this.
+    - Run alone on the deploy cluster as bojan (`run.sh --env deploy --case team-reader-sees-only-owned-facts`):
+      7 passed, 0 failed. Transcript: `handoff/m296/replay_7_1_fixed_case.md`.
+    - A new full run is needed on the fixed commit.
 
 ## 9. Secrets in status, canary matrix, user-facing docs (user decisions 2026-12-08)
 

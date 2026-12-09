@@ -304,27 +304,30 @@
         }
   # All three streams run over the same window, which includes the apply. The
   # admin's event watch must see at least one event key, so the team reader's
-  # empty event watch is not vacuous.
+  # empty event watch is not vacuous. Each stream lives until the VM's timeout
+  # ends it with 124; vmherd ssh reports that as its own exit 1 and prints
+  # "exit status 124" (deploy run 48293284141), so both are asserted.
   stream:
     - command: "watch observed/instance/"
       as: adv-teamread
       survive_seconds: 5
       end_within: 60
-      expect_exit: 124
-      must_contain: ["adv-tv-pay"]
+      expect_exit: 1
+      must_contain: ["exit status 124", "adv-tv-pay"]
       must_not_contain: ["adv-tv-front"]
     - command: "watch event/"
       as: adv-teamread
       survive_seconds: 5
       end_within: 60
-      expect_exit: 124
+      expect_exit: 1
+      must_contain: ["exit status 124"]
       must_not_contain: ["\"key\":\"event/"]
     - command: "watch event/"
       as: adv-admin
       survive_seconds: 5
       end_within: 60
-      expect_exit: 124
-      must_contain: ["\"key\":\"event/"]
+      expect_exit: 1
+      must_contain: ["exit status 124", "\"key\":\"event/"]
   steps:
     - command: "apply /tmp/adv-team-view.cca"
       as: adv-admin
