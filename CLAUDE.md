@@ -121,6 +121,9 @@ scripts/release.sh M89 v1.17.0-beta
 git push origin master --tags
 ```
 
+A bug bundle (several milestones, one release) names them comma-separated, in order:
+`scripts/release.sh M266,M298 v1.111.0-beta`.
+
 **Prerequisites:** clean working tree, milestone in `milestones.md`, tests passing.
 **CI handles:** `release.yml`, `pages.yml`, `test.yml`, `codeql.yml`, `trivy.yml`.
 

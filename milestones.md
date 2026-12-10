@@ -1262,8 +1262,9 @@ stays after the open bugs.
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
 follow this order. Each bundle is one change with failing tests first, at most 2 review rounds, one full Deploy
-Testbed run and one release; its proposal names every milestone it closes, and the changelog lists each one. Open
-design questions stay with the user in the bundle's proposal.
+Testbed run and one release; its proposal names every milestone it closes, and the changelog lists each one. A bundle
+is released with `scripts/release.sh <M1>,<M2> <tag>` (e.g. `scripts/release.sh M266,M298 v1.111.0-beta`, M303): one
+changelog bullet per milestone from its own row. Open design questions stay with the user in the bundle's proposal.
 1. M265 alone: one reconcile reads one revision (guarantee C1 of M269). **Released v1.110.0-beta (2026-12-09).**
 2. M266 + M298: the memory store behaves like etcd (unchanged puts in transactions, replay overflow). M266's
    proposal `agent-unchanged-state-writes` is extended with M298. **Approved 2026-12-10; in implementation.**

@@ -40,16 +40,19 @@ Milestone M303. Design: [design.md](design.md). Spec delta:
   Result: per-milestone arrays joined by `join_with` ("; " for date line, status, annotation; "+" for the subject;
   newline for bullets), no one-milestone branch; SC2001 line replaced by `${MILESTONE_TITLE#"${MILESTONE} — "}`.
   `TestReleaseScriptReleasesSeveralMilestones` (both sub-cases) and `TestReleaseScriptKeepsOneMilestoneOutput` PASS.
-- [ ] 2.3 Usage text and header comment of the script show both forms; CLAUDE.md Release Process gains the bundle
+- [x] 2.3 Usage text and header comment of the script show both forms; CLAUDE.md Release Process gains the bundle
   example (`scripts/release.sh M266,M298 v1.111.0-beta`); the bug-bundles note in milestones.md says how a bundle is
   released. Verify: `grep -n 'M266,M298' scripts/release.sh CLAUDE.md milestones.md`.
-
-## 3. Checks and review
-
-- [ ] 3.1 `shellcheck scripts/release.sh` clean (SC2001 included); `gofmt -l integration/` empty; `golangci-lint run
+  Result: the grep shows scripts/release.sh:9 (header) and :60 (usage), CLAUDE.md:125 (Release Process),
+  milestones.md:1266 (bug-bundles note: `scripts/release.sh <M1>,<M2> <tag>`).
+- [x] 3.1 `shellcheck scripts/release.sh` clean (SC2001 included); `gofmt -l integration/` empty; `golangci-lint run
   ./integration/...` clean. Record the output.
-- [ ] 3.2 `go test -count=1 ./integration/ -run TestReleaseScript -v` and `go test -short -count=1 ./...`. Record the
+  Result: shellcheck no output, exit 0 (SC2001 was reported on base f8acc77 at line 99); `gofmt -l integration/`
+  empty; golangci-lint "0 issues."
+- [x] 3.2 `go test -count=1 ./integration/ -run TestReleaseScript -v` and `go test -short -count=1 ./...`. Record the
   results.
+  Result: all 3 tests and 9 sub-tests PASS (`ok .../integration 0.147s`); `go test -short -count=1 ./...` exit 0,
+  every package `ok` or no test files, no FAIL.
 - [ ] 3.3 By-hand check on a scratch clone of this repository (never the real one): `scripts/release.sh
   M266,M298,M303 v0.0.0-m303check`, then read back `git show --stat HEAD`, the new changelog entry, the CLAUDE.md
   status line and `git tag -n9 v0.0.0-m303check`. Record what each shows.
