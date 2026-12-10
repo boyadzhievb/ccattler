@@ -105,6 +105,22 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     - `UngrantedLeaseIsRefused` fails on `memory`: the user decides (D7, "Added by me").
   - Any other mismatch: record the case, backend and evidence here.
   - Wait for the user's decision on every undecided mismatch before section 2.
+  Report (2026-12-10, lead-developer; evidence in 1.3, full table in scratchpad `m304-contract-results.md`). Every
+  failure is a product mismatch; no test bug found. Each new one passes on the other backend.
+  - Expected, as listed above: idle overflow marker on both (M305, `store/watch_delivery.go:29` sends the owed marker
+    only with a later event); memory `LeaseSupportMatchesDeclaration` and `NoLeaseSupportIsReported`
+    (`store/memory.go:577`); memory `UngrantedLeaseIsRefused` (`store/memory.go:583`, `:588`), undecided.
+  - New, undecided:
+    1. memory `WatchOrdersConcurrentWriters` (intermittent, 8% plain, 32% with `-race`): a watch receives
+       concurrent writers' events out of revision order. Expected strictly ascending revisions; observed e.g.
+       `event 29 at revision 14 after one at 32`. Cause: the revision is taken and applied under `dataMutex`, which is
+       released before `broadcastEvent` takes `eventMutex` (`store/memory.go:216/218` Put, `:281/:283` Delete,
+       `:489/:492` Transaction). The history ring is appended in the same order.
+    2. etcd `TransactionOperationLimit`: over the limit, `EtcdStore.Transaction` (`store/etcd.go:410`) returns
+       etcd's `etcdserver: too many operations in txn request`, not `ErrTransactionTooLarge`; nothing is written,
+       and 128 operations succeed. The two stores also count differently (probe, not a case): etcd limits compares,
+       success and failure operations to 128 each, while memory limits their total (`store/memory.go:465`).
+  - Waiting for the user's decision on `UngrantedLeaseIsRefused` and on new mismatches 1 and 2 before section 2.
 - [ ] 1.8 The keyring reporter tests (spec `secret-keyring`).
   - `TestKeyringReplicaReportWithoutLeaseSupport` (memory store, recording wrapper, three ticks). Record it failing
     on the base commit: the base grants a synthetic lease and renews it on the second tick.
