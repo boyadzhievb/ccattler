@@ -215,6 +215,20 @@ Decision (2026-11-16): kube-apiserver, etcd, Consul and Vault all stop at startu
   - noted, pre-existing — `--listen ""` and non-TLS `--listen 0.0.0.0:…` only warn
 - [x] Unit tests, Deploy Testbed (run 43836945179 on 5a0751c green: servers and agents start through the new parsers, workers enrol with `cca join`)
 
+### Phase 305 — An Idle Store Never Reports Lost Watch Events (M305, bug)
+
+Found 2026-12-10 in M298 ("Known limit" in the archived design of `agent-unchanged-state-writes`): live delivery on
+both stores, and etcd's replay through the same forwarder, send the overflow marker only before the next event
+(`deliverWatchEvent`). If the dropped event was the last one and the store then stays idle, the watcher never learns
+of the drop. Controllers are covered by the runner's forced full reconcile every 30 s
+(`defaultControllerResyncInterval`); a team watch (`tenant.OpenTeamFactStream`) is not.
+- **Wanted:** the marker reaches the watcher within a bounded time without a further write, on both stores. Prior
+  art: etcd progress notifications (`WithProgressNotify`), Kubernetes watch bookmarks.
+- **Order (user decision 2026-12-10):** right after M304; its failing test is written first in M304's store
+  contract suite, so it runs against both stores.
+
+To be proposed as an OpenSpec change.
+
 ### Phase 289 — Clusters Set Up by Hand Have No Overlay Between Nodes (M289, bug)
 
 Found on 2026-11-30 in M286 task 3.2: the two-node check with Rocky .108 as the control plane and Debian .103 as a
@@ -522,6 +536,43 @@ ingress, never to pods):
 - **Dependence on host routes:** check whether any e2e check relies on caddy-sync's host routes to container IPs.
 
 To be proposed as an OpenSpec change.
+
+### Contract suites — Phases 306–309 (follow-ups to M304)
+
+User decision 2026-12-10: M304 sets the rule (every replaceable component has one contract suite, run against every
+production implementation, not only the test stand-in) and builds it for the state store. Each component below gets
+its own milestone, with its own test environment and acceptance criteria; no universal harness across these
+different interfaces. Common to all four:
+- The list of implementations the suite runs comes from the component's registry or production wiring, never from a
+  hand-kept list or a source grep; a new implementation without contract coverage fails CI (the M304 mechanism).
+- The suite checks externally observable guarantees, not only that implementations agree: two can agree and both be
+  wrong.
+- Each is to be proposed as an OpenSpec change, scheduled by its dependencies and test infrastructure.
+
+### Phase 306 — Network Data Plane Contract Suite (M306, tests)
+
+`DataPlaneProvider` (`network/dataplane.go`, registry `network/dataplane_registry.go`): simulator, nftables, iptables
+and eBPF (`ebpf` build tag); the shadow data plane compares two of them at run time. The kernel back ends need root,
+a network namespace and the nft, iptables and BPF tooling, so the test environment is part of the proposal. Related:
+M183 (eBPF data plane correctness).
+
+### Phase 307 — Storage Contract Suite (M307, tests)
+
+`StorageProvider` (`storage/storage.go`): simulator (`cca run`), local path and NFS. There is no registry: the agent
+picks the provider in `cmd/cca/command_agent.go` (around line 609), so the proposal decides how the production wiring
+supplies the authoritative list. NFS needs an NFS export in the test environment.
+
+### Phase 308 — Cloud Provider Contract Suite (M308, tests)
+
+`CloudProvider` (`cloud/cloud.go`, registry `cloud/registry.go`): simulator, AWS and GCP (`cloudprovider` build tag);
+Azure is a stub. AWS already runs against the AWS emulator (M220, `aws-emulator.yml`); the GCP test environment is
+an open question for the proposal.
+
+### Phase 309 — Key Provider Contract Suite (M309, tests)
+
+`KeyProvider` (`security/key_provider.go`): the local root key (`LocalKeyProvider`) and the cloud-backed providers
+registered in `security/cloud_key_provider_registry.go` (`aws-kms`, `gcp-kms`). AWS KMS already runs against the
+emulator (M220); GCP Cloud KMS needs its own environment.
 
 ### Phase 276 — Security and Trust Proven by Evidence (M276)
 
@@ -1214,7 +1265,10 @@ the other open bugs; M264 (docs) after them; M281 (testbed) follows the bug queu
 earlier plan to run M281 right after M280 is withdrawn. M291 goes right after M282 (user decision 2026-12-01). M292 (E2E) goes first, before M291 (user decision
 2026-12-01: "fix e2e first"). **M296 goes right after M230, before M265 and M266** (user decision 2026-12-07, a
 deliberate exception to the order above: a confirmed confidentiality leak, built on M230's owner resolver). M181
-stays after the open bugs.
+stays after the open bugs. **M304 and M305 go next, before bundle 3** (user decision 2026-12-10, a deliberate
+exception to bugs first: shared contract suites catch mismatches between implementations before they become more
+bugs). M306–M309 (one contract suite per further component) follow as separate work, scheduled by their dependencies
+and test infrastructure.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
@@ -1246,6 +1300,7 @@ After the bundles: M264, M302, M300, then M281.
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
+| M305 — An Idle Store Never Reports Lost Watch Events | 305 | Bug fix (found in M298, 2026-12-10): a watcher whose last event was dropped learned of the drop only when another write arrived under its prefix, so on an idle store it never did; the overflow marker now reaches the watcher within a bounded time on both stores. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
 | M242 — Names the DSL Accepts Are Refused Elsewhere | 242 | Bug fix (found in the M238 reviews): names the configuration language accepts for services and jobs (dots, colons, underscores, uppercase) produced instance IDs that secret delivery and the container runtime refused; one naming rule is now enforced when a configuration is applied. |
@@ -1275,6 +1330,10 @@ After the bundles: M264, M302, M300, then M281.
 | M268 — Docs State What Is Done | 268 | Docs (three external reviews, 2026-11-23, read open milestones and planned security features as done): the milestone table gets a Status column (open, in progress, released with its version, set by `release.sh`), and the security model and threat model mark each control as implemented, tested, partly implemented, planned or accepted risk. |
 | M269 — Reconciliation Consistency Contract | 269 | Design and tests (external review, 2026-11-23): what a controller may assume when it reconciles and what the runner guarantees when it commits (one snapshot, read-set and absence guards, no unchanged writes, bounded output, fencing, recovery after compaction), each guarantee with a named test. Draft: `design/plans/reconciliation-consistency-contract.md`. |
 | M270 — Real-Etcd Test Tier | 270 | Tests (external reviews, 2026-11-23): transactions, watch ordering with concurrent writers, compaction, leases, compare-and-swap conflicts, restarts and several controllers together are tested against a real etcd in CI, not only the in-memory store. |
+| M306 — Network Data Plane Contract Suite | 306 | Tests (2026-12-10, follows M304): one contract suite for the network data plane runs against the simulator, nftables, iptables and eBPF, taking the list from the data plane registry; a new data plane without contract coverage fails CI. |
+| M307 — Storage Contract Suite | 307 | Tests (2026-12-10, follows M304): one contract suite for volume storage runs against the simulator, local path and NFS providers, taking the list from the production wiring. |
+| M308 — Cloud Provider Contract Suite | 308 | Tests (2026-12-10, follows M304): one contract suite for cloud providers runs against the simulator, AWS and GCP, taking the list from the cloud provider registry. |
+| M309 — Key Provider Contract Suite | 309 | Tests (2026-12-10, follows M304): one contract suite for root key providers runs against the local root key and the cloud-backed providers (AWS KMS, GCP Cloud KMS), taking the list from the key provider registry. |
 | M271 — Control-Plane Outage Behaviour | 271 | Tests and fixes (external review, 2026-11-23): with etcd or the control plane unavailable for 30 s and for 10 minutes, running containers keep running, the data plane keeps serving, agents do not stop workloads, and the cluster converges afterwards; each behaviour proven on the deploy cluster. |
 | M272 — Scale Benchmark With a Write Budget | 272 | Performance (external reviews, 2026-11-23): a repeatable benchmark at 100, 1,000 and 10,000 instances measures etcd writes and watch events per second, reconcile latency, scheduling throughput and control-plane memory, against a written write budget; results published per release. |
 | M273 — Zero-Gap Instance Moves | 273 | Feature (user decision on M267, 2026-11-23): a rebalance move starts a new instance (new ID) on the target, waits until it runs, then stops the old one, like a rollout, so even a single-instance service keeps serving during a move. |
