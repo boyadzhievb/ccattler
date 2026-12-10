@@ -69,7 +69,7 @@ Milestone M303. Design: [design.md](design.md). Spec delta:
   changelog were modified and staged, nothing committed or tagged, as design "Failure cases" states for a write that
   fails half way. The check then set a placeholder identity in the clone.
 - [ ] 3.4 Push runs after the user pushes (Test, CodeQL, Trivy; E2E if the push starts one). Record run IDs.
-- [ ] 3.5 Independent review: `code-reviewer` (correctness, with the Codex adversarial review) and a patterns review
+- [x] 3.5 Independent review: `code-reviewer` (correctness, with the Codex adversarial review) and a patterns review
   against design/Anti-pattern.md; each finding recorded as fixed or rejected with one line of reasoning. At most 2
   rounds; stop after each for the user.
   Round 1 (2026-12-10, diff f8acc77..cf56ecf; notes in the session scratchpad, m303-review1-code.md and
@@ -95,7 +95,12 @@ Milestone M303. Design: [design.md](design.md). Spec delta:
     `defaultReleaseFixtureRows()`, `writeFixtureFile` with the 3 mode constants removed (script copy runs as `bash
     <path>`, no exec bit needed), one shared `releaseFixtureOlderEntryBody`; assertions unchanged. gofmt empty,
     golangci-lint "0 issues", `-run TestReleaseScript -v` 3 tests and 9 sub-tests PASS, `go test -short -count=1
-    ./integration/` ok.
+    ./integration/` ok. Verified in the main session: the only removed lines are helper error handling now inside
+    `readProjectFile` and `writeFixtureFile`; tests and lint re-run, same results.
+  Round 2 (last; patterns only, rework diff 7547b9b..4e5a3ff, no Codex): APPROVE, no new finding. P1 fixed (:108),
+  P2 fixed (`defaultReleaseFixtureRows()` :71-75, fresh slice per call, used at :265, :320, :347, :372), P3 fixed
+  (:111-117, :362; HOME still isolated at :144-146; script run as `bash <path>` :180-182), P4 fixed (:55-63, texts
+  byte-identical); no assertion weakened; tests pass. Review complete.
 - [ ] 3.6 Closing run: a full Deploy Testbed run (job summary `full run`) on the commit that holds M303, dispatched by
   the user. Record the run ID.
 
