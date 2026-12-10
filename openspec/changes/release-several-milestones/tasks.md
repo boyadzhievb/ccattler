@@ -68,7 +68,9 @@ Milestone M303. Design: [design.md](design.md). Spec delta:
   First attempt in another clone stopped at `git commit` (a clone has no repo-local identity): CLAUDE.md and the
   changelog were modified and staged, nothing committed or tagged, as design "Failure cases" states for a write that
   fails half way. The check then set a placeholder identity in the clone.
-- [ ] 3.4 Push runs after the user pushes (Test, CodeQL, Trivy; E2E if the push starts one). Record run IDs.
+- [x] 3.4 Push runs after the user pushes (Test, CodeQL, Trivy; E2E if the push starts one). Record run IDs.
+  Result: the user pushed f94f6de (2026-12-10); all on f94f6de, all `success`: Test 48588965549, CodeQL 48588965641,
+  Trivy 48588965568, Pages 48588965585, E2E Cluster Test 48588965655.
 - [x] 3.5 Independent review: `code-reviewer` (correctness, with the Codex adversarial review) and a patterns review
   against design/Anti-pattern.md; each finding recorded as fixed or rejected with one line of reasoning. At most 2
   rounds; stop after each for the user.
@@ -101,8 +103,12 @@ Milestone M303. Design: [design.md](design.md). Spec delta:
   P2 fixed (`defaultReleaseFixtureRows()` :71-75, fresh slice per call, used at :265, :320, :347, :372), P3 fixed
   (:111-117, :362; HOME still isolated at :144-146; script run as `bash <path>` :180-182), P4 fixed (:55-63, texts
   byte-identical); no assertion weakened; tests pass. Review complete.
-- [ ] 3.6 Closing run: a full Deploy Testbed run (job summary `full run`) on the commit that holds M303, dispatched by
+- [x] 3.6 Closing run: a full Deploy Testbed run (job summary `full run`) on the commit that holds M303, dispatched by
   the user. Record the run ID.
+  Result: Deploy Testbed 48589007245 on f94f6de (workflow_dispatch by the user, `success`): `run_kind=full`, workloads
+  `airflow,whoami,whoami-multiport,gate-tls`, `skip_checks` empty, adversarial replay with every case ("Results: 44
+  passed, 0 failed, 0 skipped"), DEPLOY_OUTCOME and REPLAY_OUTCOME `success`, so the summary reads "full run ... can
+  close a milestone". It holds bundle 2 as well (its own closing run stays 48537796957).
 
 ## Workflow follow-up
 
