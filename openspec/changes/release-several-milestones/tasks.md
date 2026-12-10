@@ -30,10 +30,16 @@ Milestone M303. Design: [design.md](design.md). Spec delta:
 
 ## 2. Script
 
-- [ ] 2.1 `scripts/release.sh`: parse the comma-separated list (D1), look up exactly one row per milestone and refuse
+- [x] 2.1 `scripts/release.sh`: parse the comma-separated list (D1), look up exactly one row per milestone and refuse
   a duplicate, a missing row or two rows, all before the first write (D2). Verify: 1.3 passes.
-- [ ] 2.2 Write the changelog entry, status line, commit subject and tag annotation for every milestone in the order
+  Result: list regex `^M[0-9]+(,M[0-9]+)*$`, `IFS=, read -a`, duplicate scan, `grep -c` per milestone (0 and >1
+  refuse naming it); format, tag, row, dirty-tree and tag-exists checks all run before the first `sed_in_place`.
+  `go test -count=1 ./integration/ -run TestReleaseScript -v`: all 7 refusal sub-cases PASS.
+- [x] 2.2 Write the changelog entry, status line, commit subject and tag annotation for every milestone in the order
   given (D3), with one code path for one and several milestones. Verify: 1.1 and 1.2 pass.
+  Result: per-milestone arrays joined by `join_with` ("; " for date line, status, annotation; "+" for the subject;
+  newline for bullets), no one-milestone branch; SC2001 line replaced by `${MILESTONE_TITLE#"${MILESTONE} — "}`.
+  `TestReleaseScriptReleasesSeveralMilestones` (both sub-cases) and `TestReleaseScriptKeepsOneMilestoneOutput` PASS.
 - [ ] 2.3 Usage text and header comment of the script show both forms; CLAUDE.md Release Process gains the bundle
   example (`scripts/release.sh M266,M298 v1.111.0-beta`); the bug-bundles note in milestones.md says how a bundle is
   released. Verify: `grep -n 'M266,M298' scripts/release.sh CLAUDE.md milestones.md`.
