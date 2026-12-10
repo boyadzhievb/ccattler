@@ -271,8 +271,11 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
   enrich :191); HA_GRAPH `event_projector.go:51`. Evidence: scratchpad check_r2_refs.sh greps each symbol in
   `controllers/runner.go` and `controllers/event_projector.go` and compares it with the cited line: 21 OK,
   0 mismatches; `grep -n "event_projector.go:49"` over design/graphs finds nothing. Review complete (3.4).
-- [ ] 3.3b Push runs on the D6 upgrade commit (E2E, Test, Trivy, CodeQL): record the run IDs and results, and that
+- [x] 3.3b Push runs on the D6 upgrade commit (E2E, Test, Trivy, CodeQL): record the run IDs and results, and that
   Trivy alerts #29 and #30 are closed (`gh api .../code-scanning/alerts?state=open`).
+  Push of 4be880c (2026-12-10): E2E Cluster Test 48529287143, Test 48529287316, Trivy 48529287061, CodeQL
+  48529286968, AWS Emulator Tests 48529287042, Pages 48529287102, all success. Code scanning afterwards: no open
+  alert; #29 and #30 `state: fixed`, `fixed_at` 2026-12-10T10:51:22Z (last seen on dbcb04b).
 - [ ] 3.5 Closing full Deploy Testbed run (job summary says `full run`), on the D6 upgrade commit or later. Record
   the run ID.
 - [ ] 3.6 Update the milestones.md M266 and M298 rows to the final scope (the M266 row also names the D6 upgrade),
