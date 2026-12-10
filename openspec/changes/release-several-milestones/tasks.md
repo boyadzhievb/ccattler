@@ -86,7 +86,11 @@ Milestone M303. Design: [design.md](design.md). Spec delta:
     rows `{releaseFixtureFirstRow, releaseFixtureSecondRow}` are written 4 times (:276, :331, :358, :383). Optional
     P3 `fixture.writeFile` and its 3 mode constants partly repeat `writeFixtureFile` (tls_fixture_test.go:79); P4 the
     two older-entry constants (:64-70) repeat one body; P5 `STATUS_NAMES` equals `MILESTONE_TITLES` for a normal row
-    (carried over from the one-milestone code); P6 milestones.md is grepped twice per milestone. Decision: the user's.
+    (carried over from the one-milestone code); P6 milestones.md is grepped twice per milestone.
+  - User decision 2026-12-10: P1-P4 fixed by lead-developer (P3: reuse `writeFixtureFile`). P5 and P6 rejected: the
+    byte-for-byte comparison over all 83 rows is the evidence for the script as it is, and neither is worth an
+    unrelated refactor or a saved read of a small file. Then a patterns-only round 2 on the rework diff only; no Codex
+    (usage limit is unavailable review infrastructure, not a review), correctness already approved.
 - [ ] 3.6 Closing run: a full Deploy Testbed run (job summary `full run`) on the commit that holds M303, dispatched by
   the user. Record the run ID.
 
