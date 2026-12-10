@@ -231,7 +231,7 @@ components. Change: [`store-contract-suite`](openspec/changes/store-contract-sui
 - D3 (a tagged `store/etcdtest` harness package) was approved with conditions.
 - D7 was revised by the user: the memory store reports that it has no leases, and the keyring reporter handles
   that. There is no memory lease implementation and no bug milestone for it.
-- Waiting for the user's approval of the revised proposal.
+- The user approved the revised proposal on 2026-12-10 ("yes"). Apply runs to the task 1.7 stop point first.
 
 ### Phase 305 — An Idle Store Never Reports Lost Watch Events (M305, bug)
 

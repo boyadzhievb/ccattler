@@ -281,6 +281,7 @@ a revert.
   - No lease implementation in M304, and no M310 bug milestone.
   - The stop point at task 1.7 stays: every mismatch on both backends is reported before any decision about other
     production changes.
+- **2026-12-10, the user:** the revised proposal is approved ("yes"). Specs and design are frozen for apply.
 
 ## Open Questions
 

@@ -11,9 +11,16 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
 
 ## 1. Tests first (record each result on the base commit before section 2)
 
-- [ ] 1.1 Read the etcd version on the deploy cluster's control-plane VM (`etcd --version`, as bojan through
+- [x] 1.1 Read the etcd version on the deploy cluster's control-plane VM (`etcd --version`, as bojan through
   vmherd), then take that release's `linux-amd64` tarball and its SHA-256 from etcd's GitHub release. Unpack it into
   the scratchpad and use it as `ETCD_BIN` for every tagged run below. Record the version, URL and hash here.
+  Result (2026-12-10, main session):
+  - `cca-deploy-ctrl`: Ubuntu 26.04.1 LTS, package `etcd-server` `3.5.16-10`, `etcd Version: 3.5.16`, x86_64.
+  - Pin: v3.5.16, `https://github.com/etcd-io/etcd/releases/download/v3.5.16/etcd-v3.5.16-linux-amd64.tar.gz`,
+    SHA-256 `b414b27a5ad05f7cb01395c447c85d3227e3fb1c176e51757a283b817f645ccc`. It matches the release's
+    `SHA256SUMS` (`sha256sum -c`: OK).
+  - Unpacked `etcd` reports 3.5.16 (Git SHA f20bbad). It serves as the local `ETCD_BIN` for this change's tagged
+    runs.
 - [ ] 1.2 `store/etcdtest` (D3; every file `//go:build etcd_integration`):
   - Write `TestEtcdHarnessRefusesMissingBinary` and `TestEtcdHarnessStartsAndStops` first, and record them failing
     on the base commit (the package does not exist).
