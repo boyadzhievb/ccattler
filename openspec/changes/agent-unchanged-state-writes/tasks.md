@@ -61,20 +61,47 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
 
 ## 2. Implementation
 
-- [ ] 2.1 D1: `publishInstanceStateUnlessStopped` leaves out the state put when its read's value equals the observed
+- [x] 2.1 D1: `publishInstanceStateUnlessStopped` leaves out the state put when its read's value equals the observed
   state, and the node put when the stored node already names this node (`dropNoOpChanges`); with nothing left it
   returns true without a transaction; otherwise one transaction as today (state revision compare, placement guard).
   Doc comment updated (≤ 4 lines).
-- [ ] 2.2 D2: `dropUnchangedPuts(changes, allFacts)` in `controllers/runner.go`, called after `enforceWriteDomain` and
+  Done in `agent/agent.go` (`publishInstanceStateUnlessStopped`). `go test -count=1 ./agent/ -run
+  'TestAgentDoesNotRewriteUnchangedInstanceState|TestPublishRuleHoldsWhenAnyWriteFails|TestAgentNeverOverwritesConcurrentStop'`
+  → ok (after the 2.4 adjustments of the sweep's publish identification).
+- [x] 2.2 D2: `dropUnchangedPuts(changes, allFacts)` in `controllers/runner.go`, called after `enforceWriteDomain` and
   before `validateAndCapChanges`; scanned values looked up in a map; when nothing is left, return as for a reconcile
   with no changes (post-commit operations run). Before wiring it, grep every controller's `store.OpPut` changes for
   values that are timestamps or counters meant to bump a revision; record the result here.
-- [ ] 2.3 D3: `MemoryStore` transactions treat an unchanged put as a write (new mod revision, same create revision, a
+  Grep (`time.Now|Unix|RFC3339|touch|bump|heartbeat|generation|.Revision` over `controllers/`, `scheduler/`, non-test):
+  the timestamp puts (rollout progress/started/rolled-back at, cronjob last-scheduled, keyring retiring-since and
+  completed, credential issued/expires at, route TLS not-after, scheduler move timestamp) carry a time the controller
+  reads back as a value; an equal value is the same fact, so dropping it loses nothing. No controller puts a counter
+  or touches a key to bump its revision; node leases and leader leases are written outside the runner
+  (`agent/telemetry.go`, `controllers/leader.go`); `resource_migration.go` uses its own revision compares, not a
+  re-put. Wired in `attemptSingleReconciliation`; `go test -count=1 ./controllers/ -run TestRunnerDropsUnchangedPuts`
+  → ok.
+- [x] 2.3 D3: `MemoryStore` transactions treat an unchanged put as a write (new mod revision, same create revision, a
   put event; `transactionWouldMutateState` true). `MemoryStore.Put` unchanged. Remove `etcdLikeStore` from
   `scheduler/unplaced_facts_test.go` and run its test on the plain memory store.
-- [ ] 2.4 Run `go test -count=1 ./...`. For every test that now fails, record here: test, cause, **loop fixed** or
+  `store/memory.go`: a transactional put goes through `applyPut` (the duplicate `executePutOperation` removed);
+  `transactionWouldMutateState` is true for any put. `etcdLikeStore` removed;
+  `TestSchedulerDoesNotRetriggerItselfWithAnUnplacedInstance` runs on `store.NewMemoryStore()` → ok;
+  `TestMemoryStoreTransactionUnchangedPutBumpsRevision` → ok.
+- [x] 2.4 Run `go test -count=1 ./...`. For every test that now fails, record here: test, cause, **loop fixed** or
   **test adjusted**, one line each. Stop and report to the main session if more than about ten tests fail or the
   causes reach unrelated subsystems.
+  `go test -count=1 ./...` after 2.1-2.3: every package ok except the D4/D5 tests still waiting for 2.5/2.6
+  (`TestWatchReplayLongerThanBufferSignalsOverflow`, `TestSetWatchChannelBufferSizeKeepsRoomForTheMarker`,
+  `TestEventProjectorResyncsWhenReplayOverflows`, `TestTeamWatchEndsWhenReplayOverflows`). No test failed from D3
+  (no hidden write loop on the memory store). Three agent tests fell out of D1, all **test adjusted**: each told a
+  state publish by its state or node put, which a publish now leaves out when unchanged; they now tell it by its
+  compare on the state revision (and node-1's placement), checks unchanged:
+  - `TestPublishRuleHoldsWhenAnyWriteFails` (`committedStatePublishes`, `startingPublishWriteNumber`, new helper
+    `isStatePublishWrite`): the running path's starting publish puts no state (already `starting`) → was not found.
+  - `TestStartingPublishIdentifiedByItsTransaction`: its fake publish had no state compare; given the compare, plus a
+    case "unchanged state, followed by the overflow".
+  - `TestSourcePublishNeverOverwritesTargetIP` (`moveAfterSourceStateStore`): its hook waited for a put of node =
+    node-1, which the source no longer re-puts → "the move was never injected".
 - [ ] 2.5 D4: `MemoryStore.Watch` collects the matching replay under `eventMutex`; it sends all of it when it fits
   the channel, else one `EventOverflow` and no replay event; then registers the watcher as today.
   `SetWatchChannelBufferSize` raises a value below 1 to 1. The `Watch` and `WatchOption.StartRevision` doc comments in

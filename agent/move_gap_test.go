@@ -310,8 +310,9 @@ func TestTargetStartupFailureAfterMoveIsNotRunning(t *testing.T) {
 }
 
 // moveAfterSourceStateStore runs a hook once, right after node-1's state
-// transaction committed (the transaction that writes observed node = node-1):
-// a move lands between the source's state write and the rest of its publish.
+// transaction committed (the publish comparing the state revision and node-1's
+// placement; since M266 D1 it puts the node only when it changed): a move
+// lands between the source's state write and the rest of its publish.
 type moveAfterSourceStateStore struct {
 	store.StateStore                           // StateStore serves every call.
 	instanceID       string                    // instanceID is the instance being published.
@@ -322,9 +323,12 @@ type moveAfterSourceStateStore struct {
 // Transaction commits, then runs the hook once after node-1's state transaction.
 func (racingStore *moveAfterSourceStateStore) Transaction(ctx context.Context, compares []store.Compare, onSuccess []store.Op, onFailure []store.Op) (bool, error) {
 	swapped, transactionError := racingStore.StateStore.Transaction(ctx, compares, onSuccess, onFailure)
-	isSourceStateWrite := slices.ContainsFunc(onSuccess, func(operation store.Op) bool {
-		return operation.Key == types.KeyObservedInstanceNode(racingStore.instanceID) && string(operation.Value) == "node-1"
-	})
+	comparedKeys := make(map[string]bool, len(compares))
+	for _, compare := range compares {
+		comparedKeys[compare.Key] = true
+	}
+	isSourceStateWrite := comparedKeys[types.KeyObservedInstanceState(racingStore.instanceID)] &&
+		comparedKeys[types.KeyPlacementNodeInstance("node-1", racingStore.instanceID)]
 	if swapped && isSourceStateWrite && racingStore.afterSourceState != nil && racingStore.hookHasRun.CompareAndSwap(false, true) {
 		racingStore.afterSourceState(ctx)
 	}

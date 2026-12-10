@@ -594,22 +594,31 @@ func committedStatePublishes(auditedStore *auditedInstanceStore) (bool, *committ
 			for _, change := range committedWrite.changes {
 				startingChanges[change.Key] = change
 			}
-		case slices.ContainsFunc(committedWrite.changes, func(change store.Op) bool { return change.Key == types.KeyObservedInstanceState("web-1") }):
+		case isStatePublishWrite(committedWrite):
 			finalPublished = true
 		}
 	}
 	return finalPublished, startingWrite, startingChanges
 }
 
+// isStatePublishWrite reports whether committedWrite is a state publish: it
+// compares web-1's state revision. Since M266 D1 a publish puts the state only
+// when it changed, so the compare, not a state put, identifies it.
+func isStatePublishWrite(committedWrite committedInstanceWrite) bool {
+	return slices.ContainsFunc(committedWrite.compares, func(compare store.Compare) bool {
+		return compare.Key == types.KeyObservedInstanceState("web-1")
+	})
+}
+
 // startingPublishWriteNumber returns the write number of the intermediate
-// starting publish: the committed put of state starting whose next attempted
-// write is the host-port overflow (only host-port keys); 0 when none.
+// starting publish: the committed state publish putting starting or no state
+// (M266 D1), whose next attempted write is the host-port overflow; 0 if none.
 func (auditedStore *auditedInstanceStore) startingPublishWriteNumber(committedWrites []committedInstanceWrite) int {
 	auditedStore.mutex.Lock()
 	defer auditedStore.mutex.Unlock()
 	for _, committedWrite := range committedWrites {
-		startsInstance := slices.ContainsFunc(committedWrite.changes, func(change store.Op) bool {
-			return change.Key == types.KeyObservedInstanceState("web-1") && string(change.Value) == string(types.InstanceStarting)
+		startsInstance := isStatePublishWrite(committedWrite) && !slices.ContainsFunc(committedWrite.changes, func(change store.Op) bool {
+			return change.Key == types.KeyObservedInstanceState("web-1") && string(change.Value) != string(types.InstanceStarting)
 		})
 		if startsInstance && allHostPortKeys(auditedStore.attemptedKeys[committedWrite.writeNumber+1]) {
 			return committedWrite.writeNumber
@@ -751,24 +760,29 @@ func TestPublishRuleHoldsWhenAnyWriteFails(t *testing.T) {
 }
 
 // TestStartingPublishIdentifiedByItsTransaction: review round 9 T2. A
-// committed put of state starting counts as the intermediate publish only
-// when the next attempted write is the host-port overflow.
+// committed state publish (comparing the state revision) of starting counts
+// as the intermediate publish only when the next attempted write is the
+// host-port overflow; since M266 D1 also when it puts no state.
 func TestStartingPublishIdentifiedByItsTransaction(t *testing.T) {
 	ctx := context.Background()
+	startingPut := store.Op{Type: store.OpPut, Key: types.KeyObservedInstanceState("web-1"), Value: []byte(types.InstanceStarting)}
+	ipPut := store.Op{Type: store.OpPut, Key: types.KeyObservedInstanceIP("web-1"), Value: []byte("10.0.0.9")}
 	for _, testCase := range []struct {
-		name            string // name is what follows the starting put.
-		nextKey         string // nextKey is the key the next transaction writes.
-		wantWriteNumber int    // wantWriteNumber is the expected starting publish (0: none).
+		name            string   // name is what follows the starting put.
+		publishChange   store.Op // publishChange is what the state publish writes.
+		nextKey         string   // nextKey is the key the next transaction writes.
+		wantWriteNumber int      // wantWriteNumber is the expected starting publish (0: none).
 	}{
-		{name: "followed by the overflow", nextKey: types.KeyObservedInstanceHostPortForPort("web-1", fakeContainerPortBase), wantWriteNumber: 1},
-		{name: "a final starting publish", nextKey: types.KeyObservedInstanceCreatedAt("web-1"), wantWriteNumber: 0},
+		{name: "followed by the overflow", publishChange: startingPut, nextKey: types.KeyObservedInstanceHostPortForPort("web-1", fakeContainerPortBase), wantWriteNumber: 1},
+		{name: "unchanged state, followed by the overflow", publishChange: ipPut, nextKey: types.KeyObservedInstanceHostPortForPort("web-1", fakeContainerPortBase), wantWriteNumber: 1},
+		{name: "a final starting publish", publishChange: startingPut, nextKey: types.KeyObservedInstanceCreatedAt("web-1"), wantWriteNumber: 0},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			memoryStore := store.NewMemoryStore()
 			defer memoryStore.Close()
 			auditedStore := &auditedInstanceStore{StateStore: memoryStore, nodeID: "node-1"}
-			_, _ = auditedStore.Transaction(ctx, nil, []store.Op{{Type: store.OpPut, Key: types.KeyObservedInstanceState("web-1"),
-				Value: []byte(types.InstanceStarting)}}, nil)
+			_, _ = auditedStore.Transaction(ctx, []store.Compare{{Key: types.KeyObservedInstanceState("web-1"), Revision: 0}},
+				[]store.Op{testCase.publishChange}, nil)
 			_, _ = auditedStore.Transaction(ctx, nil, []store.Op{{Type: store.OpPut, Key: testCase.nextKey, Value: []byte("x")}}, nil)
 			_, committedWrites := auditedStore.writesCommitted()
 			if identifiedWriteNumber := auditedStore.startingPublishWriteNumber(committedWrites); identifiedWriteNumber != testCase.wantWriteNumber {

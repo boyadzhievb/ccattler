@@ -2182,14 +2182,15 @@ func (nodeAgent *Agent) observeInstanceState(ctx context.Context, instanceID str
 	return types.InstanceStarting
 }
 
-// publishInstanceStateUnlessStopped writes state, node and instanceFacts in one
-// transaction comparing the state revision read (never over stopped, M241
-// 2i.1) and the placement guard, the scanned placement/node/{self}/{id}
-// revision (placementGuard, M267 R2-1). Returns true when committed.
+// publishInstanceStateUnlessStopped writes state and node when they changed
+// (M266 D1), plus instanceFacts, in one transaction comparing the state
+// revision read (never over stopped, M241 2i.1) and placementGuard (M267
+// R2-1). True when committed, or when nothing differs (no transaction).
 func (nodeAgent *Agent) publishInstanceStateUnlessStopped(ctx context.Context, instanceInfo placedInstanceInfo, state types.InstanceState, instanceFacts []store.Op) bool {
 	instanceID := instanceInfo.id
 	stateKey := types.KeyObservedInstanceState(instanceID)
 	var expectedRevision int64 // 0: the key must not exist yet
+	var publishChanges []store.Op
 	currentStateFact, getError := nodeAgent.store.Get(ctx, stateKey)
 	switch {
 	case getError == nil && types.InstanceState(currentStateFact.Value) == types.InstanceStopped:
@@ -2202,12 +2203,17 @@ func (nodeAgent *Agent) publishInstanceStateUnlessStopped(ctx context.Context, i
 		logging.Default().Error("failed to read instance state, publishing next cycle", "instance", instanceID, "error", getError.Error())
 		return false
 	}
-	compares := append([]store.Compare{{Key: stateKey, Revision: expectedRevision}}, placementGuard(nodeAgent.nodeID, instanceInfo)...)
-	stateAndNode := []store.Op{
-		{Type: store.OpPut, Key: stateKey, Value: []byte(string(state))},
-		{Type: store.OpPut, Key: types.KeyObservedInstanceNode(instanceID), Value: []byte(nodeAgent.nodeID)},
+	if getError != nil || types.InstanceState(currentStateFact.Value) != state {
+		publishChanges = append(publishChanges, store.Op{Type: store.OpPut, Key: stateKey, Value: []byte(string(state))})
 	}
-	swapped, transactionError := nodeAgent.store.Transaction(ctx, compares, append(stateAndNode, instanceFacts...), nil)
+	publishChanges = append(publishChanges, dropNoOpChanges(ctx, nodeAgent.store,
+		[]store.Op{{Type: store.OpPut, Key: types.KeyObservedInstanceNode(instanceID), Value: []byte(nodeAgent.nodeID)}})...)
+	publishChanges = append(publishChanges, instanceFacts...)
+	if len(publishChanges) == 0 {
+		return true // the store already holds everything this publish would write
+	}
+	compares := append([]store.Compare{{Key: stateKey, Revision: expectedRevision}}, placementGuard(nodeAgent.nodeID, instanceInfo)...)
+	swapped, transactionError := nodeAgent.store.Transaction(ctx, compares, publishChanges, nil)
 	if transactionError != nil {
 		logging.Default().Error("failed to publish instance state, publishing next cycle", "instance", instanceID, "error", transactionError.Error())
 		return false

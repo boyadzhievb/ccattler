@@ -4,6 +4,7 @@
 package controllers
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -500,6 +501,10 @@ func (controllerRunner *Runner) attemptSingleReconciliation(ctx context.Context,
 	if len(changes) == 0 {
 		return false, nil
 	}
+	if changes = dropUnchangedPuts(changes, allFacts); len(changes) == 0 {
+		controllerRunner.executePendingPostCommitOperations(ctx, controller)
+		return false, nil
+	}
 
 	changes, validationError := controllerRunner.validateAndCapChanges(controller.Name(), changes)
 	if validationError != nil {
@@ -708,6 +713,25 @@ func enforceWriteDomain(controllerName string, changes []Change) ([]Change, erro
 		}
 	}
 	return validatedChanges, nil
+}
+
+// dropUnchangedPuts removes every put whose key was scanned with a byte-equal
+// value, as an API server treats a no-op update (M266 D2): etcd would give it
+// a new revision and wake every watcher. Deletes, puts of unscanned keys and
+// changed values are kept, in order.
+func dropUnchangedPuts(changes []Change, allFacts []store.Fact) []Change {
+	scannedValues := make(map[string][]byte, len(allFacts))
+	for _, scannedFact := range allFacts {
+		scannedValues[scannedFact.Key] = scannedFact.Value
+	}
+	effectiveChanges := make([]Change, 0, len(changes))
+	for _, change := range changes {
+		if scannedValue, scanned := scannedValues[change.Key]; change.Type == store.OpPut && scanned && bytes.Equal(scannedValue, change.Value) {
+			continue
+		}
+		effectiveChanges = append(effectiveChanges, change)
+	}
+	return effectiveChanges
 }
 
 // isKeyWithinWriteDomain checks whether a key starts with any of the allowed

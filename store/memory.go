@@ -493,15 +493,14 @@ func (memStore *MemoryStore) evaluateTransactionPreconditions(compares []Compare
 	return true
 }
 
-// transactionWouldMutateState determines whether any operation would change
-// the store state. Must be called with dataMutex locked.
+// transactionWouldMutateState determines whether any operation writes: every
+// put does, unchanged or not, as in etcd (M266 D3); a delete only of a key
+// that exists. Must be called with dataMutex locked.
 func (memStore *MemoryStore) transactionWouldMutateState(operations []Op) bool {
 	for _, operation := range operations {
 		switch operation.Type {
 		case OpPut:
-			if existingFact, factExists := memStore.facts[operation.Key]; !factExists || !bytes.Equal(existingFact.Value, operation.Value) {
-				return true
-			}
+			return true
 		case OpDelete:
 			if _, factExists := memStore.facts[operation.Key]; factExists {
 				return true
@@ -519,10 +518,7 @@ func (memStore *MemoryStore) executeTransactionOperations(operations []Op, trans
 	for _, operation := range operations {
 		switch operation.Type {
 		case OpPut:
-			event, changed := memStore.executePutOperation(operation, transactionRevision)
-			if changed {
-				pendingEvents = append(pendingEvents, event)
-			}
+			pendingEvents = append(pendingEvents, memStore.applyPut(operation.Key, operation.Value, transactionRevision))
 		case OpDelete:
 			event, deleted := memStore.executeDeleteOperation(operation, transactionRevision)
 			if deleted {
@@ -531,48 +527,6 @@ func (memStore *MemoryStore) executeTransactionOperations(operations []Op, trans
 		}
 	}
 	return pendingEvents
-}
-
-// executePutOperation applies a single put within a transaction. Returns the
-// event and true if the fact was actually modified. Must be called with
-// dataMutex locked.
-func (memStore *MemoryStore) executePutOperation(operation Op, transactionRevision int64) (Event, bool) {
-	if existingFact, factExists := memStore.facts[operation.Key]; factExists && bytes.Equal(existingFact.Value, operation.Value) {
-		return Event{}, false
-	}
-
-	var previousFact *Fact
-	if existingFact, factExists := memStore.facts[operation.Key]; factExists {
-		previousFactCopy := *existingFact
-		previousFact = &previousFactCopy
-	}
-
-	createRevision := transactionRevision
-	if previousFact != nil {
-		createRevision = previousFact.CreateRevision
-	}
-
-	valueCopy := make([]byte, len(operation.Value))
-	copy(valueCopy, operation.Value)
-
-	newFact := &Fact{
-		Key:            operation.Key,
-		Value:          valueCopy,
-		Revision:       transactionRevision,
-		CreateRevision: createRevision,
-	}
-	memStore.facts[operation.Key] = newFact
-	memStore.keyIndex.Insert(operation.Key)
-
-	eventFact := *newFact
-	eventFact.Value = cloneBytes(newFact.Value)
-	var eventPrev *Fact
-	if previousFact != nil {
-		prevCopy := *previousFact
-		prevCopy.Value = cloneBytes(previousFact.Value)
-		eventPrev = &prevCopy
-	}
-	return Event{Type: EventPut, Fact: eventFact, Prev: eventPrev}, true
 }
 
 // executeDeleteOperation applies a single delete within a transaction. Returns

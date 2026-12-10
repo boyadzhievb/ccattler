@@ -4,7 +4,6 @@
 package scheduler
 
 import (
-	"bytes"
 	"context"
 	"strings"
 	"sync/atomic"
@@ -71,28 +70,6 @@ func TestSchedulerDoesNotRewriteUnchangedUnplacedFacts(t *testing.T) {
 	}
 }
 
-// etcdLikeStore wraps a store so a put of an unchanged value still produces a
-// watch event, as etcd does (a new revision); the memory store drops such puts,
-// which would hide a write loop.
-type etcdLikeStore struct {
-	store.StateStore
-}
-
-// Transaction turns each put of a key's current value into a delete and a put
-// of that value in the same transaction, so watchers see the write.
-func (etcdLikeStore *etcdLikeStore) Transaction(ctx context.Context, compares []store.Compare, onSuccess []store.Op, onFailure []store.Op) (bool, error) {
-	var operations []store.Op
-	for _, operation := range onSuccess {
-		if operation.Type == store.OpPut {
-			if currentFact, getError := etcdLikeStore.Get(ctx, operation.Key); getError == nil && bytes.Equal(currentFact.Value, operation.Value) {
-				operations = append(operations, store.Op{Type: store.OpDelete, Key: operation.Key})
-			}
-		}
-		operations = append(operations, operation)
-	}
-	return etcdLikeStore.StateStore.Transaction(ctx, compares, operations, onFailure)
-}
-
 // countingScheduler counts the scheduler's reconcile cycles.
 type countingScheduler struct {
 	*Scheduler
@@ -109,7 +86,7 @@ func (countingScheduler *countingScheduler) Reconcile(ctx context.Context, facts
 // F1), runner level with a real watch and resync off. Once web-1's unplaced
 // facts exist, the scheduler's own writes do not wake it again and again.
 func TestSchedulerDoesNotRetriggerItselfWithAnUnplacedInstance(t *testing.T) {
-	factStore := &etcdLikeStore{StateStore: store.NewMemoryStore()}
+	factStore := store.NewMemoryStore() // transactions write unchanged puts, as etcd (M266 D3)
 	defer func() { _ = factStore.Close() }()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
