@@ -461,10 +461,8 @@ func (memStore *MemoryStore) Transaction(_ context.Context, compares []Compare, 
 		return false, ErrStoreClosed
 	}
 
-	totalTransactionOperations := len(compares) + len(onSuccess) + len(onFailure)
-	if totalTransactionOperations > TransactionOperationLimit {
-		return false, fmt.Errorf("%w: %d operations exceeds limit of %d",
-			ErrTransactionTooLarge, totalTransactionOperations, TransactionOperationLimit)
+	if countError := checkTransactionOperationCount(compares, onSuccess, onFailure); countError != nil {
+		return false, countError
 	}
 
 	memStore.dataMutex.Lock()

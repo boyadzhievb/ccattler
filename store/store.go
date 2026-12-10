@@ -188,6 +188,18 @@ type StateStore interface {
 // read shares TransactionOperationLimit (M265 D3).
 const MaxPrefixesPerSnapshotRead = TransactionOperationLimit
 
+// checkTransactionOperationCount refuses a transaction whose compares and
+// operations together exceed TransactionOperationLimit, wrapping
+// ErrTransactionTooLarge. Every store checks before writing (M304 task 2.11).
+func checkTransactionOperationCount(compares []Compare, onSuccess []Op, onFailure []Op) error {
+	totalOperations := len(compares) + len(onSuccess) + len(onFailure)
+	if totalOperations > TransactionOperationLimit {
+		return fmt.Errorf("%w: %d operations exceeds limit of %d",
+			ErrTransactionTooLarge, totalOperations, TransactionOperationLimit)
+	}
+	return nil
+}
+
 // checkSnapshotPrefixCount refuses a snapshot read over more prefixes than
 // one etcd transaction serves, naming the count and the limit. Every store
 // checks before reading, because a split read is not one snapshot.

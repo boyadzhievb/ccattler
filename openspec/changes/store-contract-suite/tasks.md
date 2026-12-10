@@ -304,10 +304,19 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     200 (log: scratchpad `m304-order-200.txt`).
   - `go test -race -count=1 ./store/` → only `OverflowMarkerReachesIdleWatcher` fails (M305, entry in 2.4);
     `go test -race -short -count=1 ./...` (49 s) → only that same case fails; no deadlock or timeout.
-- [ ] 2.11 (do before 2.4) The etcd operation limit, decided at 1.7: `EtcdStore.Transaction` refuses a transaction
+- [x] 2.11 (do before 2.4) The etcd operation limit, decided at 1.7: `EtcdStore.Transaction` refuses a transaction
   whose compares and operations together exceed `TransactionOperationLimit`, before sending it, with an error
   wrapping `ErrTransactionTooLarge`. That is the memory store's rule, and every caller's own count. Verify that
   `TransactionOperationLimit` passes on both backends with the tag, and that nothing is written.
+  Result (2026-12-10, lead-developer):
+  - `checkTransactionOperationCount` in `store/store.go` (next to `checkSnapshotPrefixCount`) holds the rule once;
+    `MemoryStore.Transaction` and `EtcdStore.Transaction` both call it before writing (etcd: after the closed check,
+    before the write limiter and before sending).
+  - The case gained the mixed count from the moved memory tests (2.1): 65 compares + 64 puts refused with nothing
+    written, 64 + 64 succeed. With the old `store/etcd.go` (stashed) it fails three ways: `etcdserver: too many
+    operations in txn request`, `65 compares + 64 puts: <nil>`, and the revision moved.
+  - `ETCD_BIN=… go test -count=1 -tags etcd_integration ./store/ -run 'TestStoreContract/.*/TransactionOperationLimit'`
+    → passes on `memory` and `etcd`.
 - [ ] 2.4 Known-gap entries (D6):
   - `OverflowMarkerReachesIdleWatcher` on `memory` and `etcd` (M305).
   - No other entry: the user decided at 1.7 to fix the other mismatches here (2.3, 2.10, 2.11).

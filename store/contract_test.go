@@ -592,6 +592,34 @@ func checkTransactionOperationLimit(t contractT, fixture storeContractFixture) {
 	if scanError != nil || len(atLimitFacts) != TransactionOperationLimit {
 		t.Errorf("after the at-limit transaction: %d facts (%v), want %d", len(atLimitFacts), scanError, TransactionOperationLimit)
 	}
+	checkCompareAndOperationCountTogether(t, stateStore)
+}
+
+// checkCompareAndOperationCountTogether: compares count toward the limit with
+// the operations; half the limit of each succeeds, one compare more is refused.
+func checkCompareAndOperationCountTogether(t contractT, stateStore StateStore) {
+	t.Helper()
+	halfLimit := TransactionOperationLimit / 2
+	absentKeyCompares := func(prefix string, count int) []Compare {
+		compares := make([]Compare, 0, count)
+		for compareIndex := range count {
+			compares = append(compares, Compare{Key: prefix + strconv.Itoa(compareIndex), Revision: 0})
+		}
+		return compares
+	}
+	revisionBefore := mustRevision(t, stateStore)
+	_, mixedOverError := stateStore.Transaction(t.Context(), absentKeyCompares("/limit/mixed-over/", halfLimit+1),
+		contractPutOperations("/limit/mixed-over/", halfLimit), nil)
+	if !errors.Is(mixedOverError, ErrTransactionTooLarge) {
+		t.Errorf("%d compares + %d puts: %v, want ErrTransactionTooLarge", halfLimit+1, halfLimit, mixedOverError)
+	}
+	if revisionAfter := mustRevision(t, stateStore); revisionAfter != revisionBefore {
+		t.Errorf("store revision %d after a refused mixed transaction, want %d", revisionAfter, revisionBefore)
+	}
+	if !mustTransaction(t, stateStore, absentKeyCompares("/limit/mixed-at/", halfLimit),
+		contractPutOperations("/limit/mixed-at/", halfLimit), nil) {
+		t.Errorf("%d compares + %d puts on absent keys reported failure", halfLimit, halfLimit)
+	}
 }
 
 // checkTransactionUnchangedPutIsWritten: a put of an unchanged value inside a
