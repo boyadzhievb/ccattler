@@ -315,6 +315,11 @@ Found on 2026-12-02 in the "Test" workflow, run 46867919549 on d28e802.
     defect.
 - **Wanted:** find which; a reliable reproduction (`go test -race -count=N -run …`) before any fix; never weaken the
   wait.
+- **Seen again 2026-12-10 (M304 task 3.2, local):** in the tagged `go test -race -short -tags etcd_integration
+  ./...` run, it timed out after 25 s waiting for "postgres-0 created". At the same time
+  `TestSchedulerSnapshotReadSizeAtScale` was loading the CPU in the same package. The same code passed in the
+  untagged run and in an earlier tagged run. It was recorded, not rerun. Log: the M304 scratchpad
+  `m304-3.2-tagged.txt`.
 
 To be proposed as an OpenSpec change.
 
