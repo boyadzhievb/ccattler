@@ -2623,6 +2623,11 @@ on 2026-12-10.
     48588965655).
   - Review: 2 rounds. Round 1: code-reviewer and Codex approved; patterns P1-P4 (test reuse and duplication) fixed,
     P5-P6 (script) rejected by the user. Round 2 (patterns only): approved. Codex then reached its usage limit.
+  - Release runs (v1.111.0-beta, for M266, M298 and M303): Release 48602703994 passed (23 assets, as v1.110.0-beta);
+    push runs on cc5e3ce passed (Test, CodeQL, Trivy, Pages). Install Script Test 48602703992: ShellCheck, Ubuntu
+    24.04, Debian 12 and RHEL 9 passed; **macOS not executed**: twice no hosted macOS runner took the job ("not
+    acquired by Runner of type hosted", 17:20Z and 17:49Z), no step ran. Not a product failure; install scripts
+    unchanged.
 
 ### Backlog
 

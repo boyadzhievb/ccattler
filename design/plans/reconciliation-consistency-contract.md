@@ -52,14 +52,14 @@ commits. What a controller may rely on has never been written down, and the code
 | C5 | Every controller's output fits the budget, deferred work converges | controllers cap themselves (named constants); runner logs and counts deferrals; a test per controller with oversized input | **Partial** (scheduler since M262 D4) |
 | C6 | Only the current leader commits | leader key revision compared in every transaction | **No** (M180) |
 | C7 | Retries are bounded and fair | exponential back-off on CAS conflict (exists); a starvation metric per controller; a test with two contending controllers | **Partial** |
-| C8 | After compaction or watch loss, state converges from a full rescan | `EventCompacted` → rescan (exists); real-etcd test | **Untested** (M270) |
+| C8 | After compaction or watch loss, state converges from a full rescan | `EventCompacted` → rescan (exists); real-etcd test | **Untested** (M304, moved from M270 2026-12-10) |
 
 ## Recommendation
 
 1. Land C1 (M265) and C4 (M266) first: both are small, and both caused real defects this week.
 2. Write C2's declared read sets as part of M269: start with the scheduler, instance, GC and endpoint controllers,
    which act on agent facts; measure the conflict rate on the deploy cluster before guarding high-churn prefixes.
-3. C3 and C6 stay in M180; C8 moves into the real-etcd test tier (M270).
+3. C3 and C6 stay in M180; C8 moves into the store contract suite on real etcd (M304; was M270 until 2026-12-10).
 4. Every guarantee gets a named test; this document becomes `openspec/specs/reconciliation-consistency/spec.md` when
    M269 is proposed.
 

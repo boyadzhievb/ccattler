@@ -215,6 +215,21 @@ Decision (2026-11-16): kube-apiserver, etcd, Consul and Vault all stop at startu
   - noted, pre-existing — `--listen ""` and non-TLS `--listen 0.0.0.0:…` only warn
 - [x] Unit tests, Deploy Testbed (run 43836945179 on 5a0751c green: servers and agents start through the new parsers, workers enrol with `cca join`)
 
+### Phase 304 — Store Contract Suite (M304, tests)
+
+User decisions 2026-12-10 (after v1.111.0-beta, "we need something general"):
+- **The rule:** a component with replaceable implementations has one contract suite. It runs against every
+  implementation production can select, not only the test stand-in.
+  - The list of implementations comes from the production wiring, never from a hand-kept list or a source grep.
+  - The suite checks externally observable guarantees, not only that implementations agree.
+- **For the state store:** one suite on `MemoryStore` and a real etcd, run in the required `test` job.
+- **Taken from M270:** the store-level real-etcd tests and the single etcd harness, plus M269's C8. M270 keeps the
+  system-level tests and reuses the harness.
+
+Goes next, before bundle 3, as a deliberate exception to bugs first. M306–M309 do the same for the other
+components. Change: [`store-contract-suite`](openspec/changes/store-contract-suite/) (proposed 2026-12-10, waiting
+for the user's approval).
+
 ### Phase 305 — An Idle Store Never Reports Lost Watch Events (M305, bug)
 
 Found 2026-12-10 in M298 ("Known limit" in the archived design of `agent-unchanged-state-writes`): live delivery on
@@ -625,13 +640,25 @@ From the external reviews of 2026-11-23: synthetic load tests exist (200 nodes /
 
 From the external review of 2026-11-23 (etcd is the platform's database, message bus and coordination system): what happens when etcd or `cca server` is unavailable has never been tested end to end. Wanted, each proven on the deploy cluster with numbers in the run summary: with etcd stopped for 30 s and for 10 minutes, running containers keep running, VIP traffic keeps flowing on the existing data plane, agents neither stop nor restart workloads they cannot confirm, and after recovery (including a compacted watch revision) the cluster converges without churn; the same with a network partition of one worker. Gaps found become fixes in this milestone. Related: M184 (HA quorum and failover), M269 C8. To be proposed as an OpenSpec change.
 
-### Phase 270 — Real-Etcd Test Tier (M270)
+### Phase 270 — Real-Etcd System Tests (M270)
 
-From all three external reviews of 2026-11-23 and M243/M266 (the memory store hid write loops): unit and integration tests run on `MemoryStore`, whose semantics differ from etcd. Wanted: a CI job with a real etcd (single member, started by the test) covering transactions with unchanged puts, watch ordering with concurrent writers (moves the `TestWatchEventOrdering` gap here), compaction and watch restart, lease expiry, compare-and-swap conflicts, server restart recovery, and several controllers reconciling together; plus the full deploy → scale → update → rollback lifecycle test (also from the Test gaps list). The `etcd_integration` tag becomes a required check. To be proposed as an OpenSpec change.
+From all three external reviews of 2026-11-23 and M243/M266 (the memory store hid write loops): unit and integration
+tests run on `MemoryStore`, whose semantics differ from etcd.
+
+User decision 2026-12-10: the store-level half moved to M304 (the real single-member etcd started by the tests, the
+required `etcd_integration` check, transactions with unchanged puts, compare-and-swap conflicts, watch ordering with
+concurrent writers, compaction and watch recovery with M269's C8, lease expiry). M304 proves each store meets its
+contract; M270 proves the system behaves correctly when its components use the production store together. Wanted,
+against a real etcd, reusing M304's etcd test setup (one harness, not a second one):
+- Server restart recovery.
+- Several controllers reconciling together.
+- The full deploy → scale → update → rollback lifecycle test (from the Test gaps list).
+
+To be proposed as an OpenSpec change, after M304.
 
 ### Phase 269 — Reconciliation Consistency Contract (M269)
 
-From the external review of 2026-11-23 ("develop a formal reconciliation consistency contract") and this week's findings (M262, M265, M266, M267). Draft with current status per guarantee: [design/plans/reconciliation-consistency-contract.md](design/plans/reconciliation-consistency-contract.md). Guarantees C1 (one snapshot) and C4 (no unchanged writes) are M265 and M266; C3 (absence) and C6 (fencing) stay in M180; C8 (compaction) is tested in M270. This milestone writes the contract as a spec, adds declared read sets for the controllers that act on agent facts (C2), per-controller output caps and deferral metrics (C5), and a fairness test (C7). To be proposed as an OpenSpec change after M265 and M266.
+From the external review of 2026-11-23 ("develop a formal reconciliation consistency contract") and this week's findings (M262, M265, M266, M267). Draft with current status per guarantee: [design/plans/reconciliation-consistency-contract.md](design/plans/reconciliation-consistency-contract.md). Guarantees C1 (one snapshot) and C4 (no unchanged writes) are M265 and M266; C3 (absence) and C6 (fencing) stay in M180; C8 (compaction) is tested in M304 (moved from M270, user decision 2026-12-10). This milestone writes the contract as a spec, adds declared read sets for the controllers that act on agent facts (C2), per-controller output caps and deferral metrics (C5), and a fairness test (C7). To be proposed as an OpenSpec change after M265 and M266.
 
 ### Phase 268 — Docs State What Is Done (M268, docs)
 
@@ -1093,8 +1120,8 @@ work.
 - [ ] `cca apply` does not run the linter's reference checks: an undefined volume reference and duplicate service/volume names are reported only by `cca lint` (`lang/linter.go`). Decide whether apply rejects them; test on the apply path
 - [ ] Two services mounting the same exclusive volume: only `TestExclusiveAttachEnforced` (provider level) exists; add a scheduler/agent-level test for the second service's outcome
 - [ ] Delete a desired volume while attached: the provider refuses it (`TestDeleteVolumeWhileAttachedReturnsError`), but `TestStorageControllerCleansUpRemovedVolume` covers only an available volume at controller level
-- [ ] Watch ordering with concurrent writers (`TestWatchEventOrdering` uses one writer)
-- [ ] One integration test for the full lifecycle: deploy → scale → update image → rollback
+- [x] ~~Watch ordering with concurrent writers (`TestWatchEventOrdering` uses one writer)~~ — scheduled in M304 (2026-12-10, moved from M270)
+- [x] ~~One integration test for the full lifecycle: deploy → scale → update image → rollback~~ — scheduled in M270
 
 ### Phase 181 — Store Access Isolation (M181)
 
@@ -1300,6 +1327,7 @@ After the bundles: M264, M302, M300, then M281.
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
+| M304 — Store Contract Suite | 304 | Tests (user decision 2026-12-10): one contract suite proves that the in-memory store and etcd give the same guarantees: reads and writes, revisions, transactions and compare-and-swap under concurrent writers, watch order, replay, overflow, compaction and recovery, leases, and closing. It runs on a real etcd in the required CI test job, and a store backend the server accepts without contract coverage fails CI. Known gaps are listed by milestone and fail the suite once fixed. One etcd test harness replaces three. |
 | M305 — An Idle Store Never Reports Lost Watch Events | 305 | Bug fix (found in M298, 2026-12-10): a watcher whose last event was dropped learned of the drop only when another write arrived under its prefix, so on an idle store it never did; the overflow marker now reaches the watcher within a bounded time on both stores. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
@@ -1329,7 +1357,7 @@ After the bundles: M264, M302, M300, then M281.
 | M276 — Security and Trust Proven by Evidence | 276 | Security and trust (requested 2026-11-24; M277 merged in): a user can check that CCattler is not malware without trusting the project: reproducible, signed releases with provenance and an SBOM verified by install.sh, no outbound connection except configured ones (egress check, air-gapped install), a documented host footprint with an install-then-uninstall test, hardened units, OpenSSF Scorecard and an "Is CCattler safe to try?" page. Then every threat in the threat model maps to a control and every control to a named test or deploy check. An exhaustive route × capability authorization matrix, fuzzing of untrusted input, govulncheck and gosec in CI, adversarial deploy checks (no plaintext secrets, no admin certificate from a join token, no workload access to the debug API), a hardening benchmark checked by `cca security-check` (like kube-bench), a public security model, a disclosure process (SECURITY.md, private reporting, advisories), then a published external audit. |
 | M268 — Docs State What Is Done | 268 | Docs (three external reviews, 2026-11-23, read open milestones and planned security features as done): the milestone table gets a Status column (open, in progress, released with its version, set by `release.sh`), and the security model and threat model mark each control as implemented, tested, partly implemented, planned or accepted risk. |
 | M269 — Reconciliation Consistency Contract | 269 | Design and tests (external review, 2026-11-23): what a controller may assume when it reconciles and what the runner guarantees when it commits (one snapshot, read-set and absence guards, no unchanged writes, bounded output, fencing, recovery after compaction), each guarantee with a named test. Draft: `design/plans/reconciliation-consistency-contract.md`. |
-| M270 — Real-Etcd Test Tier | 270 | Tests (external reviews, 2026-11-23): transactions, watch ordering with concurrent writers, compaction, leases, compare-and-swap conflicts, restarts and several controllers together are tested against a real etcd in CI, not only the in-memory store. |
+| M270 — Real-Etcd System Tests | 270 | Tests (external reviews, 2026-11-23): server restart recovery, several controllers reconciling together, and the full deploy → scale → update → rollback lifecycle are tested against a real etcd in CI, reusing M304's etcd test setup; the store-level tests moved to M304. |
 | M306 — Network Data Plane Contract Suite | 306 | Tests (2026-12-10, follows M304): one contract suite for the network data plane runs against the simulator, nftables, iptables and eBPF, taking the list from the data plane registry; a new data plane without contract coverage fails CI. |
 | M307 — Storage Contract Suite | 307 | Tests (2026-12-10, follows M304): one contract suite for volume storage runs against the simulator, local path and NFS providers, taking the list from the production wiring. |
 | M308 — Cloud Provider Contract Suite | 308 | Tests (2026-12-10, follows M304): one contract suite for cloud providers runs against the simulator, AWS and GCP, taking the list from the cloud provider registry. |

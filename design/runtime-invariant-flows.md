@@ -2161,5 +2161,5 @@ scanFactsForController(ctx, controller)
   one-transaction deletion and `derived/instance/` after it, then wrote unplaced facts for a removed instance.
 - **Not yet guaranteed (the rest of the contract):** C2, a commit that fails when a read-only input changed after
   the read (M269); C3, absence guards (M180); C4, no unchanged writes (M266, M298); C5, budgets (M269); C6, leader
-  fencing (M180); C7, fair retries (M269); C8, convergence after compaction or watch loss (real-etcd tier, M270).
+  fencing (M180); C7, fair retries (M269); C8, convergence after compaction or watch loss (store contract suite on real etcd, M304).
 - Behaviour: `openspec/specs/reconciliation-consistency`. Calls: [graphs/CONTROLLER_DATA_FLOW_GRAPH.md](graphs/CONTROLLER_DATA_FLOW_GRAPH.md) §1.

@@ -1,0 +1,122 @@
+# Tasks
+
+Milestone M304. Design: [design.md](design.md). Spec deltas:
+[specs/fact-store-contract/spec.md](specs/fact-store-contract/spec.md),
+[specs/fact-store-writes/spec.md](specs/fact-store-writes/spec.md).
+
+These tasks follow the options recommended in design D3 (the tagged harness package) and D7 (memory leases as a
+known gap for a new milestone M310). If the user decides otherwise, the affected tasks (1.2, 2.3, 2.8) are revised
+before apply starts.
+
+## 1. Tests first (record each result on the base commit before section 2)
+
+- [ ] 1.1 Read the etcd version on the deploy cluster's control-plane VM (`etcd --version`, as bojan through
+  vmherd), then take that release's `linux-amd64` tarball and its SHA-256 from etcd's GitHub release. Unpack it into
+  the scratchpad and use it as `ETCD_BIN` for every tagged run below. Record the version, URL and hash here.
+- [ ] 1.2 `store/etcdtest` (D3; every file `//go:build etcd_integration`):
+  - Write `TestEtcdHarnessRefusesMissingBinary` and `TestEtcdHarnessStartsAndStops` first, and record them failing
+    on the base commit (the package does not exist).
+  - Then the harness: `Start`, the TLS and name options, `resolveEtcdBinary`, readiness wait and cleanup.
+  - Verify: both tests pass with `-tags etcd_integration`, and `go build ./...` without the tag does not compile the
+    package (`go list -tags '' ./store/etcdtest` reports no Go files).
+- [ ] 1.3 `store/contract_test.go` (untagged) with the memory harness, and `store/contract_etcd_test.go` (tagged)
+  with the etcd harness: `contractT`, the case table, and every case the `fact-store-contract` spec names. Run them
+  on the base commit and record the result per case and backend:
+  - memory: `go test -count=1 ./store/ -run TestStoreContract`
+  - etcd: the same with `-tags etcd_integration` and `ETCD_BIN`
+
+  A case can fail for one of two reasons. Either it needs D1, which does not exist yet: record "does not compile",
+  name the symbol, and stub nothing. Or the backend does not meet the contract: record the case, the backend and the
+  observed behaviour.
+- [ ] 1.4 The known-gap runner and recorder (D6) and `TestStoreContractKnownGapsAreStrict`, sub-cases `open gap
+  passes`, `closed gap fails` and `malformed entry fails`. Record them failing on the base commit.
+- [ ] 1.5 `TestStoreContractCoversEveryBackend`, sub-cases `backend without harness` and `harness without backend`
+  (tagged). Record it on the base commit, where it does not compile because `store.Backends` is missing.
+- [ ] 1.6 `TestDaemonsRefuseUnknownStoreBackend`: `cca server --store sqlite` and `cca agent --store sqlite` exit 1,
+  with a message naming `sqlite` and listing `memory, etcd`. Record it failing on the base commit; the base message
+  does not list the accepted backends.
+- [ ] 1.7 **Stop point (D8):** report the per-case results from 1.3 on both backends to the user.
+  - Classify each failure as a test bug or a product mismatch.
+  - Expected mismatches are `OverflowMarkerReachesIdleWatcher` on both backends (M305) and the three lease cases
+    on `memory` (D7).
+  - Any other mismatch: record the case, backend and evidence here, and wait for the user's decision before
+    section 2.
+
+## 2. Implementation
+
+- [ ] 2.1 The test mapping (D5): list every test in `store/conformance_test.go`, `store/memory_test.go`,
+  `store/etcd_test.go` and `store/memory_unchanged_put_test.go` as either moved (to which contract case) or staying
+  (and why). Record the table here; the reviewer checks it in 3.4.
+- [ ] 2.2 `store/backends.go` (D1): `Backend`, `BackendMemory`, `BackendEtcd`, `Backends()`, `ParseBackend`.
+  - Wire it into `cmd/cca`: the server and agent flag checks call `ParseBackend`, the `--store` help text is built
+    from `Backends()`, `createStateStoreFromServerConfig` switches on `Backend` and errors on anything else, and
+    `daemon_flags.go`, `store_config.go` and `server_secret_keys.go` use the constants.
+  - Verify: 1.5 and 1.6 pass, `go test ./cmd/cca/` passes, and `grep -n '"memory"\|"etcd"' cmd/cca/*.go` (non-test)
+    finds only flag text and messages, never a comparison.
+- [ ] 2.3 Known-gap entries (D6):
+  - `OverflowMarkerReachesIdleWatcher` on `memory` and `etcd` (M305).
+  - The three lease cases on `memory` (M310, per D7).
+  - Any entry the user decided at 1.7.
+
+  Verify: `TestStoreContract` passes on both backends, its output names every open gap with its milestone, and 1.4
+  passes.
+- [ ] 2.4 Move the store tests per 2.1: delete each moved copy, and put the staying etcd tests in
+  `store/etcd_test.go` and `store/etcd_snapshot_read_test.go` on the harness. Verify that `go test ./store/` and
+  `go test -tags etcd_integration ./store/` pass, and that no test in `store/` still reads `ETCD_ENDPOINT`.
+- [ ] 2.5 Move the other etcd tests onto the harness and delete their own start-up and port helpers:
+  - `security/token_signing_key_etcd_test.go`
+  - `cmd/cca/cluster_pki_etcd_test.go` (TLS options)
+  - `integration/snapshot_read_size_test.go`
+
+  Verify: each package passes with `-tags etcd_integration`, and
+  `grep -rn 'ETCD_ENDPOINT\|localhost:2379\|exec.Command(etcdBinary' --include=*_test.go .` finds nothing.
+- [ ] 2.6 CI (D4): `.github/workflows/test.yml`.
+  - `test` job: an etcd install step (pinned version, `sha256sum -c`, `ETCD_BIN` exported), then
+    `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...`.
+  - `lint` job: add `golangci-lint run --build-tags etcd_integration`.
+
+  Verify locally: `golangci-lint run --build-tags etcd_integration` reports 0 issues and the tagged `go test` command
+  passes with the local `ETCD_BIN`. The push run is checked in 3.3.
+- [ ] 2.7 Store documentation in code: `store/store.go`'s `StateStore` comment drops the SQLite claim (there is no
+  SQLite store) and points to the contract suite. Verify `go vet ./store/` passes and the comment is at most 4
+  lines.
+- [ ] 2.8 Docs:
+  - CLAUDE.md: the rule, one bullet under Independent Review, next to "What must always hold gets a test".
+  - `design/Anti-pattern.md`: the D3 exception for tagged test-harness packages.
+  - `design/TESTING.md`: a "Contract suites" section (the rule, the store suite, known gaps, running the etcd tier
+    locally with `ETCD_BIN`), and the Test Layers row for `test.yml` with the tag.
+  - `design/graphs/CI_GRAPH.md`: the `test` job and the etcd step.
+  - `design/graphs/EXTENSIBILITY_GRAPH.md`: the State Store section, with `store/backends.go` and the contract suite.
+  - `milestones.md`: file M310 (per D7) with its row and phase, in the bug order the user gives.
+
+  Verify: `go test -short ./integration/ -run DocCrossCheck` passes, and `openspec validate store-contract-suite
+  --strict` passes.
+
+## 3. Checks and review
+
+- [ ] 3.1 `gofmt -l .` is empty; `golangci-lint run` and `golangci-lint run --build-tags etcd_integration` report 0
+  issues each.
+- [ ] 3.2 `go test -race -short -count=1 ./...` passes, and so does the same run with `-tags etcd_integration` and the
+  local `ETCD_BIN`. Record both wall times and the number of `TestStoreContract` sub-tests per backend.
+- [ ] 3.3 Push runs on the user's push:
+  - The `test` job log shows the etcd install step and every `TestStoreContract/etcd/...` and
+    `TestStoreContract/memory/...` case run. Record the job's duration against the previous push's.
+  - The E2E push run passes.
+- [ ] 3.4 Independent review (CLAUDE.md).
+  - `code-reviewer` (correctness, with the Codex adversarial review, or Codex recorded as unavailable while its
+    usage limit applies).
+  - A separate patterns review against `design/Anti-pattern.md` and its references. It covers the D3 exception's
+    conditions, the 2.1 mapping (no moved test checks less than before), and D1's alternatives.
+  - The reviewer runs the new tests on the base commit and confirms they fail there.
+  - Record each finding as fixed or rejected with one line of reasoning. Stop after each round for the user; at most
+    2 rounds.
+- [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says
+  `full run`, and every daemon starts with `--store etcd`. Record the run ID and result.
+
+## Workflow follow-up
+
+- Release with `scripts/release.sh M304 <tag>` after 3.5.
+- Archive the change. Sync the specs: `fact-store-contract` is new, and `fact-store-writes` loses its memory-only
+  requirement. Validate all specs strictly.
+- Move Phase 304 and its row to `milestones-archive.md`.
+- M305 then writes its idle-marker fix against `OverflowMarkerReachesIdleWatcher`, and removes the two gap entries.

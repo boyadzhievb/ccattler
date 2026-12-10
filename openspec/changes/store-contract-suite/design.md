@@ -1,0 +1,246 @@
+# Design: Store Contract Suite (M304)
+
+## Context
+
+See proposal.md (Why). Current state the approach depends on:
+
+- **Backends.** `store.StateStore` has two backends: `MemoryStore` (`store/memory.go`) and `EtcdStore`
+  (`store/etcd.go`); `design/graphs/EXTENSIBILITY_GRAPH.md` §State Store lists both.
+  - `cca server` and `cca agent` pick one with `--store memory|etcd`. The flag is defined in
+    `cmd/cca/daemon_flags.go:111`; an `--endpoints` value implies `etcd`.
+  - The value is checked twice, at `command_server.go:247` and `command_agent.go:133`, and acted on in
+    `createStateStoreFromServerConfig` (`cmd/cca/helpers.go:161`). Any value other than `etcd` falls through to
+    memory there.
+  - `"memory"` and `"etcd"` are raw strings in about 15 places in `cmd/cca/`.
+- **Decorators.** `AuthorizedStore`, `PartitionedStore` and the job-marker guard wrap a backend. They are not
+  selectable backends.
+- **Existing etcd tests**, all behind `etcd_integration` and run by no workflow, use three different setups:
+  - `store/etcd_test.go` and `integration/snapshot_read_size_test.go` expect a running etcd at `ETCD_ENDPOINT` or
+    `localhost:2379`.
+  - `security/token_signing_key_etcd_test.go` and `cmd/cca/cluster_pki_etcd_test.go` each start their own etcd from
+    `ETCD_BIN` (or `etcd` on `PATH`) and fail when there is none.
+- **Precedent.** The runtime conformance suite (`runtime/conformance_test.go`) has a case table run per
+  implementation through a factory. Its list of implementations is kept by hand, and containerd's run skips when
+  containerd is missing. Both are things the new rule forbids.
+- **CI.** `test` is a required status check on `master` (also `lint`, `audit` and others). Its job runs
+  `go test -race -short -count=1 -timeout=5m ./...`. `lint` runs `golangci-lint run` without build tags, so the
+  tagged files are never linted.
+- **Clusters.** They install etcd from distribution packages (`deploy/ansible/roles/common/tasks/main.yml:136`). The
+  Go client is `go.etcd.io/etcd/client/v3` v3.7.2.
+
+No flow in `design/runtime-invariant-flows.md` changes. The suite proves guarantees that Flow 38 (a reconcile reads
+one snapshot) and every watch consumer rely on.
+
+## Goals / Non-Goals
+
+**Goals:**
+- One store contract, stated in `fact-store-contract` and proven by one suite on every backend production can select.
+- The backend list in one place, read by the daemons, the store selection and the suite.
+- One etcd test harness for the whole module, run in a required CI check.
+
+**Non-Goals:**
+- Changing any backend's behaviour. Mismatches the suite finds are recorded (D7, D8), not fixed here.
+- A generic contract framework shared with M306–M309: each component builds its own suite to the same rule.
+
+## Decisions
+
+### D1. The backend list is typed and lives in `store`
+
+`store/backends.go`:
+- `type Backend string`, with constants `BackendMemory = "memory"` and `BackendEtcd = "etcd"`.
+- `Backends() []Backend` returns them in a fixed order.
+- `ParseBackend(name string) (Backend, error)`. Its error names the value and lists the accepted ones
+  (`unknown store backend "sqlite" (accepted: memory, etcd)`).
+
+Production reads it:
+- Both flag checks call `ParseBackend`, which replaces the two duplicated `!= "memory" && != "etcd"` checks.
+- The `--store` help text is built from `Backends()`.
+- `createStateStoreFromServerConfig` switches on the typed value and returns an error for any other value, instead
+  of falling through to memory.
+- The other comparisons in `cmd/cca/` use the constants.
+
+The suite reads the same `Backends()`. A backend the daemons accept therefore cannot go without a contract run, and a
+harness cannot outlive its backend.
+
+*Alternative rejected:* a constructor registry (name → factory), like `network/dataplane_registry.go`. Building an
+`EtcdStore` needs the PKI and TLS resolution in `cmd/cca`. A registry would have to move that into `store` or pass a
+configuration bag through, and the coverage check needs only the names.
+
+*Alternative rejected:* finding implementations by scanning source for types that implement `StateStore`. The user
+excluded this explicitly. It would also count decorators and test fakes.
+
+### D2. The suite: a case table, one harness per backend
+
+`store/contract_test.go` (untagged):
+- `storeContractCases`: a list of named cases, each a function of a case context `contractT` and a harness. The case
+  names are the ones the spec cites.
+- `storeContractHarnesses`: a map from `Backend` to a harness. A harness can:
+  - `open` a fresh, isolated store;
+  - `compactThrough` a revision;
+  - report `shortestLeaseTTL`;
+  - fill a watch past its channel.
+- `TestStoreContract` runs every case on every registered harness as `TestStoreContract/<backend>/<case>`.
+- The memory harness registers itself in this file.
+
+`store/contract_etcd_test.go` (tagged) registers the etcd harness:
+- `open` starts a real etcd through the D3 harness and returns an `EtcdStore` on it.
+- `compactThrough` calls etcd's compaction.
+
+Each case gets its own etcd, so a compaction or a lease cannot reach another case. Startup costs about one second per
+case; the time is recorded in task 3.3, and if it is too slow the cases share one etcd per package run, keeping
+compaction cases isolated.
+
+Memory's `compactThrough` writes enough events under a scratch prefix to evict the history before the revision. That
+is how compaction happens in the memory store: the history ring holds 4096 events.
+
+`TestStoreContractCoversEveryBackend` is tagged, so it runs where both harnesses are compiled, in CI's tagged `test`
+job. It compares `Backends()` with the map's keys in both directions, using a check function that takes both lists,
+so the failure sub-cases can pass a fake backend or harness.
+
+*Alternative rejected:* passing `*testing.T` to cases, as the runtime suite does. D6 has to run a case and observe
+that it failed without failing the test. `testing.TB` cannot be implemented outside the `testing` package, so cases
+take a small interface `contractT` (`Helper`, `Errorf`, `Fatalf`, `Logf`, `Cleanup`, `Context`). `*testing.T`
+satisfies it, and so does D6's recorder.
+
+### D3. One etcd harness, in a tagged package (needs the user's approval: an exception to a code rule)
+
+Package `store/etcdtest`, every file tagged `//go:build etcd_integration`:
+- `Start(tb testing.TB, options ...Option) *Server` starts one single-member etcd on loopback ports, with a
+  `t.TempDir()` data directory, and waits until it answers.
+- The `Server` gives its client URL and a client. `t.Cleanup` kills the process and waits for it to exit.
+- Options cover what today's callers need: TLS serving and client CA files for `cmd/cca`'s PKI tests, and a name.
+- The binary comes from `ETCD_BIN`, else `etcd` on `PATH`. A missing binary fails the test with a message naming
+  `ETCD_BIN`; it never skips. `resolveEtcdBinary` takes the lookups as parameters so this can be tested.
+- These callers move to it:
+  - `store/etcd_test.go`;
+  - `store/etcd_snapshot_read_test.go`;
+  - `integration/snapshot_read_size_test.go`, which then no longer needs a running etcd;
+  - `security/token_signing_key_etcd_test.go`;
+  - `cmd/cca/cluster_pki_etcd_test.go`.
+
+  Their own start-up and port helpers are deleted. M270 uses the same package.
+
+**The rule this bends:** `design/Anti-pattern.md` says "Test-only helpers live in `_test.go` files". A `_test.go`
+file cannot be imported from another package, and five packages need the harness, so the alternatives are
+duplicates or an importable package.
+- The build tag keeps the package out of every production build: `go build ./...` and the release builds never
+  compile it.
+- Kubernetes (`k8s.io/apiserver/pkg/storage/testing`, `etcd3/testserver`) and Vault (`sdk/physical`'s
+  `ExerciseBackend`) do the same.
+- The exception is narrow and goes in `design/Anti-pattern.md`: an importable package is allowed for a test
+  harness only when every file carries a test-only build tag and a test is its only caller.
+
+*Alternatives rejected:*
+- One external etcd started by a script, with tests sharing it through `ETCD_ENDPOINT`. Compaction is store-wide,
+  and `go test ./...` runs packages in parallel, so one package's compaction case would compact watches other
+  packages are using. Local runs would also need manual setup.
+- A copy of the harness per package. The user asked for one harness.
+- Embedded etcd (`go.etcd.io/etcd/server/v3/embed`). It would add the whole etcd server module graph to `go.mod`
+  (more for govulncheck and Trivy to scan, and longer builds), and it tests a build of etcd that clusters do not run.
+
+### D4. CI uses a pinned etcd release, matched to the clusters
+
+- In `test.yml`'s `test` job, a step downloads `etcd-v<version>-linux-amd64.tar.gz` from etcd's GitHub release,
+  checks its SHA-256 against a value pinned in the workflow, and exports `ETCD_BIN`.
+- The version is the one the deploy cluster's distribution package runs. It is read on the deploy control-plane VM
+  in task 1.1 and recorded with the hash. The test step becomes
+  `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...`, a superset of today's run, so nothing
+  that ran before stops running.
+- The `lint` job adds `golangci-lint run --build-tags etcd_integration`.
+- The `test` job is already required, so the etcd tier becomes required with no change to branch protection (the
+  user's rule: change CI through workflow files, not admin commands).
+
+*Alternative rejected:* the runner's `etcd-server` package. Its version follows the Ubuntu runner image, not the
+clusters, and changes when GitHub updates the image.
+
+### D5. What the suite covers, and what happens to today's tests
+
+The cases are the spec's scenarios (`fact-store-contract`). For each existing test:
+- **It moves.** A store-agnostic test becomes a contract case, and its old copy is deleted. This covers the cases in
+  `store/conformance_test.go`, `store/memory_test.go` and `store/etcd_test.go` that the spec covers, plus
+  `TestMemoryStoreTransactionUnchangedPutBumpsRevision`.
+- **It stays.** An implementation-specific test stays where it is, with its reason. Examples: the history ring's
+  wraparound, etcd key-prefix isolation, the etcd write limiter and snapshot-read size tests, and the memory replay
+  test of `fact-store-watches`, whose requirement is about the memory store.
+
+Task 2.1 records the full mapping. A moved test's contract case must check everything the old test checked, and the
+reviewer verifies this.
+
+### D6. Known gaps are strict entries
+
+- `storeContractKnownGaps` lists entries of {backend, case, milestone, reason}.
+- For an entry, the runner runs the case against a recorder implementing `contractT`. `Fatalf` ends the case
+  through `runtime.Goexit` in its own goroutine, as `testing` does.
+  - If the recorder saw a failure, the sub-test passes and logs `known gap (M305): <reason>`.
+  - If it saw none, the sub-test fails: `known gap … now passes on <backend>: remove the entry`.
+- An entry without a milestone, or naming an unknown case or backend, fails `TestStoreContractKnownGapsAreStrict`.
+
+The entries known before apply:
+- `OverflowMarkerReachesIdleWatcher` on `memory` and on `etcd`, for M305.
+- The lease cases on `memory`, per D7.
+
+### D7. The memory store's leases (needs the user's decision)
+
+Seen in `store/memory.go:577-595`:
+- `GrantLease` returns a new revision and advances the store revision.
+- `PutWithLease` ignores the lease, so the fact does not report it.
+- `RenewLease` returns 900 and checks nothing.
+- `RevokeLease` deletes nothing.
+- Nothing expires.
+
+The only production user is the keyring replica report (`security/envelope_codec.go:260-280`), and in `cca run` its
+reports never expire.
+
+**Recommended:** a new bug milestone, M310 — The Memory Store's Leases Never Expire, filed when this proposal is
+approved. The three lease cases are known gaps on `memory` for M310. M304 stays infrastructure, and the bug takes
+its place in the bugs-first order.
+
+*Alternative:* implement lease expiry in the memory store here. That means a lease table, an expiry loop stopped by
+`Close`, revoke deleting the keys, and the lease ID on facts: about 120 lines of product change inside a test
+milestone.
+
+### D8. Anything else the suite finds stops the work
+
+When a case fails on a backend, the failure is classified first (CLAUDE.md, "Classify a failed check").
+- A test bug is fixed in the test.
+- A product mismatch is recorded in tasks.md, and work stops for the user's decision. The default proposal is a
+  strict known-gap entry plus its own bug milestone. No mismatch is fixed silently, and no case is weakened to pass.
+
+## Store keys
+
+The change writes no production key. The cases write only under per-case prefixes in a fresh memory store or a
+per-case etcd, so there are no other writers to fence.
+
+## Failure cases
+
+| Case | What happens |
+|---|---|
+| No etcd binary locally, with the tag | Each etcd test fails with "set ETCD_BIN or put etcd on PATH". Without the tag, the memory cases run. |
+| etcd does not answer within the start timeout | The test fails, naming the client URL and etcd's last error. The process is killed in cleanup. |
+| Download hash mismatch in CI | The install step fails before any test runs. |
+| A case fails on one backend only | It is a contract mismatch, handled by D8. |
+| A known gap is fixed (for example by M305) | Its entry fails the suite until it is removed, in the fixing milestone's change. |
+| A new backend is added to `Backends()` | The tagged coverage test fails until it has a harness. |
+| A port taken between choosing and starting etcd | etcd fails to start, and the harness reports its stderr. A retry with new ports is allowed once, and logged. |
+
+## Risks / Trade-offs
+
+- [Per-case etcd start-up lengthens the `test` job] → measured in task 3.3. The timeout goes to 10 minutes. D2 has
+  a fallback: one etcd per package run, with compaction cases isolated.
+- [The suite finds many mismatches at once] → D8 stops the work and asks; M304 never turns into a set of store fixes.
+- [Lease expiry cases are slow (etcd's minimum TTL is a few seconds)] → one short TTL per case, and the expiry
+  cases are few.
+- [A pinned etcd version drifts from the clusters'] → the version and hash sit in one place in `test.yml`.
+  `design/TESTING.md` says to update them when the clusters' distribution moves.
+- [The D3 exception grows into general test-helper packages] → the exception text requires a test-only build tag on
+  every file and only test callers, and the patterns review checks it.
+
+## Migration Plan
+
+Tests and CI only, plus the typed backend names in `cmd/cca`, which keep the same accepted values. There is nothing
+to migrate on a cluster. Rollback is a revert.
+
+## Open Questions
+
+- The etcd version and SHA-256 pinned in CI are read on the deploy cluster in task 1.1. They don't change the
+  approach.
