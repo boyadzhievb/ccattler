@@ -91,6 +91,11 @@ Milestone M303. Design: [design.md](design.md). Spec delta:
     byte-for-byte comparison over all 83 rows is the evidence for the script as it is, and neither is worth an
     unrelated refactor or a saved read of a small file. Then a patterns-only round 2 on the rework diff only; no Codex
     (usage limit is unavailable review infrastructure, not a review), correctness already approved.
+  - Rework P1-P4 (test file only, scripts/release.sh untouched): `readProjectFile` for the script, one
+    `defaultReleaseFixtureRows()`, `writeFixtureFile` with the 3 mode constants removed (script copy runs as `bash
+    <path>`, no exec bit needed), one shared `releaseFixtureOlderEntryBody`; assertions unchanged. gofmt empty,
+    golangci-lint "0 issues", `-run TestReleaseScript -v` 3 tests and 9 sub-tests PASS, `go test -short -count=1
+    ./integration/` ok.
 - [ ] 3.6 Closing run: a full Deploy Testbed run (job summary `full run`) on the commit that holds M303, dispatched by
   the user. Record the run ID.
 

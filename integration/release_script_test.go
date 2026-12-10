@@ -17,15 +17,6 @@ import (
 	"testing"
 )
 
-// releaseFixtureDirectoryMode is the permission of directories the fixture creates.
-const releaseFixtureDirectoryMode = 0o750
-
-// releaseFixtureFileMode is the permission of the fixture's text files.
-const releaseFixtureFileMode = 0o600
-
-// releaseFixtureScriptMode is the permission of the fixture's copy of release.sh.
-const releaseFixtureScriptMode = 0o700
-
 // releaseFixtureDatePlaceholder stands for the release date in expected texts;
 // the comparison matches it against a YYYY-MM-DD pattern.
 const releaseFixtureDatePlaceholder = "RELEASEDATEPLACEHOLDER"
@@ -61,19 +52,27 @@ const (
 // as in the real file (the script inserts its entry after line 3).
 const releaseFixtureChangelogHeader = "# Changelog\n\nAll notable releases of CCattler are documented here.\n"
 
+// releaseFixtureOlderEntryBody is the body of the older changelog entry, below its header line.
+const releaseFixtureOlderEntryBody = "\n\n**2026-12-01** — Old Thing.\n\n- **Old Thing** (M9) — Did the old thing.\n\n---\n"
+
 // releaseFixtureOlderEntryLatest is the older changelog entry, marked latest, before a release.
-const releaseFixtureOlderEntryLatest = "## v1.1.0-beta <Badge type=\"tip\" text=\"latest\" /> {#v1-1-0-beta}\n\n" +
-	"**2026-12-01** — Old Thing.\n\n- **Old Thing** (M9) — Did the old thing.\n\n---\n"
+const releaseFixtureOlderEntryLatest = "## v1.1.0-beta <Badge type=\"tip\" text=\"latest\" /> {#v1-1-0-beta}" +
+	releaseFixtureOlderEntryBody
 
 // releaseFixtureOlderEntryPlain is the older changelog entry after a release removed its latest badge.
-const releaseFixtureOlderEntryPlain = "## v1.1.0-beta {#v1-1-0-beta}\n\n" +
-	"**2026-12-01** — Old Thing.\n\n- **Old Thing** (M9) — Did the old thing.\n\n---\n"
+const releaseFixtureOlderEntryPlain = "## v1.1.0-beta {#v1-1-0-beta}" + releaseFixtureOlderEntryBody
 
 // releaseFixtureNewHeader is the changelog header a release of releaseFixtureTag writes.
 const releaseFixtureNewHeader = "## v1.2.0-beta <Badge type=\"tip\" text=\"latest\" /> {#v1-2-0-beta}\n\n"
 
 // releaseFixtureCommitBody is the body of the bookkeeping commit, unchanged by M303.
 const releaseFixtureCommitBody = "Update CLAUDE.md status, generate changelog entry from milestones.md."
+
+// defaultReleaseFixtureRows returns the milestone rows of the default fixture
+// (M10 and M11), a new slice on each call so no test can change another's rows.
+func defaultReleaseFixtureRows() []string {
+	return []string{releaseFixtureFirstRow, releaseFixtureSecondRow}
+}
 
 // releaseFixtureFiles lists the fixture files a refused release must leave unchanged.
 var releaseFixtureFiles = []string{"CLAUDE.md", "milestones.md", "website/changelog.md"}
@@ -105,42 +104,32 @@ func newReleaseFixture(testContext *testing.T, milestoneRows []string) *releaseF
 		repositoryDirectory: filepath.Join(temporaryRoot, "repository"),
 		homeDirectory:       filepath.Join(temporaryRoot, "home"),
 	}
-	scriptContents, readError := os.ReadFile(filepath.Join(projectRoot, "scripts", "release.sh"))
-	if readError != nil {
-		testContext.Fatalf("read scripts/release.sh: %v", readError)
-	}
+	// The copy needs no exec bit: runReleaseScript runs it as "bash <path>".
+	scriptContents := readProjectFile(testContext, "scripts/release.sh")
 	claudeContents := strings.Replace(releaseFixtureClaudeTemplate, "STATUSLINE", releaseFixtureInitialStatus, 1)
 	milestonesContents := releaseFixtureMilestonesHeader + strings.Join(milestoneRows, "\n") + "\n"
-	fixture.writeFile(testContext, "scripts/release.sh", string(scriptContents), releaseFixtureScriptMode)
-	fixture.writeFile(testContext, "CLAUDE.md", claudeContents, releaseFixtureFileMode)
-	fixture.writeFile(testContext, "milestones.md", milestonesContents, releaseFixtureFileMode)
-	fixture.writeFile(testContext, "website/changelog.md",
-		releaseFixtureChangelogHeader+releaseFixtureOlderEntryLatest, releaseFixtureFileMode)
-	if mkdirError := os.MkdirAll(fixture.homeDirectory, releaseFixtureDirectoryMode); mkdirError != nil {
-		testContext.Fatalf("create fixture home: %v", mkdirError)
-	}
+	writeFixtureFile(testContext, fixture.path("scripts/release.sh"), []byte(scriptContents))
+	writeFixtureFile(testContext, fixture.path("CLAUDE.md"), []byte(claudeContents))
+	writeFixtureFile(testContext, fixture.path("milestones.md"), []byte(milestonesContents))
+	writeFixtureFile(testContext, fixture.path("website/changelog.md"),
+		[]byte(releaseFixtureChangelogHeader+releaseFixtureOlderEntryLatest))
+	// An empty global git config creates the isolated HOME and documents that it holds no settings.
+	writeFixtureFile(testContext, filepath.Join(fixture.homeDirectory, ".gitconfig"), nil)
 	fixture.runGit(testContext, "init", "-q", "-b", "master")
 	fixture.runGit(testContext, "add", "-A")
 	fixture.runGit(testContext, "commit", "-q", "-m", "fixture: initial state")
 	return fixture
 }
 
-// writeFile writes contents to a path relative to the fixture repository.
-func (fixture *releaseFixture) writeFile(testContext *testing.T, relativePath, contents string, fileMode os.FileMode) {
-	testContext.Helper()
-	absolutePath := filepath.Join(fixture.repositoryDirectory, relativePath)
-	if mkdirError := os.MkdirAll(filepath.Dir(absolutePath), releaseFixtureDirectoryMode); mkdirError != nil {
-		testContext.Fatalf("create directory for %s: %v", relativePath, mkdirError)
-	}
-	if writeError := os.WriteFile(absolutePath, []byte(contents), fileMode); writeError != nil { //nolint:gosec // fixture path built by the test
-		testContext.Fatalf("write %s: %v", relativePath, writeError)
-	}
+// path returns the absolute path of a path relative to the fixture repository.
+func (fixture *releaseFixture) path(relativePath string) string {
+	return filepath.Join(fixture.repositoryDirectory, relativePath)
 }
 
 // readFile returns the contents of a path relative to the fixture repository.
 func (fixture *releaseFixture) readFile(testContext *testing.T, relativePath string) string {
 	testContext.Helper()
-	fileContents, readError := os.ReadFile(filepath.Join(fixture.repositoryDirectory, relativePath)) //nolint:gosec // fixture path built by the test
+	fileContents, readError := os.ReadFile(fixture.path(relativePath)) //nolint:gosec // fixture path built by the test
 	if readError != nil {
 		testContext.Fatalf("read %s: %v", relativePath, readError)
 	}
@@ -273,7 +262,7 @@ func assertReleaseWritten(testContext *testing.T, fixture *releaseFixture, expec
 // every written text with what release.sh wrote before M303, byte for byte.
 func TestReleaseScriptKeepsOneMilestoneOutput(testContext *testing.T) {
 	testContext.Parallel()
-	fixture := newReleaseFixture(testContext, []string{releaseFixtureFirstRow, releaseFixtureSecondRow})
+	fixture := newReleaseFixture(testContext, defaultReleaseFixtureRows())
 	if scriptOutput, succeeded := fixture.runReleaseScript("M10", releaseFixtureTag); !succeeded {
 		testContext.Fatalf("release.sh M10 %s failed:\n%s", releaseFixtureTag, scriptOutput)
 	}
@@ -328,7 +317,7 @@ func TestReleaseScriptReleasesSeveralMilestones(testContext *testing.T) {
 	for _, testCase := range testCases {
 		testContext.Run(testCase.name, func(subTestContext *testing.T) {
 			subTestContext.Parallel()
-			fixture := newReleaseFixture(subTestContext, []string{releaseFixtureFirstRow, releaseFixtureSecondRow})
+			fixture := newReleaseFixture(subTestContext, defaultReleaseFixtureRows())
 			scriptOutput, succeeded := fixture.runReleaseScript(testCase.milestoneList, releaseFixtureTag)
 			if !succeeded {
 				subTestContext.Fatalf("release.sh %s %s failed:\n%s", testCase.milestoneList, releaseFixtureTag, scriptOutput)
@@ -355,7 +344,7 @@ func TestReleaseScriptRefusesWithoutWriting(testContext *testing.T) {
 	}{
 		{name: "unknown milestone", milestoneLists: []string{"M10,M12"}, tag: releaseFixtureTag,
 			expectedMessages: []string{"M12", "not found"}},
-		{name: "two rows", milestoneRows: []string{releaseFixtureFirstRow, releaseFixtureSecondRow, duplicateSecondRow},
+		{name: "two rows", milestoneRows: append(defaultReleaseFixtureRows(), duplicateSecondRow),
 			milestoneLists: []string{"M10,M11"}, tag: releaseFixtureTag, expectedMessages: []string{"M11", "rows"}},
 		{name: "malformed list", milestoneLists: []string{"M10,,M11", "M10,", "m10", "M10 ,M11"},
 			tag: releaseFixtureTag, messageNamesList: true},
@@ -370,8 +359,8 @@ func TestReleaseScriptRefusesWithoutWriting(testContext *testing.T) {
 			expectedMessages: []string{"tag must be", "1.2.0"}},
 		{name: "dirty tree", milestoneLists: []string{"M10,M11"}, tag: releaseFixtureTag,
 			prepareFixture: func(subTestContext *testing.T, fixture *releaseFixture) {
-				fixture.writeFile(subTestContext, "milestones.md",
-					fixture.readFile(subTestContext, "milestones.md")+"uncommitted line\n", releaseFixtureFileMode)
+				writeFixtureFile(subTestContext, fixture.path("milestones.md"),
+					[]byte(fixture.readFile(subTestContext, "milestones.md")+"uncommitted line\n"))
 			},
 			expectedMessages: []string{"dirty"}},
 	}
@@ -380,7 +369,7 @@ func TestReleaseScriptRefusesWithoutWriting(testContext *testing.T) {
 			subTestContext.Parallel()
 			milestoneRows := testCase.milestoneRows
 			if milestoneRows == nil {
-				milestoneRows = []string{releaseFixtureFirstRow, releaseFixtureSecondRow}
+				milestoneRows = defaultReleaseFixtureRows()
 			}
 			for _, milestoneList := range testCase.milestoneLists {
 				expectedMessages := testCase.expectedMessages
