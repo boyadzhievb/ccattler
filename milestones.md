@@ -323,7 +323,10 @@ Found on 2026-12-08 by the M296 implementer; verified in the code.
   ends with the overflow marker, like live delivery (M230 12.2).
 
 Recorded 2026-12-08 under the bugs-first rule; not part of M296. Bundled with M266 (user decision 2026-12-09): it
-goes into M266's change `agent-unchanged-state-writes` (see "Bug bundles" above the table).
+goes into M266's change `agent-unchanged-state-writes` (see "Bug bundles" above the table). OpenSpec change:
+[`agent-unchanged-state-writes`](openspec/changes/agent-unchanged-state-writes/), design D4 and D5, approved by the
+user on 2026-12-10: a replay that does not fit delivers only the overflow marker, at once, never part of the replay
+(not the "ends with the marker" wanted above).
 
 ### Phase 299 — The Tenant Garbage Collector Is Documented but Never Runs (M299, bug)
 
@@ -608,8 +611,10 @@ Found in the M262 testbed check (2026-11-23), verified in the code. Every runnin
 
 Wanted: the agent skips the transaction when the stored state already equals the observed state (Kubernetes' kubelet status manager only patches a changed pod status); the memory store's transactions behave like etcd's for unchanged puts (a new revision and a watch event), or a shared test store does, so write loops show up in unit tests, and every existing test still passes or its write loop gets fixed; a test counts agent state writes over several cycles with nothing changing. Check other `Transaction` callers that put unchanged values.
 
-OpenSpec change: [`agent-unchanged-state-writes`](openspec/changes/agent-unchanged-state-writes/) (checklist in its `tasks.md`). Proposed 2026-11-23: the agent compares before it writes (D1), the controller runner drops puts whose value equals the scanned one, like the Kubernetes API server's no-op update (D2), and the memory store treats unchanged puts in transactions as etcd does (D3). Not yet approved; M298 (memory
-store replay overflow) joins this change (bug bundle 2, user decision 2026-12-09).
+OpenSpec change: [`agent-unchanged-state-writes`](openspec/changes/agent-unchanged-state-writes/) (checklist in its `tasks.md`). Proposed 2026-11-23: the agent compares before it writes (D1), the controller runner drops puts whose value equals the scanned one, like the Kubernetes API server's no-op update (D2), and the memory store treats unchanged puts in transactions as etcd does (D3). M298 (memory store replay
+overflow) joins this change (bug bundle 2, user decision 2026-12-09). Revised 2026-12-10 against today's code (the
+agent puts state and node, M267) and approved by the user on 2026-12-10, with D4 (a replay is delivered whole or
+replaced by one overflow marker) and D5 (consumers resync on the marker; the event projector releases the old watch).
 
 ### Phase 264 — Install Docs Have No Upgrade Step and Bury the Main Path (M264, docs)
 
@@ -1246,7 +1251,7 @@ Testbed run and one release; its proposal names every milestone it closes, and t
 design questions stay with the user in the bundle's proposal.
 1. M265 alone: one reconcile reads one revision (guarantee C1 of M269). **Released v1.110.0-beta (2026-12-09).**
 2. M266 + M298: the memory store behaves like etcd (unchanged puts in transactions, replay overflow). M266's
-   unapproved proposal `agent-unchanged-state-writes` is extended with M298.
+   proposal `agent-unchanged-state-writes` is extended with M298. **Approved 2026-12-10; in implementation.**
 3. M249 + M250: `cca login` and `--help` (`command_login.go`, `command_user.go`).
 4. M242 + M252 + M263: apply checks names, images and defaults (M263 is BREAKING).
 5. M294 + M253: deployment tooling (the Ansible join token, Lima through `cca init` and `setup.sh`).

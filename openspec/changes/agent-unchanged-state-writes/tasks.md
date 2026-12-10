@@ -1,47 +1,86 @@
 # Tasks
 
-Milestone M266. Design: [design.md](design.md). Spec delta: [specs/fact-store-writes/spec.md](specs/fact-store-writes/spec.md).
+Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec deltas:
+[specs/fact-store-writes/spec.md](specs/fact-store-writes/spec.md),
+[specs/fact-store-watches/spec.md](specs/fact-store-watches/spec.md).
 
 ## 1. Tests first (record each failing before section 2)
 
 - [ ] 1.1 `TestMemoryStoreTransactionUnchangedPutBumpsRevision` (store): unchanged put in a transaction → new
   revision and a put event; sub-case `plain put skips` → `Put` of the same value keeps the revision, no event.
   Record the failure of the first part.
-- [ ] 1.2 `TestAgentDoesNotRewriteUnchangedInstanceState` (agent): count puts/events on
-  `observed/instance/{id}/state` over five reconcile cycles of a running instance with nothing changing → 0; sub-case
-  `changed state is written` (stored `starting`, observed running → one write). Use a store that shows unchanged
-  transactional puts (the plain memory store after 2.3; before it, record the failure with a counting wrapper on
-  `Transaction`).
+- [ ] 1.2 `TestAgentDoesNotRewriteUnchangedInstanceState` (agent), through a wrapper that counts `Transaction` calls
+  and the puts in them (the memory store hides unchanged transactional puts until 2.3): five cycles of a running
+  instance with nothing changing → no put of `state` or `node` and no publish transaction; sub-case `changed state is
+  written` (stored `starting`, observed running → one state put, no node put); sub-case `only the changed fact is
+  written` (stored IP differs → only the IP is put, with the state revision compare and the placement guard). Record
+  the failures.
 - [ ] 1.3 `TestRunnerDropsUnchangedPuts` (controllers): a test controller proposes an unchanged and a new put → only
   the new key is written and no event for the unchanged key; sub-case `nothing left` → no transaction is sent (count
-  `Transaction` calls on a wrapper). Record the failures.
+  `Transaction` calls on a wrapper) and the controller's pending post-commit operation runs (the test controller
+  implements `PostCommitController`). Record the failures.
+- [ ] 1.4 `agent/instance_write_audit_test.go`: remove the state-and-node exemption from `checkNoUnchangedPuts`, so
+  `TestPublishRuleHoldsWhenAnyWriteFails` checks every committed put. Record its failure (unchanged state and node
+  puts). This tightens an existing test; it is never loosened again.
+- [ ] 1.5 `TestWatchReplayLongerThanBufferSignalsOverflow` (store, memory store with a small channel set through
+  `SetWatchChannelBufferSize`): sub-cases `below capacity` (every event, in order, no marker) and `exactly capacity`
+  (all N, in order, no marker); main case, N + 1 writes and an idle store → the first event is `EventOverflow`,
+  received within a timeout with no further write, and no replay event; sub-case `live events follow the marker` →
+  marker, then the new write. Record the failures (main case and live sub-case).
+- [ ] 1.6 `TestEventProjectorResyncsWhenReplayOverflows` (controllers) and `TestTeamWatchEndsWhenReplayOverflows`
+  (api), as in the `fact-store-watches` consumer scenarios, each on a memory store with a small channel; the cancelled
+  old watch is observed through a store wrapper that records each watch's context. Record the failures.
 
 ## 2. Implementation
 
-- [ ] 2.1 D1: `publishInstanceStateUnlessStopped` returns true without a transaction when the stored state equals the
-  observed state; doc comment updated (≤ 4 lines).
+- [ ] 2.1 D1: `publishInstanceStateUnlessStopped` leaves out the state put when its read's value equals the observed
+  state, and the node put when the stored node already names this node (`dropNoOpChanges`); with nothing left it
+  returns true without a transaction; otherwise one transaction as today (state revision compare, placement guard).
+  Doc comment updated (≤ 4 lines).
 - [ ] 2.2 D2: `dropUnchangedPuts(changes, allFacts)` in `controllers/runner.go`, called after `enforceWriteDomain` and
-  before `validateAndCapChanges`; scanned values looked up in a map. Before wiring it, grep every controller's
-  `store.OpPut` changes for values that are timestamps or counters meant to bump a revision; record the result here.
+  before `validateAndCapChanges`; scanned values looked up in a map; when nothing is left, return as for a reconcile
+  with no changes (post-commit operations run). Before wiring it, grep every controller's `store.OpPut` changes for
+  values that are timestamps or counters meant to bump a revision; record the result here.
 - [ ] 2.3 D3: `MemoryStore` transactions treat an unchanged put as a write (new mod revision, same create revision, a
   put event; `transactionWouldMutateState` true). `MemoryStore.Put` unchanged. Remove `etcdLikeStore` from
   `scheduler/unplaced_facts_test.go` and run its test on the plain memory store.
 - [ ] 2.4 Run `go test -count=1 ./...`. For every test that now fails, record here: test, cause, **loop fixed** or
   **test adjusted**, one line each. Stop and report to the main session if more than about ten tests fail or the
   causes reach unrelated subsystems.
-- [ ] 2.5 Docs: graphs (CALL_GRAPH and INSTANCE_LIFECYCLE_GRAPH for the agent, CONTROLLER_DATA_FLOW_GRAPH, HA_GRAPH
-  and EXTENSIBILITY_GRAPH for the runner), runtime-invariant-flows Flow 34 "Agent state publish" line (only when
-  changed).
+- [ ] 2.5 D4: `MemoryStore.Watch` collects the matching replay under `eventMutex`; it sends all of it when it fits
+  the channel, else one `EventOverflow` and no replay event; then registers the watcher as today.
+  `SetWatchChannelBufferSize` raises a value below 1 to 1. The `Watch` and `WatchOption.StartRevision` doc comments in
+  `store/store.go` state the rule and the consumer's duty (drop the stream, resync from a fresh snapshot, open a new
+  watch).
+- [ ] 2.6 D5: `EventProjector.watchPrefixWithReconnect` opens each watch on a child context and cancels it when it
+  stops reading that watch (marker, closed channel).
+- [ ] 2.7 Consumer audit (D5): grep every `StartRevision` use outside `store/` and every production `Watch` wrapper.
+  Today: `tenant/team_fact_stream.go:93` (team watch) and `controllers/event_projector.go:96` (projector);
+  `security.AuthorizedStore` and `chaos.PartitionedStore` return the inner channel unchanged. For each consumer
+  record: it treats `EventOverflow` as its first event as a broken stream (its 1.6 test), it resyncs from a fresh
+  snapshot and opens a new watch, it releases the old watch (for the team watch: confirm that ending the stream
+  cancels the store watch's context). A consumer or wrapper that fails one of these and needs more than the D5-sized
+  change: stop and report to the main session.
+- [ ] 2.8 Docs: graphs (CALL_GRAPH and INSTANCE_LIFECYCLE_GRAPH for the agent and `MemoryStore.Watch`;
+  CONTROLLER_DATA_FLOW_GRAPH, HA_GRAPH and EXTENSIBILITY_GRAPH for the runner and the event projector; AUTHZ_GRAPH for
+  the team watch, where they describe the changed behaviour); runtime-invariant-flows Flow 34 "Agent state publish"
+  line (only what changed), Flow 35 audit text (state and node no longer excepted), Flow 25 close frame (a replay that
+  does not fit).
 
 ## 3. Checks
 
-- [ ] 3.1 gofmt, golangci-lint, `go test -count=1 ./...`, `-race` on `store`, `agent`, `controllers`, `scheduler`.
+- [ ] 3.1 gofmt, golangci-lint, `go test -count=1 ./...`, `-race` on `store`, `agent`, `controllers`, `scheduler`,
+  `api`, `tenant`.
 - [ ] 3.2 Deploy cluster by hand, `deploy-run:unchanged-state-writes`, on the cluster a push run leaves:
-  `cca watch observed/instance/` for 20 s with nothing applied → no `state` key put more than once; then
+  `cca watch observed/instance/` for 20 s with nothing applied → no `state` or `node` key put more than once; then
   `cca watch derived/` for 20 s → no key put more than once without a visible cause. Record commands and output here.
-- [ ] 3.3 Independent review (CLAUDE.md): `code-reviewer` (Opus, effort high) on the milestone diff against this
-  design and the spec, including the patterns review against `design/Anti-pattern.md`. Record each finding as fixed
-  or rejected, with one line of reasoning.
-- [ ] 3.4 Closing full Deploy Testbed run (job summary says `full run`). Record the run ID.
-- [ ] 3.5 Update the milestones.md M266 row to the final scope, link this change from Phase 266, archive (syncing
-  `fact-store-writes`), release with `scripts/release.sh`.
+- [ ] 3.3 Push E2E run on the implementation commit. Record the run ID and result.
+- [ ] 3.4 Independent review (CLAUDE.md): `code-reviewer` (Opus, effort high) on the milestone diff against this
+  design and both spec deltas, with its Codex adversarial review; then the patterns review of the diff against
+  `design/Anti-pattern.md` and its references. No `security-audit`: no auth, secrets, enrollment or network-facing
+  change. Record each finding as fixed or rejected, with one line of reasoning; stop after each round for the user's
+  go (at most two rounds).
+- [ ] 3.5 Closing full Deploy Testbed run (job summary says `full run`). Record the run ID.
+- [ ] 3.6 Update the milestones.md M266 and M298 rows to the final scope, link this change from Phases 266 and 298,
+  release with `scripts/release.sh`, archive (syncing `fact-store-writes` and `fact-store-watches`), move both phases
+  to milestones-archive.md.
