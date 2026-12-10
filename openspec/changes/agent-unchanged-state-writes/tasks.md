@@ -202,6 +202,33 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
   references (docs and test code only, no production change); then a short patterns-only round 2 limited to the
   rework diff (no correctness or security re-review: correctness approved and no production code changes); then
   push, 3.3 and 3.5.
+  **Round 1 rework (`lead-developer`, commit a0ddcc2, test code and docs only):**
+  - P1 **fixed**: every runner.go and memory.go citation the diff shifted, each checked with `grep -n` against the
+    code: CONTROLLER_DATA_FLOW_GRAPH (Run :207 … executePendingPostCommitOperations :594, memory.go :318, constants
+    table +1), EXTENSIBILITY_GRAPH 485-531 (also its pre-existing setupControllerWatches/forwardWatchEvents/
+    runReconcileSelectLoop numbers, now :311/:324/:363), HA_GRAPH 166-222 and constants table; also the same +1
+    shift in OBSERVABILITY_GRAPH (runner.go:26/:30 → 27/31) and BACKUP_GRAPH (runner.go:30 → 31). A scratchpad
+    script (check_runner_refs.sh) lists no remaining mismatch in the three graphs (4 hits, all other files' lines).
+  - Pre-existing references **fixed**: AUDIT_GRAPH event projector (Run :51, projectEvent :177, classify :232, enrich
+    :191, resyncFromScan :157, reconnect :81, watchReconnectBackoff :45, runner.go:219 for the projector start),
+    OBSERVABILITY_GRAPH (Run :51, resync :157, projectEvent :177, classify :232, enrich :191, backoff :45, runner
+    metrics 71-103, runSingleController :249, RecordReconciliation in computeReconciliationChanges :537),
+    INSTANCE_LIFECYCLE_GRAPH takeWholeGroups runner.go:768. Not touched (same kind, outside the list):
+    EXTENSIBILITY_GRAPH 390/409/410/411 store/memory.go numbers (unchanged by this diff).
+  - P2 **fixed**: `comparesKey(compares, key)` in `agent/instance_write_audit_test.go`, used by
+    `isStatePublishWrite`, `publishTransactionsOf`, the placement-guard check of
+    `TestAgentDoesNotRewriteUnchangedInstanceState`, `targetPublishingStore` and `moveAfterSourceStateStore`; same
+    predicates, no assertion changed.
+  - P3a **fixed**: one `TransactionRecordingStore` (`controllers/transaction_recording_store_test.go`, package
+    controllers, exported only to the test binary as in Go's export_test pattern, because
+    `job_marker_deletion_test.go` is package `controllers_test`) records each transaction's success branch and each
+    direct Delete; `TestRunnerDropsUnchangedPuts` uses `SentTransactions`, `assertMarkerDeletedWithMapping` derives
+    the deleted keys per transaction (`deletedKeysOf`) and uses `DirectDeletes`; same checks.
+  - Evidence on a0ddcc2: gofmt clean, `go vet` clean, `golangci-lint run ./...` 0 issues; `go test -count=1 ./agent/
+    ./controllers/` ok; `-race` on both ok; `go test -count=1 ./...` exit 0 (20 packages ok). The touched tests
+    (`TestRunnerDropsUnchangedPuts`, `TestJobMarkerIsDeletedOnlyWithItsMapping`, `TestAgentDoesNotRewriteUnchangedInstanceState`,
+    `TestSourcePublishNeverOverwritesTargetIP`, `TestSourceAgentMarksMovedInstancePending`,
+    `TestStartingPublishIdentifiedByItsTransaction`) PASS in `-v` runs.
 - [ ] 3.5 Closing full Deploy Testbed run (job summary says `full run`). Record the run ID.
 - [ ] 3.6 Update the milestones.md M266 and M298 rows to the final scope, link this change from Phases 266 and 298,
   release with `scripts/release.sh`, archive (syncing `fact-store-writes` and `fact-store-watches`), move both phases
