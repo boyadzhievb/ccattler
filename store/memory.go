@@ -140,7 +140,10 @@ type MemoryStore struct {
 	// currentRevision is the store-global monotonically increasing revision counter.
 	currentRevision atomic.Int64
 	// eventMutex serializes event history appends, watcher delivery, and
-	// watcher registration/removal to preserve causal event ordering.
+	// watcher registration/removal. Lock order: dataMutex, then eventMutex,
+	// never the reverse. A writer takes eventMutex before it releases
+	// dataMutex (releaseDataLockAndDeliver), so events reach the history and
+	// the watchers in revision order (M304 task 2.10).
 	eventMutex sync.Mutex
 	// activeWatchers is the list of currently registered watch subscriptions.
 	activeWatchers []factWatcher
@@ -213,9 +216,7 @@ func (memStore *MemoryStore) Put(_ context.Context, key string, value []byte) (i
 
 	newRevision := memStore.currentRevision.Add(1)
 	event := memStore.applyPut(key, value, newRevision)
-	memStore.dataMutex.Unlock()
-
-	memStore.broadcastEvent(event)
+	memStore.releaseDataLockAndDeliver([]Event{event})
 	return newRevision, nil
 }
 
@@ -278,9 +279,7 @@ func (memStore *MemoryStore) Delete(_ context.Context, key string) error {
 
 	deletedFact := Fact{Key: key, Revision: newRevision}
 	event := Event{Type: EventDelete, Fact: deletedFact, Prev: &previousFact}
-	memStore.dataMutex.Unlock()
-
-	memStore.broadcastEvent(event)
+	memStore.releaseDataLockAndDeliver([]Event{event})
 	return nil
 }
 
@@ -485,13 +484,7 @@ func (memStore *MemoryStore) Transaction(_ context.Context, compares []Compare, 
 	}
 
 	pendingEvents := memStore.executeTransactionOperations(operationsToExecute, transactionRevision)
-
-	memStore.dataMutex.Unlock()
-
-	for _, event := range pendingEvents {
-		memStore.broadcastEvent(event)
-	}
-
+	memStore.releaseDataLockAndDeliver(pendingEvents)
 	return allPreconditionsMet, nil
 }
 
@@ -635,12 +628,22 @@ func cloneBytes(value []byte) []byte {
 	return copied
 }
 
-// broadcastEvent appends the event to the history ring buffer and delivers it
-// to all matching watchers. Serialized by eventMutex to preserve causal order.
-func (memStore *MemoryStore) broadcastEvent(event Event) {
+// releaseDataLockAndDeliver hands a write over from dataMutex to eventMutex:
+// it takes eventMutex before releasing dataMutex, so no later revision can be
+// delivered first, then appends and delivers events. Must be called with
+// dataMutex held for writing; data readers are not blocked during delivery.
+func (memStore *MemoryStore) releaseDataLockAndDeliver(events []Event) {
 	memStore.eventMutex.Lock()
+	memStore.dataMutex.Unlock()
 	defer memStore.eventMutex.Unlock()
+	for _, event := range events {
+		memStore.broadcastEventLocked(event)
+	}
+}
 
+// broadcastEventLocked appends the event to the history ring buffer and
+// delivers it to all matching watchers. Must be called with eventMutex held.
+func (memStore *MemoryStore) broadcastEventLocked(event Event) {
 	memStore.eventHistory.append(event.Fact.Revision, event)
 
 	for watcherIndex := range memStore.activeWatchers {

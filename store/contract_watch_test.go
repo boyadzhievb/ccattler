@@ -21,6 +21,10 @@ const (
 	concurrentWatchChangesPerWriter = 100
 )
 
+// watchInFlightShareOfChannel: the concurrent-writer case keeps at most
+// 1/watchInFlightShareOfChannel of the watch channel's capacity in flight.
+const watchInFlightShareOfChannel = 2
+
 // overflowIdleBound is how long the idle-store overflow case waits for the
 // marker after the consumer has read every held event.
 const overflowIdleBound = 2 * time.Second
@@ -61,21 +65,23 @@ func checkWatchOrdersConcurrentWriters(t contractT, fixture storeContractFixture
 	stateStore := fixture.stateStore
 	watchChannel := openWatchFromNextRevision(t, t.Context(), stateStore, "/w/", true)
 	totalChanges := concurrentWatchWriters * concurrentWatchChangesPerWriter
+	// The writers keep at most half the channel uncommitted to the consumer, so
+	// a consumer that keeps up never overflows; overflow has its own cases.
+	inFlightChanges := make(chan struct{}, cap(watchChannel)/watchInFlightShareOfChannel)
+	consumerDone := make(chan struct{})
 	receivedEvents := make(chan []Event, 1)
 	go func() {
-		var events []Event
-		for len(events) < totalChanges {
-			event, received := receiveWithin(watchChannel, contractEventTimeout)
-			if !received {
-				break
+		defer close(consumerDone)
+		receivedEvents <- collectEventsUntil(watchChannel, totalChanges, contractEventTimeout, func() {
+			select {
+			case <-inFlightChanges:
+			default:
 			}
-			events = append(events, event)
-		}
-		receivedEvents <- events
+		})
 	}()
 	var writersDone sync.WaitGroup
 	for writerIndex := range concurrentWatchWriters {
-		writersDone.Go(func() { writePutDeletePairs(t, stateStore, writerIndex) })
+		writersDone.Go(func() { writePutDeletePairs(t, stateStore, writerIndex, inFlightChanges, consumerDone) })
 	}
 	writersDone.Wait()
 	events := <-receivedEvents
@@ -99,12 +105,27 @@ func checkWatchOrdersConcurrentWriters(t contractT, fixture storeContractFixture
 }
 
 // writePutDeletePairs commits concurrentWatchChangesPerWriter changes on the
-// writer's own key: a put and a delete in turn.
-func writePutDeletePairs(t contractT, stateStore StateStore, writerIndex int) {
+// writer's own key: a put and a delete in turn. Each change first takes a slot
+// in inFlightChanges, which the consumer frees; it stops when the consumer has.
+func writePutDeletePairs(t contractT, stateStore StateStore, writerIndex int, inFlightChanges chan<- struct{}, consumerDone <-chan struct{}) {
 	key := "/w/writer-" + strconv.Itoa(writerIndex)
+	takeSlot := func() bool {
+		select {
+		case inFlightChanges <- struct{}{}:
+			return true
+		case <-consumerDone:
+			return false
+		}
+	}
 	for changeIndex := 0; changeIndex < concurrentWatchChangesPerWriter; changeIndex += 2 {
+		if !takeSlot() {
+			return
+		}
 		if _, putError := stateStore.Put(t.Context(), key, []byte(strconv.Itoa(changeIndex))); putError != nil {
 			t.Errorf("writer %d: Put: %v", writerIndex, putError)
+			return
+		}
+		if !takeSlot() {
 			return
 		}
 		if deleteError := stateStore.Delete(t.Context(), key); deleteError != nil {
@@ -112,6 +133,28 @@ func writePutDeletePairs(t contractT, stateStore StateStore, writerIndex int) {
 			return
 		}
 	}
+}
+
+// collectEventsUntil reads up to wantCount events as fast as it can, with one
+// deadline for the whole read and no timer per event, calling onEvent after
+// each; it stops early when the channel closes.
+func collectEventsUntil(watchChannel <-chan Event, wantCount int, timeout time.Duration, onEvent func()) []Event {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	events := make([]Event, 0, wantCount)
+	for len(events) < wantCount {
+		select {
+		case event, open := <-watchChannel:
+			if !open {
+				return events
+			}
+			events = append(events, event)
+			onEvent()
+		case <-deadline.C:
+			return events
+		}
+	}
+	return events
 }
 
 // receiveWithin returns the next event, or false when the channel closes or

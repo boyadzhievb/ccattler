@@ -275,7 +275,7 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     catch-up after `Watch(StartRevision)` drops events even while the consumer reads; then the owed `EventOverflow`
     waits for a later write (M305, `store/watch_delivery.go:29`), and the writer has stopped. Not a test bug; not
     deterministic, so not a strict known gap. Evidence: scratchpad `m304-contract-results.md`.
-- [ ] 2.10 (do before 2.4; numbered after 2.9 to keep the existing numbers) Memory event order, decided at 1.7:
+- [x] 2.10 (do before 2.4; numbered after 2.9 to keep the existing numbers) Memory event order, decided at 1.7:
   events reach watchers and the history ring in revision order under concurrent writers.
   - A write keeps the event lock from taking its revision until its event is in the history ring and delivered, in
     `Put`, `Delete` and `Transaction`.
@@ -285,6 +285,25 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     passes 200 of 200 (record the run). `go test -race ./store/` and `go test -race -short ./...` pass with no
     deadlock or timeout.
   - Update the MemoryStore part of the graph in 2.9.
+  Result (2026-12-10, lead-developer):
+  - Lock paths checked first: `Watch` (registration and replay), `removeWatcher` and `broadcastEvent` take only
+    `eventMutex`; `Close` takes `closeMutex` then `eventMutex`; no path takes `eventMutex` and then `dataMutex`, so
+    the order dataMutex → eventMutex has no inversion. The change stays inside `store/memory.go`.
+  - `Put`, `Delete` and `Transaction` now end with `releaseDataLockAndDeliver(events)`: it takes `eventMutex` before
+    releasing `dataMutex`, then appends to the history ring and delivers (`broadcastEventLocked`, the old
+    `broadcastEvent` body). The lock order is written in the `eventMutex` field comment.
+  - Test bug found and fixed in `WatchOrdersConcurrentWriters` while verifying: with the fix, 4 of 200 `-race` runs
+    still failed (`watch received 372 events, want 400`; an event dropped because the test's consumer fell behind,
+    then the owed marker never came, M305). The case did not make sure its consumer could keep up, which the
+    guarantee assumes. Now the writers keep at most half the channel in flight (a slot per change, freed by the
+    consumer), and the consumer reads without a timer per event. Still four concurrent writers, 400 changes,
+    the same assertions. Checked that it still catches the bug: with the old `store/memory.go` (stashed),
+    `go test -race -count=100 … WatchOrdersConcurrentWriters$` fails 12 of 100 (`event 13 at revision 7 after one
+    at 14`).
+  - `go test -race -count=200 ./store/ -run 'TestStoreContract/memory/WatchOrdersConcurrentWriters$'` → `ok`, 200 of
+    200 (log: scratchpad `m304-order-200.txt`).
+  - `go test -race -count=1 ./store/` → only `OverflowMarkerReachesIdleWatcher` fails (M305, entry in 2.4);
+    `go test -race -short -count=1 ./...` (49 s) → only that same case fails; no deadlock or timeout.
 - [ ] 2.11 (do before 2.4) The etcd operation limit, decided at 1.7: `EtcdStore.Transaction` refuses a transaction
   whose compares and operations together exceed `TransactionOperationLimit`, before sending it, with an error
   wrapping `ErrTransactionTooLarge`. That is the memory store's rule, and every caller's own count. Verify that
