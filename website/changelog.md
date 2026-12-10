@@ -1,7 +1,17 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.110.0-beta <Badge type="tip" text="latest" /> {#v1-110-0-beta}
+## v1.111.0-beta <Badge type="tip" text="latest" /> {#v1-111-0-beta}
+
+**2026-12-10** — Agents Rewrite Unchanged Instance State Every Second; Memory Store Watch Replay Drops Events Silently; Release Several Milestones at Once.
+
+- **Agents Rewrite Unchanged Instance State Every Second** (M266) — Bug fix (found in the M262 testbed check, 2026-11-23): every agent rewrote each running instance's unchanged state and node once per second, etcd writes per instance per second that woke every controller watching instances. The agent now writes them only when they change, the controller runner no longer commits a put of a value that is already stored, and the test store treats unchanged writes in transactions like etcd, so such loops fail unit tests. Also in this release: `golang.org/x/net` v0.64.0 and Go 1.26.12, for CVE-2026-97044 and CVE-2026-97047 (excessive CPU on a long invalid hostname, and on a backend returning very many trailers).
+- **Memory Store Watch Replay Drops Events Silently** (M298) — Bug fix (found 2026-12-08 during M296): a memory-store watch that starts from a past revision dropped replayed events without an overflow marker once its buffer was full (the memory store serves tests and the single-process modes). A replay that does not fit now delivers only the overflow marker, at once and without any replayed event; the controllers' event projector then resyncs and opens a new watch, and a team watch ends with "events may have been missed; reconnect".
+- **Release Several Milestones at Once** (M303) — Tooling (2026-12-10): `scripts/release.sh` releases a bundle of milestones under one tag (`scripts/release.sh M266,M298 v1.111.0-beta`), with a changelog line for each milestone from its own row and a status line, commit and tag that name every one; it checks everything before writing anything, and a test runs it on a fixture repository.
+
+---
+
+## v1.110.0-beta {#v1-110-0-beta}
 
 **2026-12-09** — Controllers Read Watched Prefixes at Different Revisions.
 
