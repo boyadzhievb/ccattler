@@ -171,9 +171,23 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
   On 6c1bd8c: `gofmt -l` on every tracked Go file → none; `golangci-lint run ./...` → 0 issues; `go vet ./...` →
   clean; `go test -count=1 ./...` → exit 0, every package with tests ok (20); `go test -count=1 -race ./store/
   ./agent/ ./controllers/ ./scheduler/ ./api/ ./tenant/` → all ok, no data race. No known flaky test failed.
-- [ ] 3.2 Deploy cluster by hand, `deploy-run:unchanged-state-writes`, on the cluster a push run leaves:
+- [x] 3.2 Deploy cluster by hand, `deploy-run:unchanged-state-writes`, on the cluster a push run leaves:
   `cca watch observed/instance/` for 20 s with nothing applied → no `state` or `node` key put more than once; then
   `cca watch derived/` for 20 s → no key put more than once without a visible cause. Record commands and output here.
+  Main session, 2026-12-10, as bojan on m4800: scratchpad m266check/driver.sh copies remote_watch.sh to
+  cca-deploy-ctrl (`vmherd`) and runs `sudo cca get instances`, then `timeout 20 cca watch observed/instance/`
+  and `timeout 20 cca watch derived/` one after the other; analyze.sh counts puts per key with jq.
+  - Cluster of Deploy Testbed 48533935997 (4be880c), 11:33:17-11:33:57 UTC: 16 instances running;
+    `observed/instance/`: 0 puts; `derived/`: 0 puts, 6 deletes, all in one transaction at revision 6214
+    (`controller_stopped` and `image` of 04f9902007, 6dedaff1e8 and cfec667754, instances no longer listed: GC).
+  - Cluster of Deploy Testbed 48537796957 (ac34d66), repeated: 16 instances running; 0 puts under both prefixes.
+    Before M266 the same watch counted 20 state puts per running instance in 20 s (M262 check), so about 320 here.
+  - Positive control (remote_control.sh, 13:02:30-13:03:15 UTC): `cca watch observed/instance/` for 45 s, `cca
+    scale whoami 3` at +5 s, then back to 2. The watch delivered the new instance 40f15c8095's facts: `state` put
+    twice (`pending` at revision 27531, `running` at 27543), `node` once, `status-reason` three times with three
+    different values ("waiting for volumes", "starting", "running"), every other key once, over about 35 s of
+    running (before M266: state and node about once a second). whoami back at 2 instances afterwards. The watch
+    API refuses `lease/` (not readable), and `observed/node/` had no puts in 15 s, so neither served as a control.
 - [x] 3.3 Push E2E run on the implementation commit. Record the run ID and result.
   E2E Cluster Test 48526221925 on dbcb04b (push, 2026-12-10): success. Same push: Test 48526221982, CodeQL
   48526221907, Trivy 48526222546, Pages 48526222206, all success. Trivy's two open alerts (#29 CVE-2026-97044, #30
@@ -276,8 +290,13 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
   Push of 4be880c (2026-12-10): E2E Cluster Test 48529287143, Test 48529287316, Trivy 48529287061, CodeQL
   48529286968, AWS Emulator Tests 48529287042, Pages 48529287102, all success. Code scanning afterwards: no open
   alert; #29 and #30 `state: fixed`, `fixed_at` 2026-12-10T10:51:22Z (last seen on dbcb04b).
-- [ ] 3.5 Closing full Deploy Testbed run (job summary says `full run`), on the D6 upgrade commit or later. Record
+- [x] 3.5 Closing full Deploy Testbed run (job summary says `full run`), on the D6 upgrade commit or later. Record
   the run ID.
+  **Closing run: Deploy Testbed 48537796957 on ac34d66** (master HEAD; code identical to 4be880c, ac34d66 changes
+  only tasks.md), dispatched 2026-12-10 11:40 UTC: success; log `RUN_KIND: full`, `WORKLOAD_INPUT:
+  airflow,whoami,whoami-multiport,gate-tls`, `skipped check groups: none`, adversarial replay `Results: 44 passed,
+  0 failed, 0 skipped`; checkout `ac34d6617dd8`. Earlier the same day Deploy Testbed 48533935997 on 4be880c was also
+  full and passed (same defaults, no skipped groups, replay 44/0/0).
 - [ ] 3.6 Update the milestones.md M266 and M298 rows to the final scope (the M266 row also names the D6 upgrade),
   link this change from Phases 266 and 298,
   release with `scripts/release.sh`, archive (syncing `fact-store-writes` and `fact-store-watches`), move both phases
