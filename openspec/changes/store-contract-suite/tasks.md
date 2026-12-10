@@ -89,9 +89,14 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
   etcd_integration ./store/ -run TestStoreContractCoversEveryBackend` → `[build failed]`, `contract_coverage_test.go:39:26:
   undefined: Backends`. From this commit until 2.2 the tagged `store` test build does not compile (as planned); the
   untagged build, `go vet ./store/` and `golangci-lint run` are unaffected (0 issues).
-- [ ] 1.6 `TestDaemonsRefuseUnknownStoreBackend`: `cca server --store sqlite` and `cca agent --store sqlite` exit 1,
+- [x] 1.6 `TestDaemonsRefuseUnknownStoreBackend`: `cca server --store sqlite` and `cca agent --store sqlite` exit 1,
   with a message naming `sqlite` and listing `memory, etcd`. Record it failing on the base commit; the base message
   does not list the accepted backends.
+  Result (2026-12-10, lead-developer): test in `cmd/cca/daemon_flags_test.go` (runs the built binary through
+  `runCCABinaryFromPackageMain`). `go test -count=1 ./cmd/cca/ -run TestDaemonsRefuseUnknownStoreBackend -v` → FAIL
+  for both daemons: exit 1, stderr `error: unknown store backend "sqlite" (must be "memory" or "etcd")`. The base
+  already exits 1 and names both backends, as two hand-written literals; it fails on the `memory, etcd` list that
+  `ParseBackend` builds from `Backends()` (D1).
 - [ ] 1.7 **Stop point (D8):** report the per-case results from 1.3 on both backends to the user.
   - Classify each failure as a test bug or a product mismatch.
   - Expected:

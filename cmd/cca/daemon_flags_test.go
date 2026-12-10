@@ -458,3 +458,16 @@ func TestInitFlagsEveryFlagReachesItsField(testContext *testing.T) {
 		testContext.Errorf("init validity defaults: %+v", shortOutputConfig)
 	}
 }
+
+// TestDaemonsRefuseUnknownStoreBackend: `cca server --store sqlite` and `cca
+// agent --store sqlite` exit 1 with a message that names sqlite and lists the
+// accepted backends (spec fact-store-contract, "An unknown backend is refused").
+func TestDaemonsRefuseUnknownStoreBackend(testContext *testing.T) {
+	for _, daemonCommand := range []string{"server", "agent"} {
+		_, stderrContent, exitCode := runCCABinaryFromPackageMain(testContext, daemonCommand, "--store", "sqlite")
+		if exitCode != 1 || !strings.Contains(stderrContent, `"sqlite"`) || !strings.Contains(stderrContent, "memory, etcd") {
+			testContext.Errorf("cca %s --store sqlite: exit %d, stderr %q; want exit 1 naming \"sqlite\" and listing memory, etcd",
+				daemonCommand, exitCode, stderrContent)
+		}
+	}
+}
