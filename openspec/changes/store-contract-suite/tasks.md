@@ -426,10 +426,21 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
 
 ## 3. Checks and review
 
-- [ ] 3.1 `gofmt -l .` is empty; `golangci-lint run` and `golangci-lint run --build-tags etcd_integration` report 0
+- [x] 3.1 `gofmt -l .` is empty; `golangci-lint run` and `golangci-lint run --build-tags etcd_integration` report 0
   issues each.
+  Result (2026-12-10, lead-developer, at 7603023): `gofmt -l .` empty; both lint runs `0 issues.`
 - [ ] 3.2 `go test -race -short -count=1 ./...` passes, and so does the same run with `-tags etcd_integration` and the
   local `ETCD_BIN`. Record both wall times and the number of `TestStoreContract` sub-tests per backend.
+  Result (2026-12-10, lead-developer, at 7603023): untagged passes, tagged does not (not ticked).
+  - `go test -race -short -count=1 ./...` → exit 0, 43 s.
+  - `ETCD_BIN=… go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...` → exit 1, 351 s. Every
+    package passes except `integration`: `TestSchedulerSnapshotReadSizeAtScale` (the 2.7 finding: never converges
+    under `-race`, also on base) and `TestStatefulServiceThreeInstancesOrderedStartup` (`timed out waiting for:
+    postgres-0 created`, 25 s). The second passed in the untagged run on the same commit and in the first tagged
+    run (2.7), so it fails and passes without a code change: a test bug by the CLAUDE.md rule, recorded and not
+    rerun. It ran while the scale measurement loaded the CPU for 5 minutes. `store` 54 s, `store/etcdtest` 2 s.
+  - `TestStoreContract` (tagged, `-race -v`, 47 s): `memory` 27 sub-tests, `etcd` 29, all pass; the two M305 gaps
+    are logged. Logs: scratchpad `m304-3.2-untagged.txt`, `m304-3.2-tagged.txt`, `m304-3.2-contract-v.txt`.
 - [ ] 3.3 Push runs on the user's push:
   - The `test` job log shows the etcd install step and every `TestStoreContract/etcd/...` and
     `TestStoreContract/memory/...` case run. Record the job's duration against the previous push's.
