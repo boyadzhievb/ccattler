@@ -572,26 +572,36 @@ func (memStore *MemoryStore) Revision(_ context.Context) (int64, error) {
 	return memStore.currentRevision.Load(), nil
 }
 
-// GrantLease returns a synthetic lease ID. MemoryStore does not enforce TTLs —
-// keys written with PutWithLease behave identically to regular Put.
+// GrantLease returns 0: the memory store has no leases (StateStore allows
+// that), so it grants none and the revision does not move (M304 D7).
 func (memStore *MemoryStore) GrantLease(_ context.Context, _ int64) (int64, error) {
-	return memStore.currentRevision.Add(1), nil
+	return 0, nil
 }
 
-// PutWithLease writes a key-value pair. The leaseID is stored but the memory
-// store does not enforce TTL expiration — keys persist until explicitly deleted.
-func (memStore *MemoryStore) PutWithLease(ctx context.Context, key string, value []byte, _ int64) (int64, error) {
+// PutWithLease with lease 0 is a plain Put. The memory store has no leases,
+// so any other lease ID was never granted and is refused, writing nothing.
+func (memStore *MemoryStore) PutWithLease(ctx context.Context, key string, value []byte, leaseID int64) (int64, error) {
+	if leaseID != 0 {
+		return 0, ungrantedMemoryLeaseError(leaseID)
+	}
 	return memStore.Put(ctx, key, value)
 }
 
-// RenewLease is a no-op in MemoryStore. Returns a synthetic TTL of 900 seconds.
-func (memStore *MemoryStore) RenewLease(_ context.Context, _ int64) (int64, error) {
-	return 900, nil
+// RenewLease is refused: the memory store has no leases, so leaseID was
+// never granted.
+func (memStore *MemoryStore) RenewLease(_ context.Context, leaseID int64) (int64, error) {
+	return 0, ungrantedMemoryLeaseError(leaseID)
 }
 
-// RevokeLease is a no-op in MemoryStore.
+// RevokeLease does nothing: the memory store has no leases, so no key is
+// attached to one.
 func (memStore *MemoryStore) RevokeLease(_ context.Context, _ int64) error {
 	return nil
+}
+
+// ungrantedMemoryLeaseError names a lease ID the memory store did not grant.
+func ungrantedMemoryLeaseError(leaseID int64) error {
+	return fmt.Errorf("lease %d was not granted: the memory store has no leases", leaseID)
 }
 
 // Close shuts down the memory store by closing all active watcher event

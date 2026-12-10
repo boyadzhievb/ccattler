@@ -243,7 +243,7 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     TestStoreContractCoversEveryBackend` → both sub-cases pass; the tagged build compiles again.
   - `grep -n '"memory"\|"etcd"' cmd/cca/*.go` (non-test) → no match. `golangci-lint run` with and without the tag:
     0 issues.
-- [ ] 2.3 The memory store reports that it has no leases (D7 point 1): `MemoryStore.GrantLease` returns 0 without
+- [x] 2.3 The memory store reports that it has no leases (D7 point 1): `MemoryStore.GrantLease` returns 0 without
   advancing the revision, and the doc comments of the four lease methods say the store has no leases. Then the keyring
   reporter (D7 point 3): on a 0 grant it writes the report as a plain fact, never calls `RenewLease` with an ungranted
   ID, and logs once.
@@ -254,6 +254,27 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
   - Ungranted lease IDs (decided at 1.7). `MemoryStore.RenewLease` and `PutWithLease` with a lease ID other than 0
     return an error naming the ID, because this store grants none; `PutWithLease` with 0 stays a plain put. Verify
     that `UngrantedLeaseIsRefused` passes on both backends.
+  Result (2026-12-10, lead-developer):
+  - `store/memory.go`: `GrantLease` returns 0 (no revision change); `PutWithLease` with a lease other than 0 and
+    `RenewLease` return `lease N was not granted: the memory store has no leases`; `RevokeLease` stays a no-op. The
+    four doc comments say the store has no leases.
+  - `security/envelope_codec.go`: on a 0 grant the reporter logs once (`sync.Once` field `noLeaseSupportLogged`) and
+    `writeKeyringReplicaReport` writes the report with a plain `Put`; `RenewLease` is only called with a granted
+    lease (unchanged guard). No other production code calls the lease methods (grep; only the two forwarding
+    decorators).
+  - `TestKeyringReplicaReportExpiresWithLease` renamed `TestKeyringReplicaReporterWritesReport` with a corrected
+    comment: it checks the reporter loop writes the report, not expiry; the lease handling is in the 1.8 tests.
+  - `go test -count=1 ./store/ -run TestStoreContract/memory -v`: `LeaseSupportMatchesDeclaration`,
+    `NoLeaseSupportIsReported` and `UngrantedLeaseIsRefused` pass. With the tag, the etcd lease cases and
+    `UngrantedLeaseIsRefused` pass. `go test -race ./security/` ok; both 1.8 tests pass (tagged and untagged).
+  - New finding while verifying (recorded, not fixed; it needs the user): etcd `ResyncAfterCompactionConverges` fails
+    intermittently without `-race` (4 of 10: `consumer at revision 290 did not reach the writer's last revision
+    300`). An instrumented run showed one resync, then `etcd watch event dropped (channel buffer full)` on the
+    consumer's live watch, 64 + 1 events applied and the channel empty for 10 s. Cause: `forwardEtcdWatchEvents`
+    (`store/etcd.go:344`) sends each event of a batched watch response non-blocking into a 64-slot channel, so the
+    catch-up after `Watch(StartRevision)` drops events even while the consumer reads; then the owed `EventOverflow`
+    waits for a later write (M305, `store/watch_delivery.go:29`), and the writer has stopped. Not a test bug; not
+    deterministic, so not a strict known gap. Evidence: scratchpad `m304-contract-results.md`.
 - [ ] 2.10 (do before 2.4; numbered after 2.9 to keep the existing numbers) Memory event order, decided at 1.7:
   events reach watchers and the history ring in revision order under concurrent writers.
   - A write keeps the event lock from taking its revision until its event is in the history ring and delivered, in

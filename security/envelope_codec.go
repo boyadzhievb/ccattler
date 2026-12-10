@@ -42,12 +42,13 @@ type SecretEnvelopeCodec interface {
 // cluster before the migration gate), then v1 under the legacy key; v1
 // envelopes open with the legacy key until it is retired.
 type KeyringEnvelopeCodec struct {
-	factStore         store.StateStore // factStore holds the keyring and migration state.
-	rootKeyProvider   KeyProvider      // rootKeyProvider unwraps KEKs and the root check.
-	legacyKeyProvider KeyProvider      // legacyKeyProvider opens and writes v1 envelopes; nil on fresh clusters and after retirement.
-	snapshot          *keyringSnapshot // snapshot is the current keyring view.
-	mutex             sync.RWMutex     // mutex guards snapshot and legacyKeyProvider.
-	refreshMutex      sync.Mutex       // refreshMutex serializes Refresh so an older read never replaces a newer snapshot.
+	factStore            store.StateStore // factStore holds the keyring and migration state.
+	rootKeyProvider      KeyProvider      // rootKeyProvider unwraps KEKs and the root check.
+	legacyKeyProvider    KeyProvider      // legacyKeyProvider opens and writes v1 envelopes; nil on fresh clusters and after retirement.
+	snapshot             *keyringSnapshot // snapshot is the current keyring view.
+	mutex                sync.RWMutex     // mutex guards snapshot and legacyKeyProvider.
+	refreshMutex         sync.Mutex       // refreshMutex serializes Refresh so an older read never replaces a newer snapshot.
+	noLeaseSupportLogged sync.Once        // noLeaseSupportLogged logs once that the store granted no lease for the replica report.
 }
 
 // NewKeyringEnvelopeCodec creates the keyring on first use, proves the root
@@ -235,8 +236,8 @@ type keyringReplicaReport struct {
 }
 
 // RunKeyringReplicaReporter publishes this replica's keyring report under a
-// lease and renews it, so the migration gate sees only live replicas.
-// Blocks until ctx is cancelled.
+// lease and renews it, so the migration gate sees only live replicas; on a
+// store without leases the report is a plain fact. Blocks until ctx is cancelled.
 func (keyringCodec *KeyringEnvelopeCodec) RunKeyringReplicaReporter(ctx context.Context, nodeID string, buildVersion string) {
 	var leaseID int64
 	renewTicker := time.NewTicker(keyringReplicaReportRenewInterval)
@@ -269,6 +270,11 @@ func (keyringCodec *KeyringEnvelopeCodec) publishKeyringReplicaReport(ctx contex
 			return 0
 		}
 		leaseID = newLeaseID
+		if leaseID == 0 {
+			keyringCodec.noLeaseSupportLogged.Do(func() {
+				logging.Default().Info("keyring replica report: the store has no leases; the report is a plain fact without expiry")
+			})
+		}
 	}
 	snapshot := keyringCodec.currentSnapshot()
 	reportJSON, marshalError := json.Marshal(keyringReplicaReport{Version: buildVersion, ActiveKEKVersion: snapshot.activeKEKVersion,
@@ -277,11 +283,23 @@ func (keyringCodec *KeyringEnvelopeCodec) publishKeyringReplicaReport(ctx contex
 		logging.Default().Warn("keyring replica report: encode failed", "error", marshalError.Error())
 		return leaseID
 	}
-	if _, putError := keyringCodec.factStore.PutWithLease(ctx, types.KeyObservedKeyringReplica(nodeID), reportJSON, leaseID); putError != nil {
+	if putError := keyringCodec.writeKeyringReplicaReport(ctx, nodeID, reportJSON, leaseID); putError != nil {
 		logging.Default().Warn("keyring replica report: write failed", "error", putError.Error())
 		return 0
 	}
 	return leaseID
+}
+
+// writeKeyringReplicaReport writes the report under leaseID, or as a plain
+// fact when the store granted no lease (lease 0, a store without leases).
+func (keyringCodec *KeyringEnvelopeCodec) writeKeyringReplicaReport(ctx context.Context, nodeID string, reportJSON []byte, leaseID int64) error {
+	reportKey := types.KeyObservedKeyringReplica(nodeID)
+	if leaseID == 0 {
+		_, putError := keyringCodec.factStore.Put(ctx, reportKey, reportJSON)
+		return putError
+	}
+	_, putError := keyringCodec.factStore.PutWithLease(ctx, reportKey, reportJSON, leaseID)
+	return putError
 }
 
 // legacyOnlyEnvelopeCodec seals and opens v1 envelopes with one key provider.

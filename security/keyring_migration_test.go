@@ -194,10 +194,11 @@ func TestPlanLegacyMigrationBatch(t *testing.T) {
 	t.Error("credential envelope not rewritten as raw v2")
 }
 
-// TestKeyringReplicaReportExpiresWithLease is a guard that the report is
-// written with a lease (memory store: lease 0, so this only checks the write
-// path does not fail without one).
-func TestKeyringReplicaReportExpiresWithLease(t *testing.T) {
+// TestKeyringReplicaReporterWritesReport: the reporter loop writes the report
+// on its first tick. The memory store has no leases, so this checks the loop,
+// not expiry; lease handling is TestKeyringReplicaReportWithoutLeaseSupport
+// and, on etcd, TestKeyringReplicaReportIsLeasedOnEtcd.
+func TestKeyringReplicaReporterWritesReport(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	fixture := newMigrationTestFixture(t, 0)
