@@ -153,8 +153,11 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
 
 ## 3. Checks
 
-- [ ] 3.1 gofmt, golangci-lint, `go test -count=1 ./...`, `-race` on `store`, `agent`, `controllers`, `scheduler`,
+- [x] 3.1 gofmt, golangci-lint, `go test -count=1 ./...`, `-race` on `store`, `agent`, `controllers`, `scheduler`,
   `api`, `tenant`.
+  On 6c1bd8c: `gofmt -l` on every tracked Go file → none; `golangci-lint run ./...` → 0 issues; `go vet ./...` →
+  clean; `go test -count=1 ./...` → exit 0, every package with tests ok (20); `go test -count=1 -race ./store/
+  ./agent/ ./controllers/ ./scheduler/ ./api/ ./tenant/` → all ok, no data race. No known flaky test failed.
 - [ ] 3.2 Deploy cluster by hand, `deploy-run:unchanged-state-writes`, on the cluster a push run leaves:
   `cca watch observed/instance/` for 20 s with nothing applied → no `state` or `node` key put more than once; then
   `cca watch derived/` for 20 s → no key put more than once without a visible cause. Record commands and output here.
