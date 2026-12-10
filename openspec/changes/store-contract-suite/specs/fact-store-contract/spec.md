@@ -9,7 +9,8 @@ agent can select is proven against them by one suite, so the test store and etcd
 
 ### Requirement: Every selectable store backend runs the contract suite
 The store contract suite SHALL run every case against each backend `cca server` and `cca agent` accept for
-`--store`, taken from the same list the daemons read. A listed backend without a contract harness, or a harness for
+`--store`, taken from the same list the daemons read; a lease case runs on the backends whose declared lease support
+it covers. A listed backend without a contract harness, or a harness for
 a backend the daemons do not accept, SHALL fail the suite. The etcd backend SHALL run against a real etcd in the
 required CI `test` job.
 
@@ -220,25 +221,48 @@ changes committed while it resynced (M269 guarantee C8).
 - **THEN** the consumer's copy equals a final scan of the prefix
 - Test: `TestStoreContract`, case `ResyncAfterCompactionConverges`, on every backend
 
-### Requirement: Leases expire and take their keys with them
-A key put with a lease SHALL report that lease. It SHALL be deleted, with a delete event, when the lease expires
-without renewal or is revoked, and SHALL stay while the lease is renewed in time.
+### Requirement: A store supports leases fully or reports that it has none
+A backend SHALL either support leases or report that it has none, and the suite SHALL check which one each backend
+declares. With leases, a key put with a lease SHALL report it, be deleted with a delete event when the lease expires
+unrenewed or is revoked, and stay while it is renewed. Without leases, `GrantLease` SHALL return 0 without advancing
+the revision, and a put with lease 0 SHALL be a plain put. A lease ID the store did not grant SHALL be refused.
+
+#### Scenario: Declared lease support matches the store
+- **GIVEN** each backend's harness declares whether it supports leases (`etcd`: yes, `memory`: no)
+- **WHEN** the suite grants a lease on that backend
+- **THEN** a backend declared with leases returns a lease ID other than 0, and one declared without returns 0; any
+  other answer fails the case
+- Test: `TestStoreContract`, case `LeaseSupportMatchesDeclaration`, on every backend
 
 #### Scenario: Lease expires
-- **GIVEN** `k` put with a lease of the shortest TTL the backend allows, and a watch on `k`
+- **GIVEN** a backend with leases, `k` put with a lease of the shortest TTL it allows, and a watch on `k`
 - **WHEN** the lease is not renewed for longer than its TTL
 - **THEN** `k` is gone and the watch receives a delete of `k`
-- Test: `TestStoreContract`, case `LeaseExpiryDeletesKeys`, on every backend
+- Test: `TestStoreContract`, case `LeaseExpiryDeletesKeys`, on backends with leases
 
 #### Scenario: Lease renewed
+- **GIVEN** the same backend and key
 - **WHEN** the lease is renewed within each TTL for three TTLs
 - **THEN** `k` is still stored and reports the lease
-- Test: `TestStoreContract`, case `LeaseRenewalKeepsKeys`, on every backend
+- Test: `TestStoreContract`, case `LeaseRenewalKeepsKeys`, on backends with leases
 
 #### Scenario: Lease revoked
+- **GIVEN** the same backend and key
 - **WHEN** the lease is revoked
 - **THEN** `k` is gone at once and the watch receives a delete of `k`
-- Test: `TestStoreContract`, case `LeaseRevokeDeletesKeys`, on every backend
+- Test: `TestStoreContract`, case `LeaseRevokeDeletesKeys`, on backends with leases
+
+#### Scenario: A store without leases says so
+- **GIVEN** a backend without leases at revision R
+- **WHEN** `GrantLease` is called, then `PutWithLease(k, v, 0)`
+- **THEN** `GrantLease` returns 0 with no error and the revision is still R; `k = v` is stored with no lease, as a
+  plain put would store it
+- Test: `TestStoreContract`, case `NoLeaseSupportIsReported`, on backends without leases
+
+#### Scenario: A lease the store did not grant
+- **WHEN** `RenewLease` or `PutWithLease` is called with a lease ID the store never granted
+- **THEN** each returns an error, and nothing is written
+- Test: `TestStoreContract`, case `UngrantedLeaseIsRefused`, on every backend
 
 ### Requirement: A closed store refuses work
 After `Close`, every read, write, transaction and new watch SHALL return `ErrStoreClosed`, and every watch channel

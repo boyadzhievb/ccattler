@@ -39,7 +39,8 @@ one snapshot) and every watch consumer rely on.
 - One etcd test harness for the whole module, run in a required CI check.
 
 **Non-Goals:**
-- Changing any backend's behaviour. Mismatches the suite finds are recorded (D7, D8), not fixed here.
+- Changing any backend's behaviour beyond D7, which the user decided. Other mismatches the suite finds are recorded
+  and go to the user (D8), not fixed here.
 - A generic contract framework shared with M306–M309: each component builds its own suite to the same rule.
 
 ## Decisions
@@ -77,7 +78,7 @@ excluded this explicitly. It would also count decorators and test fakes.
 - `storeContractHarnesses`: a map from `Backend` to a harness. A harness can:
   - `open` a fresh, isolated store;
   - `compactThrough` a revision;
-  - report `shortestLeaseTTL`;
+  - declare `supportsLeases`, and when true its `shortestLeaseTTL` (D7);
   - fill a watch past its channel.
 - `TestStoreContract` runs every case on every registered harness as `TestStoreContract/<backend>/<case>`.
 - The memory harness registers itself in this file.
@@ -102,7 +103,15 @@ that it failed without failing the test. `testing.TB` cannot be implemented outs
 take a small interface `contractT` (`Helper`, `Errorf`, `Fatalf`, `Logf`, `Cleanup`, `Context`). `*testing.T`
 satisfies it, and so does D6's recorder.
 
-### D3. One etcd harness, in a tagged package (needs the user's approval: an exception to a code rule)
+### D3. One etcd harness, in a tagged package (an exception to a code rule; approved by the user 2026-12-10)
+
+The user's conditions:
+- every source file in `store/etcdtest` carries the `etcd_integration` build constraint;
+- only test files import the package;
+- ordinary production builds exclude it;
+- the tagged CI job exercises it.
+
+Task 2.9 writes these into `design/Anti-pattern.md`, and the patterns review in 3.4 checks each one.
 
 Package `store/etcdtest`, every file tagged `//go:build etcd_integration`:
 - `Start(tb testing.TB, options ...Option) *Server` starts one single-member etcd on loopback ports, with a
@@ -175,29 +184,41 @@ reviewer verifies this.
   - If it saw none, the sub-test fails: `known gap … now passes on <backend>: remove the entry`.
 - An entry without a milestone, or naming an unknown case or backend, fails `TestStoreContractKnownGapsAreStrict`.
 
-The entries known before apply:
-- `OverflowMarkerReachesIdleWatcher` on `memory` and on `etcd`, for M305.
-- The lease cases on `memory`, per D7.
+The entry known before apply is `OverflowMarkerReachesIdleWatcher`, on `memory` and on `etcd`, for M305.
 
-### D7. The memory store's leases (needs the user's decision)
+### D7. Leases: full support, or a store that says it has none (user decision 2026-12-10)
 
-Seen in `store/memory.go:577-595`:
-- `GrantLease` returns a new revision and advances the store revision.
-- `PutWithLease` ignores the lease, so the fact does not report it.
-- `RenewLease` returns 900 and checks nothing.
-- `RevokeLease` deletes nothing.
-- Nothing expires.
+**The interface allows a store without leases.** `GrantLease` "Returns 0 for stores that do not support leases"
+(`store/store.go`), and `MemoryStore` says it does not enforce expiry. Full lease support is therefore not mandatory
+for every backend.
 
-The only production user is the keyring replica report (`security/envelope_codec.go:260-280`), and in `cca run` its
-reports never expire.
+**The memory store claims a capability it doesn't have** (`store/memory.go:577-595`):
+- `GrantLease` returns a non-zero ID and advances the store revision.
+- `RenewLease` returns 900 for any ID.
+- `PutWithLease` ignores the lease.
 
-**Recommended:** a new bug milestone, M310 — The Memory Store's Leases Never Expire, filed when this proposal is
-approved. The three lease cases are known gaps on `memory` for M310. M304 stays infrastructure, and the bug takes
-its place in the bugs-first order.
+The keyring replica reporter (`security/envelope_codec.go:257-285`) then treats that ID as a real lease: on the next
+tick it renews it, and the renewal "succeeds".
 
-*Alternative:* implement lease expiry in the memory store here. That means a lease table, an expiry loop stopped by
-`Close`, revoke deleting the keys, and the lease ID on facts: about 120 lines of product change inside a test
-milestone.
+**The user's decision:**
+1. `MemoryStore.GrantLease` returns 0 when leases are unsupported, without advancing the revision.
+2. The suite covers both kinds of backend. etcd must pass the TTL expiry, renewal and revocation cases, and the
+   memory store must correctly report that it has no leases.
+   - Each harness declares `supportsLeases`.
+   - Case `LeaseSupportMatchesDeclaration` checks the declaration against what `GrantLease` returns, so a backend
+     cannot drop to "no leases" unnoticed.
+   - The expiry, renewal and revoke cases run on backends declared with leases; `NoLeaseSupportIsReported` runs on
+     those declared without.
+3. The keyring replica reporter handles a store without leases. On a 0 grant it writes the report as a plain fact,
+   never calls `RenewLease` with an ungranted ID, and logs once that the report has no expiry on this store. On a
+   memory store, the report cannot outlive its replica, because the store lives in the same process.
+4. No lease implementation is added to the memory store in M304, and no bug milestone is filed for it. Full lease
+   support in the memory store may come later as an optional parity enhancement, only if a concrete need appears.
+
+**Added by me; the user decides at task 1.7:** case `UngrantedLeaseIsRefused`. `RenewLease` and `PutWithLease` with
+a lease ID the store never granted must return an error. etcd does this. The memory store today accepts any ID
+(`RenewLease` returns 900, and `PutWithLease` writes without the lease), so it is expected to fail on `memory`. At
+the stop point the user decides between changing those two methods and making the case a known gap.
 
 ### D8. Anything else the suite finds stops the work
 
@@ -208,8 +229,13 @@ When a case fails on a backend, the failure is classified first (CLAUDE.md, "Cla
 
 ## Store keys
 
-The change writes no production key. The cases write only under per-case prefixes in a fresh memory store or a
+The suite writes no production key. Its cases write only under per-case prefixes in a fresh memory store or a
 per-case etcd, so there are no other writers to fence.
+
+The keyring replica reporter (D7, point 3) writes `observed/keyring/replica/{node}` as before:
+- Only that replica writes its own key, so there is a single writer per key.
+- The change only decides whether a lease is attached, so the writers and the fencing are unchanged.
+- The output is one put per tick, as before.
 
 ## Failure cases
 
@@ -237,8 +263,24 @@ per-case etcd, so there are no other writers to fence.
 
 ## Migration Plan
 
-Tests and CI only, plus the typed backend names in `cmd/cca`, which keep the same accepted values. There is nothing
-to migrate on a cluster. Rollback is a revert.
+Mostly tests and CI. The product changes are small:
+- typed backend names in `cmd/cca`, which keep the same accepted values;
+- the memory store's 0 lease grant;
+- the keyring reporter's handling of it.
+
+Clusters run etcd, so their reports stay leased as before and nothing is migrated. On `cca run` (memory store), a
+report written by an older build carries no lease either, because the memory store never attached one. Rollback is
+a revert.
+
+## Decisions with the user
+
+- **2026-12-10, the user:** D3 approved, with the four conditions listed in D3.
+- **2026-12-10, the user:** D7 revised.
+  - The memory store reports that it has no leases (0 grant, no revision advance).
+  - The suite covers both lease kinds, and the keyring reporter handles the unsupported kind.
+  - No lease implementation in M304, and no M310 bug milestone.
+  - The stop point at task 1.7 stays: every mismatch on both backends is reported before any decision about other
+    production changes.
 
 ## Open Questions
 

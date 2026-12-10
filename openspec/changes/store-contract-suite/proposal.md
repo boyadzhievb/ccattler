@@ -8,8 +8,10 @@ are meant to behave the same, and nothing checks that they do:
 - The 20 tests in `store/etcd_test.go` need the `etcd_integration` build tag, and no workflow sets it.
 
 The mismatches show up later as bugs. M298 (replay dropped events) and M266 D3 (transactional unchanged puts) were
-both the memory store behaving differently from etcd. Reading the code for this proposal found more: the memory store's
-leases never expire, revoking one deletes nothing, and granting one bumps the revision.
+both the memory store behaving differently from etcd. Reading the code for this proposal found another. The interface
+allows a store without leases ("Returns 0 for stores that do not support leases"), and the memory store doesn't
+enforce them. Yet its `GrantLease` returns a non-zero lease ID and advances the revision, so it claims a capability it
+doesn't have, and the keyring replica reporter then treats that ID as a real lease.
 
 User decision 2026-12-10: this goes next, ahead of bug bundle 3, as a deliberate exception to bugs first. It is
 infrastructure that catches mismatches between implementations before they become more bugs.
@@ -32,7 +34,9 @@ infrastructure that catches mismatches between implementations before they becom
     the operation limit;
   - watches, including ordering under concurrent writers, replay from a revision, overflow, compaction, and
     recovery by rescan (M269 guarantee C8);
-  - leases, and behaviour after `Close`.
+  - leases: a backend either supports them fully (TTL expiry, renewal, revocation; etcd) or reports that it has
+    none (memory), and each harness declares which;
+  - behaviour after `Close`.
 
   The memory-only tests in `store/conformance_test.go` and the duplicated cases in `store/etcd_test.go` move into it.
   A coverage test fails when a backend in the list has no contract harness, or when a harness names a backend
@@ -45,10 +49,13 @@ infrastructure that catches mismatches between implementations before they becom
 - **CI**: the required `test` job installs a pinned etcd release (SHA-256 checked) and runs
   `go test -race -short -tags etcd_integration ./...`. This makes `etcd_integration` part of a required check
   without changing branch protection. The `lint` job also lints the tagged files, which no job lints today.
+- **The memory store says it has no leases** (user decision 2026-12-10, D7): `GrantLease` returns 0 without
+  advancing the revision. The keyring replica reporter writes its report as a plain fact on such a store, and never
+  renews a lease the store didn't grant.
 - **Known gaps found by the suite** are recorded as strict entries, and none is fixed silently:
   - The idle-store overflow marker, on both stores, is M305.
-  - The memory store's leases are an open question for the user (see design.md).
-  - Anything else the suite finds stops the work at a recorded point, for the user's decision.
+  - Anything else the suite finds stops the work at a recorded point (task 1.7), and the user decides what
+    production code changes.
 
 Out of scope:
 - System-level real-etcd tests (server restart recovery, several controllers together, the full lifecycle): M270,
@@ -57,6 +64,8 @@ Out of scope:
   (M309).
 - Retrofitting the runtime conformance suite (hand-kept list, skips without containerd) to the new rule.
 - Fixing the M305 gap.
+- Lease expiry in the memory store: a possible parity enhancement later, only if a concrete need appears. It is not
+  filed as a bug, because the interface allows a store without leases.
 - Decorators that wrap a store (`AuthorizedStore`, `PartitionedStore`, the job-marker guard): they are not backends
   `--store` can select.
 - HA and multi-member etcd.
@@ -84,12 +93,14 @@ same applies here: the etcd harness lives in a tagged package (see design D3), a
 ### Modified Capabilities
 - `fact-store-writes`: the requirement "The memory store treats unchanged puts in transactions as etcd does" moves
   into `fact-store-contract`, where it holds for every backend and is proven on both (no requirement is weakened).
+- `secret-keyring`: adds that the keyring replica report relies only on a lease the store granted.
 
 ## Impact
 
 - **Code:**
   - `store/` gets typed backend names and a list of them, plus contract test files (untagged for the memory store,
-    tagged for etcd) and the etcd harness.
+    tagged for etcd) and the etcd harness. `store/memory.go`: `GrantLease` returns 0 without advancing the revision.
+  - `security/envelope_codec.go`: the keyring replica reporter handles a store without leases.
   - `cmd/cca/` (`daemon_flags.go`, `command_server.go`, `command_agent.go`, `helpers.go`, `store_config.go`,
     `server_secret_keys.go`): the backend names are read from that list.
   - The tests in `security/`, `cmd/cca/` and `integration/` that start or expect an etcd move to the harness.

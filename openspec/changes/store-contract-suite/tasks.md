@@ -4,9 +4,10 @@ Milestone M304. Design: [design.md](design.md). Spec deltas:
 [specs/fact-store-contract/spec.md](specs/fact-store-contract/spec.md),
 [specs/fact-store-writes/spec.md](specs/fact-store-writes/spec.md).
 
-These tasks follow the options recommended in design D3 (the tagged harness package) and D7 (memory leases as a
-known gap for a new milestone M310). If the user decides otherwise, the affected tasks (1.2, 2.3, 2.8) are revised
-before apply starts.
+These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions with the user"):
+- D3: the tagged harness package, approved with conditions.
+- D7: the memory store reports that it has no leases, and the keyring reporter handles that. No memory lease
+  implementation, and no M310.
 
 ## 1. Tests first (record each result on the base commit before section 2)
 
@@ -37,10 +38,17 @@ before apply starts.
   does not list the accepted backends.
 - [ ] 1.7 **Stop point (D8):** report the per-case results from 1.3 on both backends to the user.
   - Classify each failure as a test bug or a product mismatch.
-  - Expected mismatches are `OverflowMarkerReachesIdleWatcher` on both backends (M305) and the three lease cases
-    on `memory` (D7).
-  - Any other mismatch: record the case, backend and evidence here, and wait for the user's decision before
-    section 2.
+  - Expected:
+    - `OverflowMarkerReachesIdleWatcher` fails on both backends (M305).
+    - `NoLeaseSupportIsReported` and `LeaseSupportMatchesDeclaration` fail on `memory`: they are D7 point 1, decided.
+    - `UngrantedLeaseIsRefused` fails on `memory`: the user decides (D7, "Added by me").
+  - Any other mismatch: record the case, backend and evidence here.
+  - Wait for the user's decision on every undecided mismatch before section 2.
+- [ ] 1.8 The keyring reporter tests (spec `secret-keyring`).
+  - `TestKeyringReplicaReportWithoutLeaseSupport` (memory store, recording wrapper, three ticks). Record it failing
+    on the base commit: the base grants a synthetic lease and renews it on the second tick.
+  - `TestKeyringReplicaReportIsLeasedOnEtcd` (tagged, harness). Record its result on the base commit; it is expected
+    to pass as a regression guard.
 
 ## 2. Implementation
 
@@ -53,41 +61,49 @@ before apply starts.
     `daemon_flags.go`, `store_config.go` and `server_secret_keys.go` use the constants.
   - Verify: 1.5 and 1.6 pass, `go test ./cmd/cca/` passes, and `grep -n '"memory"\|"etcd"' cmd/cca/*.go` (non-test)
     finds only flag text and messages, never a comparison.
-- [ ] 2.3 Known-gap entries (D6):
+- [ ] 2.3 The memory store reports that it has no leases (D7 point 1): `MemoryStore.GrantLease` returns 0 without
+  advancing the revision, and the doc comments of the four lease methods say the store has no leases. Then the keyring
+  reporter (D7 point 3): on a 0 grant it writes the report as a plain fact, never calls `RenewLease` with an ungranted
+  ID, and logs once.
+  - Verify: `NoLeaseSupportIsReported` and `LeaseSupportMatchesDeclaration` pass on `memory`; the lease cases pass on
+    `etcd`; both 1.8 tests pass; `go test ./security/` passes.
+  - `TestKeyringReplicaReportExpiresWithLease` is renamed or merged into the 1.8 test, with the reason recorded; its
+    comment wrongly says the memory store grants lease 0 today.
+  - Apply any change to `RenewLease` or `PutWithLease` only if the user decided it at 1.7.
+- [ ] 2.4 Known-gap entries (D6):
   - `OverflowMarkerReachesIdleWatcher` on `memory` and `etcd` (M305).
-  - The three lease cases on `memory` (M310, per D7).
   - Any entry the user decided at 1.7.
 
   Verify: `TestStoreContract` passes on both backends, its output names every open gap with its milestone, and 1.4
   passes.
-- [ ] 2.4 Move the store tests per 2.1: delete each moved copy, and put the staying etcd tests in
+- [ ] 2.5 Move the store tests per 2.1: delete each moved copy, and put the staying etcd tests in
   `store/etcd_test.go` and `store/etcd_snapshot_read_test.go` on the harness. Verify that `go test ./store/` and
   `go test -tags etcd_integration ./store/` pass, and that no test in `store/` still reads `ETCD_ENDPOINT`.
-- [ ] 2.5 Move the other etcd tests onto the harness and delete their own start-up and port helpers:
+- [ ] 2.6 Move the other etcd tests onto the harness and delete their own start-up and port helpers:
   - `security/token_signing_key_etcd_test.go`
   - `cmd/cca/cluster_pki_etcd_test.go` (TLS options)
   - `integration/snapshot_read_size_test.go`
 
   Verify: each package passes with `-tags etcd_integration`, and
   `grep -rn 'ETCD_ENDPOINT\|localhost:2379\|exec.Command(etcdBinary' --include=*_test.go .` finds nothing.
-- [ ] 2.6 CI (D4): `.github/workflows/test.yml`.
+- [ ] 2.7 CI (D4): `.github/workflows/test.yml`.
   - `test` job: an etcd install step (pinned version, `sha256sum -c`, `ETCD_BIN` exported), then
     `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...`.
   - `lint` job: add `golangci-lint run --build-tags etcd_integration`.
 
   Verify locally: `golangci-lint run --build-tags etcd_integration` reports 0 issues and the tagged `go test` command
   passes with the local `ETCD_BIN`. The push run is checked in 3.3.
-- [ ] 2.7 Store documentation in code: `store/store.go`'s `StateStore` comment drops the SQLite claim (there is no
+- [ ] 2.8 Store documentation in code: `store/store.go`'s `StateStore` comment drops the SQLite claim (there is no
   SQLite store) and points to the contract suite. Verify `go vet ./store/` passes and the comment is at most 4
   lines.
-- [ ] 2.8 Docs:
+- [ ] 2.9 Docs:
   - CLAUDE.md: the rule, one bullet under Independent Review, next to "What must always hold gets a test".
   - `design/Anti-pattern.md`: the D3 exception for tagged test-harness packages.
   - `design/TESTING.md`: a "Contract suites" section (the rule, the store suite, known gaps, running the etcd tier
     locally with `ETCD_BIN`), and the Test Layers row for `test.yml` with the tag.
   - `design/graphs/CI_GRAPH.md`: the `test` job and the etcd step.
   - `design/graphs/EXTENSIBILITY_GRAPH.md`: the State Store section, with `store/backends.go` and the contract suite.
-  - `milestones.md`: file M310 (per D7) with its row and phase, in the bug order the user gives.
+  - `design/graphs/SECRETS_GRAPH.md`: the replica reporter's lease handling, if the graph lists it.
 
   Verify: `go test -short ./integration/ -run DocCrossCheck` passes, and `openspec validate store-contract-suite
   --strict` passes.
