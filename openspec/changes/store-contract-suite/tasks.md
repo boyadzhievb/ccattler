@@ -21,12 +21,24 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     `SHA256SUMS` (`sha256sum -c`: OK).
   - Unpacked `etcd` reports 3.5.16 (Git SHA f20bbad). It serves as the local `ETCD_BIN` for this change's tagged
     runs.
-- [ ] 1.2 `store/etcdtest` (D3; every file `//go:build etcd_integration`):
+- [x] 1.2 `store/etcdtest` (D3; every file `//go:build etcd_integration`):
   - Write `TestEtcdHarnessRefusesMissingBinary` and `TestEtcdHarnessStartsAndStops` first, and record them failing
     on the base commit (the package does not exist).
   - Then the harness: `Start`, the TLS and name options, `resolveEtcdBinary`, readiness wait and cleanup.
   - Verify: both tests pass with `-tags etcd_integration`, and `go build ./...` without the tag does not compile the
     package (`go list -tags '' ./store/etcdtest` reports no Go files).
+  Result (2026-12-10, lead-developer):
+  - Base fe20385 plus only `store/etcdtest/etcdtest_test.go`: `go test -count=1 -tags etcd_integration
+    ./store/etcdtest/` → `[build failed]`, `undefined: Start`, `undefined: resolveEtcdBinary`, `undefined: Server`,
+    `undefined: WithName`.
+  - Harness `store/etcdtest/etcdtest.go`: `Start(tb, ...Option)`, `WithName`, `WithTLS(TLSFiles, *tls.Config)`,
+    `resolveEtcdBinary(lookupEnvironment, lookPath)`, readiness poll (30 s, stops early when the process exits), one
+    retry with new ports, stderr in the failure message; cleanup closes the client, kills etcd and waits for exit.
+  - With `ETCD_BIN` (3.5.16): `go test -count=1 -race -tags etcd_integration ./store/etcdtest/` → `ok` (2.0 s); the
+    start test serves in 1.03 s. Without `ETCD_BIN` and no etcd on PATH, `TestEtcdHarnessStartsAndStops` fails with
+    `set ETCD_BIN or put etcd on PATH` (no skip).
+  - `go list -tags '' ./store/etcdtest` → `build constraints exclude all Go files`; `go build ./...` OK.
+    `golangci-lint run --build-tags etcd_integration ./store/...` → 0 issues.
 - [ ] 1.3 `store/contract_test.go` (untagged) with the memory harness, and `store/contract_etcd_test.go` (tagged)
   with the etcd harness: `contractT`, the case table, and every case the `fact-store-contract` spec names. Run them
   on the base commit and record the result per case and backend:
