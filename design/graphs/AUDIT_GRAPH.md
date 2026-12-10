@@ -188,24 +188,27 @@ EventProjector.Run(ctx)                                        :49
 
 ### watchPrefixWithReconnect → watch with auto-reconnect
 ```
-watchPrefixWithReconnect(ctx, prefix, mergedChannel)           :80
+watchPrefixWithReconnect(ctx, prefix, mergedChannel)           :81
 └── for (retry loop):
-    ├── factStore.Watch(ctx, prefix, {Prefix: true, StartRevision: lastRev+1})
-    │   └── error → sleep watchReconnectBackoff (2s) → retry
-    ├── for watchEvent in watchChannel:
+    ├── watchContext = child of ctx, one per watch (M298 D5)
+    ├── factStore.Watch(watchContext, prefix, {Prefix: true, StartRevision: lastRev+1})
+    │   └── error → cancel watchContext → sleep watchReconnectBackoff (2s) → retry
+    ├── forwardWatchUntilBroken: for watchEvent in watchChannel     :124
     │   ├── channel closed:
-    │   │   └── log warn → break → sleep 2s → retry
-    │   ├── EventCompacted or EventOverflow:
-    │   │   └── resyncFromScan(ctx, prefix, lastProcessedRevision)  :155
-    │   │       ├── factStore.ScanWithRevision(ctx, prefix)
-    │   │       ├── eventLog.Emit("projector.resync",
-    │   │       │   "projector/{prefix}",
-    │   │       │   "event history gap for prefix {prefix}: last processed revision {N}, resumed at {M}",
-    │   │       │   "event-projector")
-    │   │       └── return scanResult.Revision
-    │   └── normal event:
-    │       ├── update lastProcessedRevision
-    │       └── mergedChannel <- watchEvent
+    │   │   └── log warn → stop reading
+    │   ├── EventCompacted or EventOverflow (also as a replay's first event, M298 D4):
+    │   │   └── log warn → stop reading, resync required
+    │   └── normal event: update lastProcessedRevision, mergedChannel <- watchEvent
+    ├── cancel watchContext (the store releases the watch it no longer reads)
+    ├── resync required:
+    │   └── resyncFromScan(ctx, prefix, lastProcessedRevision)  :157
+    │           ├── factStore.ScanWithRevision(ctx, prefix)
+    │           ├── eventLog.Emit("projector.resync",
+    │           │   "projector/{prefix}",
+    │           │   "event history gap for prefix {prefix}: last processed revision {N}, resumed at {M}",
+    │           │   "event-projector")
+    │           └── return scanResult.Revision → lastProcessedRevision
+    ├── sleep watchReconnectBackoff (2s) → retry
     └── ctx cancelled → return
 ```
 
@@ -506,6 +509,7 @@ watchPrefixWithReconnect (reconnect path)                      :80
 | `EventProjector.Run` | Runner.Run (goroutine, runner.go:204) |
 | `watchPrefixWithReconnect` | EventProjector.Run (goroutine per prefix) |
 | `resyncFromScan` | watchPrefixWithReconnect (on compaction/overflow) |
+| `forwardWatchUntilBroken` | watchPrefixWithReconnect (per watch, M298 D5) |
 | `projectEvent` | EventProjector.Run (select loop) |
 | `classifyWatchEventAsSemanticEvent` | projectEvent |
 | `enrichInstanceEventWithServiceName` | projectEvent |
@@ -550,10 +554,10 @@ watchPrefixWithReconnect (reconnect path)                      :80
 | security/authorized_store.go:21 | sanitizeForAudit — log injection + secret redaction |
 | security/authorized_store.go:34 | WithPrincipal — context propagation |
 | controllers/event_projector.go:49 | EventProjector.Run — watch-based state-to-event projection |
-| controllers/event_projector.go:80 | watchPrefixWithReconnect — auto-reconnect + resync |
+| controllers/event_projector.go:81 | watchPrefixWithReconnect — auto-reconnect + resync, one context per watch (M298 D5) |
 | controllers/event_projector.go:226 | classifyWatchEventAsSemanticEvent — event classification |
 | controllers/event_projector.go:189 | enrichInstanceEventWithServiceName — service name lookup |
-| controllers/event_projector.go:155 | resyncFromScan — gap handling |
+| controllers/event_projector.go:157 | resyncFromScan — gap handling |
 | controllers/audit_gc.go:46 | NewAuditLogGCController — 7-day retention, 50/cycle |
 | controllers/audit_gc.go:66 | AuditLogGCController.Reconcile — time-based cleanup |
 | types/eventlog.go:54 | NewEventLog — event stream with count-based trim |

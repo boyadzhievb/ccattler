@@ -229,6 +229,8 @@ executeReconciliationCycle(ctx, controller, deltaEvents) [controllers/runner.go:
     │   │   └── ELSE:
     │   │       └── controller.Reconcile(ctx, facts)
     │   ├── enforceWriteDomain(controllerName, changes)
+    │   ├── dropUnchangedPuts(changes, allFacts)  [byte-equal scanned puts dropped; none left →
+    │   │   post-commit operations, no transaction; M266 D2]
     │   ├── validateAndCapChanges(controllerName, changes)
     │   └── store.Transaction(compares, operations, nil)
     ├── IF !conflictDetected → return nil
@@ -378,6 +380,7 @@ EventProjector.Run(ctx)                             [controllers/event_projector
 | `scanFactsForController` | `attemptSingleReconciliation` |
 | `computeReconciliationChanges` | `attemptSingleReconciliation` |
 | `enforceWriteDomain` | `attemptSingleReconciliation` |
+| `dropUnchangedPuts` | `attemptSingleReconciliation` (M266 D2) |
 | `validateAndCapChanges` | `attemptSingleReconciliation` |
 | `buildReconciliationTransaction` | `attemptSingleReconciliation` |
 | `coreControllers` | `serverControllers` (leader-elected runner), `startControllerRunner` |

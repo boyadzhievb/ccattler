@@ -102,25 +102,54 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
     case "unchanged state, followed by the overflow".
   - `TestSourcePublishNeverOverwritesTargetIP` (`moveAfterSourceStateStore`): its hook waited for a put of node =
     node-1, which the source no longer re-puts → "the move was never injected".
-- [ ] 2.5 D4: `MemoryStore.Watch` collects the matching replay under `eventMutex`; it sends all of it when it fits
+- [x] 2.5 D4: `MemoryStore.Watch` collects the matching replay under `eventMutex`; it sends all of it when it fits
   the channel, else one `EventOverflow` and no replay event; then registers the watcher as today.
   `SetWatchChannelBufferSize` raises a value below 1 to 1. The `Watch` and `WatchOption.StartRevision` doc comments in
   `store/store.go` state the rule and the consumer's duty (drop the stream, resync from a fresh snapshot, open a new
   watch).
-- [ ] 2.6 D5: `EventProjector.watchPrefixWithReconnect` opens each watch on a child context and cancels it when it
+  `store/memory.go`: new `queueWatchReplay` (counts the matching events, then all of them or one marker; blocking
+  sends into the new, empty channel), `minimumWatchChannelBufferSize` = 1 in `SetWatchChannelBufferSize`;
+  `store/store.go` doc comments updated. `go test -count=1 ./store/` → ok (`TestWatchReplayLongerThanBufferSignalsOverflow`
+  and `TestSetWatchChannelBufferSizeKeepsRoomForTheMarker` pass); `TestTeamWatchEndsWhenReplayOverflows` passes with
+  D4 alone.
+- [x] 2.6 D5: `EventProjector.watchPrefixWithReconnect` opens each watch on a child context and cancels it when it
   stops reading that watch (marker, closed channel).
-- [ ] 2.7 Consumer audit (D5): grep every `StartRevision` use outside `store/` and every production `Watch` wrapper.
+  `controllers/event_projector.go`: each watch on `context.WithCancel(ctx)`, the read loop moved to
+  `forwardWatchUntilBroken` (returns the last revision and whether a resync is required); the watch is cancelled
+  before the resync scan and the reconnect. `go test -count=1 ./controllers/ -run
+  'EventProjector|WatchPrefixWithReconnect|ResyncFromScan'` → ok.
+- [x] 2.7 Consumer audit (D5): grep every `StartRevision` use outside `store/` and every production `Watch` wrapper.
   Today: `tenant/team_fact_stream.go:93` (team watch) and `controllers/event_projector.go:96` (projector);
   `security.AuthorizedStore` and `chaos.PartitionedStore` return the inner channel unchanged. For each consumer
   record: it treats `EventOverflow` as its first event as a broken stream (its 1.6 test), it resyncs from a fresh
   snapshot and opens a new watch, it releases the old watch (for the team watch: confirm that ending the stream
   cancels the store watch's context). A consumer or wrapper that fails one of these and needs more than the D5-sized
   change: stop and report to the main session.
-- [ ] 2.8 Docs: graphs (CALL_GRAPH and INSTANCE_LIFECYCLE_GRAPH for the agent and `MemoryStore.Watch`;
+  Grep `StartRevision` outside `store/` (non-test): `tenant/team_fact_stream.go:93` and
+  `controllers/event_projector.go:95`, nothing else. Production `Watch` implementations: `EtcdStore`, `MemoryStore`,
+  and the wrappers `security.AuthorizedStore.Watch` (authorizes, then returns `inner.Watch`) and
+  `chaos.PartitionedStore.Watch` (partition check, then the underlying channel): both pass the channel and the context
+  through unchanged, so the marker reaches the consumer as the store sent it.
+  - Team watch: `TeamStreamFilter.AdmitEvent` turns `EventOverflow` (also the first event) into
+    `ErrTeamStreamMissedEvents`; the stream ends with the close frame and the client resyncs and opens a new stream
+    (`cca watch` exits non-zero, Flow 25); `handleWatch`'s `defer cancelWatch()` cancels the store watch's context
+    when `streamWatchEventsAsSSE` returns. Proven by `TestTeamWatchEndsWhenReplayOverflows` (close frame, no replay
+    event, store watch context cancelled). No code change needed.
+  - Event projector: resyncs from a scan and opens a new watch from the resync revision + 1; releases the old watch
+    since 2.6. Proven by `TestEventProjectorResyncsWhenReplayOverflows`. Change: the D5 child context only.
+- [x] 2.8 Docs: graphs (CALL_GRAPH and INSTANCE_LIFECYCLE_GRAPH for the agent and `MemoryStore.Watch`;
   CONTROLLER_DATA_FLOW_GRAPH, HA_GRAPH and EXTENSIBILITY_GRAPH for the runner and the event projector; AUTHZ_GRAPH for
   the team watch, where they describe the changed behaviour); runtime-invariant-flows Flow 34 "Agent state publish"
   line (only what changed), Flow 35 audit text (state and node no longer excepted), Flow 25 close frame (a replay that
   does not fit).
+  INSTANCE_LIFECYCLE_GRAPH (publish block: state and node only when changed, no transaction when nothing differs);
+  CALL_GRAPH (state and node key rows, reverse index of `publishInstanceStateUnlessStopped`, new section "Memory Store
+  Transactions and Watch Replay"); CONTROLLER_DATA_FLOW_GRAPH (`dropUnchangedPuts` in the runner tree, projector
+  watch per context and `forwardWatchUntilBroken`, reverse index, line numbers); HA_GRAPH and EXTENSIBILITY_GRAPH
+  (runner tree and reverse index); AUTHZ_GRAPH (team watch replay overflow, context cancelled); AUDIT_GRAPH and
+  OBSERVABILITY_GRAPH also describe `watchPrefixWithReconnect`, updated the same way (EXTENSIBILITY_GRAPH has no
+  projector). runtime-invariant-flows: Flow 34 "Agent state publish" (only what changed, M266 D1), Flow 35 audit
+  sentence (state and node included), Flow 25 close frame (a replay that does not fit, M298 D4).
 
 ## 3. Checks
 

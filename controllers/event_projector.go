@@ -74,11 +74,10 @@ func (eventProjector *EventProjector) Run(ctx context.Context) error {
 }
 
 // watchPrefixWithReconnect watches a single store prefix, forwarding events
-// to the merged channel. When the watch channel closes (etcd compaction,
-// store shutdown), it waits briefly and re-establishes the watch from the
-// last processed revision to avoid gaps in event history. Handles
-// EventCompacted and EventOverflow by performing a full resync scan. Only
-// exits when ctx is cancelled.
+// to the merged channel. Each watch has its own context, cancelled once the
+// projector stops reading it, so the store releases it (M298 D5). After a
+// closed channel it re-watches from the last processed revision; after
+// EventCompacted or EventOverflow it resyncs from a scan first. Exits on ctx.
 func (eventProjector *EventProjector) watchPrefixWithReconnect(
 	ctx context.Context,
 	watchPrefix string,
@@ -96,56 +95,57 @@ func (eventProjector *EventProjector) watchPrefixWithReconnect(
 			watchOptions.StartRevision = lastProcessedRevision + 1
 		}
 
-		watchChannel, watchError := eventProjector.factStore.Watch(ctx, watchPrefix, watchOptions)
+		watchContext, cancelWatch := context.WithCancel(ctx)
+		watchChannel, watchError := eventProjector.factStore.Watch(watchContext, watchPrefix, watchOptions)
 		if watchError != nil {
+			cancelWatch()
 			logging.Default().Error("event projector watch failed",
 				"prefix", watchPrefix, "error", watchError.Error())
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(watchReconnectBackoff):
-				continue
+		} else {
+			var resyncRequired bool
+			lastProcessedRevision, resyncRequired = eventProjector.forwardWatchUntilBroken(ctx, watchPrefix, watchChannel, mergedChannel, lastProcessedRevision)
+			cancelWatch() // the projector no longer reads this watch: release it before the next one
+			if resyncRequired {
+				lastProcessedRevision = max(lastProcessedRevision, eventProjector.resyncFromScan(ctx, watchPrefix, lastProcessedRevision))
 			}
-		}
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case watchEvent, channelOpen := <-watchChannel:
-				if !channelOpen {
-					logging.Default().Warn("event projector watch closed, reconnecting",
-						"prefix", watchPrefix,
-						"last_revision", fmt.Sprintf("%d", lastProcessedRevision))
-					break
-				}
-				if watchEvent.Type == store.EventCompacted || watchEvent.Type == store.EventOverflow {
-					logging.Default().Warn("event projector resync required",
-						"prefix", watchPrefix,
-						"event_type", fmt.Sprintf("%d", watchEvent.Type))
-					resyncRevision := eventProjector.resyncFromScan(ctx, watchPrefix, lastProcessedRevision)
-					if resyncRevision > lastProcessedRevision {
-						lastProcessedRevision = resyncRevision
-					}
-					break
-				}
-				if watchEvent.Fact.Revision > lastProcessedRevision {
-					lastProcessedRevision = watchEvent.Fact.Revision
-				}
-				select {
-				case mergedChannel <- watchEvent:
-				case <-ctx.Done():
-					return
-				}
-				continue
-			}
-			break
 		}
 
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(watchReconnectBackoff):
+		}
+	}
+}
+
+// forwardWatchUntilBroken forwards watchChannel's events to mergedChannel
+// until the channel closes, a missed-events marker arrives (resyncRequired)
+// or ctx ends. Returns the last processed revision.
+func (eventProjector *EventProjector) forwardWatchUntilBroken(ctx context.Context, watchPrefix string, watchChannel <-chan store.Event,
+	mergedChannel chan<- store.Event, lastProcessedRevision int64) (int64, bool) {
+	for {
+		select {
+		case <-ctx.Done():
+			return lastProcessedRevision, false
+		case watchEvent, channelOpen := <-watchChannel:
+			if !channelOpen {
+				logging.Default().Warn("event projector watch closed, reconnecting",
+					"prefix", watchPrefix,
+					"last_revision", fmt.Sprintf("%d", lastProcessedRevision))
+				return lastProcessedRevision, false
+			}
+			if watchEvent.Type == store.EventCompacted || watchEvent.Type == store.EventOverflow {
+				logging.Default().Warn("event projector resync required",
+					"prefix", watchPrefix,
+					"event_type", fmt.Sprintf("%d", watchEvent.Type))
+				return lastProcessedRevision, true
+			}
+			lastProcessedRevision = max(lastProcessedRevision, watchEvent.Fact.Revision)
+			select {
+			case mergedChannel <- watchEvent:
+			case <-ctx.Done():
+				return lastProcessedRevision, false
+			}
 		}
 	}
 }

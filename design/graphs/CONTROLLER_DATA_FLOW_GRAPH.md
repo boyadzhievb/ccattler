@@ -51,18 +51,22 @@ executeReconciliationCycle(ctx, controller, deltaEvents)     :419
         │   │   └── ctrl.Reconcile(ctx, facts)
         │   └── metricsCollector.RecordReconciliation(...)   [if collector set]
         │
-        ├── enforceWriteDomain(ctrlName, changes)            :692
+        ├── enforceWriteDomain(ctrlName, changes)            :697
         │   └── drop changes outside controllerOutputPrefixes
         │
-        ├── validateAndCapChanges(ctrlName, changes)         :558
-        │   ├── sortChangesByGroupAndKey(changes)            :728
-        │   ├── findDuplicateChangeKey(changes)              :782
-        │   └── IF > 60 changes:
-        │       └── takeWholeGroups(changes, 60)             :744
+        ├── dropUnchangedPuts(changes, allFacts)             :722
+        │   └── drop puts whose scanned value is byte-equal (M266 D2);
+        │       nothing left → executePendingPostCommitOperations, no transaction
         │
-        ├── buildReconciliationTransaction(...)              :617
+        ├── validateAndCapChanges(ctrlName, changes)         :563
+        │   ├── sortChangesByGroupAndKey(changes)            :752
+        │   ├── findDuplicateChangeKey(changes)              :806
+        │   └── IF > 60 changes:
+        │       └── takeWholeGroups(changes, 60)             :768
+        │
+        ├── buildReconciliationTransaction(...)              :622
         │   ├── per-change revision guards (CAS)
-        │   └── appendInputKeyGuards(...)                    :655
+        │   └── appendInputKeyGuards(...)                    :660
         │       └── guards input keys within write domain
         │
         ├── store.Transaction(ctx, compares, ops, nil)
@@ -566,9 +570,14 @@ See INSTANCE_LIFECYCLE_GRAPH.md §8 for full call tree.
 ```
 EventProjector.Run(ctx)                                      :49
 ├── FOR EACH watched prefix:
-│   └── watchPrefixWithReconnect(ctx, prefix)                :80
+│   └── watchPrefixWithReconnect(ctx, prefix)                :81
 │       └── [goroutine, auto-reconnect on close]
-│           ├── store.Watch(ctx, prefix)
+│           ├── store.Watch(watchContext, prefix)  [own child context per watch, M298 D5]
+│           ├── forwardWatchUntilBroken(...)                 :124
+│           │   └── closed channel, or EventOverflow/EventCompacted (also as the
+│           │       first event of a replay, M298 D4) → stop reading
+│           ├── cancel watchContext (store releases the watch), then resyncFromScan
+│           │   on a marker; reconnect from the last or resync revision + 1
 │           └── FOR EACH event:
 │               └── projectEvent(ctx, event)                 :175
 │                   ├── classifyWatchEventAsSemanticEvent(ev) :226
@@ -815,6 +824,8 @@ The node agent is NOT a controller — it runs its own loop (1s ticker + watch e
 | `buildControllerDependencyGraph` | SortControllersByDependency |
 | `takeWholeGroups` | validateAndCapChanges, InstanceController.Reconcile, FailureController.capOutputChanges |
 | `sortChangesByGroupAndKey` | validateAndCapChanges |
+| `dropUnchangedPuts` | attemptSingleReconciliation (after enforceWriteDomain, before validateAndCapChanges; M266 D2) |
+| `forwardWatchUntilBroken` | EventProjector.watchPrefixWithReconnect (per watch; M298 D5) |
 | `forwardWatchEvents` | setupControllerWatches (goroutine per prefix) |
 | `executeReconciliationCycle` | runControllerLoop (initial), runReconcileSelectLoop (watch/resync) |
 | `scanFactsForController` | attemptSingleReconciliation |

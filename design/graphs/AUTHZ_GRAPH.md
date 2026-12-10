@@ -162,6 +162,9 @@ handleWatch :830 → validateWatchRequest :871 → openWatchStream :893
     ├── prefix overlaps an instance family → loadSnapshotTable → R1
     ├── first snapshot revision (R0, else R1, else Revision())
     └── serviceOwnerStore.Watch(prefix, StartRevision = snapshot + 1)   direct, not the multiplexer (D4)
+        memory store: a replay that does not fit the channel arrives as one EventOverflow, no replay
+        event (M298 D4) → the stream ends with the close frame; handleWatch's deferred cancelWatch
+        cancels the store watch's context
 streamWatchEventsAsSSE :921 → admitWatchEvent :949
 ├── cluster: skip isMissedEventsSignal :907, deliver readable keys
 └── team: TeamStreamFilter.AdmitEvent (team_fact_stream.go:45)

@@ -493,9 +493,10 @@ EventProjector.Run(ctx)                              (controllers/event_projecto
 │
 ├── FOR EACH prefix:
 │   └── go watchPrefixWithReconnect(ctx, prefix, mergedChannel) [goroutine]
-│       ├── factStore.Watch(ctx, prefix, WatchOption{Prefix: true})
-│       ├── forward events to mergedChannel
-│       ├── IF EventCompacted/EventOverflow:
+│       ├── factStore.Watch(watchContext, prefix, WatchOption{Prefix: true})  [own context per watch,
+│       │   cancelled when the projector stops reading it, M298 D5]
+│       ├── forwardWatchUntilBroken: forward events to mergedChannel
+│       ├── IF EventCompacted/EventOverflow (also a replay's first event, M298 D4):
 │       │   └── resyncFromScan(ctx, prefix, lastRevision) (:155)
 │       │       ├── ScanWithRevision(ctx, prefix)
 │       │       └── eventLog.Emit("projector.resync", ...)  [gap marker]

@@ -506,7 +506,7 @@ executeReconciliationCycle(ctx, controller, deltaEvents)
                                                      (controllers/runner.go:419)
 └── FOR attempt 0..maxAttempts:
     └── attemptSingleReconciliation                  (:479)
-        ├── scanFactsForController(ctx, controller)  (:603)
+        ├── scanFactsForController(ctx, controller)  (:609)
         │   └── FOR EACH prefix: store.Scan(prefix) → merge all facts
         ├── computeReconciliationChanges             (:528)
         │   ├── invokeControllerReconcile            (:539)
@@ -515,18 +515,20 @@ executeReconciliationCycle(ctx, controller, deltaEvents)
         │   │   │       └── IF ErrDeltaFallback → fall through
         │   │   └── controller.Reconcile(ctx, allFacts) → changes[]
         │   └── metricsCollector.RecordReconciliation(...) [if collector set]
-        ├── validateAndCapChanges(name, changes)     (:558)
+        ├── enforceWriteDomain, then dropUnchangedPuts(changes, allFacts) (:722)
+        │   └── byte-equal scanned puts dropped; none left → post-commit operations, no transaction (M266 D2)
+        ├── validateAndCapChanges(name, changes)     (:563)
         │   └── cap to MaxTransactionChanges (60)
-        ├── buildReconciliationTransaction           (:620)
+        ├── buildReconciliationTransaction           (:622)
         │   ├── Compare: input key revisions [guard]
         │   ├── Then: put/delete change keys
-        │   └── appendInputKeyGuards                 (:658)
+        │   └── appendInputKeyGuards                 (:660)
         ├── store.Transaction(ctx, compares, onSuccess, nil)
         │   └── IF false → conflictDetected, retry
         ├── metricsCollector.RecordReconciliation(...)
         ├── reconciliationDuration.ObserveSince(...)
         ├── reconciliationTotal.Inc(controller, "success"/"error")
-        └── executePendingPostCommitOperations       (:589)
+        └── executePendingPostCommitOperations       (:594)
             └── IF controller is PostCommitController:
                 └── controller.ExecutePostCommitOperations(ctx)
 ```

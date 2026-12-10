@@ -21,6 +21,9 @@ const projectorReplayChannelSize = 4
 // projector's reconnect backoff.
 const projectorReplayTimeout = 3 * watchReconnectBackoff
 
+// projectorReplayEventLogSize is the event log capacity of the replay test.
+const projectorReplayEventLogSize = 100
+
 // projectorReplayPollInterval is how often a wait re-checks its condition.
 const projectorReplayPollInterval = 10 * time.Millisecond
 
@@ -110,7 +113,7 @@ func TestEventProjectorResyncsWhenReplayOverflows(t *testing.T) {
 	defer memoryStore.Close()
 	memoryStore.SetWatchChannelBufferSize(projectorReplayChannelSize)
 	gateStore := &watchGateStore{StateStore: memoryStore, replayGate: make(chan struct{})}
-	eventLog := types.NewEventLog(memoryStore, 100)
+	eventLog := types.NewEventLog(memoryStore, projectorReplayEventLogSize)
 	projector := NewEventProjector(gateStore, eventLog)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

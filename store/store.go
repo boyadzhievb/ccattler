@@ -98,7 +98,12 @@ type WatchOption struct {
 	// StartRevision = scanResult.Revision + 1 to guarantee no events are
 	// missed. If the requested revision has been compacted (etcd) or
 	// evicted from the history buffer (MemoryStore), an EventCompacted
-	// event is emitted and the channel is closed.
+	// event is emitted and the channel is closed. MemoryStore delivers the
+	// whole replay when it fits the watch's channel, otherwise only one
+	// EventOverflow, already in the channel when Watch returns, and no
+	// replay event (M298 D4). On EventOverflow, also as the first event, the
+	// consumer must drop the stream and release its watch, discard its
+	// incremental state, resync from a fresh snapshot and open a new watch.
 	StartRevision int64
 }
 
@@ -144,8 +149,12 @@ type StateStore interface {
 	// Watch creates a subscription that receives events for changes to the specified
 	// key (or key prefix, if opts.Prefix is true). The returned channel is closed
 	// when the store is closed. If the internal buffer fills, events may be dropped
-	// and an EventOverflow is sent before any later event. Consumers MUST treat EventOverflow as a signal
-	// to perform a full resync — dropped events must never cause permanent state drift.
+	// and an EventOverflow is sent before any later event. A replay from
+	// opts.StartRevision is whole or replaced by one EventOverflow, never partial
+	// (see WatchOption.StartRevision). Consumers MUST treat EventOverflow, also as
+	// the first event, as a broken stream: stop using it and cancel its context,
+	// resync from a fresh snapshot and open a new watch — dropped events must
+	// never cause permanent state drift.
 	Watch(ctx context.Context, key string, opts WatchOption) (<-chan Event, error)
 
 	// GrantLease creates a new lease with the given time-to-live in seconds.

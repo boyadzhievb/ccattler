@@ -335,10 +335,11 @@ reconcileDesiredInstance(instanceInfo)                        :736
     │   │   placement/node/{self}/{id} from findInstancesPlacedOnThisNode (placementRevision;
     │   │   0 = no guard, only for test-built infos; a move deletes the key, so a source still
     │   │   in the cycle that scanned before the move never publishes, M267 R2-1) → PUT state
-    │   │   = "running"|"starting", PUT observed/instance/{id}/node = nodeID and the changed
+    │   │   = "running"|"starting" only if the read value differs, PUT observed/instance/{id}/node
+    │   │   = nodeID only if the stored node differs (dropNoOpChanges, M266 D1) and the changed
     │   │   marker/service/ip/network-allocation/host ports/sameCycleFacts, all in ONE transaction (M267 D4, 3c.6, 3e, 3g: a
-    │   │   move can never land between state and IP); lost CAS → next cycle; store error →
-    │   │   ERROR, next cycle
+    │   │   move can never land between state and IP); nothing left to write → no transaction,
+    │   │   return true (M266 D1); lost CAS → next cycle; store error → ERROR, next cycle
     │   ├── createInstanceCreatedAtOnce: create-only TXN with placementGuard
     │   └── registerEndpointIdentityIfSupported (after a successful commit)
     └── recordInstanceStarted(id)                   [section 12b] → return true

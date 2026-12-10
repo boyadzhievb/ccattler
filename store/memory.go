@@ -168,10 +168,15 @@ func NewMemoryStore() *MemoryStore {
 	}
 }
 
-// SetWatchChannelBufferSize overrides the per-watcher channel capacity.
-// Must be called before any Watch calls.
+// minimumWatchChannelBufferSize is the smallest per-watcher channel capacity:
+// an overflowed replay's EventOverflow must always fit (M298 D4).
+const minimumWatchChannelBufferSize = 1
+
+// SetWatchChannelBufferSize overrides the per-watcher channel capacity; a
+// value below minimumWatchChannelBufferSize is raised to it. Must be called
+// before any Watch calls.
 func (memStore *MemoryStore) SetWatchChannelBufferSize(bufferSize int) {
-	memStore.watchChannelBufferSize = bufferSize
+	memStore.watchChannelBufferSize = max(bufferSize, minimumWatchChannelBufferSize)
 }
 
 // Get retrieves the fact stored at the given key. Returns a defensive copy of
@@ -387,14 +392,7 @@ func (memStore *MemoryStore) Watch(ctx context.Context, key string, opts WatchOp
 			}()
 			return eventChannel, nil
 		}
-		for _, historicalEvent := range historicalEvents {
-			if matchesWatchPattern(historicalEvent, key, opts.Prefix) {
-				select {
-				case eventChannel <- historicalEvent:
-				default:
-				}
-			}
-		}
+		queueWatchReplay(eventChannel, historicalEvents, key, opts.Prefix)
 	}
 
 	memStore.activeWatchers = append(memStore.activeWatchers, factWatcher{
@@ -411,6 +409,28 @@ func (memStore *MemoryStore) Watch(ctx context.Context, key string, opts WatchOp
 	}
 
 	return eventChannel, nil
+}
+
+// queueWatchReplay puts the history events matching the watch into the new,
+// empty eventChannel: all of them, in order, when they fit; otherwise one
+// EventOverflow and no replay event, never a partial replay (M298 D4). The
+// sends cannot block: the channel is empty and its capacity is checked first.
+func queueWatchReplay(eventChannel chan Event, historicalEvents []Event, keyPattern string, matchByPrefix bool) {
+	matchingEventCount := 0
+	for _, historicalEvent := range historicalEvents {
+		if matchesWatchPattern(historicalEvent, keyPattern, matchByPrefix) {
+			matchingEventCount++
+		}
+	}
+	if matchingEventCount > cap(eventChannel) {
+		eventChannel <- Event{Type: EventOverflow}
+		return
+	}
+	for _, historicalEvent := range historicalEvents {
+		if matchesWatchPattern(historicalEvent, keyPattern, matchByPrefix) {
+			eventChannel <- historicalEvent
+		}
+	}
 }
 
 // matchesWatchPattern returns true if the event's key matches the watch pattern.

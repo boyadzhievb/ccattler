@@ -259,9 +259,9 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 
 | Key Pattern | Where Written |
 |---|---|
-| `observed/instance/{id}/state` | publishInstanceStateToStore (by CAS via publishInstanceStateUnlessStopped, M241 2i.1); `stopped` by publishRemovedInstanceState, `pending` by markMovedInstancePending |
+| `observed/instance/{id}/state` | publishInstanceStateToStore (by CAS via publishInstanceStateUnlessStopped, M241 2i.1; only when the read value differs, M266 D1); `stopped` by publishRemovedInstanceState, `pending` by markMovedInstancePending |
 | `observed/instance/{id}/service`, `/ip`, marker | publishInstanceStateWithIPHandling (guarded publish transaction, when changed, M267 3c.6; `ip` DELETE only right after a start without an IP, M278) |
-| `observed/instance/{id}/node` | publishInstanceStateUnlessStopped (same transaction as the state, M267 D4); read by markMovedInstancePending |
+| `observed/instance/{id}/node` | publishInstanceStateUnlessStopped (same transaction as the state, M267 D4; only when the stored node differs, M266 D1); read by markMovedInstancePending |
 | `observed/instance/{id}/created-at` | createInstanceCreatedAtOnce (create-only, placementGuard) |
 | `network/allocation/{id}` | publishInstanceStateWithIPHandling (with a network provider; guarded publish transaction; DELETE right after a start without a provider IP, M278); DELETE by releaseStaleInstanceNetwork → instanceFactWriter.deleteUnlessPlacedElsewhere |
 | `observed/instance/{id}/image`, `/config-hash` | instanceImageChange / instanceConfigHashChange in the start publish (startInstanceAndPublishState), the failed publish, or instanceFacts.writeGuarded (process start failure) |
@@ -297,7 +297,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `startInstanceAndPublishState` | `reconcileDesiredInstance` |
 | `publishInstanceStateToStore` | (keepUnresolvedIP → publishInstanceStateWithIPHandling, M278) `handleInstanceStartError`, `beginCrashLoopWait`, `recordSecretDeliveryWait`, pull paths; returns true when committed, and the status reason, last exit and secret-wait status follow only then (M267 R3-S2) |
 | `publishInstanceStateWithIPHandling` | `publishInstanceStateToStore` (keepUnresolvedIP), `startInstanceAndPublishState` (clearUnresolvedIP: just started here, so no resolved IP deletes ip and allocation, M278), `publishRunningInstance` from `executeReconciliationCycle` (if running; clearUnresolvedIP while `uncommittedStartFacts[id]` exists, else keepUnresolvedIP, M278 R2.2) |
-| `publishInstanceStateUnlessStopped` | `publishInstanceStateWithIPHandling` (CAS on the state and on the scanned `placement/node/{self}/{id}` revision, node in the same transaction; never over another component's stopped, M241 2i.1, M267 D4, R2-1) |
+| `publishInstanceStateUnlessStopped` | `publishInstanceStateWithIPHandling` (CAS on the state and on the scanned `placement/node/{self}/{id}` revision, node in the same transaction; never over another component's stopped, M241 2i.1, M267 D4, R2-1; state and node only when changed, no transaction when nothing differs, M266 D1) |
 | `resolvePublishedContainerIP` | `publishInstanceStateWithIPHandling` (before any write, M267 3c.6) |
 | `placementGuard` | `publishInstanceStateUnlessStopped`, `instanceFactWriter.writeGuarded`, `createInstanceCreatedAtOnce` (placement_guard.go; M267 R2-1, R3-S1, 3e) |
 | `instanceFactWriter.writeGuarded` | every agent write of observed/instance/{id}/* outside a publish: `Agent.instanceFacts`, `ProbeScheduler.instanceFacts` (probe states, health, progress put and delete), `NodeReporter.instanceFacts` (telemetry); split into transactions of at most `maxInstanceFactChangesPerTransaction` (100); `preparePublishChangesWithHostPorts` (host ports beyond the publish's room, 3g R6-1); returns whether every chunk committed |
@@ -405,6 +405,25 @@ EtcdStore.Put / Delete / PutWithLease / Transaction
 | `defaultWriteRatePerSecond` | 500 | Sustained write budget, well above normal (~50-100 writes/s) |
 | `defaultWriteBurstSize` | 1000 | Absorbs reconciliation bursts without throttling normal operation |
 | `writeRateLimitLogInterval` | 10s | Avoids journal flooding when limiter is actively dropping |
+
+## Memory Store Transactions and Watch Replay (store/memory.go)
+
+The test and single-process store follows etcd where a write loop could hide (M266 D3, M298 D4):
+
+```
+MemoryStore.Put(key, value)                                   :202
+└── value unchanged → return the stored revision, no event (as EtcdStore.Put)
+MemoryStore.Transaction(compares, onSuccess, onFailure)       :460
+├── transactionWouldMutateState: any put (unchanged too), a delete of an existing key
+└── executeTransactionOperations → applyPut per put: new mod revision, same create revision, put event
+MemoryStore.Watch(ctx, key, opts)                             :377   [under eventMutex]
+├── StartRevision older than eventHistory → EventCompacted, channel closed
+├── queueWatchReplay(eventChannel, history, key, prefix)      :418
+│   ├── matching events ≤ cap(eventChannel) → all of them, in order
+│   └── more → one EventOverflow, no replay event (in the channel before Watch returns)
+└── register the watcher; live events via broadcastEvent → deliverWatchEvent
+SetWatchChannelBufferSize(n)                                  :178   n < 1 → 1 (minimumWatchChannelBufferSize)
+```
 
 ## Error Propagation Paths
 
