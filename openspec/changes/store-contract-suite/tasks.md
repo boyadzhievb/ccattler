@@ -333,9 +333,22 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     gaps logged (64 and 256 held events).
   - Open: etcd `ResyncAfterCompactionConverges` still fails intermittently without `-race` (finding in 2.3); it
     is not a gap entry, because it is not deterministic.
-- [ ] 2.5 Move the store tests per 2.1: delete each moved copy, and put the staying etcd tests in
+- [x] 2.5 Move the store tests per 2.1: delete each moved copy, and put the staying etcd tests in
   `store/etcd_test.go` and `store/etcd_snapshot_read_test.go` on the harness. Verify that `go test ./store/` and
   `go test -tags etcd_integration ./store/` pass, and that no test in `store/` still reads `ETCD_ENDPOINT`.
+  Result (2026-12-10, lead-developer):
+  - Every "+" assertion of the 2.1 table is added to its case (empty-prefix scan and Revision; Get after Delete;
+    Get fields, unchanged store revision and changed value with kept create revision; later create fails; compare
+    on the deleted key, Get not found, revision +1 exactly; delete event's previous value; Revision after Close;
+    ScanWithRevision revisions; mixed compare count (2.11); write outside the prefix and an exact-key watch in the
+    gap; create revision kept in the transactional unchanged put). All pass on both backends.
+  - Deleted the moved tests: 8 from `conformance_test.go`, 27 from `memory_test.go`, 22 from `etcd_test.go`, and
+    `memory_unchanged_put_test.go`. Stay: the 6 conformance and 6 memory tests of the table (`drainEvents` kept,
+    still used), `TestEtcdKeyPrefixIsolation` and the 3 snapshot-read tests, now each on its own
+    `etcdtest.Start` etcd (`createTestEtcdStore(t, server, prefix)`; `testEtcdEndpoint` and
+    `cleanupTestEtcdStore` are gone).
+  - `go test -race -count=1 ./store/` → ok; `ETCD_BIN=… go test -race -count=1 -tags etcd_integration ./store/...`
+    → ok (store 53 s, etcdtest 2 s). `grep -rn ETCD_ENDPOINT store/` → nothing. gofmt and both lint runs clean.
 - [ ] 2.6 Move the other etcd tests onto the harness and delete their own start-up and port helpers:
   - `security/token_signing_key_etcd_test.go`
   - `cmd/cca/cluster_pki_etcd_test.go` (TLS options)

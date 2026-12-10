@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/boyadzhievb/ccattler/store/etcdtest"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
@@ -53,12 +54,14 @@ func (countingKV *readCountingKV) Do(ctx context.Context, operation clientv3.Op)
 	return countingKV.KV.Do(ctx, operation)
 }
 
-// createCountingEtcdStore builds an etcd store whose client counts reads and
-// accepts responses up to receiveLimitBytes (0: the client default).
+// createCountingEtcdStore starts an etcd for the test and builds a store whose
+// client counts reads and accepts responses up to receiveLimitBytes (0: the
+// client default). The store is closed when the test ends.
 func createCountingEtcdStore(t *testing.T, testName string, receiveLimitBytes int) (*EtcdStore, *readCountingKV) {
 	t.Helper()
+	etcdServer := etcdtest.Start(t, etcdtest.WithName("snapshot-read"))
 	etcdClient, clientError := clientv3.New(clientv3.Config{
-		Endpoints:          []string{testEtcdEndpoint()},
+		Endpoints:          []string{etcdServer.ClientURL()},
 		DialTimeout:        snapshotTestEtcdDialTimeout,
 		MaxCallRecvMsgSize: receiveLimitBytes,
 	})
@@ -67,19 +70,17 @@ func createCountingEtcdStore(t *testing.T, testName string, receiveLimitBytes in
 	}
 	countingKV := &readCountingKV{KV: etcdClient.KV}
 	etcdClient.KV = countingKV
-	uniquePrefix := fmt.Sprintf("/ccattler-test/%s/%d/", testName, time.Now().UnixNano())
-	return NewEtcdStoreFromClient(etcdClient, uniquePrefix), countingKV
+	etcdStore := NewEtcdStoreFromClient(etcdClient, "/ccattler-test/"+testName+"/")
+	t.Cleanup(func() { _ = etcdStore.Close() })
+	return etcdStore, countingKV
 }
 
 // TestEtcdScanPrefixesSeesOneRevisionUnderConcurrentWriter is the etcd case of
 // TestScanPrefixesSeesOneRevisionUnderConcurrentWriter: the writer's commit
 // revision is its own transaction's header revision.
 func TestEtcdScanPrefixesSeesOneRevisionUnderConcurrentWriter(t *testing.T) {
-	etcdStore, connectionError := createTestEtcdStore("ScanPrefixesConcurrentWriter")
-	if connectionError != nil {
-		t.Fatalf("failed to create etcd store: %v", connectionError)
-	}
-	defer cleanupTestEtcdStore(t, etcdStore)
+	etcdServer := etcdtest.Start(t, etcdtest.WithName("snapshot-read"))
+	etcdStore := createTestEtcdStore(t, etcdServer, "/ccattler-test/ScanPrefixesConcurrentWriter/")
 	seedSnapshotFillerFacts(t, etcdStore)
 
 	commitCounters := func(counterValue int) (int64, error) {
@@ -107,7 +108,6 @@ func TestEtcdScanPrefixesSeesOneRevisionUnderConcurrentWriter(t *testing.T) {
 // returns no facts for an empty list.
 func TestEtcdScanPrefixesRefusesMoreThanTheOperationLimit(t *testing.T) {
 	etcdStore, countingKV := createCountingEtcdStore(t, "ScanPrefixesLimit", 0)
-	defer cleanupTestEtcdStore(t, etcdStore)
 	if _, putError := etcdStore.Put(testContext, "alpha/item", []byte("1")); putError != nil {
 		t.Fatalf("seed: %v", putError)
 	}
@@ -125,7 +125,6 @@ func TestEtcdScanPrefixesRefusesMoreThanTheOperationLimit(t *testing.T) {
 // facts, and exactly one etcd call (no fall-back to one read per prefix).
 func TestEtcdScanPrefixesFailsWholeWhenResponseTooLarge(t *testing.T) {
 	etcdStore, countingKV := createCountingEtcdStore(t, "ScanPrefixesTooLarge", smallReceiveLimitBytes)
-	defer cleanupTestEtcdStore(t, etcdStore)
 
 	oversizedValue := []byte(strings.Repeat("x", oversizedPrefixValueBytes))
 	for factIndex := 0; factIndex < oversizedPrefixFactCount; factIndex++ {

@@ -187,8 +187,12 @@ func checkWatchCarriesPreviousValueAndDeletes(t contractT, fixture storeContract
 	if updateEvent := expectPutEvent(t, watchChannel, key, "v2"); updateEvent.Prev == nil || string(updateEvent.Prev.Value) != "v1" {
 		t.Errorf("update event previous %v, want v1", updateEvent.Prev)
 	}
-	if deleteEvent := receiveContractEvent(t, watchChannel, "delete"); deleteEvent.Type != EventDelete || deleteEvent.Fact.Key != key {
+	deleteEvent := receiveContractEvent(t, watchChannel, "delete")
+	if deleteEvent.Type != EventDelete || deleteEvent.Fact.Key != key {
 		t.Errorf("got %s, want a delete of %s", describeContractEvent(deleteEvent), key)
+	}
+	if deleteEvent.Prev == nil || string(deleteEvent.Prev.Value) != "v2" {
+		t.Errorf("delete event previous %v, want v2", deleteEvent.Prev)
 	}
 }
 
@@ -218,6 +222,7 @@ func checkWatchFromRevisionReplaysTheGap(t contractT, fixture storeContractFixtu
 		t.Fatalf("ScanWithRevision: %v", scanError)
 	}
 	mustPut(t, stateStore, "/s/a", "a")
+	mustPut(t, stateStore, "/outside/x", "not under the prefix")
 	mustPut(t, stateStore, "/s/b", "b")
 	mustPut(t, stateStore, "/s/c", "c")
 	if deleteError := stateStore.Delete(t.Context(), "/s/seed"); deleteError != nil {
@@ -227,7 +232,13 @@ func checkWatchFromRevisionReplaysTheGap(t contractT, fixture storeContractFixtu
 	if watchError != nil {
 		t.Fatalf("Watch: %v", watchError)
 	}
+	keyWatchChannel, keyWatchError := stateStore.Watch(t.Context(), "/s/b", WatchOption{StartRevision: scanResult.Revision + 1})
+	if keyWatchError != nil {
+		t.Fatalf("exact-key Watch: %v", keyWatchError)
+	}
 	mustPut(t, stateStore, "/s/d", "d")
+	expectPutEvent(t, keyWatchChannel, "/s/b", "b")
+	expectNoContractEvent(t, keyWatchChannel, "on the exact-key watch after /s/b")
 	expectPutEvent(t, watchChannel, "/s/a", "a")
 	expectPutEvent(t, watchChannel, "/s/b", "b")
 	expectPutEvent(t, watchChannel, "/s/c", "c")

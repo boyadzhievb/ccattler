@@ -183,9 +183,10 @@ func checkClosedStoreRefusesWork(t contractT, fixture storeContractFixture) {
 	_, scanError := stateStore.Scan(ctx, "/closed/")
 	_, transactionError := stateStore.Transaction(ctx, nil, []Op{{Type: OpPut, Key: "/closed/t", Value: []byte("v")}}, nil)
 	_, watchError := stateStore.Watch(context.Background(), "/closed/", WatchOption{Prefix: true})
+	_, revisionError := stateStore.Revision(ctx)
 	operationErrors := map[string]error{"Get": getError, "Put": putError, "Delete": deleteError,
-		"Scan": scanError, "Transaction": transactionError, "Watch": watchError}
-	for _, operationName := range []string{"Get", "Put", "Delete", "Scan", "Transaction", "Watch"} {
+		"Scan": scanError, "Transaction": transactionError, "Watch": watchError, "Revision": revisionError}
+	for _, operationName := range []string{"Get", "Put", "Delete", "Scan", "Transaction", "Watch", "Revision"} {
 		if !errors.Is(operationErrors[operationName], ErrStoreClosed) {
 			t.Errorf("%s after Close: %v, want ErrStoreClosed", operationName, operationErrors[operationName])
 		}

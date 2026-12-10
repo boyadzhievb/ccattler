@@ -307,6 +307,13 @@ func describeContractEvent(event Event) string {
 func checkMissingKeyIsNotFound(t contractT, fixture storeContractFixture) {
 	stateStore := fixture.stateStore
 	mustPut(t, stateStore, "/present", "value")
+	mustPut(t, stateStore, "/deleted", "value")
+	if deleteError := stateStore.Delete(t.Context(), "/deleted"); deleteError != nil {
+		t.Fatalf("Delete of an existing key: %v", deleteError)
+	}
+	if _, getError := stateStore.Get(t.Context(), "/deleted"); !errors.Is(getError, ErrKeyNotFound) {
+		t.Errorf("Get after Delete: %v, want ErrKeyNotFound", getError)
+	}
 	revisionBefore := mustRevision(t, stateStore)
 	if _, getError := stateStore.Get(t.Context(), "/missing"); !errors.Is(getError, ErrKeyNotFound) {
 		t.Errorf("Get of a missing key: %v, want ErrKeyNotFound", getError)
@@ -345,6 +352,12 @@ func checkScanReturnsPrefixSortedByKey(t contractT, fixture storeContractFixture
 	if !slices.Equal(scannedKeys, []string{"/a/1", "/a/2"}) {
 		t.Errorf("Scan(/a/) returned keys %v, want [/a/1 /a/2]", scannedKeys)
 	}
+	if storeRevision := mustRevision(t, stateStore); storeRevision != previousRevision {
+		t.Errorf("Revision() = %d, want the last put's %d", storeRevision, previousRevision)
+	}
+	if emptyFacts, emptyError := stateStore.Scan(t.Context(), "/nothing/"); emptyError != nil || len(emptyFacts) != 0 {
+		t.Errorf("Scan of an empty prefix: %v (%v), want no facts", emptyFacts, emptyError)
+	}
 }
 
 // checkUnchangedPlainPutIsSkipped: a plain put of the same value returns the
@@ -354,13 +367,26 @@ func checkUnchangedPlainPutIsSkipped(t contractT, fixture storeContractFixture) 
 	const key = "/unchanged/k"
 	originalRevision := mustPut(t, stateStore, key, "v")
 	watchChannel := openWatchFromNextRevision(t, t.Context(), stateStore, key, false)
+	if storedFact := mustGetFact(t, stateStore, key); storedFact.Key != key || string(storedFact.Value) != "v" ||
+		storedFact.Revision != originalRevision || storedFact.CreateRevision != originalRevision {
+		t.Errorf("Get after Put = %s=%q rev %d create %d, want %s=v rev %d create %d", storedFact.Key, storedFact.Value,
+			storedFact.Revision, storedFact.CreateRevision, key, originalRevision, originalRevision)
+	}
 	if repeatedRevision := mustPut(t, stateStore, key, "v"); repeatedRevision != originalRevision {
 		t.Errorf("unchanged Put returned %d, want the fact's revision %d", repeatedRevision, originalRevision)
 	}
 	if fact := mustGetFact(t, stateStore, key); fact.Revision != originalRevision {
 		t.Errorf("fact revision %d after an unchanged Put, want %d", fact.Revision, originalRevision)
 	}
-	mustPut(t, stateStore, key, "v2")
+	if storeRevision := mustRevision(t, stateStore); storeRevision != originalRevision {
+		t.Errorf("store revision %d after an unchanged Put, want %d", storeRevision, originalRevision)
+	}
+	changedRevision := mustPut(t, stateStore, key, "v2")
+	if changedFact := mustGetFact(t, stateStore, key); changedRevision <= originalRevision ||
+		changedFact.Revision != changedRevision || changedFact.CreateRevision != originalRevision {
+		t.Errorf("changed Put: revision %d (fact %d, create %d), want above %d with create %d",
+			changedRevision, changedFact.Revision, changedFact.CreateRevision, originalRevision, originalRevision)
+	}
 	firstEvent := expectPutEvent(t, watchChannel, key, "v2")
 	if firstEvent.Prev == nil || string(firstEvent.Prev.Value) != "v" {
 		t.Errorf("first event after the unchanged Put has previous %v, want v (so no event came between)", firstEvent.Prev)
@@ -399,14 +425,22 @@ func checkValuesAreCopies(t contractT, fixture storeContractFixture) {
 // one revision, the store revision afterwards, also the delete event's.
 func checkTransactionSharesOneRevision(t contractT, fixture storeContractFixture) {
 	stateStore := fixture.stateStore
-	mustPut(t, stateStore, "/txn/k3", "doomed")
+	doomedRevision := mustPut(t, stateStore, "/txn/k3", "doomed")
 	watchChannel := openWatchFromNextRevision(t, t.Context(), stateStore, "/txn/", true)
-	mustTransaction(t, stateStore, nil, []Op{
+	if !mustTransaction(t, stateStore, []Compare{{Key: "/txn/k3", Revision: doomedRevision}}, []Op{
 		{Type: OpPut, Key: "/txn/k1", Value: []byte("one")},
 		{Type: OpPut, Key: "/txn/k2", Value: []byte("two")},
 		{Type: OpDelete, Key: "/txn/k3"},
-	}, nil)
+	}, nil) {
+		t.Fatalf("a compare on the key the transaction deletes failed")
+	}
 	storeRevision := mustRevision(t, stateStore)
+	if storeRevision != doomedRevision+1 {
+		t.Errorf("store revision %d after one transaction, want exactly %d", storeRevision, doomedRevision+1)
+	}
+	if _, getError := stateStore.Get(t.Context(), "/txn/k3"); !errors.Is(getError, ErrKeyNotFound) {
+		t.Errorf("Get of the key the transaction deleted: %v, want ErrKeyNotFound", getError)
+	}
 	for _, key := range []string{"/txn/k1", "/txn/k2"} {
 		if fact := mustGetFact(t, stateStore, key); fact.Revision != storeRevision {
 			t.Errorf("%s at revision %d, want the store revision %d", key, fact.Revision, storeRevision)
@@ -497,7 +531,23 @@ func checkOneSnapshotRead(t contractT, stateStore StateStore) bool {
 	if firstFact.Revision > scanResult.Revision {
 		t.Errorf("snapshot read at revision %d returned a fact at %d", scanResult.Revision, firstFact.Revision)
 	}
+	checkOneScanWithRevision(t, stateStore)
 	return true
+}
+
+// checkOneScanWithRevision: a single-prefix ScanWithRevision under the writer
+// returns no fact newer than the revision it reports.
+func checkOneScanWithRevision(t contractT, stateStore StateStore) {
+	t.Helper()
+	scanResult, scanError := stateStore.ScanWithRevision(t.Context(), "/snap/")
+	if scanError != nil {
+		t.Fatalf("ScanWithRevision: %v", scanError)
+	}
+	for _, fact := range scanResult.Facts {
+		if fact.Revision > scanResult.Revision {
+			t.Errorf("ScanWithRevision at revision %d returned %s at %d", scanResult.Revision, fact.Key, fact.Revision)
+		}
+	}
 }
 
 // checkTransactionAppliesSuccessOps: a holding compare applies the success operations.
@@ -561,6 +611,13 @@ func checkTransactionCreateIfAbsent(t contractT, fixture storeContractFixture) {
 	}
 	if fact := mustGetFact(t, stateStore, "/create/k"); string(fact.Value) != "writer-"+strconv.Itoa(winnerIndex) {
 		t.Errorf("k = %q, want the winner writer-%d", fact.Value, winnerIndex)
+	}
+	if mustTransaction(t, stateStore, []Compare{{Key: "/create/k", Revision: 0}},
+		[]Op{{Type: OpPut, Key: "/create/k", Value: []byte("late")}}, nil) {
+		t.Errorf("a later create-if-absent on an existing key succeeded")
+	}
+	if fact := mustGetFact(t, stateStore, "/create/k"); string(fact.Value) != "writer-"+strconv.Itoa(winnerIndex) {
+		t.Errorf("k = %q after the later create, want writer-%d kept", fact.Value, winnerIndex)
 	}
 }
 
@@ -630,8 +687,9 @@ func checkTransactionUnchangedPutIsWritten(t contractT, fixture storeContractFix
 	originalRevision := mustPut(t, stateStore, key, "v")
 	watchChannel := openWatchFromNextRevision(t, t.Context(), stateStore, key, false)
 	mustTransaction(t, stateStore, nil, []Op{{Type: OpPut, Key: key, Value: []byte("v")}}, nil)
-	if fact := mustGetFact(t, stateStore, key); fact.Revision <= originalRevision {
-		t.Errorf("fact revision %d after an unchanged transactional put, want above %d", fact.Revision, originalRevision)
+	if fact := mustGetFact(t, stateStore, key); fact.Revision <= originalRevision || fact.CreateRevision != originalRevision {
+		t.Errorf("fact revision %d (create %d) after an unchanged transactional put, want above %d with create %d",
+			fact.Revision, fact.CreateRevision, originalRevision, originalRevision)
 	}
 	expectPutEvent(t, watchChannel, key, "v")
 }
