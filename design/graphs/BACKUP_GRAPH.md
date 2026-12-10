@@ -402,7 +402,7 @@ Agent stops heartbeating
 | `defaultEtcdWatchBuffer` | 64 | store/etcd.go:28 | Watch event channel buffer |
 | `defaultWriteRatePerSecond` | 500 | store/write_rate_limiter.go:17 | Sustained etcd write rate |
 | `defaultNodeFailureLeaseTimeout` | 30s | controllers/nodefailure.go:22 | Heartbeat expiry threshold |
-| `defaultControllerResyncInterval` | 30s | controllers/runner.go:30 | Full reconciliation period |
+| `defaultControllerResyncInterval` | 30s | controllers/runner.go:31 | Full reconciliation period |
 | `chaosConvergencePollInterval` | 50ms | chaos/chaos_runner.go:40 | Convergence check frequency |
 | `defaultChaosAgentInterval` | 50ms | chaos/chaos_cluster.go:26 | Agent reconcile interval in chaos |
 | `defaultChaosControllerDebounce` | 10ms | chaos/chaos_cluster.go:30 | Controller debounce in chaos |

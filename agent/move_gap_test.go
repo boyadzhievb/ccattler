@@ -165,10 +165,7 @@ type targetPublishingStore struct {
 // Transaction runs the target's publish once before a transaction that
 // compares the instance's node key, then the transaction itself.
 func (racingStore *targetPublishingStore) Transaction(ctx context.Context, compares []store.Compare, onSuccess []store.Op, onFailure []store.Op) (bool, error) {
-	comparesNode := slices.ContainsFunc(compares, func(compare store.Compare) bool {
-		return compare.Key == types.KeyObservedInstanceNode(racingStore.instanceID)
-	})
-	if comparesNode && racingStore.targetHasPublished.CompareAndSwap(false, true) {
+	if comparesKey(compares, types.KeyObservedInstanceNode(racingStore.instanceID)) && racingStore.targetHasPublished.CompareAndSwap(false, true) {
 		racingStore.publishOnTarget(ctx)
 	}
 	return racingStore.StateStore.Transaction(ctx, compares, onSuccess, onFailure)
@@ -323,12 +320,8 @@ type moveAfterSourceStateStore struct {
 // Transaction commits, then runs the hook once after node-1's state transaction.
 func (racingStore *moveAfterSourceStateStore) Transaction(ctx context.Context, compares []store.Compare, onSuccess []store.Op, onFailure []store.Op) (bool, error) {
 	swapped, transactionError := racingStore.StateStore.Transaction(ctx, compares, onSuccess, onFailure)
-	comparedKeys := make(map[string]bool, len(compares))
-	for _, compare := range compares {
-		comparedKeys[compare.Key] = true
-	}
-	isSourceStateWrite := comparedKeys[types.KeyObservedInstanceState(racingStore.instanceID)] &&
-		comparedKeys[types.KeyPlacementNodeInstance("node-1", racingStore.instanceID)]
+	isSourceStateWrite := comparesKey(compares, types.KeyObservedInstanceState(racingStore.instanceID)) &&
+		comparesKey(compares, types.KeyPlacementNodeInstance("node-1", racingStore.instanceID))
 	if swapped && isSourceStateWrite && racingStore.afterSourceState != nil && racingStore.hookHasRun.CompareAndSwap(false, true) {
 		racingStore.afterSourceState(ctx)
 	}

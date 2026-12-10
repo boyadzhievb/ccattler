@@ -170,7 +170,7 @@ APIAuthorizer.logConditionFailure(principal, capability, scope, policy) :136
 
 ### EventProjector.Run → entry point
 ```
-EventProjector.Run(ctx)                                        :49
+EventProjector.Run(ctx)                                        :51
 ├── watchPrefixes = [
 │   "observed/instance/",                                      [state transitions, probes]
 │   "derived/instance/",                                       [node_failure, controller_stop]
@@ -214,11 +214,11 @@ watchPrefixWithReconnect(ctx, prefix, mergedChannel)           :81
 
 ### projectEvent → classify + enrich + emit
 ```
-projectEvent(ctx, watchEvent)                                  :175
-├── classifyWatchEventAsSemanticEvent(watchEvent)              :226
+projectEvent(ctx, watchEvent)                                  :177
+├── classifyWatchEventAsSemanticEvent(watchEvent)              :232
 │   └── [see classification table below]
 ├── if eventKind == "" → return (not noteworthy)
-├── enrichInstanceEventWithServiceName(ctx, target, detail)    :189
+├── enrichInstanceEventWithServiceName(ctx, target, detail)    :191
 │   ├── if !strings.HasPrefix(target, "instance/") → pass through
 │   ├── factStore.Get("observed/instance/{id}/service")
 │   └── replace "instance/{id}" with "instance/{svc}-{id}"
@@ -227,7 +227,7 @@ projectEvent(ctx, watchEvent)                                  :175
 
 ### classifyWatchEventAsSemanticEvent → watch event → semantic event
 ```
-classifyWatchEventAsSemanticEvent(watchEvent)                  :226
+classifyWatchEventAsSemanticEvent(watchEvent)                  :232
 ├── factValue == previousValue → return "", "", ""             [no actual change]
 │
 ├── observed/instance/{id}/state:
@@ -403,7 +403,7 @@ startCCattlerServer()                                          :334
 │       └── on leader acquire:
 │           └── Runner.SetEventLog(eventLog)
 │               └── Runner.Run():
-│                   └── go EventProjector.Run()                [runner.go:204]
+│                   └── go EventProjector.Run()                [runner.go:219]
 │
 ├── coreControllers() includes:
 │   └── NewAuditLogGCController()                              [helpers.go:312]
@@ -429,7 +429,7 @@ startCCattlerServer()                                          :334
 
 ### resyncFromScan flow
 ```
-resyncFromScan(ctx, prefix, lastProcessedRevision)             :155
+resyncFromScan(ctx, prefix, lastProcessedRevision)             :157
 ├── factStore.ScanWithRevision(ctx, prefix) → scanResult
 ├── eventLog.Emit("projector.resync",
 │   "projector/{prefix}",
@@ -440,7 +440,7 @@ resyncFromScan(ctx, prefix, lastProcessedRevision)             :155
 
 ### Watch reconnect flow
 ```
-watchPrefixWithReconnect (reconnect path)                      :80
+watchPrefixWithReconnect (reconnect path)                      :81
 ├── watch channel closed
 ├── log warn: prefix + last_revision
 ├── sleep watchReconnectBackoff (2s)
@@ -506,7 +506,7 @@ watchPrefixWithReconnect (reconnect path)                      :80
 | `sanitizeForAudit` | logAllowed, logDenied |
 | `PrincipalFromContext` | AuthorizedStore.Get, Put, Delete, Scan, ScanWithRevision, ScanPrefixesAtOneRevision, Watch, Transaction |
 | `AuthMethodFromContext` | logAllowed, logDenied |
-| `EventProjector.Run` | Runner.Run (goroutine, runner.go:204) |
+| `EventProjector.Run` | Runner.Run (goroutine, runner.go:219) |
 | `watchPrefixWithReconnect` | EventProjector.Run (goroutine per prefix) |
 | `resyncFromScan` | watchPrefixWithReconnect (on compaction/overflow) |
 | `forwardWatchUntilBroken` | watchPrefixWithReconnect (per watch, M298 D5) |
@@ -538,7 +538,7 @@ watchPrefixWithReconnect (reconnect path)                      :80
 | defaultAuditRetentionPeriod | 7 days | controllers/audit_gc.go:22 |
 | defaultMaxAuditGCDeletionsPerCycle | 50 | controllers/audit_gc.go:26 |
 | defaultMergedEventBuffer | 64 | controllers/event_projector.go:20 |
-| watchReconnectBackoff | 2s | controllers/event_projector.go:43 |
+| watchReconnectBackoff | 2s | controllers/event_projector.go:45 |
 
 ---
 
@@ -553,10 +553,10 @@ watchPrefixWithReconnect (reconnect path)                      :80
 | security/authorized_store.go:67 | AuthorizedStore — per-op auth + audit emission |
 | security/authorized_store.go:21 | sanitizeForAudit — log injection + secret redaction |
 | security/authorized_store.go:34 | WithPrincipal — context propagation |
-| controllers/event_projector.go:49 | EventProjector.Run — watch-based state-to-event projection |
+| controllers/event_projector.go:51 | EventProjector.Run — watch-based state-to-event projection |
 | controllers/event_projector.go:81 | watchPrefixWithReconnect — auto-reconnect + resync, one context per watch (M298 D5) |
-| controllers/event_projector.go:226 | classifyWatchEventAsSemanticEvent — event classification |
-| controllers/event_projector.go:189 | enrichInstanceEventWithServiceName — service name lookup |
+| controllers/event_projector.go:232 | classifyWatchEventAsSemanticEvent — event classification |
+| controllers/event_projector.go:191 | enrichInstanceEventWithServiceName — service name lookup |
 | controllers/event_projector.go:157 | resyncFromScan — gap handling |
 | controllers/audit_gc.go:46 | NewAuditLogGCController — 7-day retention, 50/cycle |
 | controllers/audit_gc.go:66 | AuditLogGCController.Reconcile — time-based cleanup |

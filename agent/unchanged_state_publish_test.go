@@ -61,7 +61,7 @@ func publishTransactionsOf(transactions []recordedTransaction, instanceID string
 	stateKey := types.KeyObservedInstanceState(instanceID)
 	var publishes []recordedTransaction
 	for _, transaction := range transactions {
-		if slices.ContainsFunc(transaction.compares, func(compare store.Compare) bool { return compare.Key == stateKey }) {
+		if comparesKey(transaction.compares, stateKey) {
 			publishes = append(publishes, transaction)
 		}
 	}
@@ -160,7 +160,7 @@ func TestAgentDoesNotRewriteUnchangedInstanceState(t *testing.T) {
 			t.Errorf("publish put %v, want only %s", putKeys, ipKey)
 		}
 		placementKey := types.KeyPlacementNodeInstance("node-1", "web-1")
-		if !slices.ContainsFunc(publishes[0].compares, func(compare store.Compare) bool { return compare.Key == placementKey }) {
+		if !comparesKey(publishes[0].compares, placementKey) {
 			t.Errorf("publish compares %v, want the placement guard on %s", publishes[0].compares, placementKey)
 		}
 		if storedIP := readFactValue(context.Background(), memoryStore, ipKey); storedIP != publishedIP {

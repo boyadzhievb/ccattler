@@ -6,7 +6,6 @@ package controllers
 import (
 	"context"
 	"slices"
-	"sync"
 	"testing"
 
 	"github.com/boyadzhievb/ccattler/store"
@@ -18,29 +17,6 @@ const (
 	unchangedPutTestKey    = "derived/x/a" // unchangedPutTestKey is stored with the value the controller proposes
 	newPutTestKey          = "derived/x/b" // newPutTestKey is absent before the reconcile
 )
-
-// operationRecordingStore records the success branch of every Transaction
-// call, so a test sees what the runner sent, unchanged puts included.
-type operationRecordingStore struct {
-	store.StateStore              // StateStore serves every call
-	mutex            sync.Mutex   // mutex guards transactions
-	transactions     [][]store.Op // transactions are the success branches sent so far
-}
-
-// Transaction records the call's operations, then delegates.
-func (recordingStore *operationRecordingStore) Transaction(ctx context.Context, compares []store.Compare, onSuccess []store.Op, onFailure []store.Op) (bool, error) {
-	recordingStore.mutex.Lock()
-	recordingStore.transactions = append(recordingStore.transactions, slices.Clone(onSuccess))
-	recordingStore.mutex.Unlock()
-	return recordingStore.StateStore.Transaction(ctx, compares, onSuccess, onFailure)
-}
-
-// sentTransactions returns the success branches sent so far.
-func (recordingStore *operationRecordingStore) sentTransactions() [][]store.Op {
-	recordingStore.mutex.Lock()
-	defer recordingStore.mutex.Unlock()
-	return slices.Clone(recordingStore.transactions)
-}
 
 // unchangedPutController proposes fixed changes under derived/x/ and counts
 // its post-commit runs (a PostCommitController with a pending operation).
@@ -71,7 +47,7 @@ func (controller *unchangedPutController) ExecutePostCommitOperations(_ context.
 // value is dropped; when nothing is left no transaction is sent and the
 // pending post-commit operation still runs.
 func TestRunnerDropsUnchangedPuts(t *testing.T) {
-	setupRunner := func(t *testing.T, proposedChanges []Change) (*store.MemoryStore, *operationRecordingStore, *unchangedPutController, *Runner, <-chan store.Event) {
+	setupRunner := func(t *testing.T, proposedChanges []Change) (*store.MemoryStore, *TransactionRecordingStore, *unchangedPutController, *Runner, <-chan store.Event) {
 		t.Helper()
 		memoryStore := store.NewMemoryStore()
 		t.Cleanup(func() { memoryStore.Close() })
@@ -80,7 +56,7 @@ func TestRunnerDropsUnchangedPuts(t *testing.T) {
 		if watchError != nil {
 			t.Fatal(watchError)
 		}
-		recordingStore := &operationRecordingStore{StateStore: memoryStore}
+		recordingStore := &TransactionRecordingStore{StateStore: memoryStore}
 		controller := &unchangedPutController{proposedChanges: proposedChanges}
 		return memoryStore, recordingStore, controller, NewRunner(recordingStore, controller), eventChannel
 	}
@@ -91,7 +67,7 @@ func TestRunnerDropsUnchangedPuts(t *testing.T) {
 		if _, reconcileError := runner.attemptSingleReconciliation(t.Context(), controller, nil); reconcileError != nil {
 			t.Fatal(reconcileError)
 		}
-		for transactionIndex, operations := range recordingStore.sentTransactions() {
+		for transactionIndex, operations := range recordingStore.SentTransactions() {
 			if slices.ContainsFunc(operations, func(operation store.Op) bool { return operation.Key == unchangedPutTestKey }) {
 				t.Errorf("transaction %d sent a put of the unchanged %s", transactionIndex, unchangedPutTestKey)
 			}
@@ -115,7 +91,7 @@ func TestRunnerDropsUnchangedPuts(t *testing.T) {
 		if _, reconcileError := runner.attemptSingleReconciliation(t.Context(), controller, nil); reconcileError != nil {
 			t.Fatal(reconcileError)
 		}
-		if sent := recordingStore.sentTransactions(); len(sent) > 0 {
+		if sent := recordingStore.SentTransactions(); len(sent) > 0 {
 			t.Errorf("%d transactions sent for only unchanged puts, want 0: %v", len(sent), sent)
 		}
 		if controller.postCommitRuns != 1 {

@@ -74,7 +74,7 @@ Histogram.ObserveSince(startTime, labelValues...)   (:253)
 | `ccattler_services` | Gauge | — | `:54` |
 | `ccattler_nodes` | Gauge | — | `:58` |
 
-### Registered runner metrics (controllers/runner.go:71–101)
+### Registered runner metrics (controllers/runner.go:71–103)
 
 | Metric | Type | Labels | Line |
 |---|---|---|---|
@@ -93,7 +93,7 @@ Histogram.ObserveSince(startTime, labelValues...)   (:253)
 ```
 HARunner.Run → LeaderElection.Run                  (controllers/ha_runner.go:96)
   └── startControllers → Runner.Run                 (:101)
-      └── runSingleController → runControllerLoop   (controllers/runner.go:238)
+      └── runSingleController → runControllerLoop   (controllers/runner.go:249)
           └── executeReconciliationCycle             (:409)
               ├── attemptSingleReconciliation        (:469)
               │   └── controller.Reconcile
@@ -481,7 +481,7 @@ FailureController.Reconcile(ctx, facts)              (controllers/failure.go:161
 
 ### EventProjector.Run → watch committed state transitions
 ```
-EventProjector.Run(ctx)                              (controllers/event_projector.go:49)
+EventProjector.Run(ctx)                              (controllers/event_projector.go:51)
 ├── watchPrefixes:
 │   ├── observed/instance/
 │   ├── derived/instance/
@@ -497,14 +497,14 @@ EventProjector.Run(ctx)                              (controllers/event_projecto
 │       │   cancelled when the projector stops reading it, M298 D5]
 │       ├── forwardWatchUntilBroken: forward events to mergedChannel
 │       ├── IF EventCompacted/EventOverflow (also a replay's first event, M298 D4):
-│       │   └── resyncFromScan(ctx, prefix, lastRevision) (:155)
+│       │   └── resyncFromScan(ctx, prefix, lastRevision) (:157)
 │       │       ├── ScanWithRevision(ctx, prefix)
 │       │       └── eventLog.Emit("projector.resync", ...)  [gap marker]
 │       └── IF channel closed → sleep(2s) → reconnect
 │
 └── SELECT loop:
-    └── projectEvent(ctx, watchEvent)                  (:175)
-        ├── classifyWatchEventAsSemanticEvent(event)    (:226)
+    └── projectEvent(ctx, watchEvent)                  (:177)
+        ├── classifyWatchEventAsSemanticEvent(event)    (:232)
         │   ├── observed/instance/{id}/state transitions:
         │   │   ├── → "running" = "instance.running"
         │   │   ├── → "failed" = "instance.failed"
@@ -524,7 +524,7 @@ EventProjector.Run(ctx)                              (controllers/event_projecto
         │   ├── observed/node/{id}/state = "node.{value}"
         │   └── effective/service/{svc}/instances = "service.scaled"
         │
-        ├── enrichInstanceEventWithServiceName(ctx, ...)  (:189)
+        ├── enrichInstanceEventWithServiceName(ctx, ...)  (:191)
         │   └── factStore.Get(observed/instance/{id}/service)
         │       → replace "instance/{id}" with "instance/{svc}-{id}"
         │
@@ -536,7 +536,7 @@ EventProjector.Run(ctx)                              (controllers/event_projecto
 | Constant | Value | File:Line |
 |---|---|---|
 | `defaultMergedEventBuffer` | `64` | `event_projector.go:20` |
-| `watchReconnectBackoff` | `2s` | `event_projector.go:43` |
+| `watchReconnectBackoff` | `2s` | `event_projector.go:45` |
 
 ---
 
@@ -749,7 +749,7 @@ A lookup outside every loaded prefix panics (`requireCoveredKey`): add the prefi
 | `Counter.Inc` / `Counter.Add` | API middleware, runner reconcile loop |
 | `Histogram.ObserveSince` | runner reconcile loop (reconciliationDuration) |
 | `Gauge.Set` / `.Inc` / `.Dec` | `handleMetrics` (snapshot), `handleWatch` (activeWatches) |
-| `RecordReconciliation` | `executeReconciliationCycle` (runner.go:409) |
+| `RecordReconciliation` | `computeReconciliationChanges` (runner.go:537) |
 | `RecordSchedulingDecision` | Scheduler.Reconcile |
 | `RecordInstanceTransition` | InstanceController state changes |
 | `Middleware` (tracing) | api/server.go route setup |
@@ -792,8 +792,8 @@ A lookup outside every loaded prefix panics (`requireCoveredKey`): add the prefi
 | `dataPlaneReconcileInterval` | `1s` | `agent/agent.go:48` | Data plane reconciliation |
 | `defaultProbeInterval` | `10s` | `agent/probes.go:23` | Default health probe interval |
 | `defaultNodeFailureLeaseTimeout` | `30s` | `controllers/nodefailure.go:22` | Lease expiry threshold |
-| `defaultControllerDebounceInterval` | `50ms` | `controllers/runner.go:26` | Watch debounce |
-| `defaultControllerResyncInterval` | `30s` | `controllers/runner.go:30` | Forced full reconcile |
+| `defaultControllerDebounceInterval` | `50ms` | `controllers/runner.go:27` | Watch debounce |
+| `defaultControllerResyncInterval` | `30s` | `controllers/runner.go:31` | Forced full reconcile |
 
 ### Timing relationships
 ```

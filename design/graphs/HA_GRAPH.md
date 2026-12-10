@@ -163,7 +163,7 @@ stopControllers()                                   [controllers/ha_runner.go:15
 
 ### Runner metrics recording (replaces removed metricsWrappedController)
 ```
-Runner.computeReconciliationChanges(ctx, ...)       [controllers/runner.go:528]
+Runner.computeReconciliationChanges(ctx, ...)       [controllers/runner.go:533]
 ├── startTime = time.Now()
 ├── invokeControllerReconcile(ctx, ...)             [delta path or full Reconcile]
 └── IF metricsCollector != nil:
@@ -177,7 +177,7 @@ operations never executed under HARunner (production server mode).
 
 ### Runner.Run → starts all controllers
 ```
-Runner.Run(ctx)                                     [controllers/runner.go:206]
+Runner.Run(ctx)                                     [controllers/runner.go:207]
 ├── context.WithCancel(ctx)
 ├── IF eventLog != nil:
 │   ├── NewEventProjector(store, eventLog)
@@ -193,7 +193,7 @@ Runner.Run(ctx)                                     [controllers/runner.go:206]
 
 ### runSingleController → retry with backoff
 ```
-runSingleController(ctx, controller)                [controllers/runner.go:248]
+runSingleController(ctx, controller)                [controllers/runner.go:249]
 └── FOR attempt 0..∞:
     ├── runControllerLoop(ctx, controller)
     ├── IF ctx.Err() → return
@@ -204,7 +204,7 @@ runSingleController(ctx, controller)                [controllers/runner.go:248]
 
 ### runControllerLoop → watch + reconcile
 ```
-runControllerLoop(ctx, controller)                  [controllers/runner.go:284]
+runControllerLoop(ctx, controller)                  [controllers/runner.go:285]
 ├── setupControllerWatches(watchCtx, controller, trigger, watchLost, deltaBuffer)
 │   └── FOR EACH prefix in controller.Watch():
 │       ├── store.Watch(prefix, {Prefix: true})
@@ -219,7 +219,7 @@ runControllerLoop(ctx, controller)                  [controllers/runner.go:284]
 
 ### executeReconciliationCycle → optimistic concurrency retries
 ```
-executeReconciliationCycle(ctx, controller, deltaEvents) [controllers/runner.go:419]
+executeReconciliationCycle(ctx, controller, deltaEvents) [controllers/runner.go:420]
 └── FOR attempt 0..4:
     ├── attemptSingleReconciliation(ctx, controller, events)
     │   ├── scanFactsForController → allFacts[]
@@ -491,20 +491,20 @@ release() CAS-deletes leader/controlplane + holder
 | `defaultLeaderLeaseDuration` | 15s | controllers/leader.go:64 | Lease validity window |
 | `defaultLeaderLeaseRenewInterval` | 5s | controllers/leader.go:68 | Renewal tick frequency |
 | `stopControllersTimeout` | 10s | controllers/ha_runner.go:18 | Max wait for controller shutdown |
-| `defaultControllerDebounceInterval` | 50ms | controllers/runner.go:26 | Quiet period between reconcile cycles |
-| `defaultControllerResyncInterval` | 30s | controllers/runner.go:30 | Forced full reconciliation period |
-| `reconcileRetryBaseDelayMs` | 10ms | controllers/runner.go:34 | CAS retry base backoff |
-| `reconcileRetryMaxDelayMs` | 500ms | controllers/runner.go:38 | CAS retry max backoff |
-| `defaultMaxReconciliationAttempts` | 5 | controllers/runner.go:412 | Max CAS retries per cycle |
-| `MaxTransactionChanges` | 60 | controllers/runner.go:55 | Max changes per etcd transaction |
-| `etcdTransactionOperationLimit` | 128 | controllers/runner.go:42 | etcd hard limit |
+| `defaultControllerDebounceInterval` | 50ms | controllers/runner.go:27 | Quiet period between reconcile cycles |
+| `defaultControllerResyncInterval` | 30s | controllers/runner.go:31 | Forced full reconciliation period |
+| `reconcileRetryBaseDelayMs` | 10ms | controllers/runner.go:35 | CAS retry base backoff |
+| `reconcileRetryMaxDelayMs` | 500ms | controllers/runner.go:39 | CAS retry max backoff |
+| `defaultMaxReconciliationAttempts` | 5 | controllers/runner.go:413 | Max CAS retries per cycle |
+| `MaxTransactionChanges` | 60 | controllers/runner.go:56 | Max changes per etcd transaction |
+| `etcdTransactionOperationLimit` | 128 | controllers/runner.go:43 | etcd hard limit |
 | `defaultNodeFailureLeaseTimeout` | 30s | controllers/nodefailure.go:22 | Heartbeat expiry for node failure |
 | `defaultMaxTotalChangesPerCycle` | 58 | controllers/nodefailure.go:29 | NodeFailure change budget |
 | `defaultMaxNodeStateChangesPerCycle` | 12 | controllers/nodefailure.go:35 | Node state changes per cycle |
 | `defaultEtcdDialTimeout` | 5s | store/etcd.go:23 | etcd connection timeout |
 | `defaultEtcdWatchBuffer` | 64 | store/etcd.go:28 | Watch event channel buffer |
 | `defaultWriteRatePerSecond` | 500 | store/write_rate_limiter.go:17 | Sustained etcd write rate |
-| `controllerRestartBackoffDelays` | 100ms→30s | controllers/runner.go:61 | Controller restart backoff sequence |
+| `controllerRestartBackoffDelays` | 100ms→30s | controllers/runner.go:62 | Controller restart backoff sequence |
 
 ## File Reference
 

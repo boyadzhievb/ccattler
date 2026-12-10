@@ -491,7 +491,7 @@ FailureController.Reconcile(ctx, facts)                      :163
 │   └── DELETE derived/crash-loop/{svc}
 │
 └── capOutputChanges(changes)                                :362
-    └── takeWholeGroups(changes, 58)                         [runner.go:726]
+    └── takeWholeGroups(changes, 58)                         [runner.go:768]
 ```
 
 ### stopAndReplace (failure.go:409)

@@ -9,22 +9,22 @@ without reading controller source files.
 
 ### Runner.Run → entry point
 ```
-Runner.Run(ctx)                                              :206
+Runner.Run(ctx)                                              :207
 ├── IF eventLog != nil:
 │   └── EventProjector.Run(ctx)                              [goroutine]
 │
 └── FOR EACH controller:
-    └── runSingleController(ctx, controller)                 :248
+    └── runSingleController(ctx, controller)                 :249
         └── [retry loop with backoff: 100ms, 500ms, 1s, 2s, 5s, 30s]
-            └── runControllerLoop(ctx, controller)           :284
-                ├── setupControllerWatches(ctx, ctrl, ...)   :310
+            └── runControllerLoop(ctx, controller)           :285
+                ├── setupControllerWatches(ctx, ctrl, ...)   :311
                 │   └── FOR EACH prefix in ctrl.Watch():
                 │       ├── store.Watch(ctx, prefix)
-                │       └── forwardWatchEvents(ctx, ch, ...) [goroutine]  :323
+                │       └── forwardWatchEvents(ctx, ch, ...) [goroutine]  :324
                 │
-                ├── executeReconciliationCycle(ctx, ctrl, nil) [initial]  :419
+                ├── executeReconciliationCycle(ctx, ctrl, nil) [initial]  :420
                 │
-                └── runReconcileSelectLoop(ctx, ctrl, ...)   :362
+                └── runReconcileSelectLoop(ctx, ctrl, ...)   :363
                     └── SELECT:
                         ├── watchLost → restart controller
                         ├── resyncChannel (30s) → full reconcile
@@ -33,18 +33,18 @@ Runner.Run(ctx)                                              :206
 
 ### executeReconciliationCycle → the core loop
 ```
-executeReconciliationCycle(ctx, controller, deltaEvents)     :419
+executeReconciliationCycle(ctx, controller, deltaEvents)     :420
 └── FOR attempt 0..maxReconciliationAttempts(5):
-    └── attemptSingleReconciliation(ctx, ctrl, events)       :479
-        ├── scanFactsForController(ctx, ctrl)                :604
+    └── attemptSingleReconciliation(ctx, ctrl, events)       :480
+        ├── scanFactsForController(ctx, ctrl)                :609
         │   └── store.ScanPrefixesAtOneRevision(ctx, ctrl.Watch())  [one read, one revision, M265]
         │       ├── etcd: one read-only Txn, one sorted range per prefix   store/etcd.go:258
-        │       └── memory: every prefix under one read lock               store/memory.go:313
+        │       └── memory: every prefix under one read lock               store/memory.go:318
         │
         ├── store.SortFacts(allFacts)
         │
-        ├── computeReconciliationChanges(ctx, ctrl, ...)     :528
-        │   ├── invokeControllerReconcile(ctx, ctrl, ...)    :539
+        ├── computeReconciliationChanges(ctx, ctrl, ...)     :533
+        │   ├── invokeControllerReconcile(ctx, ctrl, ...)    :544
         │   │   ├── IF DeltaController + deltaEvents:
         │   │   │   └── ctrl.ReconcileDelta(ctx, facts, events)
         │   │   │       └── ErrDeltaFallback → fallback below
@@ -73,18 +73,18 @@ executeReconciliationCycle(ctx, controller, deltaEvents)     :419
         │   ├── succeeded → commit, break
         │   └── conflict → exponential backoff (10ms–500ms) + retry
         │
-        └── executePendingPostCommitOperations(ctx, ctrl)    :589
+        └── executePendingPostCommitOperations(ctx, ctrl)    :594
 ```
 
 ### Constants
 | Name | Value | File:Line |
 |---|---|---|
-| `defaultControllerDebounceInterval` | 50ms | runner.go:26 |
-| `defaultControllerResyncInterval` | 30s | runner.go:30 |
-| `reconcileRetryBaseDelayMs` | 10 | runner.go:34 |
-| `reconcileRetryMaxDelayMs` | 500 | runner.go:38 |
-| `MaxTransactionChanges` | 60 | runner.go:55 |
-| `defaultMaxReconciliationAttempts` | 5 | runner.go:412 |
+| `defaultControllerDebounceInterval` | 50ms | runner.go:27 |
+| `defaultControllerResyncInterval` | 30s | runner.go:31 |
+| `reconcileRetryBaseDelayMs` | 10 | runner.go:35 |
+| `reconcileRetryMaxDelayMs` | 500 | runner.go:39 |
+| `MaxTransactionChanges` | 60 | runner.go:56 |
+| `defaultMaxReconciliationAttempts` | 5 | runner.go:413 |
 
 ---
 

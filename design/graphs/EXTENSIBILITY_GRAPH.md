@@ -482,18 +482,18 @@ CustomController.Reconcile(ctx, facts)               (:152)
 
 ### Runner.Run → start controllers
 ```
-Runner.Run(ctx)                                      (controllers/runner.go:206)
+Runner.Run(ctx)                                      (controllers/runner.go:207)
 ├── EventProjector.Run(ctx)                          [goroutine, if eventLog set]
 └── FOR EACH controller:
-    └── go runSingleController(ctx, controller)      (:248) [goroutine]
+    └── go runSingleController(ctx, controller)      (:249) [goroutine]
         └── retry loop with backoff [100ms → 500ms → 1s → 2s → 5s → 30s]
-            └── runControllerLoop(ctx, controller)   (:284)
-                ├── setupControllerWatches           (:300)
+            └── runControllerLoop(ctx, controller)   (:285)
+                ├── setupControllerWatches           (:311)
                 │   └── FOR EACH prefix in Watch():
                 │       ├── store.Watch(prefix, {Prefix: true})
-                │       └── go forwardWatchEvents    (:313) [goroutine]
+                │       └── go forwardWatchEvents    (:324) [goroutine]
                 ├── executeReconciliationCycle        [initial]
-                └── runReconcileSelectLoop            (:352)
+                └── runReconcileSelectLoop            (:363)
                     └── select:
                         ├── reconcileTrigger → debounce(50ms) → executeReconciliationCycle
                         ├── resyncTicker(30s) → executeReconciliationCycle
@@ -503,13 +503,13 @@ Runner.Run(ctx)                                      (controllers/runner.go:206)
 ### executeReconciliationCycle → single reconcile pass
 ```
 executeReconciliationCycle(ctx, controller, deltaEvents)
-                                                     (controllers/runner.go:419)
+                                                     (controllers/runner.go:420)
 └── FOR attempt 0..maxAttempts:
-    └── attemptSingleReconciliation                  (:479)
+    └── attemptSingleReconciliation                  (:480)
         ├── scanFactsForController(ctx, controller)  (:609)
         │   └── FOR EACH prefix: store.Scan(prefix) → merge all facts
-        ├── computeReconciliationChanges             (:528)
-        │   ├── invokeControllerReconcile            (:539)
+        ├── computeReconciliationChanges             (:533)
+        │   ├── invokeControllerReconcile            (:544)
         │   │   ├── IF deltaEvents AND controller is DeltaController:
         │   │   │   └── controller.ReconcileDelta(ctx, allFacts, deltaEvents)
         │   │   │       └── IF ErrDeltaFallback → fall through

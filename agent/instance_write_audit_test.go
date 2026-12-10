@@ -605,9 +605,14 @@ func committedStatePublishes(auditedStore *auditedInstanceStore) (bool, *committ
 // compares web-1's state revision. Since M266 D1 a publish puts the state only
 // when it changed, so the compare, not a state put, identifies it.
 func isStatePublishWrite(committedWrite committedInstanceWrite) bool {
-	return slices.ContainsFunc(committedWrite.compares, func(compare store.Compare) bool {
-		return compare.Key == types.KeyObservedInstanceState("web-1")
-	})
+	return comparesKey(committedWrite.compares, types.KeyObservedInstanceState("web-1"))
+}
+
+// comparesKey reports whether a transaction's compares include key: the
+// agent tests' one way to tell a write by its guards (state publish,
+// placement guard, node compare), not by what it puts.
+func comparesKey(compares []store.Compare, key string) bool {
+	return slices.ContainsFunc(compares, func(compare store.Compare) bool { return compare.Key == key })
 }
 
 // startingPublishWriteNumber returns the write number of the intermediate

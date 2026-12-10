@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -78,41 +77,10 @@ func assertInstanceGCDeletesMarkerWithMapping(t *testing.T) {
 	}
 }
 
-// transactionRecordingStore records the delete ops of every transaction
-// and every direct Delete, to check how the marker is deleted. It sits over
-// the guarded store, as the server's components do.
-type transactionRecordingStore struct {
-	store.StateStore              // StateStore is the guarded memory store serving every call
-	recordMutex        sync.Mutex // recordMutex guards the records below
-	transactionDeletes [][]string // transactionDeletes are the deleted keys of each transaction
-	directDeletes      []string   // directDeletes are the keys deleted by Delete
-}
-
-// Transaction records the transaction's delete ops and runs it.
-func (recordingStore *transactionRecordingStore) Transaction(ctx context.Context, compares []store.Compare, onSuccess []store.Op, onFailure []store.Op) (bool, error) {
-	var deletedKeys []string
-	for _, operation := range onSuccess {
-		if operation.Type == store.OpDelete {
-			deletedKeys = append(deletedKeys, operation.Key)
-		}
-	}
-	recordingStore.recordMutex.Lock()
-	recordingStore.transactionDeletes = append(recordingStore.transactionDeletes, deletedKeys)
-	recordingStore.recordMutex.Unlock()
-	return recordingStore.StateStore.Transaction(ctx, compares, onSuccess, onFailure)
-}
-
-// Delete records the key and deletes it.
-func (recordingStore *transactionRecordingStore) Delete(ctx context.Context, factKey string) error {
-	recordingStore.recordMutex.Lock()
-	recordingStore.directDeletes = append(recordingStore.directDeletes, factKey)
-	recordingStore.recordMutex.Unlock()
-	return recordingStore.StateStore.Delete(ctx, factKey)
-}
-
 // newRecordingStore seeds a memory store and returns it with a recording
-// store over its guarded wrapper.
-func newRecordingStore(t *testing.T, seedFacts map[string]string) (*store.MemoryStore, *transactionRecordingStore) {
+// store (controllers.TransactionRecordingStore) over its guarded wrapper, as
+// the server's components see it, to check how the marker is deleted.
+func newRecordingStore(t *testing.T, seedFacts map[string]string) (*store.MemoryStore, *controllers.TransactionRecordingStore) {
 	t.Helper()
 	memoryStore := store.NewMemoryStore()
 	t.Cleanup(func() { memoryStore.Close() })
@@ -121,7 +89,7 @@ func newRecordingStore(t *testing.T, seedFacts map[string]string) (*store.Memory
 			t.Fatal(putError)
 		}
 	}
-	return memoryStore, &transactionRecordingStore{StateStore: types.NewJobMarkerGuardedStore(memoryStore)}
+	return memoryStore, &controllers.TransactionRecordingStore{StateStore: types.NewJobMarkerGuardedStore(memoryStore)}
 }
 
 // assertManualGCDeletesMarkerWithMapping: POST /api/gc deletes the marker
@@ -159,17 +127,29 @@ func assertTenantGCDeletesMarkerWithMapping(t *testing.T) {
 	assertMarkerDeletedWithMapping(t, "tenant GC", memoryStore, recordingStore)
 }
 
+// deletedKeysOf returns the keys a transaction's operations delete.
+func deletedKeysOf(operations []store.Op) []string {
+	var deletedKeys []string
+	for _, operation := range operations {
+		if operation.Type == store.OpDelete {
+			deletedKeys = append(deletedKeys, operation.Key)
+		}
+	}
+	return deletedKeys
+}
+
 // assertMarkerDeletedWithMapping checks a deletion path's record: the marker
 // was deleted, never by a direct Delete, and only in a transaction that also
 // deleted the mapping.
-func assertMarkerDeletedWithMapping(t *testing.T, pathName string, memoryStore *store.MemoryStore, recordingStore *transactionRecordingStore) {
+func assertMarkerDeletedWithMapping(t *testing.T, pathName string, memoryStore *store.MemoryStore, recordingStore *controllers.TransactionRecordingStore) {
 	t.Helper()
 	markerKey, mappingKey := types.KeyDerivedJobInstanceOwner(markerJobInstanceID), types.KeyObservedInstanceService(markerJobInstanceID)
-	if slices.Contains(recordingStore.directDeletes, markerKey) {
+	if slices.Contains(recordingStore.DirectDeletes(), markerKey) {
 		t.Errorf("%s deleted the marker with a direct Delete", pathName)
 	}
 	markerDeleted := false
-	for _, deletedKeys := range recordingStore.transactionDeletes {
+	for _, operations := range recordingStore.SentTransactions() {
+		deletedKeys := deletedKeysOf(operations)
 		if slices.Contains(deletedKeys, markerKey) {
 			markerDeleted = true
 			if !slices.Contains(deletedKeys, mappingKey) {
