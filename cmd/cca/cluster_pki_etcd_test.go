@@ -11,11 +11,8 @@ import (
 	"crypto/x509"
 	"maps"
 	"net"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,66 +21,23 @@ import (
 
 	"github.com/boyadzhievb/ccattler/controllers"
 	"github.com/boyadzhievb/ccattler/security"
+	"github.com/boyadzhievb/ccattler/store/etcdtest"
 )
-
-// etcdTLSTestStartTimeout bounds how long a test etcd may take to serve TLS.
-const etcdTLSTestStartTimeout = 30 * time.Second
 
 // etcdTLSTestRequestTimeout bounds one etcd request in the TLS tests.
 const etcdTLSTestRequestTimeout = 3 * time.Second
 
-// etcdTLSTestPollInterval is the wait between readiness probes of a test etcd.
-const etcdTLSTestPollInterval = 200 * time.Millisecond
-
-// etcdTLSServerFiles are the files a test etcd serves and trusts.
-type etcdTLSServerFiles struct {
-	servingCertificatePath string // ETCD_CERT_FILE
-	servingKeyPath         string // ETCD_KEY_FILE
-	trustedCAPath          string // ETCD_TRUSTED_CA_FILE: the only CA etcd accepts client certificates from
-}
-
-// freeLoopbackPort returns a TCP port on 127.0.0.1 that was free a moment ago.
-func freeLoopbackPort(t *testing.T) string {
+// startTLSEtcd starts a real etcd with client certificate authentication as
+// setup.sh configures it (shared harness store/etcdtest) and returns its client
+// URL once it answers acceptedClient, so a refusal later is not a slow start.
+func startTLSEtcd(t *testing.T, serverFiles etcdtest.TLSFiles, serverCAPEM []byte, acceptedClient tls.Certificate) string {
 	t.Helper()
-	listener, listenError := net.Listen("tcp", "127.0.0.1:0")
-	if listenError != nil {
-		t.Fatal(listenError)
+	serverRoots := x509.NewCertPool()
+	if !serverRoots.AppendCertsFromPEM(serverCAPEM) {
+		t.Fatal("no CA certificate for etcd's serving certificate")
 	}
-	defer func() { _ = listener.Close() }()
-	return strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
-}
-
-// startTLSEtcd starts a real etcd (ETCD_BIN, else etcd on PATH) with client
-// certificate authentication as setup.sh configures it, and returns its client
-// URL. The etcd_integration tag requires the binary: a missing one fails the test.
-func startTLSEtcd(t *testing.T, serverFiles etcdTLSServerFiles) string {
-	t.Helper()
-	etcdBinary := os.Getenv("ETCD_BIN")
-	if etcdBinary == "" {
-		foundBinary, lookupError := exec.LookPath("etcd")
-		if lookupError != nil {
-			t.Fatal("etcd_integration needs an etcd binary: set ETCD_BIN or put etcd on PATH")
-		}
-		etcdBinary = foundBinary
-	}
-	clientURL := "https://127.0.0.1:" + freeLoopbackPort(t)
-	peerURL := "http://127.0.0.1:" + freeLoopbackPort(t)
-	etcdCommand := exec.Command(etcdBinary, //nolint:gosec // test etcd binary chosen by the operator
-		"--name", "pki-test", "--data-dir", t.TempDir(), "--log-level", "error",
-		"--listen-client-urls", clientURL, "--advertise-client-urls", clientURL,
-		"--listen-peer-urls", peerURL, "--initial-advertise-peer-urls", peerURL,
-		"--initial-cluster", "pki-test="+peerURL,
-		"--cert-file", serverFiles.servingCertificatePath, "--key-file", serverFiles.servingKeyPath,
-		"--trusted-ca-file", serverFiles.trustedCAPath, "--client-cert-auth")
-	etcdCommand.Stderr = os.Stderr
-	if startError := etcdCommand.Start(); startError != nil {
-		t.Fatalf("start etcd: %v", startError)
-	}
-	t.Cleanup(func() {
-		_ = etcdCommand.Process.Kill()
-		_ = etcdCommand.Wait()
-	})
-	return clientURL
+	readinessTLSConfig := &tls.Config{RootCAs: serverRoots, Certificates: []tls.Certificate{acceptedClient}, MinVersion: tls.VersionTLS12}
+	return etcdtest.Start(t, etcdtest.WithName("pki-test"), etcdtest.WithTLS(serverFiles, readinessTLSConfig)).ClientURL()
 }
 
 // etcdAcceptsClientCertificate reports whether etcd at clientURL answers a Get
@@ -110,25 +64,6 @@ func etcdAcceptsClientCertificate(t *testing.T, clientURL string, serverCAPEM []
 	return getError
 }
 
-// waitForEtcdToAccept polls until etcd answers the accepted certificate, so a
-// refusal later is not a slow start. Fails the test at the start timeout.
-func waitForEtcdToAccept(t *testing.T, clientURL string, serverCAPEM []byte, acceptedCertificate tls.Certificate) {
-	t.Helper()
-	deadline := time.Now().Add(etcdTLSTestStartTimeout)
-	pollTicker := time.NewTicker(etcdTLSTestPollInterval)
-	defer pollTicker.Stop()
-	for {
-		lastError := etcdAcceptsClientCertificate(t, clientURL, serverCAPEM, acceptedCertificate)
-		if lastError == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("etcd at %s did not accept the etcd client certificate: %v", clientURL, lastError)
-		}
-		<-pollTicker.C
-	}
-}
-
 // loadInitKeyPair loads a certificate cca init wrote, with its -key.pem.
 func loadInitKeyPair(t *testing.T, outputDirectory string, certificateFileName string) tls.Certificate {
 	t.Helper()
@@ -146,10 +81,10 @@ func loadInitKeyPair(t *testing.T, outputDirectory string, certificateFileName s
 func TestEtcdRefusesClusterCACertificates(t *testing.T) {
 	outputDirectory := runClusterPKITestInit(t)
 	initFilePath := func(fileName string) string { return filepath.Join(outputDirectory, fileName) }
-	clientURL := startTLSEtcd(t, etcdTLSServerFiles{initFilePath(etcdServingCertificateFileName),
-		initFilePath(privateKeyFileName(etcdServingCertificateFileName)), initFilePath(etcdAccessCAFileName)})
-	etcdCAPEM, _ := os.ReadFile(initFilePath(etcdAccessCAFileName))
-	waitForEtcdToAccept(t, clientURL, etcdCAPEM, loadInitKeyPair(t, outputDirectory, nodeEtcdClientCertificateFileName))
+	etcdCAPEM := mustReadFile(t, initFilePath(etcdAccessCAFileName))
+	clientURL := startTLSEtcd(t, etcdtest.TLSFiles{ServingCertificatePath: initFilePath(etcdServingCertificateFileName),
+		ServingKeyPath: initFilePath(privateKeyFileName(etcdServingCertificateFileName)), TrustedCAPath: initFilePath(etcdAccessCAFileName)},
+		etcdCAPEM, loadInitKeyPair(t, outputDirectory, nodeEtcdClientCertificateFileName))
 
 	for _, acceptedFile := range []string{nodeEtcdClientCertificateFileName, ccaServerEtcdClientCertificateFileName} {
 		if acceptError := etcdAcceptsClientCertificate(t, clientURL, etcdCAPEM, loadInitKeyPair(t, outputDirectory, acceptedFile)); acceptError != nil {
@@ -194,26 +129,25 @@ func TestGateCertificateIsRefusedByEtcd(t *testing.T) {
 
 	gateCAClientKeyPair := issueGateCAClientKeyPair(t, gateHTTPSCA)
 	clusterSetups := map[string]struct {
-		serverFiles    etcdTLSServerFiles             // what etcd serves and trusts
+		serverFiles    etcdtest.TLSFiles              // what etcd serves and trusts
 		serverCAPEM    []byte                         // CA of etcd's serving certificate
 		acceptedClient tls.Certificate                // a certificate etcd accepts, to know it is up
 		gateIssuer     *security.CertificateAuthority // the CA RouteTLSController issues gates from
 		gateCAClient   *tls.Certificate               // a ClientAuth certificate from the gate CA; nil where it is etcd's CA
 	}{
-		"new cluster, gate HTTPS CA": {etcdTLSServerFiles{initFilePath(etcdServingCertificateFileName),
-			initFilePath(privateKeyFileName(etcdServingCertificateFileName)), initFilePath(etcdAccessCAFileName)},
+		"new cluster, gate HTTPS CA": {etcdtest.TLSFiles{ServingCertificatePath: initFilePath(etcdServingCertificateFileName),
+			ServingKeyPath: initFilePath(privateKeyFileName(etcdServingCertificateFileName)), TrustedCAPath: initFilePath(etcdAccessCAFileName)},
 			mustReadFile(t, initFilePath(etcdAccessCAFileName)), loadInitKeyPair(t, outputDirectory, nodeEtcdClientCertificateFileName), gateHTTPSCA,
 			&gateCAClientKeyPair},
-		"old cluster, one CA": {etcdTLSServerFiles{
-			writeClusterPKITestFile(t, legacyDirectory, "etcd.pem", legacyEtcdServing.CertificatePEM),
-			writeClusterPKITestFile(t, legacyDirectory, "etcd-key.pem", legacyEtcdServing.PrivateKeyPEM),
-			writeClusterPKITestFile(t, legacyDirectory, "ca.pem", legacyClusterCA.CACertificatePEM())},
+		"old cluster, one CA": {etcdtest.TLSFiles{
+			ServingCertificatePath: writeClusterPKITestFile(t, legacyDirectory, "etcd.pem", legacyEtcdServing.CertificatePEM),
+			ServingKeyPath:         writeClusterPKITestFile(t, legacyDirectory, "etcd-key.pem", legacyEtcdServing.PrivateKeyPEM),
+			TrustedCAPath:          writeClusterPKITestFile(t, legacyDirectory, "ca.pem", legacyClusterCA.CACertificatePEM())},
 			legacyClusterCA.CACertificatePEM(), legacyNodeKeyPair, legacyClusterCA, nil},
 	}
 	for _, setupName := range slices.Sorted(maps.Keys(clusterSetups)) {
 		clusterSetup := clusterSetups[setupName]
-		clientURL := startTLSEtcd(t, clusterSetup.serverFiles)
-		waitForEtcdToAccept(t, clientURL, clusterSetup.serverCAPEM, clusterSetup.acceptedClient)
+		clientURL := startTLSEtcd(t, clusterSetup.serverFiles, clusterSetup.serverCAPEM, clusterSetup.acceptedClient)
 		gateKeyPair := issueGateKeyPairThroughController(t,
 			controllers.NewRouteTLSController(clusterSetup.gateIssuer, envelopeCodec), envelopeCodec, security.ServerCertificateCommonName)
 		if etcdAcceptsClientCertificate(t, clientURL, clusterSetup.serverCAPEM, gateKeyPair) == nil {
@@ -258,11 +192,11 @@ func countEtcdKeys(t *testing.T, clientURL string, serverCAPEM []byte, clientCer
 func TestInvalidNodeCertificateLeavesEtcdUntouched(t *testing.T) {
 	outputDirectory := runClusterPKITestInit(t)
 	initFilePath := func(fileName string) string { return filepath.Join(outputDirectory, fileName) }
-	clientURL := startTLSEtcd(t, etcdTLSServerFiles{initFilePath(etcdServingCertificateFileName),
-		initFilePath(privateKeyFileName(etcdServingCertificateFileName)), initFilePath(etcdAccessCAFileName)})
 	etcdCAPEM := mustReadFile(t, initFilePath(etcdAccessCAFileName))
 	serverEtcdClient := loadInitKeyPair(t, outputDirectory, ccaServerEtcdClientCertificateFileName)
-	waitForEtcdToAccept(t, clientURL, etcdCAPEM, serverEtcdClient)
+	clientURL := startTLSEtcd(t, etcdtest.TLSFiles{ServingCertificatePath: initFilePath(etcdServingCertificateFileName),
+		ServingKeyPath: initFilePath(privateKeyFileName(etcdServingCertificateFileName)), TrustedCAPath: initFilePath(etcdAccessCAFileName)},
+		etcdCAPEM, serverEtcdClient)
 	keysBefore := countEtcdKeys(t, clientURL, etcdCAPEM, serverEtcdClient)
 
 	foreignCertificatePath := foreignNodeCertificateFile(t)

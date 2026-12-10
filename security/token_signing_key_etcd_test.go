@@ -7,96 +7,34 @@ package security
 
 import (
 	"context"
-	"errors"
-	"net"
-	"os"
-	"os/exec"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/boyadzhievb/ccattler/store"
+	"github.com/boyadzhievb/ccattler/store/etcdtest"
 )
-
-// tokenSigningEtcdStartTimeout bounds how long the test etcd may take to serve.
-const tokenSigningEtcdStartTimeout = 30 * time.Second
-
-// tokenSigningEtcdDialTimeout bounds one connection attempt to the test etcd.
-const tokenSigningEtcdDialTimeout = 3 * time.Second
-
-// tokenSigningEtcdPollInterval is the wait between readiness probes.
-const tokenSigningEtcdPollInterval = 200 * time.Millisecond
 
 // tokenSigningEtcdKeyPrefix namespaces the test's keys inside the test etcd.
 const tokenSigningEtcdKeyPrefix = "/ccattler-token-signing-test/" //nolint:gosec // G101: a store key prefix, not a credential
 
-// freeTokenSigningTestPort returns a loopback TCP port that was free a moment ago.
-func freeTokenSigningTestPort(t *testing.T) string {
-	t.Helper()
-	listener, listenError := net.Listen("tcp", "127.0.0.1:0")
-	if listenError != nil {
-		t.Fatal(listenError)
-	}
-	defer func() { _ = listener.Close() }()
-	return strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
-}
-
-// startTokenSigningTestEtcd starts a real etcd (ETCD_BIN, else etcd on PATH)
-// on loopback and returns its client URL; a missing binary fails the test.
+// startTokenSigningTestEtcd starts a real etcd for the test with the shared
+// harness (store/etcdtest) and returns its client URL.
 func startTokenSigningTestEtcd(t *testing.T) string {
 	t.Helper()
-	etcdBinary := os.Getenv("ETCD_BIN")
-	if etcdBinary == "" {
-		foundBinary, lookupError := exec.LookPath("etcd")
-		if lookupError != nil {
-			t.Fatal("etcd_integration needs an etcd binary: set ETCD_BIN or put etcd on PATH")
-		}
-		etcdBinary = foundBinary
-	}
-	clientURL := "http://127.0.0.1:" + freeTokenSigningTestPort(t)
-	peerURL := "http://127.0.0.1:" + freeTokenSigningTestPort(t)
-	etcdCommand := exec.Command(etcdBinary, //nolint:gosec // test etcd binary chosen by the operator
-		"--name", "token-signing-test", "--data-dir", t.TempDir(), "--log-level", "error",
-		"--listen-client-urls", clientURL, "--advertise-client-urls", clientURL,
-		"--listen-peer-urls", peerURL, "--initial-advertise-peer-urls", peerURL,
-		"--initial-cluster", "token-signing-test="+peerURL)
-	etcdCommand.Stderr = os.Stderr
-	if startError := etcdCommand.Start(); startError != nil {
-		t.Fatalf("start etcd: %v", startError)
-	}
-	t.Cleanup(func() {
-		_ = etcdCommand.Process.Kill()
-		_ = etcdCommand.Wait()
-	})
-	return clientURL
+	return etcdtest.Start(t, etcdtest.WithName("token-signing-test")).ClientURL()
 }
 
-// openTokenSigningTestEtcdStore connects one replica's store to the test etcd,
-// polling until etcd answers or the start timeout passes.
+// openTokenSigningTestEtcdStore connects one replica's store, with its own
+// etcd client, to the test etcd; the harness has already waited for etcd.
 func openTokenSigningTestEtcdStore(t *testing.T, clientURL string) *store.EtcdStore {
 	t.Helper()
-	deadline := time.Now().Add(tokenSigningEtcdStartTimeout)
-	pollTicker := time.NewTicker(tokenSigningEtcdPollInterval)
-	defer pollTicker.Stop()
-	for {
-		etcdStore, connectError := store.NewEtcdStore(store.EtcdStoreConfig{Endpoints: []string{clientURL},
-			KeyPrefix: tokenSigningEtcdKeyPrefix, DialTimeout: tokenSigningEtcdDialTimeout})
-		if connectError == nil {
-			probeContext, cancelProbe := context.WithTimeout(context.Background(), tokenSigningEtcdDialTimeout)
-			_, probeError := etcdStore.Get(probeContext, "probe")
-			cancelProbe()
-			if probeError == nil || errors.Is(probeError, store.ErrKeyNotFound) {
-				t.Cleanup(func() { _ = etcdStore.Close() })
-				return etcdStore
-			}
-			_ = etcdStore.Close()
-			connectError = probeError
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("etcd at %s did not answer: %v", clientURL, connectError)
-		}
-		<-pollTicker.C
+	etcdStore, connectError := store.NewEtcdStore(store.EtcdStoreConfig{Endpoints: []string{clientURL},
+		KeyPrefix: tokenSigningEtcdKeyPrefix})
+	if connectError != nil {
+		t.Fatalf("connect to etcd at %s: %v", clientURL, connectError)
 	}
+	t.Cleanup(func() { _ = etcdStore.Close() })
+	return etcdStore
 }
 
 // TestTokenSigningKeyConcurrentFirstStartConvergesOnEtcd is the real-etcd

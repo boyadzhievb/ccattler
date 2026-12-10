@@ -9,7 +9,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -19,6 +18,7 @@ import (
 	"github.com/boyadzhievb/ccattler/runtime"
 	"github.com/boyadzhievb/ccattler/scheduler"
 	"github.com/boyadzhievb/ccattler/store"
+	"github.com/boyadzhievb/ccattler/store/etcdtest"
 	"github.com/boyadzhievb/ccattler/types"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
@@ -42,14 +42,6 @@ const (
 	protobufFieldTagBytes           = 1
 	protobufSucceededFieldBytes     = 2
 )
-
-// measurementEtcdEndpoint returns ETCD_ENDPOINT, or localhost:2379.
-func measurementEtcdEndpoint() string {
-	if endpoint := os.Getenv("ETCD_ENDPOINT"); endpoint != "" {
-		return endpoint
-	}
-	return "localhost:2379"
-}
 
 // convergeSimulatedClusterFacts runs the core controllers and one simulated
 // agent per node on a memory store until every instance runs, stops them,
@@ -235,8 +227,9 @@ func measureTransactionResponse(transactionResponse *clientv3.TxnResponse) (int,
 func TestSchedulerSnapshotReadSizeAtScale(t *testing.T) {
 	convergedFacts := convergeSimulatedClusterFacts(t)
 
+	etcdServer := etcdtest.Start(t, etcdtest.WithName("snapshot-read-size"))
 	etcdClient, clientError := clientv3.New(clientv3.Config{
-		Endpoints: []string{measurementEtcdEndpoint()}, DialTimeout: measuredEtcdDialTimeout,
+		Endpoints: []string{etcdServer.ClientURL()}, DialTimeout: measuredEtcdDialTimeout,
 	})
 	if clientError != nil {
 		t.Fatalf("etcd client: %v", clientError)

@@ -349,13 +349,26 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     `cleanupTestEtcdStore` are gone).
   - `go test -race -count=1 ./store/` → ok; `ETCD_BIN=… go test -race -count=1 -tags etcd_integration ./store/...`
     → ok (store 53 s, etcdtest 2 s). `grep -rn ETCD_ENDPOINT store/` → nothing. gofmt and both lint runs clean.
-- [ ] 2.6 Move the other etcd tests onto the harness and delete their own start-up and port helpers:
+- [x] 2.6 Move the other etcd tests onto the harness and delete their own start-up and port helpers:
   - `security/token_signing_key_etcd_test.go`
   - `cmd/cca/cluster_pki_etcd_test.go` (TLS options)
   - `integration/snapshot_read_size_test.go`
 
   Verify: each package passes with `-tags etcd_integration`, and
   `grep -rn 'ETCD_ENDPOINT\|localhost:2379\|exec.Command(etcdBinary' --include=*_test.go .` finds nothing.
+  Result (2026-12-10, lead-developer):
+  - `security`: `startTokenSigningTestEtcd` calls `etcdtest.Start`; the port helper, binary lookup and readiness
+    poll are gone (`openTokenSigningTestEtcdStore` only connects a client per replica).
+  - `cmd/cca`: `startTLSEtcd(t, etcdtest.TLSFiles, serverCAPEM, acceptedClient)` uses `etcdtest.WithTLS`, whose
+    readiness probe presents the accepted client certificate; `freeLoopbackPort`, `etcdTLSServerFiles` and
+    `waitForEtcdToAccept` are gone. The refusal checks are unchanged.
+  - `integration`: `TestSchedulerSnapshotReadSizeAtScale` uses its own `etcdtest.Start` etcd;
+    `measurementEtcdEndpoint` is gone. Measured: 120000 facts, response 14566288 bytes, read 255 ms, 19 s.
+  - `ETCD_BIN=… go test -count=1 -tags etcd_integration` on `./security/` (ok, 4 s), `./cmd/cca/` (ok, 28 s; the three
+    PKI tests pass) and `./integration/ -run TestSchedulerSnapshotReadSizeAtScale` (ok).
+  - The grep finds two lines, both outside the etcd tests and left unchanged: `cmd/cca/command_run_memory_test.go:41`
+    and `cmd/cca/command_token_api_test.go:125` pass `--endpoints localhost:2379` only to check that the removed flag
+    is refused; nothing dials it. Changing the value only to satisfy the grep would hide nothing and is out of scope.
 - [ ] 2.7 CI (D4): `.github/workflows/test.yml`.
   - `test` job: an etcd install step (pinned version, `sha256sum -c`, `ETCD_BIN` exported), then
     `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...`.
