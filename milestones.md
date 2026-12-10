@@ -349,6 +349,21 @@ Found on 2026-12-08 during M296 task 5.1; verified in the code.
 User decision 2026-12-08: separate from M296; `CollectTenantResources` is kept until then. To be proposed as an
 OpenSpec change.
 
+### Phase 303 — Release Several Milestones at Once (M303, tooling)
+
+Found 2026-12-10 when bug bundle 2 (M266 + M298) was ready for release.
+- **Seen:** `scripts/release.sh` takes exactly one milestone (`^M[0-9]+$`) and writes the changelog entry, the
+  CLAUDE.md status line, the commit and the tag from that milestone's row alone. The bug bundles close two or three
+  milestones per release, and the bundle rule says the changelog lists each one. The only earlier two-milestone
+  release (M283 + M287) wrote M287 into M283's row text.
+- **Wanted:** `scripts/release.sh M266,M298 <tag>`: one changelog entry with a bullet per milestone from its own row,
+  and a status line, commit subject and tag annotation that name every milestone; every check before the first write;
+  a one-milestone release unchanged; a test that runs the script on a fixture repository.
+
+User decision 2026-12-10 ("do b"): its own change, done before bundle 2 is released. OpenSpec change:
+[`release-several-milestones`](openspec/changes/release-several-milestones/), approved by the user on 2026-12-10;
+released together with bundle 2 (`M266,M298,M303`, v1.111.0-beta).
+
 ### Phase 300 — Guide: Teams on One Cluster (M300, docs)
 
 Requested 2026-12-08, after checking what the docs say about tenants.
@@ -1275,6 +1290,7 @@ After the bundles: M264, M302, M300, then M281.
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
 | M266 — Agents Rewrite Unchanged Instance State Every Second | 266 | Bug fix (found in the M262 testbed check, 2026-11-23): every agent rewrote each running instance's unchanged state once per second, an etcd write per instance per second that woke every controller watching instances. The agent now writes only a changed state, and the test store behaves like etcd for unchanged writes in transactions, so such loops fail unit tests. |
 | M298 — Memory Store Watch Replay Drops Events Silently | 298 | Bug fix (found 2026-12-08 during M296): a memory-store watch that starts from a past revision dropped replayed events without an overflow marker once its buffer was full. A replay that does not fit now ends with the overflow marker, as the store contract requires. |
+| M303 — Release Several Milestones at Once | 303 | Tooling (2026-12-10): `scripts/release.sh` releases a bundle of milestones under one tag (`scripts/release.sh M266,M298 v1.111.0-beta`), with a changelog line for each milestone from its own row and a status line, commit and tag that name every one; it checks everything before writing anything, and a test runs it on a fixture repository. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
 | M242 — Names the DSL Accepts Are Refused Elsewhere | 242 | Bug fix (found in the M238 reviews): names the configuration language accepts for services and jobs (dots, colons, underscores, uppercase) produced instance IDs that secret delivery and the container runtime refused; one naming rule is now enforced when a configuration is applied. |
