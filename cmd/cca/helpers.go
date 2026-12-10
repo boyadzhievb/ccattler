@@ -154,71 +154,82 @@ func configureLogger(logLevel string, logFormat string) {
 	logging.SetDefault(logging.New(os.Stderr, level, format))
 }
 
-// createStateStoreFromServerConfig builds the appropriate StateStore for
-// the server or agent command configuration. When etcdCertPath, etcdKeyPath,
-// and etcdCACertPath are all provided, a TLS config is built for the etcd
-// client connection.
-func createStateStoreFromServerConfig(storeBackend, etcdEndpoints, storeKeyPrefix, etcdCertPath, etcdKeyPath, etcdCACertPath string) (store.StateStore, error) {
-	if storeBackend == "etcd" {
-		endpointList := strings.Split(etcdEndpoints, ",")
-
-		// Auto-detect TLS certs from canonical path when endpoints use https://
-		// and no explicit cert paths were provided.
-		endpointsRequireTLS := strings.Contains(etcdEndpoints, "https://")
-		if etcdCertPath == "" && etcdKeyPath == "" && etcdCACertPath == "" && endpointsRequireTLS {
-			if etcdClientFiles, found := findInstalledPKIFileSet(installedEtcdClientFileSets); found {
-				etcdCertPath = etcdClientFiles.certificatePath
-				etcdKeyPath = etcdClientFiles.privateKeyPath
-				etcdCACertPath = etcdClientFiles.caCertificatePath
-			} else {
-				newEtcdClientFiles := installedEtcdClientFileSets[0]
-				return nil, fmt.Errorf("etcd endpoints use https:// but TLS certificates not found\n"+
-					"  Expected:  %s, %s, %s (or node.pem, node-key.pem, ca.pem from before M280)\n"+
-					"  Fix:       run 'cca join <server> <token> --node-id <id>' to enroll this node,\n"+
-					"             or provide --etcd-cert, --etcd-key, --etcd-ca flags\n"+
-					"  See:       design/security-model.md for certificate setup",
-					newEtcdClientFiles.certificatePath, newEtcdClientFiles.privateKeyPath, newEtcdClientFiles.caCertificatePath)
-			}
-		}
-
-		var etcdTLSConfig *tls.Config
-		if etcdCertPath != "" && etcdKeyPath != "" && etcdCACertPath != "" {
-			clientCertificate, loadError := tls.LoadX509KeyPair(etcdCertPath, etcdKeyPath)
-			if loadError != nil {
-				return nil, fmt.Errorf("loading etcd client certificate: %w", loadError)
-			}
-
-			caCertPEM, readError := os.ReadFile(etcdCACertPath) //nolint:gosec // reads user-specified config file
-			if readError != nil {
-				return nil, fmt.Errorf("reading etcd CA certificate: %w", readError)
-			}
-
-			caCertPool := x509.NewCertPool()
-			if !caCertPool.AppendCertsFromPEM(caCertPEM) {
-				return nil, fmt.Errorf("etcd CA certificate file contains no valid certificates")
-			}
-
-			etcdTLSConfig = &tls.Config{
-				Certificates: []tls.Certificate{clientCertificate},
-				RootCAs:      caCertPool,
-				MinVersion:   tls.VersionTLS12,
-			}
-
-			for _, endpoint := range endpointList {
-				if strings.HasPrefix(endpoint, "http://") {
-					return nil, fmt.Errorf("etcd endpoint %q uses http:// but TLS is configured; use https:// or omit the scheme", endpoint)
-				}
-			}
-		}
-
-		return store.NewEtcdStore(store.EtcdStoreConfig{
-			Endpoints:   endpointList,
-			KeyPrefix:   storeKeyPrefix,
-			DialTimeout: types.DefaultEtcdDialTimeout,
-			TLSConfig:   etcdTLSConfig,
-		})
+// createStateStoreFromServerConfig builds the StateStore the backend names
+// for the server or agent command configuration; any backend outside
+// store.Backends is an error, never a fallback to memory.
+func createStateStoreFromServerConfig(storeBackend store.Backend, etcdEndpoints, storeKeyPrefix, etcdCertPath, etcdKeyPath, etcdCACertPath string) (store.StateStore, error) {
+	switch storeBackend {
+	case store.BackendEtcd:
+		return createEtcdStateStore(etcdEndpoints, storeKeyPrefix, etcdCertPath, etcdKeyPath, etcdCACertPath)
+	case store.BackendMemory:
+		return store.NewMemoryStore(), nil
+	default:
+		_, backendError := store.ParseBackend(string(storeBackend))
+		return nil, backendError
 	}
-	return store.NewMemoryStore(), nil
+}
+
+// createEtcdStateStore connects an EtcdStore. When etcdCertPath, etcdKeyPath
+// and etcdCACertPath are all provided (or found for https:// endpoints), a
+// TLS config is built for the etcd client connection.
+func createEtcdStateStore(etcdEndpoints, storeKeyPrefix, etcdCertPath, etcdKeyPath, etcdCACertPath string) (store.StateStore, error) {
+	endpointList := strings.Split(etcdEndpoints, ",")
+
+	// Auto-detect TLS certs from canonical path when endpoints use https://
+	// and no explicit cert paths were provided.
+	endpointsRequireTLS := strings.Contains(etcdEndpoints, "https://")
+	if etcdCertPath == "" && etcdKeyPath == "" && etcdCACertPath == "" && endpointsRequireTLS {
+		if etcdClientFiles, found := findInstalledPKIFileSet(installedEtcdClientFileSets); found {
+			etcdCertPath = etcdClientFiles.certificatePath
+			etcdKeyPath = etcdClientFiles.privateKeyPath
+			etcdCACertPath = etcdClientFiles.caCertificatePath
+		} else {
+			newEtcdClientFiles := installedEtcdClientFileSets[0]
+			return nil, fmt.Errorf("etcd endpoints use https:// but TLS certificates not found\n"+
+				"  Expected:  %s, %s, %s (or node.pem, node-key.pem, ca.pem from before M280)\n"+
+				"  Fix:       run 'cca join <server> <token> --node-id <id>' to enroll this node,\n"+
+				"             or provide --etcd-cert, --etcd-key, --etcd-ca flags\n"+
+				"  See:       design/security-model.md for certificate setup",
+				newEtcdClientFiles.certificatePath, newEtcdClientFiles.privateKeyPath, newEtcdClientFiles.caCertificatePath)
+		}
+	}
+
+	var etcdTLSConfig *tls.Config
+	if etcdCertPath != "" && etcdKeyPath != "" && etcdCACertPath != "" {
+		clientCertificate, loadError := tls.LoadX509KeyPair(etcdCertPath, etcdKeyPath)
+		if loadError != nil {
+			return nil, fmt.Errorf("loading etcd client certificate: %w", loadError)
+		}
+
+		caCertPEM, readError := os.ReadFile(etcdCACertPath) //nolint:gosec // reads user-specified config file
+		if readError != nil {
+			return nil, fmt.Errorf("reading etcd CA certificate: %w", readError)
+		}
+
+		caCertPool := x509.NewCertPool()
+		if !caCertPool.AppendCertsFromPEM(caCertPEM) {
+			return nil, fmt.Errorf("etcd CA certificate file contains no valid certificates")
+		}
+
+		etcdTLSConfig = &tls.Config{
+			Certificates: []tls.Certificate{clientCertificate},
+			RootCAs:      caCertPool,
+			MinVersion:   tls.VersionTLS12,
+		}
+
+		for _, endpoint := range endpointList {
+			if strings.HasPrefix(endpoint, "http://") {
+				return nil, fmt.Errorf("etcd endpoint %q uses http:// but TLS is configured; use https:// or omit the scheme", endpoint)
+			}
+		}
+	}
+
+	return store.NewEtcdStore(store.EtcdStoreConfig{
+		Endpoints:   endpointList,
+		KeyPrefix:   storeKeyPrefix,
+		DialTimeout: types.DefaultEtcdDialTimeout,
+		TLSConfig:   etcdTLSConfig,
+	})
 }
 
 // fileExists returns true if the given path exists and is a regular file.

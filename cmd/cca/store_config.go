@@ -9,6 +9,8 @@ package main
 import (
 	"os"
 	"strings"
+
+	"github.com/boyadzhievb/ccattler/store"
 )
 
 const (
@@ -21,8 +23,8 @@ const (
 // storeDefaults holds resolved store configuration that can be used as defaults
 // by any command's argument parser.
 type storeDefaults struct {
-	// storeBackend is "etcd" when endpoints are available, "memory" otherwise.
-	storeBackend string
+	// storeBackend is etcd when endpoints are available, memory otherwise.
+	storeBackend store.Backend
 	// etcdEndpoints is the resolved comma-separated endpoint list.
 	etcdEndpoints string
 	// storeKeyPrefix is the key prefix for namespacing within etcd.
@@ -45,13 +47,13 @@ type storeDefaults struct {
 // Command-line flags (--endpoints, --store) parsed later override these defaults.
 func resolveStoreDefaults() storeDefaults {
 	defaults := storeDefaults{
-		storeBackend:   "memory",
+		storeBackend:   store.BackendMemory,
 		etcdEndpoints:  defaultEtcdEndpoints,
 		storeKeyPrefix: defaultStoreKeyPrefix,
 	}
 
 	if envEndpoints := os.Getenv(endpointsEnvVariable); envEndpoints != "" {
-		defaults.storeBackend = "etcd"
+		defaults.storeBackend = store.BackendEtcd
 		defaults.etcdEndpoints = envEndpoints
 		populateEtcdTLSDefaults(&defaults)
 		return defaults
@@ -61,7 +63,7 @@ func resolveStoreDefaults() storeDefaults {
 	if readError == nil {
 		trimmedEndpoints := strings.TrimSpace(string(fileContent))
 		if trimmedEndpoints != "" {
-			defaults.storeBackend = "etcd"
+			defaults.storeBackend = store.BackendEtcd
 			defaults.etcdEndpoints = trimmedEndpoints
 			populateEtcdTLSDefaults(&defaults)
 			return defaults
@@ -88,7 +90,7 @@ func populateEtcdTLSDefaults(defaults *storeDefaults) {
 // daemon commands (server, agent) that always use etcd.
 func resolveStoreDefaultsForDaemon() storeDefaults {
 	defaults := resolveStoreDefaults()
-	defaults.storeBackend = "etcd"
+	defaults.storeBackend = store.BackendEtcd
 	return defaults
 }
 

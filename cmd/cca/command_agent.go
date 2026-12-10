@@ -29,7 +29,7 @@ import (
 // agentCommandConfig holds parsed flags for the "agent" command, which runs
 // the node agent against a shared state store.
 type agentCommandConfig struct {
-	storeBackend           string
+	storeBackend           store.Backend
 	etcdEndpoints          string
 	storeKeyPrefix         string
 	nodeID                 string
@@ -130,8 +130,8 @@ func registerAgentListenerFlags(flagSet *flag.FlagSet, parsedConfig *agentComman
 // validateAgentCommandConfig rejects unknown backend names and incomplete
 // flag groups (storage directory, TLS file trio).
 func validateAgentCommandConfig(parsedConfig agentCommandConfig) error {
-	if parsedConfig.storeBackend != "memory" && parsedConfig.storeBackend != "etcd" {
-		return fmt.Errorf("unknown store backend %q (must be \"memory\" or \"etcd\")", parsedConfig.storeBackend)
+	if _, backendError := store.ParseBackend(string(parsedConfig.storeBackend)); backendError != nil {
+		return backendError
 	}
 	knownRuntimeBackends := map[string]bool{"process": true, "container": true, "containerd": true}
 	if !knownRuntimeBackends[parsedConfig.runtimeBackend] {
@@ -179,7 +179,7 @@ func executeAgentCommand(parsedConfig agentCommandConfig) {
 	}
 	defer func() { _ = factStore.Close() }()
 
-	if parsedConfig.storeBackend == "etcd" {
+	if parsedConfig.storeBackend == store.BackendEtcd {
 		fmt.Printf("CCattler agent %s connected to etcd at %s (prefix: %s)\n",
 			parsedConfig.nodeID, parsedConfig.etcdEndpoints, parsedConfig.storeKeyPrefix)
 	}

@@ -56,8 +56,8 @@ const (
 // serverCommandConfig holds parsed flags for the "server" command, which runs
 // the control plane (controllers + API) against a shared state store.
 type serverCommandConfig struct {
-	// storeBackend selects the state store implementation: "memory" or "etcd".
-	storeBackend string
+	// storeBackend selects the state store implementation (store.Backends).
+	storeBackend store.Backend
 	// etcdEndpoints is the comma-separated list of etcd server addresses.
 	etcdEndpoints string
 	// storeKeyPrefix is the key prefix for namespacing within a shared etcd cluster.
@@ -244,8 +244,8 @@ func finalizeServerCommandConfig(parsedConfig serverCommandConfig, explicitListe
 		parsedConfig.dnsListenAddress = ":" + defaultDNSListenPort
 	}
 
-	if parsedConfig.storeBackend != "memory" && parsedConfig.storeBackend != "etcd" {
-		return parsedConfig, fmt.Errorf("unknown store backend %q (must be \"memory\" or \"etcd\")", parsedConfig.storeBackend)
+	if _, backendError := store.ParseBackend(string(parsedConfig.storeBackend)); backendError != nil {
+		return parsedConfig, backendError
 	}
 
 	if parsedConfig.tlsCertPath != "" || parsedConfig.tlsKeyPath != "" || parsedConfig.tlsCACertPath != "" {
@@ -353,7 +353,7 @@ func attachAPIServerLookupStores(statusAPIServer *api.Server, factStore store.St
 func executeServerCommand(parsedConfig serverCommandConfig) {
 	configureLogger(parsedConfig.logLevel, parsedConfig.logFormat)
 
-	if parsedConfig.storeBackend == "etcd" {
+	if parsedConfig.storeBackend == store.BackendEtcd {
 		runServerPreflightChecks(parsedConfig)
 	}
 	if singleCAWarning := singleCAClusterWarning(parsedConfig); singleCAWarning != "" {
@@ -375,7 +375,7 @@ func executeServerCommand(parsedConfig serverCommandConfig) {
 	factStore := storeComponents.factStore
 	defer func() { _ = factStore.Close() }()
 
-	if parsedConfig.storeBackend == "etcd" {
+	if parsedConfig.storeBackend == store.BackendEtcd {
 		fmt.Printf("CCattler server connected to etcd at %s (prefix: %s)\n", parsedConfig.etcdEndpoints, parsedConfig.storeKeyPrefix)
 	}
 

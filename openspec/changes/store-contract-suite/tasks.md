@@ -226,12 +226,23 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
   | etcd `TestEtcdOperationsAfterClose` | moved | `ClosedStoreRefusesWork` (+ Revision) |
   | etcd `TestEtcdKeyPrefixIsolation` | stays | etcd key-prefix namespacing; moves onto the harness |
   | `TestMemoryStoreTransactionUnchangedPutBumpsRevision` | moved | `TransactionUnchangedPutIsWritten` (+ create revision kept), `UnchangedPlainPutIsSkipped` (spec delta `fact-store-writes`) |
-- [ ] 2.2 `store/backends.go` (D1): `Backend`, `BackendMemory`, `BackendEtcd`, `Backends()`, `ParseBackend`.
+- [x] 2.2 `store/backends.go` (D1): `Backend`, `BackendMemory`, `BackendEtcd`, `Backends()`, `ParseBackend`.
   - Wire it into `cmd/cca`: the server and agent flag checks call `ParseBackend`, the `--store` help text is built
     from `Backends()`, `createStateStoreFromServerConfig` switches on `Backend` and errors on anything else, and
     `daemon_flags.go`, `store_config.go` and `server_secret_keys.go` use the constants.
   - Verify: 1.5 and 1.6 pass, `go test ./cmd/cca/` passes, and `grep -n '"memory"\|"etcd"' cmd/cca/*.go` (non-test)
     finds only flag text and messages, never a comparison.
+  Result (2026-12-10, lead-developer):
+  - `store/backends.go`: the four D1 symbols plus `BackendNames()` ("memory, etcd"), which the help text and the
+    `ParseBackend` error share. The `storeBackend` fields of the server, agent and store defaults are now
+    `store.Backend`; `--store` is a `flag.Func` with help `state store backend: memory, etcd (default etcd)`.
+    `createStateStoreFromServerConfig` switches on the backend (its etcd branch moved unchanged into
+    `createEtcdStateStore`) and returns `ParseBackend`'s error for any other value.
+  - `go test -count=1 ./cmd/cca/` → ok; `TestDaemonsRefuseUnknownStoreBackend` passes (`error: unknown store backend
+    "sqlite" (accepted: memory, etcd)`, exit 1). `ETCD_BIN=… go test -tags etcd_integration ./store/ -run
+    TestStoreContractCoversEveryBackend` → both sub-cases pass; the tagged build compiles again.
+  - `grep -n '"memory"\|"etcd"' cmd/cca/*.go` (non-test) → no match. `golangci-lint run` with and without the tag:
+    0 issues.
 - [ ] 2.3 The memory store reports that it has no leases (D7 point 1): `MemoryStore.GrantLease` returns 0 without
   advancing the revision, and the doc comments of the four lease methods say the store has no leases. Then the keyring
   reporter (D7 point 3): on a 0 grant it writes the report as a plain fact, never calls `RenewLease` with an ungranted

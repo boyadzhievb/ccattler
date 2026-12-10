@@ -46,7 +46,7 @@ func startSecretEnvelopeCodec(ctx context.Context, factStore store.StateStore, p
 // provider (nil when secret-master.key does not exist, e.g. a fresh M177
 // cluster). The in-memory store uses an ephemeral root key and no legacy key.
 func loadSecretKeyProviders(ctx context.Context, parsedConfig serverCommandConfig) (security.KeyProvider, security.KeyProvider) {
-	if parsedConfig.storeBackend == "memory" {
+	if parsedConfig.storeBackend == store.BackendMemory {
 		return newEphemeralSecretKeyProvider(), nil
 	}
 	legacyKey, legacyKeyError := security.LoadLegacySecretMasterKeyFile(legacySecretMasterKeyPath)
@@ -260,7 +260,7 @@ func requireControlPlaneNode(commandName string, rootKeyPath string) {
 // rootKeyPath or rootKeyPath.next. Empty means the commands may run.
 func findMissingControlPlaneParts(rootKeyPath string) []string {
 	var missingParts []string
-	if resolveStoreDefaults().storeBackend != "etcd" {
+	if resolveStoreDefaults().storeBackend != store.BackendEtcd {
 		missingParts = append(missingParts, fmt.Sprintf("no etcd endpoints (%s or %s)", endpointsEnvVariable, endpointsConfigPath))
 	}
 	if !rootKeyFileExists(rootKeyPath) && !rootKeyFileExists(rootKeyPath+security.RootKeyNextSuffix) {

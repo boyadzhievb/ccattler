@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/boyadzhievb/ccattler/store"
 )
 
 // newDaemonFlagSet returns the flag set for `cca <commandName>`. It reports
@@ -107,12 +109,16 @@ func exitOnDaemonFlagError(parseError error) {
 
 // registerStoreFlags registers the state store flags shared by server and
 // agent. --endpoints also selects the etcd backend; a later --store wins.
-func registerStoreFlags(flagSet *flag.FlagSet, storeBackend *string, etcdEndpoints *string, storeKeyPrefix *string) {
-	flagSet.StringVar(storeBackend, "store", *storeBackend, "state store backend: memory or etcd")
+func registerStoreFlags(flagSet *flag.FlagSet, storeBackend *store.Backend, etcdEndpoints *string, storeKeyPrefix *string) {
+	storeUsage := fmt.Sprintf("state store backend: %s (default %s)", store.BackendNames(), *storeBackend)
+	flagSet.Func("store", storeUsage, func(flagValue string) error {
+		*storeBackend = store.Backend(flagValue)
+		return nil
+	})
 	flagSet.StringVar(storeKeyPrefix, "store-prefix", *storeKeyPrefix, "key prefix inside a shared etcd cluster")
 	flagSet.Func("endpoints", "comma-separated etcd addresses (selects the etcd store)", func(flagValue string) error {
 		*etcdEndpoints = flagValue
-		*storeBackend = "etcd"
+		*storeBackend = store.BackendEtcd
 		return nil
 	})
 }
