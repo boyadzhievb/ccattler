@@ -161,7 +161,11 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
 - [ ] 3.2 Deploy cluster by hand, `deploy-run:unchanged-state-writes`, on the cluster a push run leaves:
   `cca watch observed/instance/` for 20 s with nothing applied → no `state` or `node` key put more than once; then
   `cca watch derived/` for 20 s → no key put more than once without a visible cause. Record commands and output here.
-- [ ] 3.3 Push E2E run on the implementation commit. Record the run ID and result.
+- [x] 3.3 Push E2E run on the implementation commit. Record the run ID and result.
+  E2E Cluster Test 48526221925 on dbcb04b (push, 2026-12-10): success. Same push: Test 48526221982, CodeQL
+  48526221907, Trivy 48526222546, Pages 48526222206, all success. Trivy's two open alerts (#29 CVE-2026-97044, #30
+  CVE-2026-97047, `golang.org/x/net` v0.62.0, fixed in 0.64.0) were first raised 2026-12-09, before this change;
+  this change does not touch go.mod.
 - [x] 3.4 Independent review (CLAUDE.md): `code-reviewer` (Opus, effort high) on the milestone diff against this
   design and both spec deltas, with its Codex adversarial review; then the patterns review of the diff against
   `design/Anti-pattern.md` and its references. No `security-audit`: no auth, secrets, enrollment or network-facing
