@@ -2545,6 +2545,85 @@ is listed in Phase 180 (HA Correctness), where it is ticked. Guarantee C1 of the
   - Follow-up: M180 item, snapshot reads across an etcd leader change (clientv3 retries `Get` on `Unavailable`
     but not `Txn`).
 
+### Phase 266 — Agents Rewrite Unchanged Instance State Every Second (M266, bug)
+
+Found in the M262 testbed check (2026-11-23), verified in the code. Every running instance's unchanged `observed/instance/{id}/state = running` is written once per agent cycle: `cca watch observed/instance/` counted 20 puts per instance in 20 s on the deploy cluster (7 instances, 7 writes/s; 1000 instances would be 1000 etcd writes/s). Each write wakes every controller watching `observed/instance/` (scheduler, rollout, endpoints, cluster scaling, instance GC and more). Cause: `publishInstanceStateUnlessStopped` (`agent/agent.go`, M241 2i.1) commits its compare-and-swap transaction even when the state is the same. The plain `EtcdStore.Put` skips unchanged values, but etcd transactions do not; the memory store's `Transaction` does skip them (`store/memory.go`), so unit tests on the memory store cannot see this class of write loop (the same blind spot M243 3g.1 worked around with an `etcdLikeStore` test wrapper).
+
+Wanted: the agent skips the transaction when the stored state already equals the observed state (Kubernetes' kubelet status manager only patches a changed pod status); the memory store's transactions behave like etcd's for unchanged puts (a new revision and a watch event), or a shared test store does, so write loops show up in unit tests, and every existing test still passes or its write loop gets fixed; a test counts agent state writes over several cycles with nothing changing. Check other `Transaction` callers that put unchanged values.
+
+Change: [`agent-unchanged-state-writes`](openspec/changes/archive/2026-12-10-agent-unchanged-state-writes/), with the
+checklist in its `tasks.md`. Proposed 2026-11-23: the agent compares before it writes (D1), the controller runner
+drops puts whose value equals the scanned one, like the Kubernetes API server's no-op update (D2), and the memory
+store treats unchanged puts in transactions as etcd does (D3). M298 joined it as bug bundle 2 (user decision
+2026-12-09). Revised 2026-12-10 against today's code (the agent puts state and node, M267) and approved by the user on
+2026-12-10, with D4 and D5 for M298 (Phase 298). D6, the dependency security upgrade, was folded in by the user's
+decision of 2026-12-10.
+- **Released as v1.111.0-beta (2026-12-10), with M298 and M303.**
+  - The agent leaves out an unchanged state and node (no transaction when nothing changed); the runner drops
+    unchanged puts after the write-domain check, and its post-commit operations still run; the memory store gives an
+    unchanged put in a transaction a new revision and a watch event, as etcd does (`etcdLikeStore` removed). New spec
+    `fact-store-writes` (3 requirements, 10 scenarios).
+  - D6: `golang.org/x/net` v0.64.0 (`golang.org/x/crypto` v0.60.0) and Go 1.26.12; Trivy alerts #29
+    (CVE-2026-97044) and #30 (CVE-2026-97047) fixed.
+  - Deploy-cluster check (task 3.2): no put under `observed/instance/` or `derived/` in 20 s with 16 running
+    instances; the positive control (whoami scaled 2→3→2) saw the new instance's state put twice and its node once.
+  - Closing run: Deploy Testbed 48537796957 (full, on ac34d66, replay 44/0/0). Push E2E: 48526221925 on dbcb04b,
+    48529287143 on 4be880c.
+  - Review: 2 rounds.
+    - Round 1: code-reviewer and Codex approved (one Codex finding rejected: no `EndpointIdentityRegistrar`
+      implementation exists). Patterns: P1 stale graph line numbers, P2 one shared compare helper, P3a one recording
+      store, all fixed; P3b rejected by the user (the agent audit store's fault injection is its own responsibility).
+    - Round 2 (patterns only, on the rework): R2-1 to R2-3, graph line numbers, fixed by the main session.
+    - The record is in the archived tasks.md.
+  - Known limit, to be filed as its own milestone: live delivery on both stores, and etcd's replay, owe the overflow
+    marker until the next event, so an idle store can hide a drop.
+
+### Phase 298 — Memory Store Watch Replay Drops Events Silently (M298, bug)
+
+Found on 2026-12-08 by the M296 implementer; verified in the code.
+- **Seen:** `MemoryStore.Watch` with `StartRevision` copies the history into the new channel with a non-blocking
+  send and drops the rest when the buffer is full (store/memory.go:365-370), with no `EventOverflow`. The store
+  contract says a consumer gets an overflow marker before any later event (store/store.go, `Watch`). M296's team
+  watches replay from a snapshot revision, so a long gap on the memory store would lose events unnoticed. Production
+  uses etcd; tests and the single-process modes use the memory store.
+- **Wanted:** a failing store contract test first (a replay longer than the buffer); the replay then either fits or
+  ends with the overflow marker, like live delivery (M230 12.2).
+
+Bundled with M266 (user decision 2026-12-09) in its change
+[`agent-unchanged-state-writes`](openspec/changes/archive/2026-12-10-agent-unchanged-state-writes/), design D4 and D5,
+approved by the user on 2026-12-10: a replay that does not fit delivers only the overflow marker, at once, never part
+of the replay (not the "ends with the marker" wanted above).
+- **Released as v1.111.0-beta (2026-12-10), with M266 and M303.**
+  - The memory store delivers a replay whole or only one `EventOverflow`, in the channel when `Watch` returns; live
+    events follow the marker. The controllers' event projector resyncs and cancels the old watch; a team watch ends
+    with "events may have been missed; reconnect". New spec `fact-store-watches` (2 requirements, 6 scenarios).
+  - Evidence, closing run and review: Phase 266.
+
+### Phase 303 — Release Several Milestones at Once (M303, tooling)
+
+Found 2026-12-10 when bug bundle 2 (M266 + M298) was ready for release.
+- **Seen:** `scripts/release.sh` takes exactly one milestone (`^M[0-9]+$`) and writes the changelog entry, the
+  CLAUDE.md status line, the commit and the tag from that milestone's row alone. The bug bundles close two or three
+  milestones per release, and the bundle rule says the changelog lists each one. The only earlier two-milestone
+  release (M283 + M287) wrote M287 into M283's row text.
+- **Wanted:** `scripts/release.sh M266,M298 <tag>`: one changelog entry with a bullet per milestone from its own row,
+  and a status line, commit subject and tag annotation that name every milestone; every check before the first write;
+  a one-milestone release unchanged; a test that runs the script on a fixture repository.
+
+User decision 2026-12-10 ("do b"): its own change, done before bundle 2 is released. Change:
+[`release-several-milestones`](openspec/changes/archive/2026-12-10-release-several-milestones/), approved by the user
+on 2026-12-10.
+- **Released as v1.111.0-beta (2026-12-10), with M266 and M298**: the first release of several milestones
+  (`scripts/release.sh M266,M298,M303 v1.111.0-beta`).
+  - `scripts/release.sh <M1>,<M2>... <tag>`; test `integration/release_script_test.go` on a fixture repository. New
+    spec `release-bookkeeping` (2 requirements, 7 scenarios).
+  - Checks: on a scratch clone, `M266,M298,M303` wrote one commit, one entry with three bullets, and a status line
+    and tag naming all three; the reviewer found the old and new script byte-identical for all 83 one-milestone rows.
+  - Closing run: Deploy Testbed 48589007245 (full, on f94f6de, replay 44/0/0). Push runs on f94f6de green (E2E
+    48588965655).
+  - Review: 2 rounds. Round 1: code-reviewer and Codex approved; patterns P1-P4 (test reuse and duplication) fixed,
+    P5-P6 (script) rejected by the user. Round 2 (patterns only): approved. Codex then reached its usage limit.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
@@ -2758,5 +2837,8 @@ is listed in Phase 180 (HA Correctness), where it is ticked. Guarantee C1 of the
 | M230 — Hierarchical Service Names Overwrite Other Services | 230 | Bug fix (M217 security audit): a service named `web/image` or `web/instances` compiled its declaration to a key of service `web`, so applying it blanked `web`'s image or count. Service names are now one DNS label: a name with `/` is refused by apply, simulate, lint and scale, and so is a nested reference in network allow/deny. A service's tenant comes only from its `owner` field; without `owner` it is platform-scoped (only cluster-scope grants see or manage it, no tenant quota, never removed with a tenant), and an apply without `owner` removes a stored one. Team readers see a service's desired facts, status and audit entries by its owner, and a team watch ends when it misses an event. Stored names with `/` are reported at server start, and an apply that writes a key one of them collides on is refused. The unused `network/dns/{service}` facts are removed. Also fixed: cloud load balancer backends never found their node, nested services' endpoints were listed as the parent's, and tenant cleanup took services whose names merely started with the tenant's name. |
 | M296 — Team Readers See Every Service's Non-Desired Facts | 296 | Bug fix (found 2026-12-07 during the M230 revision): a reader with a team-scoped `workload.read` grant got every service's effective, observed, endpoint, intent, network and derived facts through `/api/state` and `/api/watch`; only desired service facts were filtered by tenant. A team reader now gets only facts attributable to a service its tenant owns: service facts by the name in the key, instance facts through the instance's service, and only for service instances (a job named like a service is not one), decided at one store revision. Node, event, volume, route, cloud load-balancer and other unattributed facts are hidden from team readers, so `cca images` shows them nothing. A team watch starts gap-free from its snapshot and ends with "events may have been missed; reconnect" (and `cca watch` exits non-zero) when it misses events or a lookup fails, and with "visibility changed; reconnect" when an instance it shows starts belonging to another service or a job. A team reader's `cca status` lists only its services, their instances, networking and endpoints, secrets granted to its services, and node entries with aggregate health. `cca gc instances` deletes each instance in one transaction and skips an instance that changed since its scan. |
 | M265 — Controllers Read Watched Prefixes at Different Revisions | 265 | Bug fix (found in the M262 testbed check, 2026-11-23): a controller read each watched prefix at a different store revision, so one reconcile could see a state that never existed (seen: the scheduler wrote unplaced facts for an instance GC had just removed). All prefixes of a reconcile are now read at one revision, in one read-only etcd transaction (one round trip instead of one per prefix). A read that fails, or that asks for more than 128 prefixes, commits nothing and is never split into separate reads. |
+| M266 — Agents Rewrite Unchanged Instance State Every Second | 266 | Bug fix (found in the M262 testbed check, 2026-11-23): every agent rewrote each running instance's unchanged state and node once per second, etcd writes per instance per second that woke every controller watching instances. The agent now writes them only when they change, the controller runner no longer commits a put of a value that is already stored, and the test store treats unchanged writes in transactions like etcd, so such loops fail unit tests. Also in this release: `golang.org/x/net` v0.64.0 and Go 1.26.12, for CVE-2026-97044 and CVE-2026-97047 (excessive CPU on a long invalid hostname, and on a backend returning very many trailers). |
+| M298 — Memory Store Watch Replay Drops Events Silently | 298 | Bug fix (found 2026-12-08 during M296): a memory-store watch that starts from a past revision dropped replayed events without an overflow marker once its buffer was full (the memory store serves tests and the single-process modes). A replay that does not fit now delivers only the overflow marker, at once and without any replayed event; the controllers' event projector then resyncs and opens a new watch, and a team watch ends with "events may have been missed; reconnect". |
+| M303 — Release Several Milestones at Once | 303 | Tooling (2026-12-10): `scripts/release.sh` releases a bundle of milestones under one tag (`scripts/release.sh M266,M298 v1.111.0-beta`), with a changelog line for each milestone from its own row and a status line, commit and tag that name every one; it checks everything before writing anything, and a test runs it on a fixture repository. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.

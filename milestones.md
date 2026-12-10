@@ -311,23 +311,6 @@ Found on 2026-12-07 during M230 task 11.4 (tasks.md 11.4 note).
 
 User decision 2026-12-07 (go on M230 round 2): filed like M293. To be proposed as an OpenSpec change.
 
-### Phase 298 — Memory Store Watch Replay Drops Events Silently (M298, bug)
-
-Found on 2026-12-08 by the M296 implementer; verified in the code.
-- **Seen:** `MemoryStore.Watch` with `StartRevision` copies the history into the new channel with a non-blocking
-  send and drops the rest when the buffer is full (store/memory.go:365-370), with no `EventOverflow`. The store
-  contract says a consumer gets an overflow marker before any later event (store/store.go, `Watch`). M296's team
-  watches replay from a snapshot revision, so a long gap on the memory store would lose events unnoticed. Production
-  uses etcd; tests and the single-process modes use the memory store.
-- **Wanted:** a failing store contract test first (a replay longer than the buffer); the replay then either fits or
-  ends with the overflow marker, like live delivery (M230 12.2).
-
-Recorded 2026-12-08 under the bugs-first rule; not part of M296. Bundled with M266 (user decision 2026-12-09): it
-goes into M266's change `agent-unchanged-state-writes` (see "Bug bundles" above the table). OpenSpec change:
-[`agent-unchanged-state-writes`](openspec/changes/agent-unchanged-state-writes/), design D4 and D5, approved by the
-user on 2026-12-10: a replay that does not fit delivers only the overflow marker, at once, never part of the replay
-(not the "ends with the marker" wanted above).
-
 ### Phase 299 — The Tenant Garbage Collector Is Documented but Never Runs (M299, bug)
 
 Found on 2026-12-08 during M296 task 5.1; verified in the code.
@@ -348,21 +331,6 @@ Found on 2026-12-08 during M296 task 5.1; verified in the code.
 
 User decision 2026-12-08: separate from M296; `CollectTenantResources` is kept until then. To be proposed as an
 OpenSpec change.
-
-### Phase 303 — Release Several Milestones at Once (M303, tooling)
-
-Found 2026-12-10 when bug bundle 2 (M266 + M298) was ready for release.
-- **Seen:** `scripts/release.sh` takes exactly one milestone (`^M[0-9]+$`) and writes the changelog entry, the
-  CLAUDE.md status line, the commit and the tag from that milestone's row alone. The bug bundles close two or three
-  milestones per release, and the bundle rule says the changelog lists each one. The only earlier two-milestone
-  release (M283 + M287) wrote M287 into M283's row text.
-- **Wanted:** `scripts/release.sh M266,M298 <tag>`: one changelog entry with a bullet per milestone from its own row,
-  and a status line, commit subject and tag annotation that name every milestone; every check before the first write;
-  a one-milestone release unchanged; a test that runs the script on a fixture repository.
-
-User decision 2026-12-10 ("do b"): its own change, done before bundle 2 is released. OpenSpec change:
-[`release-several-milestones`](openspec/changes/release-several-milestones/), approved by the user on 2026-12-10;
-released together with bundle 2 (`M266,M298,M303`, v1.111.0-beta).
 
 ### Phase 300 — Guide: Teams on One Cluster (M300, docs)
 
@@ -619,17 +587,6 @@ From the external review of 2026-11-23 ("develop a formal reconciliation consist
 Found 2026-11-23: two of three external reviews, and the stop-time review check twice, read open milestones (M265, M266, M267) as completed, because the milestone table's text is changelog prose written in the past tense for `release.sh`, and the table mixes released and open rows without a status. One review also found the security model naming M181 as the fix for store isolation while M181 is open, and asked the security docs to separate implemented, tested, partly implemented, planned and accepted risk.
 
 Wanted: a Status column in the milestone table (`open`, `in progress`, `released vX.Y.Z`), which `release.sh` sets on release and checks (a release of a row not `in progress` fails); a test that every row has a status; the security model and threat model mark each control's status the same way, with a test that every control has one. To be proposed as an OpenSpec change.
-
-### Phase 266 — Agents Rewrite Unchanged Instance State Every Second (M266, bug)
-
-Found in the M262 testbed check (2026-11-23), verified in the code. Every running instance's unchanged `observed/instance/{id}/state = running` is written once per agent cycle: `cca watch observed/instance/` counted 20 puts per instance in 20 s on the deploy cluster (7 instances, 7 writes/s; 1000 instances would be 1000 etcd writes/s). Each write wakes every controller watching `observed/instance/` (scheduler, rollout, endpoints, cluster scaling, instance GC and more). Cause: `publishInstanceStateUnlessStopped` (`agent/agent.go`, M241 2i.1) commits its compare-and-swap transaction even when the state is the same. The plain `EtcdStore.Put` skips unchanged values, but etcd transactions do not; the memory store's `Transaction` does skip them (`store/memory.go`), so unit tests on the memory store cannot see this class of write loop (the same blind spot M243 3g.1 worked around with an `etcdLikeStore` test wrapper).
-
-Wanted: the agent skips the transaction when the stored state already equals the observed state (Kubernetes' kubelet status manager only patches a changed pod status); the memory store's transactions behave like etcd's for unchanged puts (a new revision and a watch event), or a shared test store does, so write loops show up in unit tests, and every existing test still passes or its write loop gets fixed; a test counts agent state writes over several cycles with nothing changing. Check other `Transaction` callers that put unchanged values.
-
-OpenSpec change: [`agent-unchanged-state-writes`](openspec/changes/agent-unchanged-state-writes/) (checklist in its `tasks.md`). Proposed 2026-11-23: the agent compares before it writes (D1), the controller runner drops puts whose value equals the scanned one, like the Kubernetes API server's no-op update (D2), and the memory store treats unchanged puts in transactions as etcd does (D3). M298 (memory store replay
-overflow) joins this change (bug bundle 2, user decision 2026-12-09). Revised 2026-12-10 against today's code (the
-agent puts state and node, M267) and approved by the user on 2026-12-10, with D4 (a replay is delivered whole or
-replaced by one overflow marker) and D5 (consumers resync on the marker; the event projector releases the old watch).
 
 ### Phase 264 — Install Docs Have No Upgrade Step and Bury the Main Path (M264, docs)
 
@@ -1267,7 +1224,7 @@ is released with `scripts/release.sh <M1>,<M2> <tag>` (e.g. `scripts/release.sh 
 changelog bullet per milestone from its own row. Open design questions stay with the user in the bundle's proposal.
 1. M265 alone: one reconcile reads one revision (guarantee C1 of M269). **Released v1.110.0-beta (2026-12-09).**
 2. M266 + M298: the memory store behaves like etcd (unchanged puts in transactions, replay overflow). M266's
-   proposal `agent-unchanged-state-writes` is extended with M298. **Approved 2026-12-10; in implementation.**
+   proposal `agent-unchanged-state-writes` is extended with M298. **Released v1.111.0-beta (2026-12-10), with M303.**
 3. M249 + M250: `cca login` and `--help` (`command_login.go`, `command_user.go`).
 4. M242 + M252 + M263: apply checks names, images and defaults (M263 is BREAKING).
 5. M294 + M253: deployment tooling (the Ansible join token, Lima through `cca init` and `setup.sh`).
@@ -1289,9 +1246,6 @@ After the bundles: M264, M302, M300, then M281.
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
-| M266 — Agents Rewrite Unchanged Instance State Every Second | 266 | Bug fix (found in the M262 testbed check, 2026-11-23): every agent rewrote each running instance's unchanged state and node once per second, etcd writes per instance per second that woke every controller watching instances. The agent now writes them only when they change, the controller runner no longer commits a put of a value that is already stored, and the test store treats unchanged writes in transactions like etcd, so such loops fail unit tests. Also in this release: `golang.org/x/net` v0.64.0 and Go 1.26.12, for CVE-2026-97044 and CVE-2026-97047 (excessive CPU on a long invalid hostname, and on a backend returning very many trailers). |
-| M298 — Memory Store Watch Replay Drops Events Silently | 298 | Bug fix (found 2026-12-08 during M296): a memory-store watch that starts from a past revision dropped replayed events without an overflow marker once its buffer was full (the memory store serves tests and the single-process modes). A replay that does not fit now delivers only the overflow marker, at once and without any replayed event; the controllers' event projector then resyncs and opens a new watch, and a team watch ends with "events may have been missed; reconnect". |
-| M303 — Release Several Milestones at Once | 303 | Tooling (2026-12-10): `scripts/release.sh` releases a bundle of milestones under one tag (`scripts/release.sh M266,M298 v1.111.0-beta`), with a changelog line for each milestone from its own row and a status line, commit and tag that name every one; it checks everything before writing anything, and a test runs it on a fixture repository. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
 | M242 — Names the DSL Accepts Are Refused Elsewhere | 242 | Bug fix (found in the M238 reviews): names the configuration language accepts for services and jobs (dots, colons, underscores, uppercase) produced instance IDs that secret delivery and the container runtime refused; one naming rule is now enforced when a configuration is applied. |

@@ -297,7 +297,12 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
   airflow,whoami,whoami-multiport,gate-tls`, `skipped check groups: none`, adversarial replay `Results: 44 passed,
   0 failed, 0 skipped`; checkout `ac34d6617dd8`. Earlier the same day Deploy Testbed 48533935997 on 4be880c was also
   full and passed (same defaults, no skipped groups, replay 44/0/0).
-- [ ] 3.6 Update the milestones.md M266 and M298 rows to the final scope (the M266 row also names the D6 upgrade),
+- [x] 3.6 Update the milestones.md M266 and M298 rows to the final scope (the M266 row also names the D6 upgrade),
   link this change from Phases 266 and 298,
   release with `scripts/release.sh`, archive (syncing `fact-store-writes` and `fact-store-watches`), move both phases
   to milestones-archive.md.
+  Result: rows updated a819ffe (M266 names node, the runner change and D6; M298 says only the marker is delivered);
+  Phases 266 and 298 link this change. Released with M303 (user decision 2026-12-10, change
+  `release-several-milestones`): `scripts/release.sh M266,M298,M303 v1.111.0-beta` → bookkeeping commit d10cf59,
+  annotated tag v1.111.0-beta, one changelog entry with a bullet for each milestone. Archived with both specs synced
+  and both phases moved in the archive commit that follows.
