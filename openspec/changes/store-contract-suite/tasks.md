@@ -82,8 +82,13 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     the intermittent ordering case aside). Lint 0 issues with and without the tag.
   - Note for 2.2/2.4: `TestStoreContract` validates gap backends against the harness names. An `etcd` entry would be
     "unknown" in an untagged run, so at 2.4 the caller must pass the names from `store.Backends()` (D1).
-- [ ] 1.5 `TestStoreContractCoversEveryBackend`, sub-cases `backend without harness` and `harness without backend`
+- [x] 1.5 `TestStoreContractCoversEveryBackend`, sub-cases `backend without harness` and `harness without backend`
   (tagged). Record it on the base commit, where it does not compile because `store.Backends` is missing.
+  Result (2026-12-10, lead-developer): `store/contract_coverage_test.go` (tagged) with
+  `checkContractHarnessCoverage(backendNames, harnessNames)` and the test. `ETCD_BIN=… go test -count=1 -tags
+  etcd_integration ./store/ -run TestStoreContractCoversEveryBackend` → `[build failed]`, `contract_coverage_test.go:39:26:
+  undefined: Backends`. From this commit until 2.2 the tagged `store` test build does not compile (as planned); the
+  untagged build, `go vet ./store/` and `golangci-lint run` are unaffected (0 issues).
 - [ ] 1.6 `TestDaemonsRefuseUnknownStoreBackend`: `cca server --store sqlite` and `cca agent --store sqlite` exit 1,
   with a message naming `sqlite` and listing `memory, etcd`. Record it failing on the base commit; the base message
   does not list the accepted backends.
