@@ -97,7 +97,7 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
   for both daemons: exit 1, stderr `error: unknown store backend "sqlite" (must be "memory" or "etcd")`. The base
   already exits 1 and names both backends, as two hand-written literals; it fails on the `memory, etcd` list that
   `ParseBackend` builds from `Backends()` (D1).
-- [ ] 1.7 **Stop point (D8):** report the per-case results from 1.3 on both backends to the user.
+- [x] 1.7 **Stop point (D8):** report the per-case results from 1.3 on both backends to the user.
   - Classify each failure as a test bug or a product mismatch.
   - Expected:
     - `OverflowMarkerReachesIdleWatcher` fails on both backends (M305).
@@ -121,6 +121,18 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
        and 128 operations succeed. The two stores also count differently (probe, not a case): etcd limits compares,
        success and failure operations to 128 each, while memory limits their total (`store/memory.go:465`).
   - Waiting for the user's decision on `UngrantedLeaseIsRefused` and on new mismatches 1 and 2 before section 2.
+
+  Main session verification (2026-12-10):
+  - Both causes confirmed in the code.
+  - Mismatch 1 reproduced: `go test -race -count=30 ./store/ -run
+    'TestStoreContract/memory/WatchOrdersConcurrentWriters$'` failed 7 of 30 (`event 351 at revision 339 after one
+    at 352`).
+  - Mismatch 2: no production code checks `ErrTransactionTooLarge`. Every caller caps itself at 128 operations in
+    total (`controllers/runner.go:667`, `types/instance_keys.go:77`, `controllers/resource_migration.go:198`).
+  - Mismatch 1 fails only intermittently, so it cannot be a strict known gap.
+
+  **User decision 2026-12-10 ("In m304"): all three are fixed in M304**, as tasks 2.3 (ungranted lease IDs), 2.10
+  (memory event order) and 2.11 (etcd operation limit). No known-gap entry and no milestone for them.
 - [ ] 1.8 The keyring reporter tests (spec `secret-keyring`).
   - `TestKeyringReplicaReportWithoutLeaseSupport` (memory store, recording wrapper, three ticks). Record it failing
     on the base commit: the base grants a synthetic lease and renews it on the second tick.
@@ -146,10 +158,26 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     `etcd`; both 1.8 tests pass; `go test ./security/` passes.
   - `TestKeyringReplicaReportExpiresWithLease` is renamed or merged into the 1.8 test, with the reason recorded; its
     comment wrongly says the memory store grants lease 0 today.
-  - Apply any change to `RenewLease` or `PutWithLease` only if the user decided it at 1.7.
+  - Ungranted lease IDs (decided at 1.7). `MemoryStore.RenewLease` and `PutWithLease` with a lease ID other than 0
+    return an error naming the ID, because this store grants none; `PutWithLease` with 0 stays a plain put. Verify
+    that `UngrantedLeaseIsRefused` passes on both backends.
+- [ ] 2.10 (do before 2.4; numbered after 2.9 to keep the existing numbers) Memory event order, decided at 1.7:
+  events reach watchers and the history ring in revision order under concurrent writers.
+  - A write keeps the event lock from taking its revision until its event is in the history ring and delivered, in
+    `Put`, `Delete` and `Transaction`.
+  - Use one lock order everywhere (`dataMutex`, then `eventMutex`), and check every path that takes `eventMutex`
+    (`Watch` registration and replay, `removeWatcher`, `Close`) for an opposite order. Write the order in a comment.
+  - Verify: `go test -race -count=200 ./store/ -run 'TestStoreContract/memory/WatchOrdersConcurrentWriters$'`
+    passes 200 of 200 (record the run). `go test -race ./store/` and `go test -race -short ./...` pass with no
+    deadlock or timeout.
+  - Update the MemoryStore part of the graph in 2.9.
+- [ ] 2.11 (do before 2.4) The etcd operation limit, decided at 1.7: `EtcdStore.Transaction` refuses a transaction
+  whose compares and operations together exceed `TransactionOperationLimit`, before sending it, with an error
+  wrapping `ErrTransactionTooLarge`. That is the memory store's rule, and every caller's own count. Verify that
+  `TransactionOperationLimit` passes on both backends with the tag, and that nothing is written.
 - [ ] 2.4 Known-gap entries (D6):
   - `OverflowMarkerReachesIdleWatcher` on `memory` and `etcd` (M305).
-  - Any entry the user decided at 1.7.
+  - No other entry: the user decided at 1.7 to fix the other mismatches here (2.3, 2.10, 2.11).
 
   Verify: `TestStoreContract` passes on both backends, its output names every open gap with its milestone, and 1.4
   passes.
