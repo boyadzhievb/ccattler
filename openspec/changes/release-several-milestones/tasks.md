@@ -45,6 +45,9 @@ Milestone M303. Design: [design.md](design.md). Spec delta:
   released. Verify: `grep -n 'M266,M298' scripts/release.sh CLAUDE.md milestones.md`.
   Result: the grep shows scripts/release.sh:9 (header) and :60 (usage), CLAUDE.md:125 (Release Process),
   milestones.md:1266 (bug-bundles note: `scripts/release.sh <M1>,<M2> <tag>`).
+
+## 3. Checks and review
+
 - [x] 3.1 `shellcheck scripts/release.sh` clean (SC2001 included); `gofmt -l integration/` empty; `golangci-lint run
   ./integration/...` clean. Record the output.
   Result: shellcheck no output, exit 0 (SC2001 was reported on base f8acc77 at line 99); `gofmt -l integration/`
@@ -53,9 +56,18 @@ Milestone M303. Design: [design.md](design.md). Spec delta:
   results.
   Result: all 3 tests and 9 sub-tests PASS (`ok .../integration 0.147s`); `go test -short -count=1 ./...` exit 0,
   every package `ok` or no test files, no FAIL.
-- [ ] 3.3 By-hand check on a scratch clone of this repository (never the real one): `scripts/release.sh
+- [x] 3.3 By-hand check on a scratch clone of this repository (never the real one): `scripts/release.sh
   M266,M298,M303 v0.0.0-m303check`, then read back `git show --stat HEAD`, the new changelog entry, the CLAUDE.md
   status line and `git tag -n9 v0.0.0-m303check`. Record what each shows.
+  Result (2026-12-10, main session, scratchpad `m303check/run_check.sh` on a `git clone` of b706cc6; the real
+  repository stayed clean, no `v0.0.0*` tag): one commit `M266+M298+M303: release bookkeeping for v0.0.0-m303check`
+  touching only CLAUDE.md (1 line) and website/changelog.md; the changelog entry has the header with the `latest`
+  badge (one badge left in the file), the date line naming the three titles in order, and three bullets (M266, M298,
+  M303), each with its own row text; the CLAUDE.md status line names `M266 — …; M298 — …; M303 — …
+  (v0.0.0-m303check)`; the tag is annotated, on HEAD, with the annotation naming the three milestones in order.
+  First attempt in another clone stopped at `git commit` (a clone has no repo-local identity): CLAUDE.md and the
+  changelog were modified and staged, nothing committed or tagged, as design "Failure cases" states for a write that
+  fails half way. The check then set a placeholder identity in the clone.
 - [ ] 3.4 Push runs after the user pushes (Test, CodeQL, Trivy; E2E if the push starts one). Record run IDs.
 - [ ] 3.5 Independent review: `code-reviewer` (correctness, with the Codex adversarial review) and a patterns review
   against design/Anti-pattern.md; each finding recorded as fixed or rejected with one line of reasoning. At most 2
