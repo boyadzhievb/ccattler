@@ -150,10 +150,19 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
   OBSERVABILITY_GRAPH also describe `watchPrefixWithReconnect`, updated the same way (EXTENSIBILITY_GRAPH has no
   projector). runtime-invariant-flows: Flow 34 "Agent state publish" (only what changed, M266 D1), Flow 35 audit
   sentence (state and node included), Flow 25 close frame (a replay that does not fit, M298 D4).
-- [ ] 2.9 D6 (added by the user on 2026-12-10): `go get golang.org/x/net@v0.64.0`, the `go` line in `go.mod` to
+- [x] 2.9 D6 (added by the user on 2026-12-10): `go get golang.org/x/net@v0.64.0`, the `go` line in `go.mod` to
   1.26.12, `go mod tidy`; record every module version that changed (`git diff go.mod`). No CCattler code change; if
   the upgrade needs one, stop and report. Then `go mod verify`, gofmt, golangci-lint (0 issues), `go build ./...`,
   `go test -count=1 ./...`, `govulncheck ./...`; record commands and results here.
+  `go get golang.org/x/net@v0.64.0 && go mod edit -go=1.26.12 && go mod tidy` (GOTOOLCHAIN=auto downloaded
+  go1.26.12; `go version` afterwards → go1.26.12 linux/amd64, which ran every check below). `git diff go.mod`: `go`
+  1.26.11 → 1.26.12; `golang.org/x/net` v0.62.0 → v0.64.0; `golang.org/x/crypto` v0.59.0 → v0.60.0 (both
+  indirect); nothing else changed. No CCattler code change.
+  Checks: `go mod verify` → all modules verified; `gofmt -l` on every tracked Go file → none; `golangci-lint run
+  ./...` (v2.14.0, itself built with go1.26.11) → 0 issues; `go build ./...` → ok; `go test -count=1 ./...` → exit 0,
+  20 packages ok; `govulncheck ./...` (v1.8.0, Go go1.26.12, DB https://vuln.go.dev updated 2026-12-04 21:12:45 UTC)
+  → "No vulnerabilities found". Note: that DB predates the 2026-12-09 alerts #29 and #30, so govulncheck does not
+  prove them closed; the Trivy push run on this commit does (task 3.3b).
 
 ## 3. Checks
 
