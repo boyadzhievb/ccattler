@@ -376,6 +376,22 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
 
   Verify locally: `golangci-lint run --build-tags etcd_integration` reports 0 issues and the tagged `go test` command
   passes with the local `ETCD_BIN`. The push run is checked in 3.3.
+  Result (2026-12-10, lead-developer): implemented, verification open (not ticked; needs the user).
+  - `test` job: step "Install etcd" (v3.5.16, URL as 1.1, `sha256sum -c` against the pinned hash, `ETCD_BIN` into
+    `GITHUB_ENV`), then `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...`. `lint` job: a
+    second step `golangci-lint run --build-tags etcd_integration`. The install script, run locally with
+    `RUNNER_TEMP`/`GITHUB_ENV` in the scratchpad, prints `OK` and the binary reports `etcd Version: 3.5.16`.
+  - `golangci-lint run --build-tags etcd_integration` → 0 issues.
+  - The tagged `go test` command fails locally (350 s): every package passes except
+    `TestSchedulerSnapshotReadSizeAtScale` (`integration`), `timed out waiting for: 100 running instances` after
+    309 s. It fails the same way alone with `-race` (309 s), and on base fe20385 with `-race` (306 s; worktree in the
+    scratchpad, since removed). Without `-race` it passes in 19 s (2.6). The timeout is in
+    `convergeSimulatedClusterFacts`, on the memory store before etcd is used, so this is not caused by M304: the
+    measurement has never converged under `-race`, and it never ran in CI before (no tagged run). D4 makes CI run
+    it with `-race -short`, so pushing this workflow makes the `test` job fail until the user decides, for
+    example: skip it under `testing.Short()` (as other heavy `integration` tests do), skip it under the race
+    detector, or keep it and fix the convergence time. Not changed here: the change would go beyond the task.
+    Log: scratchpad `m304-2.7-tagged-full.txt`.
 - [x] 2.8 Store documentation in code: `store/store.go`'s `StateStore` comment drops the SQLite claim (there is no
   SQLite store) and points to the contract suite. Verify `go vet ./store/` passes and the comment is at most 4
   lines.
