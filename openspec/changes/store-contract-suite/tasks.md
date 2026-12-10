@@ -133,11 +133,19 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
 
   **User decision 2026-12-10 ("In m304"): all three are fixed in M304**, as tasks 2.3 (ungranted lease IDs), 2.10
   (memory event order) and 2.11 (etcd operation limit). No known-gap entry and no milestone for them.
-- [ ] 1.8 The keyring reporter tests (spec `secret-keyring`).
+- [x] 1.8 The keyring reporter tests (spec `secret-keyring`).
   - `TestKeyringReplicaReportWithoutLeaseSupport` (memory store, recording wrapper, three ticks). Record it failing
     on the base commit: the base grants a synthetic lease and renews it on the second tick.
   - `TestKeyringReplicaReportIsLeasedOnEtcd` (tagged, harness). Record its result on the base commit; it is expected
     to pass as a regression guard.
+  Result (2026-12-10, lead-developer): `security/keyring_replica_lease_test.go` (recording wrapper
+  `leaseRecordingStore`, three calls of `publishKeyringReplicaReport` as three ticks) and
+  `security/keyring_replica_lease_etcd_test.go` (tagged, `etcdtest.Start`). Run on product code identical to fe20385
+  (`git diff fe20385 -- . ':!*_test.go' ':!openspec' ':!store/etcdtest'` shows only milestones.md):
+  - `go test -count=1 ./security/ -run TestKeyringReplicaReportWithoutLeaseSupport` → FAIL: `RenewLease called with
+    [2 2], want never`; `PutWithLease named lease 2, which the store did not grant` (three times).
+  - `ETCD_BIN=… go test -count=1 -tags etcd_integration ./security/ -run TestKeyringReplicaReportIsLeasedOnEtcd` →
+    PASS (1.02 s): one grant, the second tick renews it, etcd's `TimeToLive` knows the lease.
 
 ## 2. Implementation
 
