@@ -72,6 +72,21 @@ Milestone M303. Design: [design.md](design.md). Spec delta:
 - [ ] 3.5 Independent review: `code-reviewer` (correctness, with the Codex adversarial review) and a patterns review
   against design/Anti-pattern.md; each finding recorded as fixed or rejected with one line of reasoning. At most 2
   rounds; stop after each for the user.
+  Round 1 (2026-12-10, diff f8acc77..cf56ecf; notes in the session scratchpad, m303-review1-code.md and
+  m303-review1-patterns.md):
+  - Correctness (`code-reviewer`, Opus high): APPROVE, no admitted finding. Base-commit results match 1.1-1.3. All 3
+    tests and 9 sub-tests pass at HEAD with `-race`. The base and new scripts gave byte-identical one-milestone output
+    for each of the 83 real milestones.md rows (CLAUDE.md, changelog, commit message, tag annotation, exit code).
+    `M266,M298,M303` on a scratch repo was as specified. Not run: bash 3.2 (building it was denied); `join_with` with
+    one item expands an empty `"$@"`, which `set -u` exempts.
+  - Codex adversarial review (`--base f8acc77 --scope branch`): "approve ... No material findings". A second run hit
+    Codex's usage limit (until 2026-12-18).
+  - Patterns (`code-reviewer`, Opus high), all checked in the code: should fix P1
+    `integration/release_script_test.go:110-113` repeats `readProjectFile` (doc_crosscheck_test.go:32); P2 the default
+    rows `{releaseFixtureFirstRow, releaseFixtureSecondRow}` are written 4 times (:276, :331, :358, :383). Optional
+    P3 `fixture.writeFile` and its 3 mode constants partly repeat `writeFixtureFile` (tls_fixture_test.go:79); P4 the
+    two older-entry constants (:64-70) repeat one body; P5 `STATUS_NAMES` equals `MILESTONE_TITLES` for a normal row
+    (carried over from the one-milestone code); P6 milestones.md is grepped twice per milestone. Decision: the user's.
 - [ ] 3.6 Closing run: a full Deploy Testbed run (job summary `full run`) on the commit that holds M303, dispatched by
   the user. Record the run ID.
 
