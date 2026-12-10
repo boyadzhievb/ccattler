@@ -167,6 +167,37 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
   `design/Anti-pattern.md` and its references. No `security-audit`: no auth, secrets, enrollment or network-facing
   change. Record each finding as fixed or rejected, with one line of reasoning; stop after each round for the user's
   go (at most two rounds).
+  **Round 1 (2026-12-10, diff 6139448..a08d04f).** Main session first checked the code (D1-D5 as designed, the three
+  2.4 test adjustments not loosened) and ran gofmt (clean), golangci-lint (0 issues), `go test -count=1 ./...`
+  (exit 0) on a08d04f.
+  - `code-reviewer` (Opus, high): **APPROVE, no admitted finding.** Base-commit check: the 8 new or tightened tests
+    copied into a 6139448 worktree all fail for the intended reason and pass on a08d04f with `-race`
+    (scratchpad base-tests.txt: 8 `--- FAIL`; head-tests.txt: 0). Focus points judged, none admitted: D2 dropped-put
+    guard (every group keeps a changing member with its guard; the dropped key held the wanted value at the scan
+    revision and any later change wakes the controller), D1 no-write `true` (only start and running paths use it;
+    the start path always writes `started_at`; later writes keep their own guards), D4/D5 (no blocking send under
+    `eventMutex`; projector loop unchanged apart from the per-watch cancel), the 2.4 tests (not weakened).
+  - Codex adversarial review (job review-mxhc3q7y-bvsjdx): 1 finding, **rejected**: "a no-op publish skips the
+    placement guard before `registerEndpointIdentityIfSupported`". Not reachable: nothing implements
+    `network.EndpointIdentityRegistrar` (grep of non-test code by the main session; DATA_PLANE_GRAPH.md:43 "not yet
+    implemented").
+  - Patterns review (`code-reviewer`, Opus, high): **REQUEST CHANGES**, details in scratchpad
+    m266-review1-patterns.md.
+    - P1 (must-fix, confirmed by the main session): about 25 graph line citations made stale by this diff (new import
+      and `dropUnchangedPuts` in `controllers/runner.go`, new constant in `store/memory.go`): e.g.
+      CONTROLLER_DATA_FLOW_GRAPH `attemptSingleReconciliation` :479 (code :480), `scanFactsForController` :604
+      (:609), `executePendingPostCommitOperations` :589 (:594), `store/memory.go:313` (:318); also
+      EXTENSIBILITY_GRAPH 485-512 and HA_GRAPH 166-222. Open.
+    - P2 (CLAUDE.md "same pattern 3+ places → shared helper", confirmed): "this transaction compares key K" written
+      out in five agent test sites (`instance_write_audit_test.go:608`, `unchanged_state_publish_test.go:64` and
+      :163, `move_gap_test.go:168` and :326-331). Open.
+    - P3a (near-duplicate > 10 lines): `operationRecordingStore` (`controllers/runner_unchanged_puts_test.go:24-43`)
+      has the shape of `transactionRecordingStore` (`controllers/job_marker_deletion_test.go:83-102`). Open.
+    - P3b: `agent/unchanged_state_publish_test.go:29-56` repeats part of what `auditedInstanceStore` records. The
+      reviewer calls it tolerable (the audit store carries fault injection). Open; proposed rejection.
+    - Pre-existing (not this diff): wrong event-projector and `takeWholeGroups` line numbers in AUDIT_GRAPH (432,
+      443), OBSERVABILITY_GRAPH (500), INSTANCE_LIFECYCLE_GRAPH (494). Open, the user's call.
+  Stopped for the user's go on the rework.
 - [ ] 3.5 Closing full Deploy Testbed run (job summary says `full run`). Record the run ID.
 - [ ] 3.6 Update the milestones.md M266 and M298 rows to the final scope, link this change from Phases 266 and 298,
   release with `scripts/release.sh`, archive (syncing `fact-store-writes` and `fact-store-watches`), move both phases
