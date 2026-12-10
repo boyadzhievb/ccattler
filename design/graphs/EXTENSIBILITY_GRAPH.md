@@ -544,16 +544,16 @@ HARunner.Run(ctx)                                    (controllers/ha_runner.go:9
         └── cancelRunner() → wait for runner done
 ```
 
-### Runner constants (controllers/runner.go:23–56)
+### Runner constants (controllers/runner.go:24–57)
 
 | Constant | Value | Line |
 |---|---|---|
-| `defaultControllerDebounceInterval` | `50ms` | `:26` |
-| `defaultControllerResyncInterval` | `30s` | `:30` |
-| `reconcileRetryBaseDelayMs` | `10` | `:34` |
-| `reconcileRetryMaxDelayMs` | `500` | `:38` |
-| `etcdTransactionOperationLimit` | `128` | `:42` |
-| `MaxTransactionChanges` | `60` | `:55` |
+| `defaultControllerDebounceInterval` | `50ms` | `:27` |
+| `defaultControllerResyncInterval` | `30s` | `:31` |
+| `reconcileRetryBaseDelayMs` | `10` | `:35` |
+| `reconcileRetryMaxDelayMs` | `500` | `:39` |
+| `etcdTransactionOperationLimit` | `128` | `:43` |
+| `MaxTransactionChanges` | `60` | `:56` |
 
 ---
 

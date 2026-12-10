@@ -78,12 +78,12 @@ Histogram.ObserveSince(startTime, labelValues...)   (:253)
 
 | Metric | Type | Labels | Line |
 |---|---|---|---|
-| `ccattler_reconciliation_duration_seconds` | Histogram | `controller` | `:71` |
-| `ccattler_reconciliation_total` | Counter | `controller`, `result` | `:77` |
+| `ccattler_reconciliation_duration_seconds` | Histogram | `controller` | `:72` |
+| `ccattler_reconciliation_total` | Counter | `controller`, `result` | `:78` |
 | `ccattler_reconciliation_conflicts_total` | Counter | `controller` | `:83` |
-| `ccattler_reconciliation_changes_total` | Counter | `controller` | `:87` |
-| `ccattler_write_domain_violations_total` | Counter | `controller` | `:92` |
-| `ccattler_transaction_rejections_total` | Counter | `controller` | `:97` |
+| `ccattler_reconciliation_changes_total` | Counter | `controller` | `:88` |
+| `ccattler_write_domain_violations_total` | Counter | `controller` | `:93` |
+| `ccattler_transaction_rejections_total` | Counter | `controller` | `:98` |
 
 ---
 
@@ -94,8 +94,8 @@ Histogram.ObserveSince(startTime, labelValues...)   (:253)
 HARunner.Run → LeaderElection.Run                  (controllers/ha_runner.go:96)
   └── startControllers → Runner.Run                 (:101)
       └── runSingleController → runControllerLoop   (controllers/runner.go:249)
-          └── executeReconciliationCycle             (:409)
-              ├── attemptSingleReconciliation        (:469)
+          └── executeReconciliationCycle             (:420)
+              ├── attemptSingleReconciliation        (:480)
               │   └── controller.Reconcile
               └── metricsCollector.RecordReconciliation  [after each cycle]
                   (controllers/metrics.go:52)

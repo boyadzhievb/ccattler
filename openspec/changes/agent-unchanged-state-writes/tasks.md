@@ -162,7 +162,7 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
   `cca watch observed/instance/` for 20 s with nothing applied → no `state` or `node` key put more than once; then
   `cca watch derived/` for 20 s → no key put more than once without a visible cause. Record commands and output here.
 - [ ] 3.3 Push E2E run on the implementation commit. Record the run ID and result.
-- [ ] 3.4 Independent review (CLAUDE.md): `code-reviewer` (Opus, effort high) on the milestone diff against this
+- [x] 3.4 Independent review (CLAUDE.md): `code-reviewer` (Opus, effort high) on the milestone diff against this
   design and both spec deltas, with its Codex adversarial review; then the patterns review of the diff against
   `design/Anti-pattern.md` and its references. No `security-audit`: no auth, secrets, enrollment or network-facing
   change. Record each finding as fixed or rejected, with one line of reasoning; stop after each round for the user's
@@ -245,7 +245,15 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
     `(:469)` → 480; CONTROLLER_DATA_FLOW_GRAPH :571-586 event projector tree (Run :49→51, projectEvent :175→177,
     classify :226→232, splitInstanceSubPath :215→221, enrich :189→191); HA_GRAPH :323 `event_projector.go:49` → 51.
     Open.
-  Stopped for the user's go (no round 3).
+  Stopped for the user's go (no round 3). **User go 2026-12-10:** the main session fixes R2-1, R2-2 and R2-3 itself,
+  each verified with `grep -n`; no round 3.
+  **R2 fixes (main session, 2026-12-10), fixed.** EXTENSIBILITY_GRAPH runner constants (header 24–57: `const (` at
+  :24, `)` at :57, so the review's "24–56" was off by one; rows 27 31 35 39 43 56); OBSERVABILITY_GRAPH metric rows
+  (72 78 83 88 93 98) and call chain (`executeReconciliationCycle` :420, `attemptSingleReconciliation` :480);
+  CONTROLLER_DATA_FLOW_GRAPH projector tree (Run :51, projectEvent :177, classify :232, splitInstanceSubPath :221,
+  enrich :191); HA_GRAPH `event_projector.go:51`. Evidence: scratchpad check_r2_refs.sh greps each symbol in
+  `controllers/runner.go` and `controllers/event_projector.go` and compares it with the cited line: 21 OK,
+  0 mismatches; `grep -n "event_projector.go:49"` over design/graphs finds nothing. Review complete (3.4).
 - [ ] 3.5 Closing full Deploy Testbed run (job summary says `full run`). Record the run ID.
 - [ ] 3.6 Update the milestones.md M266 and M298 rows to the final scope, link this change from Phases 266 and 298,
   release with `scripts/release.sh`, archive (syncing `fact-store-writes` and `fact-store-watches`), move both phases

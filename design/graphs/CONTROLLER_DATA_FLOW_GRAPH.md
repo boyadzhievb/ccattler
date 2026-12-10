@@ -568,7 +568,7 @@ See INSTANCE_LIFECYCLE_GRAPH.md §8 for full call tree.
 #### EventProjector (controllers/event_projector.go)
 
 ```
-EventProjector.Run(ctx)                                      :49
+EventProjector.Run(ctx)                                      :51
 ├── FOR EACH watched prefix:
 │   └── watchPrefixWithReconnect(ctx, prefix)                :81
 │       └── [goroutine, auto-reconnect on close]
@@ -579,11 +579,11 @@ EventProjector.Run(ctx)                                      :49
 │           ├── cancel watchContext (store releases the watch), then resyncFromScan
 │           │   on a marker; reconnect from the last or resync revision + 1
 │           └── FOR EACH event:
-│               └── projectEvent(ctx, event)                 :175
-│                   ├── classifyWatchEventAsSemanticEvent(ev) :226
-│                   │   ├── splitInstanceSubPath(fullPath)    :215
+│               └── projectEvent(ctx, event)                 :177
+│                   ├── classifyWatchEventAsSemanticEvent(ev) :232
+│                   │   ├── splitInstanceSubPath(fullPath)    :221
 │                   │   └── → kind, target, detail
-│                   ├── enrichInstanceEventWithServiceName    :189
+│                   ├── enrichInstanceEventWithServiceName    :191
 │                   │   └── "instance/eb7509a28e" → "instance/scheduler-eb7509a28e"
 │                   └── eventLog.Emit(kind, target, detail)
 │

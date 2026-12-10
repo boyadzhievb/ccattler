@@ -320,7 +320,7 @@ NodeFailureController.Reconcile(ctx, facts)         [controllers/nodefailure.go:
 
 ### EventProjector.Run → watch committed state transitions
 ```
-EventProjector.Run(ctx)                             [controllers/event_projector.go:49]
+EventProjector.Run(ctx)                             [controllers/event_projector.go:51]
 ├── watch prefixes:
 │   ├── observed/instance/
 │   ├── derived/instance/
