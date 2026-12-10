@@ -290,6 +290,17 @@ a revert.
   - The memory store refuses lease IDs it never granted (task 2.3).
 
   The spec is unchanged: it already requires all three. The product changes beyond D7 are these three.
+- **2026-12-10, the user ("Yes"), before the first push of section 2:**
+  - `TestSchedulerSnapshotReadSizeAtScale`, the M265 measurement at 10,000 instances, never converges under `-race`
+    (305 s; the same on base fe20385) and passes in about 19 s without it. Its file is excluded from race builds
+    (`etcd_integration && !race`), and the `test` job runs it in its own step without `-race`. It still runs on every
+    push.
+  - The etcd case `ResyncAfterCompactionConverges` failed 3 of 10 runs. etcd's forwarder drops events from a
+    catch-up burst when the channel is full, and the owed marker never comes once the writer stops: the M305 gap. The
+    case's writer now keeps fewer events in flight than the watch channel holds, so the case tests compaction recovery
+    alone. Overflow on an idle store stays covered by the M305 gap case on both stores.
+  - M305 gains a requirement: once the gap is fixed, the same case with a writer that has no limit converges on both
+    stores.
 - **2026-12-10, main session (implementation detail, no spec change):** D2's harness map is keyed by the backend's
   name (`"memory"`, `"etcd"`), not the `store.Backend` type. The cases then compile and run on the base commit,
   before D1 exists, which tasks 1.3 and 1.7 need. The coverage test (1.5) compares the names from `store.Backends()`

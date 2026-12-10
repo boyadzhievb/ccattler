@@ -244,6 +244,11 @@ of the drop. Controllers are covered by the runner's forced full reconcile every
   art: etcd progress notifications (`WithProgressNotify`), Kubernetes watch bookmarks.
 - **Order (user decision 2026-12-10):** right after M304; its failing test is written first in M304's store
   contract suite, so it runs against both stores.
+- **Also seen in M304 (user decision 2026-12-10):** etcd's watch forwarder (`store/etcd.go`, `forwardEtcdWatchEvents`)
+  drops events from a catch-up burst when the 64-slot channel is full, even while the consumer reads. When the writer
+  then stops, the owed marker never comes, so M304's compaction-resync case limits its writer. **Wanted here:** the
+  same case (`ResyncAfterCompactionConverges`) with a writer that has no limit converges on both stores, and the two
+  M305 gap entries are removed.
 
 To be proposed as an OpenSpec change.
 
