@@ -62,6 +62,9 @@ How others solve it:
   projector also releases the watch it stops reading before it opens the next one (D5, found by the audit).
 - **Milestones (done 2026-11-23, kept):** the M265 text was corrected: input-key guards exclude read-only prefixes
   such as `observed/instance/` by design (`appendInputKeyGuards`); they are not capped.
+- **Dependency security upgrade (added by the user on 2026-12-10, design D6):** `golang.org/x/net` v0.62.0 →
+  v0.64.0 and Go 1.26.11 → 1.26.12, closing Trivy alerts #29 (CVE-2026-97044) and #30 (CVE-2026-97047), both
+  CPU-exhaustion issues raised before this change.
 
 Out of scope:
 - Reading all watched prefixes at one revision (M265, released in v1.110.0-beta).
@@ -93,6 +96,7 @@ Out of scope:
   `agent/instance_write_audit_test.go` loses its state-and-node exemption.
 - Graphs: CALL_GRAPH, INSTANCE_LIFECYCLE_GRAPH (agent), CONTROLLER_DATA_FLOW_GRAPH, HA_GRAPH, EXTENSIBILITY_GRAPH
   (runner, event projector), AUTHZ_GRAPH (team watch) where they describe the changed behaviour.
+- `go.mod` and `go.sum` (D6): `golang.org/x/net`, `golang.org/x/crypto` and the `go` line, read by every CI workflow.
 - No API, DSL or store-key change. No BREAKING change.
 
 ## How it is proven done
@@ -102,3 +106,4 @@ Out of scope:
 - The deploy-cluster check by hand, `deploy-run:unchanged-state-writes` (tasks.md 3.2).
 - A push E2E run, the independent reviews (CLAUDE.md), and a closing full Deploy Testbed run whose job summary says
   `full run`.
+- D6: `govulncheck ./...` and the push runs on the upgrade commit, with Trivy alerts #29 and #30 closed.

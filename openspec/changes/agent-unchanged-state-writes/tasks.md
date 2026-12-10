@@ -150,6 +150,10 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
   OBSERVABILITY_GRAPH also describe `watchPrefixWithReconnect`, updated the same way (EXTENSIBILITY_GRAPH has no
   projector). runtime-invariant-flows: Flow 34 "Agent state publish" (only what changed, M266 D1), Flow 35 audit
   sentence (state and node included), Flow 25 close frame (a replay that does not fit, M298 D4).
+- [ ] 2.9 D6 (added by the user on 2026-12-10): `go get golang.org/x/net@v0.64.0`, the `go` line in `go.mod` to
+  1.26.12, `go mod tidy`; record every module version that changed (`git diff go.mod`). No CCattler code change; if
+  the upgrade needs one, stop and report. Then `go mod verify`, gofmt, golangci-lint (0 issues), `go build ./...`,
+  `go test -count=1 ./...`, `govulncheck ./...`; record commands and results here.
 
 ## 3. Checks
 
@@ -258,7 +262,11 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
   enrich :191); HA_GRAPH `event_projector.go:51`. Evidence: scratchpad check_r2_refs.sh greps each symbol in
   `controllers/runner.go` and `controllers/event_projector.go` and compares it with the cited line: 21 OK,
   0 mismatches; `grep -n "event_projector.go:49"` over design/graphs finds nothing. Review complete (3.4).
-- [ ] 3.5 Closing full Deploy Testbed run (job summary says `full run`). Record the run ID.
-- [ ] 3.6 Update the milestones.md M266 and M298 rows to the final scope, link this change from Phases 266 and 298,
+- [ ] 3.3b Push runs on the D6 upgrade commit (E2E, Test, Trivy, CodeQL): record the run IDs and results, and that
+  Trivy alerts #29 and #30 are closed (`gh api .../code-scanning/alerts?state=open`).
+- [ ] 3.5 Closing full Deploy Testbed run (job summary says `full run`), on the D6 upgrade commit or later. Record
+  the run ID.
+- [ ] 3.6 Update the milestones.md M266 and M298 rows to the final scope (the M266 row also names the D6 upgrade),
+  link this change from Phases 266 and 298,
   release with `scripts/release.sh`, archive (syncing `fact-store-writes` and `fact-store-watches`), move both phases
   to milestones-archive.md.

@@ -170,6 +170,24 @@ Audit of the two consumers above, against the rule in D4:
 Each consumer gets a test in which the first event of a watch from a past revision is the overflow marker (spec
 `fact-store-watches`).
 
+### D6. Dependency security upgrade (scope added by the user on 2026-12-10, "do B")
+
+Decision recorded during apply, after review round 2 and the push runs on dbcb04b. Trivy code-scanning alerts #29
+(CVE-2026-97044, IDNA conversion of a long invalid hostname uses excessive CPU) and #30 (CVE-2026-97047, a backend
+returning very many trailers makes a reverse proxy use excessive CPU) flag `golang.org/x/net` v0.62.0, fixed in
+v0.64.0. Both were first raised on 2026-12-09, before this change. Their texts name the standard library
+(`net/http`, `net/http/httputil`), and Go 1.26.12 (2026-12-08) carries security fixes to `net/http`; CCattler's
+service proxies (`network/userspace_proxy.go`, `network/cookie_proxy.go`) use the standard `httputil.ReverseProxy`
+towards workload backends. Options put to the user: A, a separate milestone next; B, fold the upgrade into this
+change. The user chose B.
+
+The upgrade: `golang.org/x/net` to v0.64.0 (it raises `golang.org/x/crypto` to v0.60.0; nothing else unless `go mod
+tidy` requires it) and the `go` line in `go.mod` to 1.26.12, which every CI workflow reads (`go-version-file`). No
+CCattler code changes. Proven by executed checks, not by a review: `go mod verify`, gofmt and golangci-lint, `go test
+-count=1 ./...`, `govulncheck ./...`, the push runs on the upgrade commit (E2E, Test, Trivy) with alerts #29 and #30
+closed, and the closing full Deploy Testbed run on that commit. No third review round: the two rounds the rules allow
+are used, and the upgrade changes no CCattler code (main session, under the CLAUDE.md round limit).
+
 ## Failure cases
 
 | Case | What happens |
