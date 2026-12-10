@@ -67,8 +67,21 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
       128 succeed. Probe (not a case): etcd limits each list separately, memory the total.
   - Stability: tagged run three times, same result; etcd concurrency, watch and lease cases `-count=8 -race` all
     pass. Per-case table: scratchpad `m304-contract-results.md` (reported in 1.7).
-- [ ] 1.4 The known-gap runner and recorder (D6) and `TestStoreContractKnownGapsAreStrict`, sub-cases `open gap
+- [x] 1.4 The known-gap runner and recorder (D6) and `TestStoreContractKnownGapsAreStrict`, sub-cases `open gap
   passes`, `closed gap fails` and `malformed entry fails`. Record them failing on the base commit.
+  Result (2026-12-10, lead-developer):
+  - `store/contract_gaps_strict_test.go` first: `go test -count=1 ./store/ -run TestStoreContractKnownGapsAreStrict`
+    → `[build failed]`, `undefined: storeContractKnownGap`, `undefined: checkKnownGapStillOpen`,
+    `undefined: validateKnownGaps`.
+  - Then `store/contract_gaps_test.go`: `storeContractKnownGap`, `storeContractKnownGaps` (empty; entries are task
+    2.4), `knownGapsByKey` (struct key), `validateKnownGaps`, `knownGapRecorder` (a `contractT`; `Fatalf` ends the
+    case goroutine through `runtime.Goexit`) and `checkKnownGapStillOpen`; `TestStoreContract` validates the entries
+    and runs a listed case through the recorder.
+  - `go test -count=1 -race ./store/ -run TestStoreContractKnownGapsAreStrict -v` → all three sub-cases pass; the
+    open gap logs `known gap (M999): synthetic; observed: …`. `TestStoreContract` on memory unchanged (4 failures,
+    the intermittent ordering case aside). Lint 0 issues with and without the tag.
+  - Note for 2.2/2.4: `TestStoreContract` validates gap backends against the harness names. An `etcd` entry would be
+    "unknown" in an untagged run, so at 2.4 the caller must pass the names from `store.Backends()` (D1).
 - [ ] 1.5 `TestStoreContractCoversEveryBackend`, sub-cases `backend without harness` and `harness without backend`
   (tagged). Record it on the base commit, where it does not compile because `store.Backends` is missing.
 - [ ] 1.6 `TestDaemonsRefuseUnknownStoreBackend`: `cca server --store sqlite` and `cca agent --store sqlite` exit 1,

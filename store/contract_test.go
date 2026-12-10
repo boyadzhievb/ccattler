@@ -132,9 +132,14 @@ var storeContractCases = []storeContractCase{
 }
 
 // TestStoreContract runs every case on every registered backend harness, as
-// TestStoreContract/<backend>/<case>, each case on a fresh store.
+// TestStoreContract/<backend>/<case>, each case on a fresh store. A case
+// listed as a known gap must fail on its backend (D6).
 func TestStoreContract(t *testing.T) {
 	backendNames := sortedContractHarnessNames()
+	for _, validationError := range validateKnownGaps(storeContractKnownGaps, storeContractCases, backendNames) {
+		t.Error(validationError)
+	}
+	gapsByKey := knownGapsByKey(storeContractKnownGaps)
 	for _, backendName := range backendNames {
 		harness := storeContractHarnesses[backendName]
 		t.Run(backendName, func(t *testing.T) {
@@ -144,7 +149,14 @@ func TestStoreContract(t *testing.T) {
 				}
 				t.Run(contractCase.name, func(t *testing.T) {
 					fixture := storeContractFixture{stateStore: harness.openStore(t), harness: harness}
-					contractCase.run(t, fixture)
+					knownGap, isKnownGap := gapsByKey[contractGapKey{backendName: backendName, caseName: contractCase.name}]
+					if !isKnownGap {
+						contractCase.run(t, fixture)
+						return
+					}
+					if gapError := checkKnownGapStillOpen(t, contractCase, fixture, knownGap); gapError != nil {
+						t.Error(gapError)
+					}
 				})
 			}
 		})
