@@ -1,0 +1,426 @@
+// Copyright (C) 2026 CCattler Contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+package store
+
+import (
+	"context"
+	"maps"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// Watch, overflow and compaction cases of the store contract suite
+// (contract_test.go has the framework).
+
+// concurrentWatchWriters and concurrentWatchChangesPerWriter: four writers
+// commit 100 changes each (spec scenario "Concurrent writers").
+const (
+	concurrentWatchWriters          = 4
+	concurrentWatchChangesPerWriter = 100
+)
+
+// overflowIdleBound is how long the idle-store overflow case waits for the
+// marker after the consumer has read every held event.
+const overflowIdleBound = 2 * time.Second
+
+// overflowSentinelKey is written after the fill, outside the overflowed
+// watch's prefix, to know the store has sent every fill event.
+const overflowSentinelKey = "/overflow-sentinel"
+
+// resyncWriterCommits is how many changes the resync case's writer commits.
+const resyncWriterCommits = 300
+
+// resyncWriterKeyCount is how many keys the resync writer cycles through.
+const resyncWriterKeyCount = 10
+
+// resyncDeleteEvery makes every third resync change a delete.
+const resyncDeleteEvery = 3
+
+// checkWatchMatchesKeyOrPrefix: a key watch gets only its key, a prefix
+// watch only keys under the prefix.
+func checkWatchMatchesKeyOrPrefix(t contractT, fixture storeContractFixture) {
+	stateStore := fixture.stateStore
+	keyWatch := openWatchFromNextRevision(t, t.Context(), stateStore, "/a", false)
+	prefixWatch := openWatchFromNextRevision(t, t.Context(), stateStore, "/a/", true)
+	mustPut(t, stateStore, "/a", "v1")
+	mustPut(t, stateStore, "/a/1", "v1")
+	mustPut(t, stateStore, "/ab", "v1")
+	mustPut(t, stateStore, "/a", "end")
+	mustPut(t, stateStore, "/a/end", "end")
+	expectPutEvent(t, keyWatch, "/a", "v1")
+	expectPutEvent(t, keyWatch, "/a", "end")
+	expectPutEvent(t, prefixWatch, "/a/1", "v1")
+	expectPutEvent(t, prefixWatch, "/a/end", "end")
+}
+
+// checkWatchOrdersConcurrentWriters: a prefix watch gets every change of four
+// concurrent writers once, in strictly ascending revision order.
+func checkWatchOrdersConcurrentWriters(t contractT, fixture storeContractFixture) {
+	stateStore := fixture.stateStore
+	watchChannel := openWatchFromNextRevision(t, t.Context(), stateStore, "/w/", true)
+	totalChanges := concurrentWatchWriters * concurrentWatchChangesPerWriter
+	receivedEvents := make(chan []Event, 1)
+	go func() {
+		var events []Event
+		for len(events) < totalChanges {
+			event, received := receiveWithin(watchChannel, contractEventTimeout)
+			if !received {
+				break
+			}
+			events = append(events, event)
+		}
+		receivedEvents <- events
+	}()
+	var writersDone sync.WaitGroup
+	for writerIndex := range concurrentWatchWriters {
+		writersDone.Go(func() { writePutDeletePairs(t, stateStore, writerIndex) })
+	}
+	writersDone.Wait()
+	events := <-receivedEvents
+	if len(events) != totalChanges {
+		t.Fatalf("watch received %d events, want %d", len(events), totalChanges)
+	}
+	seenChanges := map[string]bool{}
+	for eventIndex, event := range events {
+		if event.Type != EventPut && event.Type != EventDelete {
+			t.Fatalf("event %d is %s, want a put or delete", eventIndex, describeContractEvent(event))
+		}
+		if eventIndex > 0 && event.Fact.Revision <= events[eventIndex-1].Fact.Revision {
+			t.Errorf("event %d at revision %d after one at %d", eventIndex, event.Fact.Revision, events[eventIndex-1].Fact.Revision)
+		}
+		changeIdentity := event.Fact.Key + "@" + strconv.FormatInt(event.Fact.Revision, 10)
+		if seenChanges[changeIdentity] {
+			t.Errorf("change %s delivered twice", changeIdentity)
+		}
+		seenChanges[changeIdentity] = true
+	}
+}
+
+// writePutDeletePairs commits concurrentWatchChangesPerWriter changes on the
+// writer's own key: a put and a delete in turn.
+func writePutDeletePairs(t contractT, stateStore StateStore, writerIndex int) {
+	key := "/w/writer-" + strconv.Itoa(writerIndex)
+	for changeIndex := 0; changeIndex < concurrentWatchChangesPerWriter; changeIndex += 2 {
+		if _, putError := stateStore.Put(t.Context(), key, []byte(strconv.Itoa(changeIndex))); putError != nil {
+			t.Errorf("writer %d: Put: %v", writerIndex, putError)
+			return
+		}
+		if deleteError := stateStore.Delete(t.Context(), key); deleteError != nil {
+			t.Errorf("writer %d: Delete: %v", writerIndex, deleteError)
+			return
+		}
+	}
+}
+
+// receiveWithin returns the next event, or false when the channel closes or
+// nothing arrives within the timeout.
+func receiveWithin(watchChannel <-chan Event, timeout time.Duration) (Event, bool) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case event, open := <-watchChannel:
+		return event, open
+	case <-timer.C:
+		return Event{}, false
+	}
+}
+
+// checkWatchCarriesPreviousValueAndDeletes: put, update and delete arrive
+// with the previous value where there was one.
+func checkWatchCarriesPreviousValueAndDeletes(t contractT, fixture storeContractFixture) {
+	stateStore := fixture.stateStore
+	const key = "/prev/k"
+	watchChannel := openWatchFromNextRevision(t, t.Context(), stateStore, key, false)
+	mustPut(t, stateStore, key, "v1")
+	mustPut(t, stateStore, key, "v2")
+	if deleteError := stateStore.Delete(t.Context(), key); deleteError != nil {
+		t.Fatalf("Delete: %v", deleteError)
+	}
+	if createEvent := expectPutEvent(t, watchChannel, key, "v1"); createEvent.Prev != nil {
+		t.Errorf("create event has previous %q, want none", createEvent.Prev.Value)
+	}
+	if updateEvent := expectPutEvent(t, watchChannel, key, "v2"); updateEvent.Prev == nil || string(updateEvent.Prev.Value) != "v1" {
+		t.Errorf("update event previous %v, want v1", updateEvent.Prev)
+	}
+	if deleteEvent := receiveContractEvent(t, watchChannel, "delete"); deleteEvent.Type != EventDelete || deleteEvent.Fact.Key != key {
+		t.Errorf("got %s, want a delete of %s", describeContractEvent(deleteEvent), key)
+	}
+}
+
+// checkWatchClosesOnCancel: cancelling the watch's context closes its
+// channel, and a later write is not delivered.
+func checkWatchClosesOnCancel(t contractT, fixture storeContractFixture) {
+	stateStore := fixture.stateStore
+	watchContext, cancelWatch := context.WithCancel(t.Context())
+	watchChannel := openWatchFromNextRevision(t, watchContext, stateStore, "/cancel/k", false)
+	cancelWatch()
+	if event, open := receiveWithin(watchChannel, contractEventTimeout); open {
+		t.Fatalf("after cancel: got %s, want the channel closed", describeContractEvent(event))
+	}
+	mustPut(t, stateStore, "/cancel/k", "after cancel")
+	if event, open := <-watchChannel; open {
+		t.Errorf("a write after cancel was delivered: %s", describeContractEvent(event))
+	}
+}
+
+// checkWatchFromRevisionReplaysTheGap: scan, writes, then a watch from the
+// scan's revision + 1 delivers the gap and then live changes, each once.
+func checkWatchFromRevisionReplaysTheGap(t contractT, fixture storeContractFixture) {
+	stateStore := fixture.stateStore
+	mustPut(t, stateStore, "/s/seed", "seed")
+	scanResult, scanError := stateStore.ScanWithRevision(t.Context(), "/s/")
+	if scanError != nil {
+		t.Fatalf("ScanWithRevision: %v", scanError)
+	}
+	mustPut(t, stateStore, "/s/a", "a")
+	mustPut(t, stateStore, "/s/b", "b")
+	mustPut(t, stateStore, "/s/c", "c")
+	if deleteError := stateStore.Delete(t.Context(), "/s/seed"); deleteError != nil {
+		t.Fatalf("Delete: %v", deleteError)
+	}
+	watchChannel, watchError := stateStore.Watch(t.Context(), "/s/", WatchOption{Prefix: true, StartRevision: scanResult.Revision + 1})
+	if watchError != nil {
+		t.Fatalf("Watch: %v", watchError)
+	}
+	mustPut(t, stateStore, "/s/d", "d")
+	expectPutEvent(t, watchChannel, "/s/a", "a")
+	expectPutEvent(t, watchChannel, "/s/b", "b")
+	expectPutEvent(t, watchChannel, "/s/c", "c")
+	if deleteEvent := receiveContractEvent(t, watchChannel, "replayed delete"); deleteEvent.Type != EventDelete || deleteEvent.Fact.Key != "/s/seed" {
+		t.Errorf("got %s, want the delete of /s/seed", describeContractEvent(deleteEvent))
+	}
+	expectPutEvent(t, watchChannel, "/s/d", "d")
+	expectNoContractEvent(t, watchChannel, "after the replay and the live change")
+}
+
+// checkWatchFromNextRevisionWaits: a watch from the next revision receives
+// nothing until the next write, then that write.
+func checkWatchFromNextRevisionWaits(t contractT, fixture storeContractFixture) {
+	stateStore := fixture.stateStore
+	mustPut(t, stateStore, "/n/seed", "seed")
+	watchChannel := openWatchFromNextRevision(t, t.Context(), stateStore, "/n/", true)
+	expectNoContractEvent(t, watchChannel, "before the next write")
+	mustPut(t, stateStore, "/n/k", "next")
+	expectPutEvent(t, watchChannel, "/n/k", "next")
+}
+
+// fillWatchPastItsChannel opens a prefix watch, commits twice its channel's
+// capacity under prefix without reading, and returns once the channel is full
+// and the store has sent every fill event (a sentinel on another watch arrived).
+func fillWatchPastItsChannel(t contractT, stateStore StateStore, prefix string) (<-chan Event, []int64) {
+	t.Helper()
+	overflowWatch := openWatchFromNextRevision(t, t.Context(), stateStore, prefix, true)
+	sentinelWatch := openWatchFromNextRevision(t, t.Context(), stateStore, overflowSentinelKey, false)
+	channelCapacity := cap(overflowWatch)
+	fillRevisions := make([]int64, 0, 2*channelCapacity)
+	for fillIndex := range 2 * channelCapacity {
+		fillRevisions = append(fillRevisions, mustPut(t, stateStore, prefix+strconv.Itoa(fillIndex), "fill"))
+	}
+	waitForContractCondition(t, "the overflowed watch's channel to fill", func() bool { return len(overflowWatch) == channelCapacity })
+	mustPut(t, stateStore, overflowSentinelKey, "sent")
+	expectPutEvent(t, sentinelWatch, overflowSentinelKey, "sent")
+	return overflowWatch, fillRevisions
+}
+
+// waitForContractCondition polls condition until it holds, failing the case
+// after contractEventTimeout.
+func waitForContractCondition(t contractT, description string, condition func() bool) {
+	t.Helper()
+	deadline := time.NewTimer(contractEventTimeout)
+	defer deadline.Stop()
+	pollTicker := time.NewTicker(contractPollInterval)
+	defer pollTicker.Stop()
+	for !condition() {
+		select {
+		case <-deadline.C:
+			t.Fatalf("waited %s for %s", contractEventTimeout, description)
+		case <-pollTicker.C:
+		}
+	}
+}
+
+// readHeldFillEvents reads the events the full channel held and checks they
+// are the first fill changes, in order.
+func readHeldFillEvents(t contractT, overflowWatch <-chan Event, fillRevisions []int64) {
+	t.Helper()
+	for heldIndex := range cap(overflowWatch) {
+		event := receiveContractEvent(t, overflowWatch, "held fill event")
+		if event.Type != EventPut || event.Fact.Revision != fillRevisions[heldIndex] {
+			t.Fatalf("held event %d is %s, want the fill put at revision %d", heldIndex, describeContractEvent(event), fillRevisions[heldIndex])
+		}
+	}
+}
+
+// checkOverflowMarkerPrecedesLaterChanges: after events were dropped, the
+// consumer reads EventOverflow before any later change.
+func checkOverflowMarkerPrecedesLaterChanges(t contractT, fixture storeContractFixture) {
+	stateStore := fixture.stateStore
+	overflowWatch, fillRevisions := fillWatchPastItsChannel(t, stateStore, "/overflow/")
+	readHeldFillEvents(t, overflowWatch, fillRevisions)
+	mustPut(t, stateStore, "/overflow/later", "later")
+	if markerEvent := receiveContractEvent(t, overflowWatch, "after the held events"); markerEvent.Type != EventOverflow {
+		t.Fatalf("after the held events: got %s, want EventOverflow", describeContractEvent(markerEvent))
+	}
+	for {
+		event := receiveContractEvent(t, overflowWatch, "the later change")
+		if event.Fact.Key == "/overflow/later" {
+			return
+		}
+	}
+}
+
+// checkOverflowMarkerReachesIdleWatcher: after events were dropped and nothing
+// else is committed, the consumer still reads EventOverflow within a bound.
+func checkOverflowMarkerReachesIdleWatcher(t contractT, fixture storeContractFixture) {
+	stateStore := fixture.stateStore
+	overflowWatch, fillRevisions := fillWatchPastItsChannel(t, stateStore, "/overflow/")
+	readHeldFillEvents(t, overflowWatch, fillRevisions)
+	markerEvent, received := receiveWithin(overflowWatch, overflowIdleBound)
+	if !received {
+		t.Fatalf("idle store: no EventOverflow within %s after the %d held events", overflowIdleBound, cap(overflowWatch))
+	}
+	if markerEvent.Type != EventOverflow {
+		t.Fatalf("idle store: got %s after the held events, want EventOverflow", describeContractEvent(markerEvent))
+	}
+}
+
+// checkWatchFromCompactedRevisionIsCompacted: a watch from a compacted
+// revision receives EventCompacted and its channel closes.
+func checkWatchFromCompactedRevisionIsCompacted(t contractT, fixture storeContractFixture) {
+	stateStore := fixture.stateStore
+	firstRevision := mustPut(t, stateStore, "/compacted/a", "a")
+	compactedRevision := mustPut(t, stateStore, "/compacted/b", "b")
+	fixture.harness.compactThrough(t, stateStore, compactedRevision)
+	for _, startRevision := range []int64{firstRevision, compactedRevision} {
+		watchChannel, watchError := stateStore.Watch(t.Context(), "/compacted/", WatchOption{Prefix: true, StartRevision: startRevision})
+		if watchError != nil {
+			t.Fatalf("Watch from %d: %v", startRevision, watchError)
+		}
+		if event := receiveContractEvent(t, watchChannel, "watch from a compacted revision"); event.Type != EventCompacted {
+			t.Errorf("watch from compacted revision %d: got %s, want EventCompacted", startRevision, describeContractEvent(event))
+		}
+		if event, open := receiveWithin(watchChannel, contractEventTimeout); open {
+			t.Errorf("watch from %d after EventCompacted: got %s, want the channel closed", startRevision, describeContractEvent(event))
+		}
+	}
+}
+
+// checkResyncAfterCompactionConverges: a consumer whose watch was compacted
+// rescans and rewatches while a writer commits, and ends equal to the store.
+func checkResyncAfterCompactionConverges(t contractT, fixture storeContractFixture) {
+	stateStore := fixture.stateStore
+	seedRevision := mustPut(t, stateStore, "/r/seed", "seed")
+	writerLastRevision := make(chan int64, 1)
+	writerError := make(chan error, 1)
+	go func() {
+		lastRevision, writeError := writeResyncChanges(t.Context(), stateStore)
+		writerError <- writeError
+		writerLastRevision <- lastRevision
+	}()
+	fixture.harness.compactThrough(t, stateStore, seedRevision)
+	compactedWatch, watchError := stateStore.Watch(t.Context(), "/r/", WatchOption{Prefix: true, StartRevision: seedRevision})
+	if watchError != nil {
+		t.Fatalf("Watch: %v", watchError)
+	}
+	if event := receiveContractEvent(t, compactedWatch, "watch from the compacted seed revision"); event.Type != EventCompacted {
+		t.Fatalf("got %s, want EventCompacted", describeContractEvent(event))
+	}
+	consumerCopy := followPrefixUntil(t, stateStore, "/r/", writerLastRevision)
+	if writeError := <-writerError; writeError != nil {
+		t.Fatalf("resync writer: %v", writeError)
+	}
+	finalFacts, scanError := stateStore.Scan(t.Context(), "/r/")
+	if scanError != nil {
+		t.Fatalf("final Scan: %v", scanError)
+	}
+	if finalCopy := factValuesByKey(finalFacts); !maps.Equal(consumerCopy, finalCopy) {
+		t.Errorf("consumer copy %v, want the final scan %v", consumerCopy, finalCopy)
+	}
+}
+
+// writeResyncChanges commits resyncWriterCommits changes under /r/, ending
+// with a put, and returns the revision of that last put. It does not touch
+// the test, so it may outlive a failed case.
+func writeResyncChanges(ctx context.Context, stateStore StateStore) (int64, error) {
+	var lastRevision int64
+	for commitIndex := range resyncWriterCommits {
+		key := "/r/key-" + strconv.Itoa(commitIndex%resyncWriterKeyCount)
+		isLast := commitIndex == resyncWriterCommits-1
+		if commitIndex%resyncDeleteEvery == resyncDeleteEvery-1 && !isLast {
+			_ = stateStore.Delete(ctx, key)
+			continue
+		}
+		revision, putError := stateStore.Put(ctx, key, []byte(strconv.Itoa(commitIndex)))
+		if putError != nil {
+			return lastRevision, putError
+		}
+		lastRevision = revision
+	}
+	return lastRevision, nil
+}
+
+// followPrefixUntil is a consumer as the Watch contract describes it: scan,
+// watch from the scan's revision + 1, apply events, and rescan on
+// EventOverflow or EventCompacted. It returns its copy once it has seen the
+// writer's last revision.
+func followPrefixUntil(t contractT, stateStore StateStore, prefix string, writerLastRevision <-chan int64) map[string]string {
+	t.Helper()
+	var consumerCopy map[string]string
+	var observedRevision int64
+	var watchChannel <-chan Event
+	var cancelWatch context.CancelFunc = func() {}
+	defer func() { cancelWatch() }()
+	resync := func() {
+		cancelWatch()
+		scanResult, scanError := stateStore.ScanWithRevision(t.Context(), prefix)
+		if scanError != nil {
+			t.Fatalf("resync ScanWithRevision: %v", scanError)
+		}
+		consumerCopy, observedRevision = factValuesByKey(scanResult.Facts), scanResult.Revision
+		var watchContext context.Context
+		watchContext, cancelWatch = context.WithCancel(t.Context())
+		openedWatch, watchError := stateStore.Watch(watchContext, prefix, WatchOption{Prefix: true, StartRevision: observedRevision + 1})
+		if watchError != nil {
+			t.Fatalf("resync Watch: %v", watchError)
+		}
+		watchChannel = openedWatch
+	}
+	resync()
+	lastRevision := int64(-1)
+	for lastRevision < 0 || observedRevision < lastRevision {
+		select {
+		case lastRevision = <-writerLastRevision:
+			continue
+		case event, open := <-watchChannel:
+			if !open || event.Type == EventOverflow || event.Type == EventCompacted {
+				resync()
+				continue
+			}
+			applyEventToCopy(consumerCopy, event)
+			observedRevision = event.Fact.Revision
+		case <-time.After(contractEventTimeout):
+			t.Fatalf("consumer at revision %d did not reach the writer's last revision %d", observedRevision, lastRevision)
+		}
+	}
+	return consumerCopy
+}
+
+// applyEventToCopy applies one put or delete to a consumer's copy.
+func applyEventToCopy(consumerCopy map[string]string, event Event) {
+	if event.Type == EventDelete {
+		delete(consumerCopy, event.Fact.Key)
+		return
+	}
+	consumerCopy[event.Fact.Key] = string(event.Fact.Value)
+}
+
+// factValuesByKey maps facts to their values by key.
+func factValuesByKey(facts []Fact) map[string]string {
+	valuesByKey := make(map[string]string, len(facts))
+	for _, fact := range facts {
+		valuesByKey[fact.Key] = string(fact.Value)
+	}
+	return valuesByKey
+}

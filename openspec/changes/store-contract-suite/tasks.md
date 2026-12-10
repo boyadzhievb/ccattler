@@ -39,7 +39,7 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     `set ETCD_BIN or put etcd on PATH` (no skip).
   - `go list -tags '' ./store/etcdtest` → `build constraints exclude all Go files`; `go build ./...` OK.
     `golangci-lint run --build-tags etcd_integration ./store/...` → 0 issues.
-- [ ] 1.3 `store/contract_test.go` (untagged) with the memory harness, and `store/contract_etcd_test.go` (tagged)
+- [x] 1.3 `store/contract_test.go` (untagged) with the memory harness, and `store/contract_etcd_test.go` (tagged)
   with the etcd harness: `contractT`, the case table, and every case the `fact-store-contract` spec names. Run them
   on the base commit and record the result per case and backend:
   - memory: `go test -count=1 ./store/ -run TestStoreContract`
@@ -48,6 +48,25 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
   A case can fail for one of two reasons. Either it needs D1, which does not exist yet: record "does not compile",
   name the symbol, and stub nothing. Or the backend does not meet the contract: record the case, the backend and the
   observed behaviour.
+  Result (2026-12-10, lead-developer; base fe20385 plus the test files only, no product code):
+  - Files: `store/contract_test.go` (framework, memory harness, read/write/transaction cases),
+    `store/contract_watch_test.go` and `store/contract_lease_test.go` (untagged, watch/compaction and lease/close
+    cases), `store/contract_etcd_test.go` (tagged etcd harness). 30 cases; no case needs D1, so all compile.
+  - memory: `go test -count=1 ./store/ -run TestStoreContract` → 27 cases, 22 pass, 5 fail.
+  - etcd: `ETCD_BIN=… go test -count=1 -race -tags etcd_integration ./store/ -run TestStoreContract -v` → 29
+    cases, 27 pass, 2 fail. Wall time 47 s and 46 s (etcd 42 s: about 1 s etcd start per case).
+  - Failing, expected: `OverflowMarkerReachesIdleWatcher` on memory and etcd (M305); memory
+    `LeaseSupportMatchesDeclaration` and `NoLeaseSupportIsReported` (grant returns 1 or 2 and moves the revision;
+    D7 point 1); memory `UngrantedLeaseIsRefused` (RenewLease returns TTL 900, PutWithLease writes the key).
+  - Failing, new:
+    - memory `WatchOrdersConcurrentWriters`, intermittent (4/50 runs, 16/50 with `-race`): events out of revision
+      order (`event 29 at revision 14 after one at 32`). `Put`, `Delete` and `Transaction` release `dataMutex`
+      before `broadcastEvent` (`store/memory.go:216/218`, `:281/:283`, `:489/:492`). etcd passes it 8/8.
+    - etcd `TransactionOperationLimit`: 129 puts return `etcdserver: too many operations in txn request`, not
+      `ErrTransactionTooLarge` (`EtcdStore.Transaction`, `store/etcd.go:410`, has no pre-check); nothing written,
+      128 succeed. Probe (not a case): etcd limits each list separately, memory the total.
+  - Stability: tagged run three times, same result; etcd concurrency, watch and lease cases `-count=8 -race` all
+    pass. Per-case table: scratchpad `m304-contract-results.md` (reported in 1.7).
 - [ ] 1.4 The known-gap runner and recorder (D6) and `TestStoreContractKnownGapsAreStrict`, sub-cases `open gap
   passes`, `closed gap fails` and `malformed entry fails`. Record them failing on the base commit.
 - [ ] 1.5 `TestStoreContractCoversEveryBackend`, sub-cases `backend without harness` and `harness without backend`
