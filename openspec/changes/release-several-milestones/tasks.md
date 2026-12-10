@@ -5,18 +5,28 @@ Milestone M303. Design: [design.md](design.md). Spec delta:
 
 ## 1. Tests first (record each result on the base commit before section 2)
 
-- [ ] 1.1 `integration/release_script_test.go`: a fixture-repository helper (D4: copy of `scripts/release.sh`,
+- [x] 1.1 `integration/release_script_test.go`: a fixture-repository helper (D4: copy of `scripts/release.sh`,
   CLAUDE.md, milestones.md, `website/changelog.md`, `git init` and one commit, isolated `HOME` and git identity) and
   `TestReleaseScriptReleasesSeveralMilestones` (sub-case `order given`). Record it failing on the base commit
   (`go test -count=1 ./integration/ -run TestReleaseScript`): the base script refuses `M10,M11` as a malformed
   milestone.
-- [ ] 1.2 `TestReleaseScriptKeepsOneMilestoneOutput`: the changelog entry, status line, commit subject and body and
+  Result: on base f8acc77 both sub-cases (`two_milestones`, `order_given`) FAIL with "Error: milestone must be in
+  format M<number> (e.g. M89), got: M10,M11" (and `M11,M10`).
+- [x] 1.2 `TestReleaseScriptKeepsOneMilestoneOutput`: the changelog entry, status line, commit subject and body and
   tag annotation of a one-milestone release, compared exactly (date by pattern). Record it passing on the base commit
   as a regression guard.
-- [ ] 1.3 `TestReleaseScriptRefusesWithoutWriting`, sub-cases `unknown milestone`, `two rows`, `malformed list`,
+  Result: PASS on base f8acc77 (whole changelog and CLAUDE.md compared, commit message `%B`, `diff-tree` file list,
+  annotated tag on HEAD and its `%(contents)`).
+- [x] 1.3 `TestReleaseScriptRefusesWithoutWriting`, sub-cases `unknown milestone`, `two rows`, `malformed list`,
   `duplicate milestone`, `tag exists`, `malformed tag`, `dirty tree`: non-zero exit, the message names the problem,
   files, HEAD and tags unchanged. Record each sub-case's result on the base commit (those that use a list fail the
   base's format check, so they pass there for the wrong reason; note which).
+  Result on base f8acc77: `malformed list` (M10,,M11 / M10, / m10 / "M10 ,M11") PASS (the base format check refuses
+  them, for the right reason). The six list-using sub-cases `unknown milestone`, `two rows`, `duplicate milestone`,
+  `tag exists`, `malformed tag`, `dirty tree` FAIL: each refuses without writing, but only at the base's format check,
+  and the test requires the message to name the actual problem (`M12`+"not found", `M11`+"rows", `M10`+"more than
+  once", "already exists", "tag must be", "dirty"), so the wrong-reason refusal is caught instead of passing. The
+  snapshot (files, HEAD, `git tag -l`, `git status --porcelain`) was unchanged in every sub-case.
 
 ## 2. Script
 
