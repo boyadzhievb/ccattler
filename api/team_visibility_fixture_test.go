@@ -59,6 +59,7 @@ type scriptedStore struct {
 	injectChannels   []chan struct{}         // injectChannels reach every watch relay opened so far
 	watchedPrefixes  []string                // watchedPrefixes are the prefixes Watch was called with
 	startRevisions   []int64                 // startRevisions are the StartRevision of each Watch call
+	watchContexts    []context.Context       // watchContexts are the contexts of each Watch call (M298 D5)
 	compareCallCount int                     // compareCallCount counts compare-only transactions
 	scannedPrefixes  map[string]int          // scannedPrefixes counts scans per prefix
 	deleteCallKeys   []string                // deleteCallKeys lists keys passed to Delete
@@ -194,6 +195,7 @@ func (scripted *scriptedStore) Watch(ctx context.Context, key string, options st
 	scripted.injectChannels = append(scripted.injectChannels, injectChannel)
 	scripted.watchedPrefixes = append(scripted.watchedPrefixes, key)
 	scripted.startRevisions = append(scripted.startRevisions, options.StartRevision)
+	scripted.watchContexts = append(scripted.watchContexts, ctx)
 	scripted.mutex.Unlock()
 	relayChannel := make(chan store.Event, 4*defaultWatchSubscriberBuffer)
 	go relayScriptedWatch(innerChannel, relayChannel, injectChannel)

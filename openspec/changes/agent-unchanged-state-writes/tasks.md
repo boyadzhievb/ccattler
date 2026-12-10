@@ -6,30 +6,58 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
 
 ## 1. Tests first (record each failing before section 2)
 
-- [ ] 1.1 `TestMemoryStoreTransactionUnchangedPutBumpsRevision` (store): unchanged put in a transaction → new
+- [x] 1.1 `TestMemoryStoreTransactionUnchangedPutBumpsRevision` (store): unchanged put in a transaction → new
   revision and a put event; sub-case `plain put skips` → `Put` of the same value keeps the revision, no event.
   Record the failure of the first part.
-- [ ] 1.2 `TestAgentDoesNotRewriteUnchangedInstanceState` (agent), through a wrapper that counts `Transaction` calls
+  Recorded failing on 6139448 (`go test -count=1 ./store/ -run TestMemoryStoreTransactionUnchangedPutBumpsRevision`):
+  `transaction_put_writes`: "revision after the unchanged transactional put = 1, want greater than 1" and "no watch
+  event for the unchanged transactional put of derived/x/a"; `plain put skips` passes.
+  (`store/memory_unchanged_put_test.go`)
+- [x] 1.2 `TestAgentDoesNotRewriteUnchangedInstanceState` (agent), through a wrapper that counts `Transaction` calls
   and the puts in them (the memory store hides unchanged transactional puts until 2.3): five cycles of a running
   instance with nothing changing → no put of `state` or `node` and no publish transaction; sub-case `changed state is
   written` (stored `starting`, observed running → one state put, no node put); sub-case `only the changed fact is
   written` (stored IP differs → only the IP is put, with the state revision compare and the placement guard). Record
   the failures.
-- [ ] 1.3 `TestRunnerDropsUnchangedPuts` (controllers): a test controller proposes an unchanged and a new put → only
+  Recorded failing on 6139448 (`go test -count=1 ./agent/ -run TestAgentDoesNotRewriteUnchangedInstanceState`,
+  `agent/unchanged_state_publish_test.go`, wrapper `transactionCountingStore`, cycles through
+  `executeReconciliationCycle` after one settling cycle): "5 quiet cycles put the state 5 times and the node 5 times,
+  want 0", "5 quiet cycles sent 5 publish transactions, want 0"; `changed state is written`: "the node was put 1
+  times, want 0"; `only the changed fact is written`: "publish put [observed/instance/web-1/state
+  observed/instance/web-1/node observed/instance/web-1/ip], want only observed/instance/web-1/ip".
+- [x] 1.3 `TestRunnerDropsUnchangedPuts` (controllers): a test controller proposes an unchanged and a new put → only
   the new key is written and no event for the unchanged key; sub-case `nothing left` → no transaction is sent (count
   `Transaction` calls on a wrapper) and the controller's pending post-commit operation runs (the test controller
   implements `PostCommitController`). Record the failures.
-- [ ] 1.4 `agent/instance_write_audit_test.go`: remove the state-and-node exemption from `checkNoUnchangedPuts`, so
+  Recorded failing on 6139448 (`go test -count=1 ./controllers/ -run TestRunnerDropsUnchangedPuts`,
+  `controllers/runner_unchanged_puts_test.go`, wrapper `operationRecordingStore`): "transaction 0 sent a put of the
+  unchanged derived/x/a"; `nothing left`: "1 transactions sent for only unchanged puts, want 0: [[{0 derived/x/a
+  [49]}]]". (The post-commit count already passes there, through the commit path.)
+- [x] 1.4 `agent/instance_write_audit_test.go`: remove the state-and-node exemption from `checkNoUnchangedPuts`, so
   `TestPublishRuleHoldsWhenAnyWriteFails` checks every committed put. Record its failure (unchanged state and node
   puts). This tightens an existing test; it is never loosened again.
-- [ ] 1.5 `TestWatchReplayLongerThanBufferSignalsOverflow` (store, memory store with a small channel set through
+  Recorded failing on 6139448 (`go test -count=1 ./agent/ -run TestPublishRuleHoldsWhenAnyWriteFails`): 37
+  "unchanged values" errors, first key `observed/instance/web-1/node` (20) or `observed/instance/web-1/state` (17),
+  e.g. "running_path,_2_host_ports: write 1 put 1 unchanged values, first observed/instance/web-1/node".
+- [x] 1.5 `TestWatchReplayLongerThanBufferSignalsOverflow` (store, memory store with a small channel set through
   `SetWatchChannelBufferSize`): sub-cases `below capacity` (every event, in order, no marker) and `exactly capacity`
   (all N, in order, no marker); main case, N + 1 writes and an idle store → the first event is `EventOverflow`,
   received within a timeout with no further write, and no replay event; sub-case `live events follow the marker` →
   marker, then the new write. Record the failures (main case and live sub-case).
-- [ ] 1.6 `TestEventProjectorResyncsWhenReplayOverflows` (controllers) and `TestTeamWatchEndsWhenReplayOverflows`
+  Recorded failing on 6139448 (`go test -count=1 ./store/ -run TestWatchReplayLongerThanBufferSignalsOverflow`,
+  `store/memory_watch_replay_test.go`, channel of 4): `longer than capacity, idle store` and `live events follow the
+  marker`: "first event = type 0 key "p/0", want EventOverflow"; `below capacity` and `exactly capacity` pass. Added
+  for D4's minimum: `TestSetWatchChannelBufferSizeKeepsRoomForTheMarker`, failing "buffer size 0: channel capacity
+  0, want 1".
+- [x] 1.6 `TestEventProjectorResyncsWhenReplayOverflows` (controllers) and `TestTeamWatchEndsWhenReplayOverflows`
   (api), as in the `fact-store-watches` consumer scenarios, each on a memory store with a small channel; the cancelled
   old watch is observed through a store wrapper that records each watch's context. Record the failures.
+  Recorded failing on 6139448: `go test -count=1 ./controllers/ -run TestEventProjectorResyncsWhenReplayOverflows`
+  (`controllers/event_projector_replay_overflow_test.go`, wrapper `watchGateStore`): "timed out after 6s waiting for
+  the projector's resync after the overflowed replay"; `go test -count=1 ./api/ -run
+  TestTeamWatchEndsWhenReplayOverflows` (`api/team_watch_replay_overflow_test.go`, `scriptedStore.watchContexts`):
+  "payments stream delivered 4 replay events before its end, want none" and "payments stream did not end with the
+  close frame "events may have been missed; reconnect"" (the fifth change was lost without a marker).
 
 ## 2. Implementation
 

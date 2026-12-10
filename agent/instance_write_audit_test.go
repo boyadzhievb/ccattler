@@ -561,21 +561,14 @@ func checkPublishedIPIsOwn(t *testing.T, scenario publishSweepScenario, nodeAgen
 }
 
 // checkNoUnchangedPuts fails for every committed put of a value already
-// stored: D4's "etcd sees no extra writes", on the overflow path too (3j.1).
-// Only a state publish (a transaction comparing the state's revision) may put
-// an unchanged state and node: publishInstanceStateUnlessStopped always does.
+// stored: D4's "etcd sees no extra writes", on the overflow path too (3j.1),
+// state and node included (M266 D1: no exemption, never loosened again).
 func checkNoUnchangedPuts(t *testing.T, auditedStore *auditedInstanceStore) {
 	t.Helper()
-	stateKey := types.KeyObservedInstanceState("web-1")
-	publishKeys := []string{stateKey, types.KeyObservedInstanceNode("web-1")}
 	_, committedWrites := auditedStore.writesCommitted()
 	for _, committedWrite := range committedWrites {
-		isStatePublish := slices.ContainsFunc(committedWrite.compares, func(compare store.Compare) bool { return compare.Key == stateKey })
-		extraPutKeys := slices.DeleteFunc(slices.Clone(committedWrite.unchangedPutKeys), func(key string) bool {
-			return isStatePublish && slices.Contains(publishKeys, key)
-		})
-		if len(extraPutKeys) > 0 {
-			t.Errorf("write %d put %d unchanged values, first %s", committedWrite.writeNumber, len(extraPutKeys), extraPutKeys[0])
+		if unchangedPutKeys := committedWrite.unchangedPutKeys; len(unchangedPutKeys) > 0 {
+			t.Errorf("write %d put %d unchanged values, first %s", committedWrite.writeNumber, len(unchangedPutKeys), unchangedPutKeys[0])
 		}
 	}
 }
