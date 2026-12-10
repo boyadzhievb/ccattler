@@ -193,11 +193,15 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
       :163, `move_gap_test.go:168` and :326-331). Open.
     - P3a (near-duplicate > 10 lines): `operationRecordingStore` (`controllers/runner_unchanged_puts_test.go:24-43`)
       has the shape of `transactionRecordingStore` (`controllers/job_marker_deletion_test.go:83-102`). Open.
-    - P3b: `agent/unchanged_state_publish_test.go:29-56` repeats part of what `auditedInstanceStore` records. The
-      reviewer calls it tolerable (the audit store carries fault injection). Open; proposed rejection.
+    - P3b: `agent/unchanged_state_publish_test.go:29-56` repeats part of what `auditedInstanceStore` records.
+      **Rejected (user decision 2026-12-10):** the audit store carries fault injection that the recording store does
+      not; merging them would blur two test responsibilities without useful reuse.
     - Pre-existing (not this diff): wrong event-projector and `takeWholeGroups` line numbers in AUDIT_GRAPH (432,
-      443), OBSERVABILITY_GRAPH (500), INSTANCE_LIFECYCLE_GRAPH (494). Open, the user's call.
-  Stopped for the user's go on the rework.
+      443), OBSERVABILITY_GRAPH (500), INSTANCE_LIFECYCLE_GRAPH (494). Fixed in the same rework (user decision).
+  Stopped for the user's go. **User go 2026-12-10:** `lead-developer` fixes P1, P2, P3a and the pre-existing graph
+  references (docs and test code only, no production change); then a short patterns-only round 2 limited to the
+  rework diff (no correctness or security re-review: correctness approved and no production code changes); then
+  push, 3.3 and 3.5.
 - [ ] 3.5 Closing full Deploy Testbed run (job summary says `full run`). Record the run ID.
 - [ ] 3.6 Update the milestones.md M266 and M298 rows to the final scope, link this change from Phases 266 and 298,
   release with `scripts/release.sh`, archive (syncing `fact-store-writes` and `fact-store-watches`), move both phases
