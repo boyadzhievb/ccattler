@@ -39,6 +39,11 @@ const resyncWriterCommits = 300
 // resyncWriterKeyCount is how many keys the resync writer cycles through.
 const resyncWriterKeyCount = 10
 
+// resyncWriterInFlightLimit bounds the resync writer's unobserved changes;
+// with a resync's early release at most twice this (32) are in flight, under
+// the smallest watch channel (etcd, 64).
+const resyncWriterInFlightLimit = 16
+
 // resyncDeleteEvery makes every third resync change a delete.
 const resyncDeleteEvery = 3
 
@@ -368,8 +373,12 @@ func checkResyncAfterCompactionConverges(t contractT, fixture storeContractFixtu
 	seedRevision := mustPut(t, stateStore, "/r/seed", "seed")
 	writerLastRevision := make(chan int64, 1)
 	writerError := make(chan error, 1)
+	// The writer keeps fewer changes in flight than any watch channel holds, so
+	// this case tests compaction recovery alone; the idle-overflow path is the
+	// M305 gap case (OverflowMarkerReachesIdleWatcher).
+	inFlightChanges := make(chan struct{}, resyncWriterInFlightLimit)
 	go func() {
-		lastRevision, writeError := writeResyncChanges(t.Context(), stateStore)
+		lastRevision, writeError := writeResyncChanges(t.Context(), stateStore, inFlightChanges)
 		writerError <- writeError
 		writerLastRevision <- lastRevision
 	}()
@@ -381,7 +390,7 @@ func checkResyncAfterCompactionConverges(t contractT, fixture storeContractFixtu
 	if event := receiveContractEvent(t, compactedWatch, "watch from the compacted seed revision"); event.Type != EventCompacted {
 		t.Fatalf("got %s, want EventCompacted", describeContractEvent(event))
 	}
-	consumerCopy := followPrefixUntil(t, stateStore, "/r/", writerLastRevision)
+	consumerCopy := followPrefixUntil(t, stateStore, "/r/", writerLastRevision, inFlightChanges)
 	if writeError := <-writerError; writeError != nil {
 		t.Fatalf("resync writer: %v", writeError)
 	}
@@ -395,15 +404,23 @@ func checkResyncAfterCompactionConverges(t contractT, fixture storeContractFixtu
 }
 
 // writeResyncChanges commits resyncWriterCommits changes under /r/, ending
-// with a put, and returns the revision of that last put. It does not touch
-// the test, so it may outlive a failed case.
-func writeResyncChanges(ctx context.Context, stateStore StateStore) (int64, error) {
+// with a put, and returns the revision of that last put. Each change takes a
+// slot in inFlightChanges (the consumer frees it); a delete of a missing key
+// makes no event and gives its slot back. It does not touch the test.
+func writeResyncChanges(ctx context.Context, stateStore StateStore, inFlightChanges chan struct{}) (int64, error) {
 	var lastRevision int64
 	for commitIndex := range resyncWriterCommits {
+		select {
+		case inFlightChanges <- struct{}{}:
+		case <-ctx.Done():
+			return lastRevision, ctx.Err()
+		}
 		key := "/r/key-" + strconv.Itoa(commitIndex%resyncWriterKeyCount)
 		isLast := commitIndex == resyncWriterCommits-1
 		if commitIndex%resyncDeleteEvery == resyncDeleteEvery-1 && !isLast {
-			_ = stateStore.Delete(ctx, key)
+			if deleteError := stateStore.Delete(ctx, key); deleteError != nil {
+				releaseInFlightSlot(inFlightChanges)
+			}
 			continue
 		}
 		revision, putError := stateStore.Put(ctx, key, []byte(strconv.Itoa(commitIndex)))
@@ -418,8 +435,9 @@ func writeResyncChanges(ctx context.Context, stateStore StateStore) (int64, erro
 // followPrefixUntil is a consumer as the Watch contract describes it: scan,
 // watch from the scan's revision + 1, apply events, and rescan on
 // EventOverflow or EventCompacted. It returns its copy once it has seen the
-// writer's last revision.
-func followPrefixUntil(t contractT, stateStore StateStore, prefix string, writerLastRevision <-chan int64) map[string]string {
+// writer's last revision. It frees an inFlightChanges slot per applied event,
+// and all of them on a resync, whose scan covers every committed change.
+func followPrefixUntil(t contractT, stateStore StateStore, prefix string, writerLastRevision <-chan int64, inFlightChanges chan struct{}) map[string]string {
 	t.Helper()
 	var consumerCopy map[string]string
 	var observedRevision int64
@@ -431,6 +449,11 @@ func followPrefixUntil(t contractT, stateStore StateStore, prefix string, writer
 		scanResult, scanError := stateStore.ScanWithRevision(t.Context(), prefix)
 		if scanError != nil {
 			t.Fatalf("resync ScanWithRevision: %v", scanError)
+		}
+		// After the scan, so no slot of a change the scan covers stays taken;
+		// at most resyncWriterInFlightLimit more changes are then in flight.
+		for len(inFlightChanges) > 0 {
+			releaseInFlightSlot(inFlightChanges)
 		}
 		consumerCopy, observedRevision = factValuesByKey(scanResult.Facts), scanResult.Revision
 		var watchContext context.Context
@@ -454,11 +477,20 @@ func followPrefixUntil(t contractT, stateStore StateStore, prefix string, writer
 			}
 			applyEventToCopy(consumerCopy, event)
 			observedRevision = event.Fact.Revision
+			releaseInFlightSlot(inFlightChanges)
 		case <-time.After(contractEventTimeout):
 			t.Fatalf("consumer at revision %d did not reach the writer's last revision %d", observedRevision, lastRevision)
 		}
 	}
 	return consumerCopy
+}
+
+// releaseInFlightSlot frees one taken slot, if any is taken.
+func releaseInFlightSlot(inFlightChanges chan struct{}) {
+	select {
+	case <-inFlightChanges:
+	default:
+	}
 }
 
 // applyEventToCopy applies one put or delete to a consumer's copy.

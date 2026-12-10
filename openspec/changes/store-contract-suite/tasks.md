@@ -369,7 +369,7 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
   - The grep finds two lines, both outside the etcd tests and left unchanged: `cmd/cca/command_run_memory_test.go:41`
     and `cmd/cca/command_token_api_test.go:125` pass `--endpoints localhost:2379` only to check that the removed flag
     is refused; nothing dials it. Changing the value only to satisfy the grep would hide nothing and is out of scope.
-- [ ] 2.7 CI (D4): `.github/workflows/test.yml`.
+- [x] 2.7 CI (D4): `.github/workflows/test.yml`.
   - `test` job: an etcd install step (pinned version, `sha256sum -c`, `ETCD_BIN` exported), then
     `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...`.
   - `lint` job: add `golangci-lint run --build-tags etcd_integration`.
@@ -392,6 +392,13 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     example: skip it under `testing.Short()` (as other heavy `integration` tests do), skip it under the race
     detector, or keep it and fix the convergence time. Not changed here: the change would go beyond the task.
     Log: scratchpad `m304-2.7-tagged-full.txt`.
+  Rework after the user's decision (2026-12-10, commit 4c814a5): `integration/snapshot_read_size_test.go` is built
+  `etcd_integration && !race`, with a comment giving the reason (it holds only that one test; `go list -race` no
+  longer lists the file). `test` job: a new step "Scheduler snapshot read size at scale (etcd tier, without -race)"
+  runs `go test -count=1 -timeout=5m -tags etcd_integration -run '^TestSchedulerSnapshotReadSizeAtScale$'
+  ./integration/`. TESTING.md and CI_GRAPH mention the step. With `ETCD_BIN`, the race step's command passes
+  (exit 0, 67 s) and so does the scale step's (exit 0, 19 s; 120000 facts, response 14566989 bytes, read 249 ms).
+  Logs: scratchpad `m304-rework-tagged.txt`, `m304-rework-scale.txt`.
 - [x] 2.8 Store documentation in code: `store/store.go`'s `StateStore` comment drops the SQLite claim (there is no
   SQLite store) and points to the contract suite. Verify `go vet ./store/` passes and the comment is at most 4
   lines.
@@ -429,7 +436,7 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
 - [x] 3.1 `gofmt -l .` is empty; `golangci-lint run` and `golangci-lint run --build-tags etcd_integration` report 0
   issues each.
   Result (2026-12-10, lead-developer, at 7603023): `gofmt -l .` empty; both lint runs `0 issues.`
-- [ ] 3.2 `go test -race -short -count=1 ./...` passes, and so does the same run with `-tags etcd_integration` and the
+- [x] 3.2 `go test -race -short -count=1 ./...` passes, and so does the same run with `-tags etcd_integration` and the
   local `ETCD_BIN`. Record both wall times and the number of `TestStoreContract` sub-tests per backend.
   Result (2026-12-10, lead-developer, at 7603023): untagged passes, tagged does not (not ticked).
   - `go test -race -short -count=1 ./...` → exit 0, 43 s.
@@ -441,6 +448,21 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     rerun. It ran while the scale measurement loaded the CPU for 5 minutes. `store` 54 s, `store/etcdtest` 2 s.
   - `TestStoreContract` (tagged, `-race -v`, 47 s): `memory` 27 sub-tests, `etcd` 29, all pass; the two M305 gaps
     are logged. Logs: scratchpad `m304-3.2-untagged.txt`, `m304-3.2-tagged.txt`, `m304-3.2-contract-v.txt`.
+  Rework (2026-12-10, user decision in 4c814a5):
+  - `ResyncAfterCompactionConverges` test change. The case was recorded passing on the base (1.3) but later failed
+    3 to 4 of 10 runs on etcd without `-race` (finding in 2.3). Cause: the etcd forwarder drops events from a
+    burst, and then the M305 gap leaves the owed marker undelivered. Now its writer takes a slot in a 16-slot
+    channel per change (`resyncWriterInFlightLimit`). The consumer frees a slot per applied event, and all of them
+    after a resync's scan. A delete of a missing key gives its slot back. So at most 32 changes are in flight,
+    below the smallest watch channel (etcd, 64). The case now tests compaction recovery alone; the idle-overflow
+    path stays covered by the M305 gap case `OverflowMarkerReachesIdleWatcher`. Every assertion is kept.
+  - `go test -count=50 -tags etcd_integration ./store/ -run
+    'TestStoreContract/(memory|etcd)/ResyncAfterCompactionConverges$'`: without `-race` 50/50 memory, 50/50 etcd
+    (60 s); with `-race` 50/50 memory, 50/50 etcd (70 s).
+  - The CI command `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...` → exit 0, **67 s**
+    (`TestStatefulServiceThreeInstancesOrderedStartup` passed). The scale step's command → exit 0, **19 s**.
+    `go test -race -short -count=1 ./...` rerun after the rework → exit 0, **34 s**. The store contract counts are
+    unchanged (memory 27, etcd 29).
 - [ ] 3.3 Push runs on the user's push:
   - The `test` job log shows the etcd install step and every `TestStoreContract/etcd/...` and
     `TestStoreContract/memory/...` case run. Record the job's duration against the previous push's.

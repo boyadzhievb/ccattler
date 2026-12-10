@@ -48,6 +48,10 @@ jobs:
       - name: Test with race detector (with the etcd tier)
         run: go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...
 
+      # Built only without -race (it never converges under the race detector).
+      - name: Scheduler snapshot read size at scale (etcd tier, without -race)
+        run: go test -count=1 -timeout=5m -tags etcd_integration -run '^TestSchedulerSnapshotReadSizeAtScale$' ./integration/
+
   lint:
     runs-on: ubuntu-latest
     steps:

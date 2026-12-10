@@ -1,7 +1,12 @@
 // Copyright (C) 2026 CCattler Contributors
 // SPDX-License-Identifier: GPL-3.0-only
 
-//go:build etcd_integration
+//go:build etcd_integration && !race
+
+// Not built with the race detector: the simulated cluster never converged
+// under -race (timed out at 305 s, also on the base before M304); without it
+// the measurement takes about 19 s. CI runs it in its own step without -race
+// (test.yml, user decision 2026-12-10).
 
 package integration
 

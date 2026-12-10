@@ -16,7 +16,7 @@ Test levels, testbeds and check groups are explained in [TESTING.md](../TESTING.
 
 | Workflow | Push to master / `m*-*` | Pull request | Manual | Schedule / other | Runner |
 |---|---|---|---|---|---|
-| `test.yml` (`test` job: install pinned etcd v3.5.16, SHA-256 checked, `ETCD_BIN` exported, then `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...`; `lint` job: `golangci-lint run` untagged and with `--build-tags etcd_integration`; M304) | yes | yes | — | — | GitHub |
+| `test.yml` (`test` job: install pinned etcd v3.5.16, SHA-256 checked, `ETCD_BIN` exported, then `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...`, then without `-race` `TestSchedulerSnapshotReadSizeAtScale` alone (built `etcd_integration && !race`); `lint` job: `golangci-lint run` untagged and with `--build-tags etcd_integration`; M304) | yes | yes | — | — | GitHub |
 | `auth-test.yml` (authentication tests) | yes | yes | yes | — | GitHub |
 | `security-test.yml` (security tests) | yes | yes | yes | — | GitHub |
 | `aws-emulator.yml` (cloud provider against an emulator) | yes | yes | yes | — | GitHub |

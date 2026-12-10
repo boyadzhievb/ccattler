@@ -53,6 +53,11 @@ ETCD_BIN=/path/to/etcd go test -race -short -count=1 -tags etcd_integration ./..
 ETCD_BIN=/path/to/etcd go test -tags etcd_integration ./store/ -run 'TestStoreContract/etcd/'
 ```
 
+`TestSchedulerSnapshotReadSizeAtScale` (`integration/snapshot_read_size_test.go`, M265 D6 measurement) is built
+only without the race detector (`etcd_integration && !race`): its simulated cluster never converges under `-race`.
+CI runs it in its own `test` job step,
+`go test -count=1 -timeout=5m -tags etcd_integration -run '^TestSchedulerSnapshotReadSizeAtScale$' ./integration/`.
+
 Without `ETCD_BIN` the harness uses `etcd` on `PATH`; with neither, tagged tests fail with a message naming
 `ETCD_BIN` (they never skip). Each test gets its own etcd on loopback ports and a temporary data directory.
 
