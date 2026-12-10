@@ -376,10 +376,12 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
 
   Verify locally: `golangci-lint run --build-tags etcd_integration` reports 0 issues and the tagged `go test` command
   passes with the local `ETCD_BIN`. The push run is checked in 3.3.
-- [ ] 2.8 Store documentation in code: `store/store.go`'s `StateStore` comment drops the SQLite claim (there is no
+- [x] 2.8 Store documentation in code: `store/store.go`'s `StateStore` comment drops the SQLite claim (there is no
   SQLite store) and points to the contract suite. Verify `go vet ./store/` passes and the comment is at most 4
   lines.
-- [ ] 2.9 Docs:
+  Result (2026-12-10, lead-developer): 4 lines; names `MemoryStore` and `EtcdStore` as the `Backends()` and points
+  to `TestStoreContract` (`store/contract_test.go`, spec `fact-store-contract`). `go vet ./store/` passes.
+- [x] 2.9 Docs:
   - CLAUDE.md: the rule, one bullet under Independent Review, next to "What must always hold gets a test".
   - `design/Anti-pattern.md`: the D3 exception for tagged test-harness packages.
   - `design/TESTING.md`: a "Contract suites" section (the rule, the store suite, known gaps, running the etcd tier
@@ -390,6 +392,21 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
 
   Verify: `go test -short ./integration/ -run DocCrossCheck` passes, and `openspec validate store-contract-suite
   --strict` passes.
+  Result (2026-12-10, lead-developer):
+  - CLAUDE.md: one bullet after "What must always hold gets a test" (the rule, production wiring, observable
+    guarantees, strict gaps, link to TESTING.md).
+  - `design/Anti-pattern.md`: the exception under "No Dead Code" with the user's four D3 conditions, each a bullet.
+  - `design/TESTING.md`: "Contract suites" section (rule, store suite, known gaps, running the etcd tier with
+    `ETCD_BIN`); a Test Layers row for the tagged `test.yml` run; the Known Gaps row "Store: watch ordering under
+    concurrent writers" removed, now covered by `WatchOrdersConcurrentWriters`.
+  - Graphs: CI_GRAPH (`test.yml` row: etcd step, tagged test, tagged lint); EXTENSIBILITY_GRAPH (interface lines
+    refreshed, memory leases, backend list `store/backends.go`, store selection, contract suite, constants and
+    `checkTransactionOperationCount`); CALL_GRAPH "Memory Store Transactions and Watch Replay" (the graph with the
+    MemoryStore locking: `releaseDataLockAndDeliver`, lock order, lease methods, line numbers); SECRETS_GRAPH (the
+    reporter's 0-grant path); AUTHZ_GRAPH and a `watch_delivery_test.go` comment renamed `broadcastEvent` to
+    `broadcastEventLocked`.
+  - `go test -count=1 -short ./integration/ -run DocCrossCheck` → ok; `openspec validate store-contract-suite
+    --strict` → valid.
 
 ## 3. Checks and review
 

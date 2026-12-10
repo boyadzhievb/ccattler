@@ -7,6 +7,16 @@ linting does not check these rules yet; that is M259.
 
 Every exported type, function, and constant must have a production caller. Test-only helpers live in `_test.go` files. Unreferenced code is deleted, not commented out.
 
+**Exception: tagged test-harness packages** (M304 D3, approved by the user 2026-12-10). A `_test.go` file cannot be
+imported from another package, so a test harness that several packages need (today `store/etcdtest`, the etcd
+harness) may be an importable package without a production caller, only when all four conditions hold:
+- every source file in the package carries the `etcd_integration` build constraint (or another test-only tag);
+- only test files import the package;
+- ordinary production builds exclude it (`go build ./...` and the release builds never compile it);
+- the tagged CI job exercises it (`test.yml` `test` job runs `-tags etcd_integration`).
+
+The patterns review checks each condition for any such package.
+
 ## No Magic Numbers
 
 Timeouts, thresholds, intervals, and retry counts must be package-level named constants. Raw numeric literals in logic are forbidden.

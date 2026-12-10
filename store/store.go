@@ -117,11 +117,10 @@ type ScanResult struct {
 	Revision int64
 }
 
-// StateStore defines the interface for CCattler's fact store. All components in the
-// system communicate exclusively through the store -- controllers watch for changes,
-// reconcilers read desired and observed state, and the scheduler writes placements.
-// Implementations include an in-memory store for testing, SQLite for persistence,
-// and etcd for distributed production use.
+// StateStore is CCattler's fact store; all components communicate only through it.
+// Implementations: MemoryStore (tests, single process) and EtcdStore (clusters), the
+// backends of Backends(). Every implementation passes the contract suite
+// (TestStoreContract, store/contract_test.go; spec fact-store-contract).
 type StateStore interface {
 	// Get retrieves a single fact by its exact key.
 	// Returns ErrKeyNotFound if the key does not exist.

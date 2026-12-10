@@ -364,31 +364,54 @@ Agent.Run(ctx)                                       (agent/agent.go:291)
 
 ## State Store Interface (store/store.go)
 
-### Interface methods (store/store.go:120–174)
+### Interface methods (store/store.go:124–182)
 
 | Method | Signature | Line |
 |---|---|---|
-| `Get` | `(ctx, key string) (*Fact, error)` | `:123` |
-| `Put` | `(ctx, key string, value []byte) (int64, error)` | `:126` |
-| `Delete` | `(ctx, key string) error` | `:129` |
-| `Scan` | `(ctx, prefix string) ([]Fact, error)` | `:132` |
-| `ScanWithRevision` | `(ctx, prefix string) (*ScanResult, error)` | `:137` |
-| `ScanPrefixesAtOneRevision` | `(ctx, prefixes []string) (*ScanResult, error)`: all prefixes at one revision, at most `MaxPrefixesPerSnapshotRead` (`:180`), M265 | `:143` |
-| `Watch` | `(ctx, key string, opts WatchOption) (<-chan Event, error)` | `:149` |
-| `GrantLease` | `(ctx, ttlSeconds int64) (int64, error)` | `:154` |
-| `PutWithLease` | `(ctx, key string, value []byte, leaseID int64) (int64, error)` | `:157` |
-| `RenewLease` | `(ctx, leaseID int64) (int64, error)` | `:160` |
-| `RevokeLease` | `(ctx, leaseID int64) error` | `:162` |
-| `Transaction` | `(ctx, []Compare, []Op, []Op) (bool, error)` | `:167` |
-| `Revision` | `(ctx) (int64, error)` | `:170` |
-| `Close` | `() error` | `:173` |
+| `Get` | `(ctx, key string) (*Fact, error)` | `:127` |
+| `Put` | `(ctx, key string, value []byte) (int64, error)` | `:130` |
+| `Delete` | `(ctx, key string) error` | `:133` |
+| `Scan` | `(ctx, prefix string) ([]Fact, error)` | `:136` |
+| `ScanWithRevision` | `(ctx, prefix string) (*ScanResult, error)` | `:141` |
+| `ScanPrefixesAtOneRevision` | `(ctx, prefixes []string) (*ScanResult, error)`: all prefixes at one revision, at most `MaxPrefixesPerSnapshotRead` (`:188`), M265 | `:147` |
+| `Watch` | `(ctx, key string, opts WatchOption) (<-chan Event, error)` | `:157` |
+| `GrantLease` | `(ctx, ttlSeconds int64) (int64, error)` | `:162` |
+| `PutWithLease` | `(ctx, key string, value []byte, leaseID int64) (int64, error)` | `:165` |
+| `RenewLease` | `(ctx, leaseID int64) (int64, error)` | `:168` |
+| `RevokeLease` | `(ctx, leaseID int64) error` | `:170` |
+| `Transaction` | `(ctx, []Compare, []Op, []Op) (bool, error)` | `:175` |
+| `Revision` | `(ctx) (int64, error)` | `:178` |
+| `Close` | `() error` | `:181` |
 
 ### Implementations
 
 | Store | File | Use Case | Watch | Leases |
 |---|---|---|---|---|
-| `MemoryStore` | `store/memory.go:131` | Tests, `cca run` | Ring buffer (4096 events) | Synthetic |
-| `EtcdStore` | `store/etcd.go` | Production clusters | etcd watch API | Real TTL |
+| `MemoryStore` | `store/memory.go:133` | Tests, `cca run`, `--store memory` | Ring buffer (4096 events) | None: `GrantLease` returns 0, a lease ID ≠ 0 is refused (M304 D7) |
+| `EtcdStore` | `store/etcd.go` | Production clusters, `--store etcd` | etcd watch API | Real TTL |
+
+### Backend list (store/backends.go, M304 D1)
+
+| Symbol | Line | Purpose |
+|---|---|---|
+| `Backend` | `:14` | Typed `--store` value |
+| `BackendMemory`, `BackendEtcd` | `:18`, `:20` | The accepted values |
+| `Backends()` | `:24` | Every selectable backend; read by the contract suite's coverage test |
+| `BackendNames()` | `:30` | "memory, etcd" for flag help and errors |
+| `ParseBackend(name)` | `:40` | Flag validation in `cca server` / `cca agent`; unknown → error listing `BackendNames()` |
+
+Store selection: `createStateStoreFromServerConfig` (cmd/cca/store_config.go) switches on `store.Backend`
+(etcd → `createEtcdStateStore`, memory → `NewMemoryStore`, else `ParseBackend`'s error).
+
+### Contract suite (store/contract_test.go, M304)
+
+`TestStoreContract` runs every case of `storeContractCases` against every harness in `storeContractHarnesses`:
+`memory` (untagged) and `etcd` (`contract_etcd_test.go`, tag `etcd_integration`, one etcd per case from
+`store/etcdtest`). Cases: `contract_test.go` (reads, writes, transactions, snapshot reads), `contract_watch_test.go`
+(watches, overflow, compaction, resync), `contract_lease_test.go` (leases, close). Known gaps:
+`contract_gaps_test.go` (strict, validated against `Backends()`). Coverage: `TestStoreContractCoversEveryBackend`
+(`contract_coverage_test.go`, tagged) compares `Backends()` with the harnesses. Rule and how to run:
+[TESTING.md](../TESTING.md) "Contract suites".
 
 ### Key abstractions (store/store.go)
 
@@ -406,9 +429,12 @@ Agent.Run(ctx)                                       (agent/agent.go:291)
 
 | Constant | Value | File:Line |
 |---|---|---|
-| `defaultEventHistoryCapacity` | `4096` | `store/memory.go:57` |
-| `defaultWatchChannelBufferSize` | `256` | `store/memory.go:157` |
-| `memoryStoreTransactionOperationLimit` | `128` | `store/memory.go:35` |
+| `defaultEventHistoryCapacity` | `4096` | `store/memory.go:59` |
+| `defaultWatchChannelBufferSize` | `256` | `store/memory.go:162` |
+| `TransactionOperationLimit` | `128` (compares + operations; every store checks it with `checkTransactionOperationCount`, `store/store.go:193`) | `store/memory.go:36` |
+
+MemoryStore locking (lock order dataMutex → eventMutex): [CALL_GRAPH.md](CALL_GRAPH.md) "Memory Store Transactions
+and Watch Replay".
 
 ---
 

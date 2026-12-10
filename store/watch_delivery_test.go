@@ -28,7 +28,7 @@ func (sender *scriptedWatchSender) trySend(event Event) bool {
 }
 
 // TestWatchOverflowMarkerPrecedesLaterEvents: the delivery order both stores
-// use (memory broadcastEvent, etcd forwardEtcdWatchEvents). After a dropped
+// use (memory broadcastEventLocked, etcd forwardEtcdWatchEvents). After a dropped
 // event, no later event reaches the consumer before EventOverflow: when the
 // marker send finds the buffer full and a slot frees before the event's send,
 // the event is dropped too and the marker stays owed.

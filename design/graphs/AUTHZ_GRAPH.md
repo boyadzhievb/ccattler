@@ -183,7 +183,7 @@ streamWatchEventsAsSSE :921 → admitWatchEvent :949
           ErrTeamStreamVisibilityChanged → "visibility changed; reconnect" (streamClosedVisibilityChanged)
           anything else → "events may have been missed; reconnect" (streamClosedEventsMayBeMissed)
     the stores send their own EventOverflow before any later event (store.deliverWatchEvent, used by
-    MemoryStore.broadcastEvent and EtcdStore.forwardEtcdWatchEvents: while the marker is owed and cannot be
+    MemoryStore.broadcastEventLocked and EtcdStore.forwardEtcdWatchEvents: while the marker is owed and cannot be
     sent, the event is dropped too)
 handleStatus → buildStatusFromStore(factStore, serviceOwnerStore, …) (api/status.go:185)
 ├── loadStatusFactSnapshot: ScanWithRevision(derived/instance/) = R1 first, then the other scans concurrently

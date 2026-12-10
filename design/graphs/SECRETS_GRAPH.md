@@ -64,7 +64,9 @@ startSecretEnvelopeCodec                                [cmd/cca/server_secret_k
 ├── go RunKeyringWatch(ctx) [security/envelope_codec.go:163] [subscribe keyring/, then refreshKeyringFromWatch once (no gap between load and watch);
 │                                                          closed watch → re-subscribe; 60s fallback;
 │                                                          ErrKeyringRootCheckFailed (root key rotated) → exitWithSecretKeyError]
-├── go RunKeyringReplicaReporter(ctx, nodeID, version)   [observed/keyring/replica/{id}: rewritten every 10s, lease 30s]
+├── go RunKeyringReplicaReporter(ctx, nodeID, version)   [observed/keyring/replica/{id}: rewritten every 10s, lease 30s;
+│                                                          GrantLease 0 (memory store, no leases) → logged once, plain Put
+│                                                          via writeKeyringReplicaReport, no expiry (M304 D7)]
 └── any error → exitWithSecretKeyError                   [no silent key generation]
 
 keyring/legacy (authority): none | present → migrating → retired   [advanceLegacyKeyState, security/keyring_migration.go:112]

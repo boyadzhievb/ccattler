@@ -18,6 +18,7 @@ go run ./cmd/cca/ readiness            # test suite across 16 areas, readiness r
 | Layer | Where | Runs in |
 |-------|-------|---------|
 | Unit | `*_test.go` next to the code | `test.yml` on every push and pull request (`go test -race -short ./...`) |
+| Unit with the etcd tier (contract suites against a real etcd, etcd-only tests) | `*_test.go` with `//go:build etcd_integration`; harness `store/etcdtest` | `test.yml` `test` job: installs pinned etcd v3.5.16, runs `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...` (a superset of the row above); `lint` job also runs `golangci-lint run --build-tags etcd_integration` |
 | Integration (simulated runtime, in-memory store) | `integration/` | `test.yml`; auth and security subsets also in `auth-test.yml`, `security-test.yml` |
 | Chaos (failure injection, convergence) | `chaos/`, `cca chaos`, `cca benchmark` | `test.yml` (unit tests); commands run by hand |
 | E2E on the LAN VM cluster | `test/e2e/cluster_test.sh --env lan` (includes `gate_tls_checks.sh`) | `e2e.yml` (runner label `e2e`), manual dispatch |
@@ -27,6 +28,33 @@ go run ./cmd/cca/ readiness            # test suite across 16 areas, readiness r
 | HA failover on the `vm-ha-lan` set (testbed-100.77) | `HA_VM_SET=lan HA_VMHERD_DIR=… test/e2e/vm-ha/ha_test.sh` | `e2e-ha.yml` (runner labels `e2e` + `ha`), manual dispatch; refuses to run while the e2e set is up |
 | HA failover on the retired bare-metal nodes | `test/e2e/baremetal_ha_test.sh` | by hand; no workflow runs it |
 | Deploy cluster health | `test/e2e/health_check.sh` | `health-check.yml`, hourly |
+
+## Contract suites
+
+**The rule** (M304, CLAUDE.md): a component with replaceable implementations has one contract suite. It runs against
+every implementation production can select, taken from the production wiring, never from a hand-kept list; it checks
+externally observable guarantees, because two implementations can agree and both be wrong.
+
+**The store suite** is `TestStoreContract` (`store/contract_test.go`, cases also in `contract_watch_test.go` and
+`contract_lease_test.go`; spec `fact-store-contract`). Every case runs as `TestStoreContract/<backend>/<case>` on a
+fresh store of each harness: `memory` always, `etcd` with the `etcd_integration` tag (`contract_etcd_test.go`, one
+etcd per case from `store/etcdtest`). `TestStoreContractCoversEveryBackend` (tagged) fails when `store.Backends()` and
+the harnesses differ. A harness declares whether its backend has leases; the lease cases run on the matching side.
+
+**Known gaps** are entries in `store/contract_gaps_test.go`: backend, case, milestone and reason. The case still runs
+and must fail; its log names the milestone. When the gap closes, the suite fails until the entry is removed
+(`TestStoreContractKnownGapsAreStrict`). Entries are validated against `store.Backends()` and the case table.
+
+**Running the etcd tier locally:** download the pinned etcd release (v3.5.16, the version the deploy cluster runs;
+URL and SHA-256 in `.github/workflows/test.yml`), then
+
+```bash
+ETCD_BIN=/path/to/etcd go test -race -short -count=1 -tags etcd_integration ./...
+ETCD_BIN=/path/to/etcd go test -tags etcd_integration ./store/ -run 'TestStoreContract/etcd/'
+```
+
+Without `ETCD_BIN` the harness uses `etcd` on `PATH`; with neither, tagged tests fail with a message naming
+`ETCD_BIN` (they never skip). Each test gets its own etcd on loopback ports and a temporary data directory.
 
 ## Examples
 
@@ -59,7 +87,6 @@ Scenarios not yet tested. Triaged 2026-11-11; the open items are tracked in [mil
 | Storage | Two services mounting the same exclusive volume (only the provider-level attach conflict is tested) | Should |
 | Storage | Delete desired volume while attached (the provider refuses it in `TestDeleteVolumeWhileAttachedReturnsError`; the controller's cleanup is tested only for an available volume) | Could |
 | Networking | VIP pool exhaustion: allocation is highest octet + 1 with no upper bound and no reuse of freed addresses | Should |
-| Store | Watch ordering under concurrent writers (`TestWatchEventOrdering` uses one writer) | Could |
 | End-to-end | Full lifecycle in one test: deploy → scale → update image → rollback (each step is tested separately) | Could |
 
 ## E2E Test Infrastructure
