@@ -317,12 +317,22 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     operations in txn request`, `65 compares + 64 puts: <nil>`, and the revision moved.
   - `ETCD_BIN=… go test -count=1 -tags etcd_integration ./store/ -run 'TestStoreContract/.*/TransactionOperationLimit'`
     → passes on `memory` and `etcd`.
-- [ ] 2.4 Known-gap entries (D6):
+- [x] 2.4 Known-gap entries (D6):
   - `OverflowMarkerReachesIdleWatcher` on `memory` and `etcd` (M305).
   - No other entry: the user decided at 1.7 to fix the other mismatches here (2.3, 2.10, 2.11).
 
   Verify: `TestStoreContract` passes on both backends, its output names every open gap with its milestone, and 1.4
   passes.
+  Result (2026-12-10, lead-developer): the two M305 entries only. Gap backends are now validated against the names
+  of `store.Backends()` (`productionBackendNames`, also used by the coverage test), so the `etcd` entry is valid in
+  the untagged run.
+  - `go test -count=1 ./store/ -run TestStoreContract -v` → ok; logs `known gap (M305): the owed EventOverflow is
+    sent only with a later change, so an idle store never delivers it; observed: idle store: no EventOverflow within
+    2s after the 256 held events`. `TestStoreContractKnownGapsAreStrict` passes.
+  - `ETCD_BIN=… go test -count=1 -race -tags etcd_integration ./store/ -run TestStoreContract -v` → ok (46 s), both
+    gaps logged (64 and 256 held events).
+  - Open: etcd `ResyncAfterCompactionConverges` still fails intermittently without `-race` (finding in 2.3); it
+    is not a gap entry, because it is not deterministic.
 - [ ] 2.5 Move the store tests per 2.1: delete each moved copy, and put the staying etcd tests in
   `store/etcd_test.go` and `store/etcd_snapshot_read_test.go` on the harness. Verify that `go test ./store/` and
   `go test -tags etcd_integration ./store/` pass, and that no test in `store/` still reads `ETCD_ENDPOINT`.

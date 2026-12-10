@@ -35,9 +35,24 @@ type contractGapKey struct {
 	caseName    string // the case name
 }
 
-// storeContractKnownGaps lists the open gaps. Entries are added in task 2.4,
-// after the user's decisions at task 1.7.
-var storeContractKnownGaps = []storeContractKnownGap{}
+// idleOverflowGapReason is what both backends do instead of the idle-store marker.
+const idleOverflowGapReason = "the owed EventOverflow is sent only with a later change, so an idle store never delivers it"
+
+// storeContractKnownGaps lists the open gaps; each case still runs and must fail.
+var storeContractKnownGaps = []storeContractKnownGap{
+	{backendName: string(BackendMemory), caseName: "OverflowMarkerReachesIdleWatcher", milestone: "M305", reason: idleOverflowGapReason},
+	{backendName: string(BackendEtcd), caseName: "OverflowMarkerReachesIdleWatcher", milestone: "M305", reason: idleOverflowGapReason},
+}
+
+// productionBackendNames returns the names of store.Backends(), against which
+// gap entries are checked (the etcd harness exists only with the tag).
+func productionBackendNames() []string {
+	backendNames := make([]string, 0, len(Backends()))
+	for _, backend := range Backends() {
+		backendNames = append(backendNames, string(backend))
+	}
+	return backendNames
+}
 
 // knownGapsByKey indexes the gap entries by backend and case.
 func knownGapsByKey(knownGaps []storeContractKnownGap) map[contractGapKey]storeContractKnownGap {

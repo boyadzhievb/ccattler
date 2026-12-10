@@ -35,11 +35,7 @@ func checkContractHarnessCoverage(backendNames []string, harnessNames []string) 
 // contract harness, and every harness names such a backend (spec
 // fact-store-contract, "Every selectable store backend runs the contract suite").
 func TestStoreContractCoversEveryBackend(t *testing.T) {
-	var productionBackendNames []string
-	for _, backend := range Backends() {
-		productionBackendNames = append(productionBackendNames, string(backend))
-	}
-	for _, coverageError := range checkContractHarnessCoverage(productionBackendNames, sortedContractHarnessNames()) {
+	for _, coverageError := range checkContractHarnessCoverage(productionBackendNames(), sortedContractHarnessNames()) {
 		t.Error(coverageError)
 	}
 	t.Run("backend without harness", func(t *testing.T) {

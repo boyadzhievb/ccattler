@@ -136,7 +136,7 @@ var storeContractCases = []storeContractCase{
 // listed as a known gap must fail on its backend (D6).
 func TestStoreContract(t *testing.T) {
 	backendNames := sortedContractHarnessNames()
-	for _, validationError := range validateKnownGaps(storeContractKnownGaps, storeContractCases, backendNames) {
+	for _, validationError := range validateKnownGaps(storeContractKnownGaps, storeContractCases, productionBackendNames()) {
 		t.Error(validationError)
 	}
 	gapsByKey := knownGapsByKey(storeContractKnownGaps)
