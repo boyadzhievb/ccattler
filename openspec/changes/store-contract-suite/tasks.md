@@ -149,9 +149,83 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
 
 ## 2. Implementation
 
-- [ ] 2.1 The test mapping (D5): list every test in `store/conformance_test.go`, `store/memory_test.go`,
+- [x] 2.1 The test mapping (D5): list every test in `store/conformance_test.go`, `store/memory_test.go`,
   `store/etcd_test.go` and `store/memory_unchanged_put_test.go` as either moved (to which contract case) or staying
   (and why). Record the table here; the reviewer checks it in 3.4.
+  Result (2026-12-10, lead-developer). Rule: a test moves only when contract cases check everything it checked; the
+  assertions marked "+" are added to the case in 2.5 so that holds. Absolute revision numbers (a fresh memory store
+  starts at 0) are memory-specific, so the tests that assert them stay.
+
+  | Test | Verdict | Contract case (or reason it stays) |
+  |---|---|---|
+  | conformance `TestWatchFromRevisionCapturesGap` | moved | `WatchFromRevisionReplaysTheGap` (+ a write outside the prefix in the gap) |
+  | conformance `TestWatchFromRevisionZeroSkipsReplay` | stays | StartRevision 0 means no replay: not a spec scenario |
+  | conformance `TestWatchFromRevisionExactKey` | moved | `WatchFromRevisionReplaysTheGap` (+ an exact-key watch from the same revision) |
+  | conformance `TestWatchFromCompactedRevisionEmitsEvent` | moved | `WatchFromCompactedRevisionIsCompacted` |
+  | conformance `TestWatchOverflowThenResyncConverges` | moved | `OverflowMarkerPrecedesLaterChanges` (marker), `ResyncAfterCompactionConverges` (consumer rescans on overflow or compaction and converges) |
+  | conformance `TestWatchFromRevisionMonotonicallyIncreasing` | moved | `WatchFromRevisionReplaysTheGap` (events in order) |
+  | conformance `TestWatchFromRevisionIncludesDeletes` | moved | `WatchFromRevisionReplaysTheGap` (replayed delete) |
+  | conformance `TestEventHistoryBufferWraparound` | stays | memory history ring internals |
+  | conformance `TestEventHistoryBufferEmpty` | stays | memory history ring internals |
+  | conformance `TestWatchFromFutureRevisionReturnsEmpty` | stays | memory-specific: a start revision far ahead still delivers the next write; etcd waits for that revision; not a spec scenario |
+  | conformance `TestScanThenWatchNoGap` | moved | `WatchFromRevisionReplaysTheGap` (scan, gap writes, watch, live write) |
+  | conformance `TestWatchFromRevisionWithTransaction` | stays | replay of a transaction's events from the memory history ring |
+  | conformance `TestEventTypeStringCoverage` | stays | enum values, not store behaviour |
+  | conformance `TestWatchFromRevisionPrefixFiltering` | moved | `WatchFromRevisionReplaysTheGap` (+ write outside the prefix) |
+  | memory `TestPutAndGet` | stays | absolute revisions (1) |
+  | memory `TestGetNotFound` | moved | `MissingKeyIsNotFound` |
+  | memory `TestPutOverwrite` | stays | absolute revisions (2, create 1) |
+  | memory `TestDelete` | moved | `MissingKeyIsNotFound` (+ Get after Delete of an existing key) |
+  | memory `TestDeleteNotFound` | moved | `MissingKeyIsNotFound` |
+  | memory `TestScan` | moved | `ScanReturnsPrefixSortedByKey` |
+  | memory `TestScanEmpty` | moved | `ScanReturnsPrefixSortedByKey` (+ scan of an empty prefix) |
+  | memory `TestRevision` | stays | absolute revisions (0, 2) |
+  | memory `TestTransactionSuccess` | moved | `TransactionAppliesSuccessOps` |
+  | memory `TestTransactionConflict` | moved | `TransactionAppliesFailureOps`, `FailedCompareWritesNothing` |
+  | memory `TestTransactionCreateIfNotExists` | moved | `TransactionCreateIfAbsent` (+ a later create fails, value kept) |
+  | memory `TestTransactionOnFailureOps` | moved | `TransactionAppliesFailureOps` |
+  | memory `TestTransactionDelete` | moved | `TransactionSharesOneRevision` (+ compare on the deleted key, Get is ErrKeyNotFound) |
+  | memory `TestWatchExactKey` | moved | `WatchMatchesKeyOrPrefix` |
+  | memory `TestWatchPrefix` | moved | `WatchMatchesKeyOrPrefix` |
+  | memory `TestWatchPutWithPrev` | moved | `WatchCarriesPreviousValueAndDeletes` |
+  | memory `TestWatchDelete` | moved | `WatchCarriesPreviousValueAndDeletes` (+ delete event's previous value) |
+  | memory `TestCloseStopsWatchers` | moved | `ClosedStoreRefusesWork` |
+  | memory `TestValueIsolation` | moved | `ValuesAreCopies` |
+  | memory `TestWatchContextCancellationUnregisters` | stays | checks the memory watcher list (`activeWatchers`) |
+  | memory `TestGetValueDeepCopy` | moved | `ValuesAreCopies` |
+  | memory `TestTransactionSingleRevision` | moved | `TransactionSharesOneRevision` (+ store revision moves by exactly 1) |
+  | memory `TestIdempotentPut` | moved | `UnchangedPlainPutIsSkipped` (+ store revision unchanged, a changed value gets a new revision) |
+  | memory `TestOperationsAfterCloseReturnError` | moved | `ClosedStoreRefusesWork` (+ Revision) |
+  | memory `TestConcurrentPutGetSafety` | stays | concurrent Put/Get smoke test of the memory locks; not a spec scenario |
+  | memory `TestConcurrentTransactionConflict` | moved | `ConcurrentCompareAndSwapLosesNoUpdate` |
+  | memory `TestWatchEventOrdering` | moved | `WatchOrdersConcurrentWriters` |
+  | memory `TestWatchOverflowAndRecovery` | moved | `OverflowMarkerPrecedesLaterChanges` |
+  | memory `TestScanWithRevisionConsistency` | moved | `SnapshotReadSeesOneRevision` (+ ScanWithRevision under the writer) |
+  | memory `TestConcurrentWatchersAndWrites` | stays | several watchers under contention, memory watcher list; not a spec scenario |
+  | memory `TestScanValueDeepCopy` | moved | `ValuesAreCopies` |
+  | memory `TestTransactionTooLargeIsRejected` | moved | `TransactionOperationLimit` (+ compares and operations counted together) |
+  | memory `TestTransactionAtLimitSucceeds` | moved | `TransactionOperationLimit` (+ 64 compares + 64 puts succeed) |
+  | etcd `TestEtcdPutAndGet` | moved | `UnchangedPlainPutIsSkipped` (+ Get returns key, value, revision and create revision) |
+  | etcd `TestEtcdGetKeyNotFound` | moved | `MissingKeyIsNotFound` |
+  | etcd `TestEtcdPutOverwrite` | moved | `UnchangedPlainPutIsSkipped` (+ changed value gets a higher revision) |
+  | etcd `TestEtcdIdempotentPut` | moved | `UnchangedPlainPutIsSkipped` (+ store revision unchanged) |
+  | etcd `TestEtcdDelete` | moved | `MissingKeyIsNotFound` (+) |
+  | etcd `TestEtcdDeleteKeyNotFound` | moved | `MissingKeyIsNotFound` |
+  | etcd `TestEtcdScan` | moved | `ScanReturnsPrefixSortedByKey` |
+  | etcd `TestEtcdScanEmpty` | moved | `ScanReturnsPrefixSortedByKey` (+) |
+  | etcd `TestEtcdRevision` | moved | `ScanReturnsPrefixSortedByKey` (+ Revision equals the last put's) |
+  | etcd `TestEtcdTransactionSuccess` | moved | `TransactionAppliesSuccessOps` |
+  | etcd `TestEtcdTransactionConflict` | moved | `TransactionAppliesFailureOps` |
+  | etcd `TestEtcdTransactionCreateIfNotExists` | moved | `TransactionCreateIfAbsent` (+) |
+  | etcd `TestEtcdTransactionWithDelete` | moved | `TransactionSharesOneRevision` (+) |
+  | etcd `TestEtcdTransactionOnFailureOps` | moved | `TransactionAppliesFailureOps` |
+  | etcd `TestEtcdWatchExactKey` | moved | `WatchMatchesKeyOrPrefix` |
+  | etcd `TestEtcdWatchPrefix` | moved | `WatchMatchesKeyOrPrefix` |
+  | etcd `TestEtcdWatchDelete` | moved | `WatchCarriesPreviousValueAndDeletes` |
+  | etcd `TestEtcdWatchContextCancellation` | moved | `WatchClosesOnCancel` |
+  | etcd `TestEtcdOperationsAfterClose` | moved | `ClosedStoreRefusesWork` (+ Revision) |
+  | etcd `TestEtcdKeyPrefixIsolation` | stays | etcd key-prefix namespacing; moves onto the harness |
+  | `TestMemoryStoreTransactionUnchangedPutBumpsRevision` | moved | `TransactionUnchangedPutIsWritten` (+ create revision kept), `UnchangedPlainPutIsSkipped` (spec delta `fact-store-writes`) |
 - [ ] 2.2 `store/backends.go` (D1): `Backend`, `BackendMemory`, `BackendEtcd`, `Backends()`, `ParseBackend`.
   - Wire it into `cmd/cca`: the server and agent flag checks call `ParseBackend`, the `--store` help text is built
     from `Backends()`, `createStateStoreFromServerConfig` switches on `Backend` and errors on anything else, and
