@@ -282,6 +282,10 @@ a revert.
   - The stop point at task 1.7 stays: every mismatch on both backends is reported before any decision about other
     production changes.
 - **2026-12-10, the user:** the revised proposal is approved ("yes"). Specs and design are frozen for apply.
+- **2026-12-10, main session (implementation detail, no spec change):** D2's harness map is keyed by the backend's
+  name (`"memory"`, `"etcd"`), not the `store.Backend` type. The cases then compile and run on the base commit,
+  before D1 exists, which tasks 1.3 and 1.7 need. The coverage test (1.5) compares the names from `store.Backends()`
+  with the harness names, so the check in both directions is unchanged.
 
 ## Open Questions
 
