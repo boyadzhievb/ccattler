@@ -229,6 +229,23 @@ Milestones M266 and M298 (bug bundle 2). Design: [design.md](design.md). Spec de
     (`TestRunnerDropsUnchangedPuts`, `TestJobMarkerIsDeletedOnlyWithItsMapping`, `TestAgentDoesNotRewriteUnchangedInstanceState`,
     `TestSourcePublishNeverOverwritesTargetIP`, `TestSourceAgentMarksMovedInstancePending`,
     `TestStartingPublishIdentifiedByItsTransaction`) PASS in `-v` runs.
+  Main session check of the rework: no non-test Go file changed (`git diff --name-only a625e83..0874bcc`); the shared
+  `TransactionRecordingStore` records the same data both old stores did; gofmt clean, golangci-lint 0 issues on
+  agent and controllers, `go test -count=1 ./agent/ ./controllers/` ok.
+  **Round 2 (2026-12-10, patterns only, rework diff a625e83..0874bcc; the last round allowed).** `code-reviewer`
+  (Opus, high): **REQUEST CHANGES**, details in scratchpad m266-review2-patterns.md. P2 and P3a confirmed correct
+  (same predicates, no assertion loosened; exporting the store from a `_test.go` file judged acceptable: Go's
+  export_test pattern, never compiled into production). Every citation the rework added is correct.
+  - R2-1 (must-fix, P1 incomplete, confirmed by the main session): EXTENSIBILITY_GRAPH "Runner constants"
+    (:547-556) still cites the pre-diff lines (header 23–56 → 24–56; rows :26 :30 :34 :38 :42 :55 → 27 31 35 39 43
+    56; code: `defaultControllerResyncInterval` :31, `MaxTransactionChanges` :56). Open.
+  - R2-2 (must-fix, confirmed): OBSERVABILITY_GRAPH runner metrics rows (:81-86) one line off: duration :71→72,
+    total :77→78, changes :87→88, write-domain violations :92→93, rejections :97→98 (code :88, :93, :98). Open.
+  - R2-3 (optional, pre-existing, confirmed for the first): OBSERVABILITY_GRAPH :97-98 `(:409)` → 420,
+    `(:469)` → 480; CONTROLLER_DATA_FLOW_GRAPH :571-586 event projector tree (Run :49→51, projectEvent :175→177,
+    classify :226→232, splitInstanceSubPath :215→221, enrich :189→191); HA_GRAPH :323 `event_projector.go:49` → 51.
+    Open.
+  Stopped for the user's go (no round 3).
 - [ ] 3.5 Closing full Deploy Testbed run (job summary says `full run`). Record the run ID.
 - [ ] 3.6 Update the milestones.md M266 and M298 rows to the final scope, link this change from Phases 266 and 298,
   release with `scripts/release.sh`, archive (syncing `fact-store-writes` and `fact-store-watches`), move both phases
