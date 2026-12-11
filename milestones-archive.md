@@ -2666,6 +2666,10 @@ Change: [`store-contract-suite`](openspec/changes/archive/2026-12-11-store-contr
     - Codex was unavailable (usage limit until 2026-12-18).
   - Flaky `TestControlPlaneRestart_NoDataLoss` (milestones.md, Runner hardening) failed in 3 local tagged runs during
     M304, and was recorded each time and not rerun.
+  - **Release runs (v1.112.0-beta, tag on defe26d):** Release 48790471528 passed; it was published 2026-12-11 13:20Z
+    with 23 assets, neither draft nor prerelease. Install Script Test 48790471360 passed every job: ShellCheck,
+    Debian 12, Ubuntu 24.04, RHEL 9 and **macOS**. That covers the macOS install that v1.111.0-beta could not run.
+    Push runs on 3f2e941 passed: Test, CodeQL, Trivy and Pages.
 
 ### Backlog
 
