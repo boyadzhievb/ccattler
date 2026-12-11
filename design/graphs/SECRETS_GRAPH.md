@@ -61,7 +61,7 @@ startSecretEnvelopeCodec                                [cmd/cca/server_secret_k
 │   │   writes keyring/kek/1, kek/1/state, active, root_check, legacy, observed/keyring/migration
 │   │   fresh (no legacy, no envelopes) → legacy none; else present
 │   └── Refresh (serialized) → loadKeyringSnapshot (root_check, unwrap KEKs, active, legacy state)
-├── go RunKeyringWatch(ctx) [security/envelope_codec.go:163] [subscribe keyring/, then refreshKeyringFromWatch once (no gap between load and watch);
+├── go RunKeyringWatch(ctx) [security/envelope_codec.go:172] [subscribe keyring/, then refreshKeyringFromWatch once (no gap between load and watch);
 │                                                          closed watch → re-subscribe; 60s fallback;
 │                                                          ErrKeyringRootCheckFailed (root key rotated) → exitWithSecretKeyError]
 ├── go RunKeyringReplicaReporter(ctx, nodeID, version)   [observed/keyring/replica/{id}: rewritten every 10s, lease 30s;
@@ -73,10 +73,10 @@ keyring/legacy (authority): none | present → migrating → retired   [advanceL
 encryptedStorePrefixes [security/keyring.go:78] = secrets/, credentials/, keyring/token-signing/key/ (M283 D4)
   storedEnvelopeArea(key) [:82] → (in an encrypted area, base64 = secrets/ only); used by PlanKEKRewrapBatch,
   PlanLegacyMigrationBatch, countV1Envelopes; checkRetirementStoreConditions and inspectExistingKeyring scan the list
-KeyringEnvelopeCodec.SealEnvelopeForKey [security/envelope_codec.go:111] → legacy present ? SealEnvelope(legacy) : SealEnvelopeV2ForKey
-KeyringEnvelopeCodec.SealEnvelopeV2ForKey [:125] → sealEnvelopeV2(active KEK, AAD=storeKey) in every legacy state
+KeyringEnvelopeCodec.SealEnvelopeForKey [security/envelope_codec.go:112] → legacy present ? SealEnvelope(legacy) : SealEnvelopeV2ForKey
+KeyringEnvelopeCodec.SealEnvelopeV2ForKey [:126] → sealEnvelopeV2(active KEK, AAD=storeKey) in every legacy state
   (also called directly for keys no agent opens: keyring/token-signing/key/{kid}, M283 SA1-M1)
-KeyringEnvelopeCodec.OpenEnvelopeForKey [:133] → isEnvelopeV2 ? openEnvelopeV2Payload(KEK[version]) : legacy (refused once retired)
+KeyringEnvelopeCodec.OpenEnvelopeForKey [:134] → isEnvelopeV2 ? openEnvelopeV2Payload(KEK[version]) : legacy (refused once retired)
 Callers: SecretStore.PutSecret/GetSecretThroughStore, CredentialStore, SealSecretValue(codec, storeKey, ...),
          RouteTLSController and GateKeyMigrationController (the server passes keyringCodec directly)
 

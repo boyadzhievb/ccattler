@@ -45,9 +45,9 @@ func TestWatchFromRevisionZeroSkipsReplay(t *testing.T) {
 
 	// But new writes should still trigger events.
 	memoryStore.Put(ctx, "/key/c", []byte("v3"))
-	liveEvents := drainEvents(t, eventChannel, 1, 500*time.Millisecond)
-	if len(liveEvents) != 1 {
-		t.Fatalf("expected 1 live event, got %d", len(liveEvents))
+	liveEvents := collectEventsUntil(eventChannel, 1, 500*time.Millisecond, nil)
+	if len(liveEvents) != 1 || liveEvents[0].Type != EventPut {
+		t.Fatalf("expected 1 live put event, got %+v", liveEvents)
 	}
 }
 
@@ -154,9 +154,9 @@ func TestWatchFromFutureRevisionReturnsEmpty(t *testing.T) {
 
 	// Live events should still work.
 	memoryStore.Put(ctx, "/key/b", []byte("v2"))
-	liveEvents := drainEvents(t, eventChannel, 1, 500*time.Millisecond)
-	if len(liveEvents) != 1 {
-		t.Fatalf("expected 1 live event, got %d", len(liveEvents))
+	liveEvents := collectEventsUntil(eventChannel, 1, 500*time.Millisecond, nil)
+	if len(liveEvents) != 1 || liveEvents[0].Type != EventPut {
+		t.Fatalf("expected 1 live put event, got %+v", liveEvents)
 	}
 }
 
@@ -189,9 +189,9 @@ func TestWatchFromRevisionWithTransaction(t *testing.T) {
 		StartRevision: scanRevision + 1,
 	})
 
-	events := drainEvents(t, eventChannel, 2, 500*time.Millisecond)
-	if len(events) != 2 {
-		t.Fatalf("expected 2 transaction events, got %d", len(events))
+	events := collectEventsUntil(eventChannel, 2, 500*time.Millisecond, nil)
+	if len(events) != 2 || events[0].Type != EventPut || events[1].Type != EventPut {
+		t.Fatalf("expected 2 transaction put events, got %+v", events)
 	}
 
 	// Both events should share the same revision (atomic transaction).
@@ -211,28 +211,4 @@ func TestEventTypeStringCoverage(t *testing.T) {
 		}
 		seen[eventType] = true
 	}
-}
-
-// drainEvents reads up to expectedCount events from the channel within the
-// given timeout. Returns whatever was collected.
-func drainEvents(t *testing.T, eventChannel <-chan Event, expectedCount int, timeout time.Duration) []Event {
-	t.Helper()
-	var collectedEvents []Event
-	timer := time.After(timeout)
-
-	for len(collectedEvents) < expectedCount {
-		select {
-		case event, open := <-eventChannel:
-			if !open {
-				return collectedEvents
-			}
-			if event.Type == EventOverflow || event.Type == EventCompacted {
-				continue
-			}
-			collectedEvents = append(collectedEvents, event)
-		case <-timer:
-			return collectedEvents
-		}
-	}
-	return collectedEvents
 }

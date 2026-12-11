@@ -187,6 +187,16 @@ type StateStore interface {
 // read shares TransactionOperationLimit (M265 D3).
 const MaxPrefixesPerSnapshotRead = TransactionOperationLimit
 
+// ErrTransactionTooLarge is returned, before anything is written, by every
+// store for a transaction whose compares plus operations exceed
+// TransactionOperationLimit.
+var ErrTransactionTooLarge = fmt.Errorf("transaction too large")
+
+// TransactionOperationLimit, 128, is etcd's default --max-txn-ops. Both stores
+// refuse a transaction whose compares plus both branches' operations exceed it
+// (checkTransactionOperationCount), stricter than etcd's per-list check.
+const TransactionOperationLimit = 128
+
 // checkTransactionOperationCount refuses a transaction whose compares and
 // operations together exceed TransactionOperationLimit, wrapping
 // ErrTransactionTooLarge. Every store checks before writing (M304 task 2.11).

@@ -191,7 +191,5 @@ func checkClosedStoreRefusesWork(t contractT, fixture storeContractFixture) {
 			t.Errorf("%s after Close: %v, want ErrStoreClosed", operationName, operationErrors[operationName])
 		}
 	}
-	if event, open := receiveWithin(openWatch, contractEventTimeout); open {
-		t.Errorf("open watch after Close: got %s, want the channel closed", describeContractEvent(event))
-	}
+	expectChannelClosed(t, openWatch, "open watch after Close")
 }

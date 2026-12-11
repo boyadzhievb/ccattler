@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"strconv"
 	"sync"
@@ -78,10 +79,7 @@ func checkWatchOrdersConcurrentWriters(t contractT, fixture storeContractFixture
 	go func() {
 		defer close(consumerDone)
 		receivedEvents <- collectEventsUntil(watchChannel, totalChanges, contractEventTimeout, func() {
-			select {
-			case <-inFlightChanges:
-			default:
-			}
+			releaseInFlightSlot(inFlightChanges)
 		})
 	}()
 	var writersDone sync.WaitGroup
@@ -141,8 +139,9 @@ func writePutDeletePairs(t contractT, stateStore StateStore, writerIndex int, in
 }
 
 // collectEventsUntil reads up to wantCount events as fast as it can, with one
-// deadline for the whole read and no timer per event, calling onEvent after
-// each; it stops early when the channel closes.
+// deadline for the whole read and no timer per event, calling onEvent (if not
+// nil) after each; it stops early when the channel closes. Markers count as
+// events, so a caller that wants only changes sees an unexpected marker.
 func collectEventsUntil(watchChannel <-chan Event, wantCount int, timeout time.Duration, onEvent func()) []Event {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
@@ -154,7 +153,9 @@ func collectEventsUntil(watchChannel <-chan Event, wantCount int, timeout time.D
 				return events
 			}
 			events = append(events, event)
-			onEvent()
+			if onEvent != nil {
+				onEvent()
+			}
 		case <-deadline.C:
 			return events
 		}
@@ -172,6 +173,25 @@ func receiveWithin(watchChannel <-chan Event, timeout time.Duration) (Event, boo
 		return event, open
 	case <-timer.C:
 		return Event{}, false
+	}
+}
+
+// expectChannelClosed fails the case unless watchChannel closes within
+// contractEventTimeout: an event and a timeout are both failures, told apart.
+// It reports whether the channel closed.
+func expectChannelClosed(t contractT, watchChannel <-chan Event, situation string) bool {
+	t.Helper()
+	timer := time.NewTimer(contractEventTimeout)
+	defer timer.Stop()
+	select {
+	case event, open := <-watchChannel:
+		if open {
+			t.Errorf("%s: got %s, want the channel closed", situation, describeContractEvent(event))
+		}
+		return !open
+	case <-timer.C:
+		t.Errorf("%s: the channel did not close within %s", situation, contractEventTimeout)
+		return false
 	}
 }
 
@@ -208,8 +228,8 @@ func checkWatchClosesOnCancel(t contractT, fixture storeContractFixture) {
 	watchContext, cancelWatch := context.WithCancel(t.Context())
 	watchChannel := openWatchFromNextRevision(t, watchContext, stateStore, "/cancel/k", false)
 	cancelWatch()
-	if event, open := receiveWithin(watchChannel, contractEventTimeout); open {
-		t.Fatalf("after cancel: got %s, want the channel closed", describeContractEvent(event))
+	if !expectChannelClosed(t, watchChannel, "after cancel") {
+		t.Fatalf("the watch channel stayed open after cancel")
 	}
 	mustPut(t, stateStore, "/cancel/k", "after cancel")
 	if event, open := <-watchChannel; open {
@@ -222,10 +242,12 @@ func checkWatchClosesOnCancel(t contractT, fixture storeContractFixture) {
 func checkWatchFromRevisionReplaysTheGap(t contractT, fixture storeContractFixture) {
 	stateStore := fixture.stateStore
 	mustPut(t, stateStore, "/s/seed", "seed")
+	mustPut(t, stateStore, "/s/kept", "before")
 	scanResult, scanError := stateStore.ScanWithRevision(t.Context(), "/s/")
 	if scanError != nil {
 		t.Fatalf("ScanWithRevision: %v", scanError)
 	}
+	mustPut(t, stateStore, "/s/kept", "overwritten")
 	mustPut(t, stateStore, "/s/a", "a")
 	mustPut(t, stateStore, "/outside/x", "not under the prefix")
 	mustPut(t, stateStore, "/s/b", "b")
@@ -244,6 +266,7 @@ func checkWatchFromRevisionReplaysTheGap(t contractT, fixture storeContractFixtu
 	mustPut(t, stateStore, "/s/d", "d")
 	expectPutEvent(t, keyWatchChannel, "/s/b", "b")
 	expectNoContractEvent(t, keyWatchChannel, "on the exact-key watch after /s/b")
+	expectPutEvent(t, watchChannel, "/s/kept", "overwritten")
 	expectPutEvent(t, watchChannel, "/s/a", "a")
 	expectPutEvent(t, watchChannel, "/s/b", "b")
 	expectPutEvent(t, watchChannel, "/s/c", "c")
@@ -360,9 +383,7 @@ func checkWatchFromCompactedRevisionIsCompacted(t contractT, fixture storeContra
 		if event := receiveContractEvent(t, watchChannel, "watch from a compacted revision"); event.Type != EventCompacted {
 			t.Errorf("watch from compacted revision %d: got %s, want EventCompacted", startRevision, describeContractEvent(event))
 		}
-		if event, open := receiveWithin(watchChannel, contractEventTimeout); open {
-			t.Errorf("watch from %d after EventCompacted: got %s, want the channel closed", startRevision, describeContractEvent(event))
-		}
+		expectChannelClosed(t, watchChannel, "watch from "+strconv.FormatInt(startRevision, 10)+" after EventCompacted")
 	}
 }
 
@@ -418,8 +439,11 @@ func writeResyncChanges(ctx context.Context, stateStore StateStore, inFlightChan
 		key := "/r/key-" + strconv.Itoa(commitIndex%resyncWriterKeyCount)
 		isLast := commitIndex == resyncWriterCommits-1
 		if commitIndex%resyncDeleteEvery == resyncDeleteEvery-1 && !isLast {
-			if deleteError := stateStore.Delete(ctx, key); deleteError != nil {
+			deleteError := stateStore.Delete(ctx, key)
+			if errors.Is(deleteError, ErrKeyNotFound) {
 				releaseInFlightSlot(inFlightChanges)
+			} else if deleteError != nil {
+				return lastRevision, deleteError
 			}
 			continue
 		}

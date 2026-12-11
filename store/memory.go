@@ -23,18 +23,6 @@ var ErrKeyNotFound = fmt.Errorf("key not found")
 // ErrStoreClosed is returned when an operation is attempted on a store that has been closed.
 var ErrStoreClosed = fmt.Errorf("store closed")
 
-// ErrTransactionTooLarge is returned when a transaction exceeds the maximum
-// number of operations allowed by the backend. etcd enforces a 128-operation
-// limit; MemoryStore enforces the same limit so tests surface overflow bugs
-// before production.
-var ErrTransactionTooLarge = fmt.Errorf("transaction too large")
-
-// TransactionOperationLimit is etcd's default --max-txn-ops value, 128.
-// Compares count toward it: MemoryStore and the fenced instance deletion
-// (M296 D12) check the sum of compares and both branches' operations. That is
-// stricter than etcd, which checks the compares and each branch separately.
-const TransactionOperationLimit = 128
-
 // factWatcher represents an active watch subscription on the store. Each watcher
 // monitors either a single exact key or all keys sharing a common prefix and
 // receives matching events on its buffered channel.

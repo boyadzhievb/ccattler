@@ -39,7 +39,7 @@ executeReconciliationCycle(ctx, controller, deltaEvents)     :420
         ├── scanFactsForController(ctx, ctrl)                :609
         │   └── store.ScanPrefixesAtOneRevision(ctx, ctrl.Watch())  [one read, one revision, M265]
         │       ├── etcd: one read-only Txn, one sorted range per prefix   store/etcd.go:258
-        │       └── memory: every prefix under one read lock               store/memory.go:318
+        │       └── memory: every prefix under one read lock               store/memory.go:305
         │
         ├── store.SortFacts(allFacts)
         │

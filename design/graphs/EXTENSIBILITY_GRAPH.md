@@ -387,7 +387,7 @@ Agent.Run(ctx)                                       (agent/agent.go:291)
 
 | Store | File | Use Case | Watch | Leases |
 |---|---|---|---|---|
-| `MemoryStore` | `store/memory.go:133` | Tests, `cca run`, `--store memory` | Ring buffer (4096 events) | None: `GrantLease` returns 0, a lease ID ≠ 0 is refused (M304 D7) |
+| `MemoryStore` | `store/memory.go:121` | Tests, `cca run`, `--store memory` | Ring buffer (4096 events) | None: `GrantLease` returns 0, a lease ID ≠ 0 is refused (M304 D7) |
 | `EtcdStore` | `store/etcd.go` | Production clusters, `--store etcd` | etcd watch API | Real TTL |
 
 ### Backend list (store/backends.go, M304 D1)
@@ -400,8 +400,9 @@ Agent.Run(ctx)                                       (agent/agent.go:291)
 | `BackendNames()` | `:30` | "memory, etcd" for flag help and errors |
 | `ParseBackend(name)` | `:40` | Flag validation in `cca server` / `cca agent`; unknown → error listing `BackendNames()` |
 
-Store selection: `createStateStoreFromServerConfig` (cmd/cca/store_config.go) switches on `store.Backend`
-(etcd → `createEtcdStateStore`, memory → `NewMemoryStore`, else `ParseBackend`'s error).
+Store selection: `createStateStoreFromServerConfig` (cmd/cca/helpers.go:160) switches on `store.Backend`
+(etcd → `createEtcdStateStore`, memory → `NewMemoryStore`, else `ParseBackend`'s error, or "has no constructor"
+for a listed backend without a case).
 
 ### Contract suite (store/contract_test.go, M304)
 
@@ -429,9 +430,9 @@ Store selection: `createStateStoreFromServerConfig` (cmd/cca/store_config.go) sw
 
 | Constant | Value | File:Line |
 |---|---|---|
-| `defaultEventHistoryCapacity` | `4096` | `store/memory.go:59` |
-| `defaultWatchChannelBufferSize` | `256` | `store/memory.go:162` |
-| `TransactionOperationLimit` | `128` (compares + operations; every store checks it with `checkTransactionOperationCount`, `store/store.go:193`) | `store/memory.go:36` |
+| `defaultEventHistoryCapacity` | `4096` | `store/memory.go:47` |
+| `defaultWatchChannelBufferSize` | `256` | `store/memory.go:150` |
+| `TransactionOperationLimit` | `128` (compares + operations; both stores refuse more with `ErrTransactionTooLarge` (`:193`) via `checkTransactionOperationCount`, `store/store.go:203`) | `store/store.go:198` |
 
 MemoryStore locking (lock order dataMutex → eventMutex): [CALL_GRAPH.md](CALL_GRAPH.md) "Memory Store Transactions
 and Watch Replay".

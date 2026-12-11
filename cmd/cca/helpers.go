@@ -164,8 +164,11 @@ func createStateStoreFromServerConfig(storeBackend store.Backend, etcdEndpoints,
 	case store.BackendMemory:
 		return store.NewMemoryStore(), nil
 	default:
-		_, backendError := store.ParseBackend(string(storeBackend))
-		return nil, backendError
+		if _, backendError := store.ParseBackend(string(storeBackend)); backendError != nil {
+			return nil, backendError
+		}
+		// A backend in store.Backends() without a case here: fail closed.
+		return nil, fmt.Errorf("store backend %q has no constructor", storeBackend)
 	}
 }
 

@@ -473,16 +473,29 @@ func checkFailedCompareWritesNothing(t contractT, fixture storeContractFixture) 
 // snapshotWriterCommits is how many transactions the snapshot case's writer commits.
 const snapshotWriterCommits = 200
 
+// snapshotKeyCreators is how many writers create keys during the snapshot
+// case, as the moved TestScanWithRevisionConsistency ran.
+const snapshotKeyCreators = 5
+
 // checkSnapshotReadSeesOneRevision: a read of two prefixes at one revision
 // never mixes two of a concurrent writer's transactions.
 func checkSnapshotReadSeesOneRevision(t contractT, fixture storeContractFixture) {
 	stateStore := fixture.stateStore
+	stopCreators := make(chan struct{})
+	var creatorsDone sync.WaitGroup
+	defer func() { close(stopCreators); creatorsDone.Wait() }()
+	for creatorIndex := range snapshotKeyCreators {
+		creatorsDone.Go(func() { createSnapshotKeysUntilStopped(t.Context(), stateStore, creatorIndex, stopCreators) })
+	}
 	writerDone := make(chan error, 1)
 	go func() {
 		for commitIndex := range snapshotWriterCommits {
 			value := []byte(strconv.Itoa(commitIndex))
-			_, transactionError := stateStore.Transaction(t.Context(), nil, []Op{
-				{Type: OpPut, Key: "/snap/one/x", Value: value}, {Type: OpPut, Key: "/snap/two/x", Value: value}}, nil)
+			transactionError := ErrWriteRateLimited
+			for errors.Is(transactionError, ErrWriteRateLimited) {
+				_, transactionError = stateStore.Transaction(t.Context(), nil, []Op{
+					{Type: OpPut, Key: "/snap/one/x", Value: value}, {Type: OpPut, Key: "/snap/two/x", Value: value}}, nil)
+			}
 			if transactionError != nil {
 				writerDone <- transactionError
 				return
@@ -506,6 +519,21 @@ func checkSnapshotReadSeesOneRevision(t contractT, fixture storeContractFixture)
 	}
 	if readsWithFacts == 0 {
 		t.Errorf("no snapshot read saw the writer's facts")
+	}
+}
+
+// createSnapshotKeysUntilStopped is one of the key creators of the snapshot
+// case (the load of the moved TestScanWithRevisionConsistency): it puts new
+// keys under /snap/created/ until stopped. Errors are ignored (rate limiting).
+func createSnapshotKeysUntilStopped(ctx context.Context, stateStore StateStore, creatorIndex int, stop <-chan struct{}) {
+	for keyIndex := 0; ; keyIndex++ {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		key := "/snap/created/" + strconv.Itoa(creatorIndex) + "-" + strconv.Itoa(keyIndex)
+		_, _ = stateStore.Put(ctx, key, []byte("x"))
 	}
 }
 
@@ -635,9 +663,10 @@ func contractPutOperations(prefix string, count int) []Op {
 func checkTransactionOperationLimit(t contractT, fixture storeContractFixture) {
 	stateStore := fixture.stateStore
 	revisionBefore := mustRevision(t, stateStore)
-	_, overLimitError := stateStore.Transaction(t.Context(), nil, contractPutOperations("/limit/over/", TransactionOperationLimit+1), nil)
-	if !errors.Is(overLimitError, ErrTransactionTooLarge) {
-		t.Errorf("transaction of %d operations: %v, want ErrTransactionTooLarge", TransactionOperationLimit+1, overLimitError)
+	overLimitSucceeded, overLimitError := stateStore.Transaction(t.Context(), nil, contractPutOperations("/limit/over/", TransactionOperationLimit+1), nil)
+	if !errors.Is(overLimitError, ErrTransactionTooLarge) || overLimitSucceeded {
+		t.Errorf("transaction of %d operations: succeeded %v, %v; want false and ErrTransactionTooLarge",
+			TransactionOperationLimit+1, overLimitSucceeded, overLimitError)
 	}
 	if revisionAfter := mustRevision(t, stateStore); revisionAfter != revisionBefore {
 		t.Errorf("store revision %d after a refused transaction, want %d", revisionAfter, revisionBefore)
@@ -665,10 +694,11 @@ func checkCompareAndOperationCountTogether(t contractT, stateStore StateStore) {
 		return compares
 	}
 	revisionBefore := mustRevision(t, stateStore)
-	_, mixedOverError := stateStore.Transaction(t.Context(), absentKeyCompares("/limit/mixed-over/", halfLimit+1),
+	mixedOverSucceeded, mixedOverError := stateStore.Transaction(t.Context(), absentKeyCompares("/limit/mixed-over/", halfLimit+1),
 		contractPutOperations("/limit/mixed-over/", halfLimit), nil)
-	if !errors.Is(mixedOverError, ErrTransactionTooLarge) {
-		t.Errorf("%d compares + %d puts: %v, want ErrTransactionTooLarge", halfLimit+1, halfLimit, mixedOverError)
+	if !errors.Is(mixedOverError, ErrTransactionTooLarge) || mixedOverSucceeded {
+		t.Errorf("%d compares + %d puts: succeeded %v, %v; want false and ErrTransactionTooLarge",
+			halfLimit+1, halfLimit, mixedOverSucceeded, mixedOverError)
 	}
 	if revisionAfter := mustRevision(t, stateStore); revisionAfter != revisionBefore {
 		t.Errorf("store revision %d after a refused mixed transaction, want %d", revisionAfter, revisionBefore)

@@ -411,28 +411,28 @@ EtcdStore.Put / Delete / PutWithLease / Transaction
 The test and single-process store follows etcd where a write loop could hide (M266 D3, M298 D4):
 
 ```
-MemoryStore.Put(key, value)                                   :205   [dataMutex]
+MemoryStore.Put(key, value)                                   :193   [dataMutex]
 ├── value unchanged → return the stored revision, no event (as EtcdStore.Put)
 └── applyPut → releaseDataLockAndDeliver([event])
-MemoryStore.Delete(key)                                       :262   [dataMutex] → releaseDataLockAndDeliver([event])
-MemoryStore.Transaction(compares, onSuccess, onFailure)       :459
-├── checkTransactionOperationCount (store/store.go:193): compares + ops > 128 → ErrTransactionTooLarge
+MemoryStore.Delete(key)                                       :250   [dataMutex] → releaseDataLockAndDeliver([event])
+MemoryStore.Transaction(compares, onSuccess, onFailure)       :447
+├── checkTransactionOperationCount (store/store.go:203): compares + ops > 128 → ErrTransactionTooLarge
 ├── [dataMutex] transactionWouldMutateState: any put (unchanged too), a delete of an existing key
 ├── executeTransactionOperations → applyPut per put: new mod revision, same create revision, put event
 └── releaseDataLockAndDeliver(events)
-releaseDataLockAndDeliver(events)                             :633   (M304 2.10: events in revision order)
+releaseDataLockAndDeliver(events)                             :621   (M304 2.10: events in revision order)
 ├── take eventMutex, then release dataMutex   lock order: dataMutex → eventMutex, never the reverse
-└── broadcastEventLocked per event                            :644   history append → deliverWatchEvent per watcher
-MemoryStore.Watch(ctx, key, opts)                             :376   [under eventMutex]
+└── broadcastEventLocked per event                            :632   history append → deliverWatchEvent per watcher
+MemoryStore.Watch(ctx, key, opts)                             :364   [under eventMutex]
 ├── StartRevision older than eventHistory → EventCompacted, channel closed
-├── queueWatchReplay(eventChannel, history, key, prefix)      :417
+├── queueWatchReplay(eventChannel, history, key, prefix)      :405
 │   ├── matching events ≤ cap(eventChannel) → all of them, in order
 │   └── more → one EventOverflow, no replay event (in the channel before Watch returns)
 └── register the watcher; live events via broadcastEventLocked → deliverWatchEvent
-removeWatcher :444 [eventMutex]; Close :600 [closeMutex → eventMutex]
-GrantLease :568 → 0 (no leases, M304 D7); PutWithLease :574 lease ≠ 0 and RenewLease :583 →
-    ungrantedMemoryLeaseError :594; RevokeLease :589 no-op
-SetWatchChannelBufferSize(n)                                  :181   n < 1 → 1 (minimumWatchChannelBufferSize)
+removeWatcher :432 [eventMutex]; Close :588 [closeMutex → eventMutex]
+GrantLease :556 → 0 (no leases, M304 D7); PutWithLease :562 lease ≠ 0 and RenewLease :571 →
+    ungrantedMemoryLeaseError :582; RevokeLease :577 no-op
+SetWatchChannelBufferSize(n)                                  :169   n < 1 → 1 (minimumWatchChannelBufferSize)
 ```
 
 ## Error Propagation Paths

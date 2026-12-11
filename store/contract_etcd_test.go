@@ -37,13 +37,7 @@ func init() {
 // openEtcdContractStore starts an etcd for the case and opens an EtcdStore on
 // it with the production constructor.
 func openEtcdContractStore(t *testing.T) StateStore {
-	etcdServer := etcdtest.Start(t, etcdtest.WithName("store-contract"))
-	etcdStore, openError := NewEtcdStore(EtcdStoreConfig{Endpoints: []string{etcdServer.ClientURL()}, KeyPrefix: contractEtcdKeyPrefix})
-	if openError != nil {
-		t.Fatalf("NewEtcdStore: %v", openError)
-	}
-	t.Cleanup(func() { _ = etcdStore.Close() })
-	return etcdStore
+	return createTestEtcdStore(t, etcdtest.Start(t, etcdtest.WithName("store-contract")), contractEtcdKeyPrefix)
 }
 
 // compactEtcdContractStore compacts etcd so every revision up to and
