@@ -1105,6 +1105,25 @@ work.
 
 - [ ] Keyring watch has no backoff when `Watch` keeps returning a closed channel (M215 review SA3): `RunKeyringWatch` re-subscribes and refreshes in a hot loop; add a short delay before re-subscribing
 - [ ] Flaky `TestControlPlaneRestart_NoDataLoss` (integration/ha_resilience_test.go:230): failed once in CI on 089a4ff ("running instances during outage: got 3, want 9") after killing controller groups and a fixed 200 ms sleep; passes 8/8 alone and 3/3 as a full package under -race locally. Replace the sleep-then-assert with a `waitFor` on the condition the test means. **Failed again 2026-11-23** in Test run 45219583500 on e2549e2 (got 6, want 9; the log shows rebalancing during the test, i.e. M267's stop-and-replace moves); flagged by all three external reviews of 2026-11-23 because it keeps master's Test workflow red; to be fixed with M267 or right after it. **Seen again** in M265's local `-race` run (got 6, want 9; its archived tasks.md 3.1) and **2026-12-10** in M304's main-session check of 33415c3: `go test -race -short -count=1 -tags etcd_integration ./...` failed only here (got 6, want 9; 20 packages ok), while the lead developer's run of the same command on the same code passed. It was recorded and not rerun. Log: M304 scratchpad `m304-main-verify-tagged.txt`. **2026-12-11:** in M304's round 1 rework run of the same command on 56b21d1 (got 6, want 9). That is 2 of the last 3 local tagged runs. Recorded in M304 tasks.md 3.4, not rerun.
+  - **Diagnosis, 2026-12-11 (user decision: diagnose before any fix):**
+    - The 2026-11-23 attribution to M267's moves is wrong for this test. Its services never opt in to rebalance,
+      and rebalance has been opt-in since 23070d5 (2026-11-04; `findMovableInstances`, scheduler/scheduler.go:864).
+    - The "rebalancing" log line in run 45219583500 is printed before the opt-in filter, in a log shared with
+      parallel tests.
+    - Confirmed test defect: `killControllerGroup` (integration/controller_isolation_test.go:125) only cancels, and
+      never waits for the runner's done channel. It does not by itself explain 3 instances not running.
+    - One instrumented run was made in a throwaway worktree on 97695a6, never committed. It recorded a whole-store
+      snapshot when the test was healthy, every change after it with wall-clock time, and one-revision snapshots
+      around the assertion's read.
+    - The command was `go test -race -short -count=1 -tags etcd_integration ./...` with etcd 3.5.16.
+    - The first attempt is not counted: it had no etcd binary, so the etcd tier failed at startup (testbed fault).
+    - The valid run passed: all 21 packages ok, with the etcd tier running (`store` 72.9 s). **Result:
+      inconclusive**, and not rerun.
+    - **Next step:** fix nothing until a failure is captured with this state: the snapshots and the change log
+      above. The instrumentation was not kept.
+      - A late heartbeat causing a false node failure gets its own bug milestone.
+      - A test synchronization problem gets the shutdown barrier (wait for each runner's done channel), and the
+        assertion waits on the condition that actually failed.
 - [ ] A production controller missing from `controllerOutputPrefixes` passes every write unchecked (`enforceWriteDomain` returns the changes unchanged for an undeclared controller): add a test that fails when a controller in the production list has no declared write domain (found during M177 step 3)
 - [ ] `DeltaController` / `deltaBuffer` / `ReconcileDelta` plumbing has no implementer (dead code since added): implement for the hot controllers (endpoint, instance) or delete
 - [ ] A controller loop returning nil makes `Runner.Run` cancel every controller while the node still holds leadership (`controllers/runner.go` `Run`, `runSingleController`): treat a nil exit as an error and restart
