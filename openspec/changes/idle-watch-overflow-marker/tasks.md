@@ -370,7 +370,7 @@ final approval.
   built first) → exit 0, 10 of 10 PASS, 12.2 s wall (11.5 s test time), well inside the 5 min timeout. TESTING.md
   "Contract suites" names the step and why it runs without `-race`.
 
-- [ ] 2.15 Fix the race in M230's test `api/TestTeamWatchEndsWhenEventsAreMissed/dropped_by_the_multiplexer`
+- [x] 2.15 Fix the race in M230's test `api/TestTeamWatchEndsWhenEventsAreMissed/dropped_by_the_multiplexer`
   (design.md, "after the push runs"; classified at 3.3). Test-only; the assertion stays the same.
   - Before starting the team stream, the test waits until the multiplexer has offered every write, the owner move
     included, to the stalled subscriber. For example: a second subscriber on the same prefix, drained continuously,
@@ -383,6 +383,20 @@ final approval.
     - with a temporary change that stops `deliverEvent` sending the missed-events signal, the subtest fails, so it
       still proves the end of the stream;
     - both temporary changes are reverted and do not appear in `git diff`.
+  Result (2026-12-11, lead-developer; base d76a344, test-only): a second multiplexer subscriber on the same prefix
+  (`fanOutProbe`) is read by the test after every write (`putAndAwaitFanOut`), so it never fills. A probe holding the
+  owner move does not yet prove the stalled reader was offered it (the fan-out visits subscribers in map order), so
+  one more write, `desired/service/fanout-barrier/image`, follows the move; once the probe has it, the move's fan-out
+  round is complete. The stalled reader misses the barrier like the move; assertions unchanged.
+  - `go test -race -count=50 -run '^TestTeamWatchEndsWhenEventsAreMissed$' ./api/` → `ok` (1.33 s).
+  - Temporary `time.Sleep(time.Millisecond)` at the top of the `fanOutEvents` loop body, `go test -race -count=5 -run
+    '^TestTeamWatchEndsWhenEventsAreMissed$/dropped_by_the_multiplexer' -v ./api/` → 5 of 5 PASS; the HEAD test with
+    the same delay → 5 of 5 FAIL ("did not end", 5.00 s each).
+  - Temporary `if false && subscriber.missedEvents` in `deliverEvent`, same command with `-count=3` → 3 of 3 FAIL:
+    "the team stream did not end after the multiplexer dropped an event for it" and the leaked AFTER_MOVE fact.
+  - Both reverted from a copy of the original file; `git status --short` → only the test file and this tasks.md.
+  - `go test -race ./api/` → `ok` (13.9 s); `go vet` and `golangci-lint run` on `./api/...` with and without
+    `etcd_integration` → ok, 0 issues; `gofmt -l api/` → no file.
 
 ## 3. Verification and review
 

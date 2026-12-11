@@ -67,6 +67,34 @@ func runTeamStream(ctx context.Context, eventChannel <-chan store.Event, writer 
 	return streamEnded
 }
 
+// fanOutBarrierService names a service, owned by no team, whose fact is
+// written only to tell when the multiplexer finished fanning out the writes
+// before it.
+const fanOutBarrierService = "fanout-barrier"
+
+// putAndAwaitFanOut writes key and waits until the multiplexer delivered it
+// to probeChannel, a subscriber the test drains after every write. Fails the
+// test when the probe misses an event or ctx ends first.
+func putAndAwaitFanOut(ctx context.Context, t *testing.T, factStore store.StateStore, probeChannel <-chan store.Event, key, value string) {
+	t.Helper()
+	if _, putError := factStore.Put(ctx, key, []byte(value)); putError != nil {
+		t.Fatalf("put %s: %v", key, putError)
+	}
+	for {
+		select {
+		case probeEvent, probeOpen := <-probeChannel:
+			if !probeOpen || probeEvent.Type != store.EventPut {
+				t.Fatalf("the fan-out probe got event type %d while waiting for %s", probeEvent.Type, key)
+			}
+			if probeEvent.Fact.Key == key {
+				return
+			}
+		case <-ctx.Done():
+			t.Fatalf("the multiplexer did not deliver %s to the fan-out probe", key)
+		}
+	}
+}
+
 // TestTeamWatchEndsWhenEventsAreMissed: spec service-ownership, "A team watch
 // that misses an event ends". A team/payments stream ends when the watch
 // multiplexer dropped an event for it (here checkout's move to frontend), or
@@ -80,9 +108,16 @@ func TestTeamWatchEndsWhenEventsAreMissed(t *testing.T) {
 		factStore := store.NewMemoryStore()
 		defer factStore.Close()
 		_, _ = factStore.Put(ctx, types.KeyDesiredServiceOwner("checkout"), []byte("payments"))
-		eventChannel, subscribeError := NewWatchMultiplexer(factStore).Subscribe(ctx, types.ScanDesiredServices)
+		watchMultiplexer := NewWatchMultiplexer(factStore)
+		eventChannel, subscribeError := watchMultiplexer.Subscribe(ctx, types.ScanDesiredServices)
 		if subscribeError != nil {
 			t.Fatal(subscribeError)
+		}
+		// fanOutProbe shares the stalled reader's store watch; the test reads
+		// it after every write, so it never fills.
+		fanOutProbe, probeError := watchMultiplexer.Subscribe(ctx, types.ScanDesiredServices)
+		if probeError != nil {
+			t.Fatal(probeError)
 		}
 		ownerMemo, memoError := tenant.NewStreamServiceOwnerMemo(ctx, factStore, types.ScanDesiredServices)
 		if memoError != nil {
@@ -91,9 +126,13 @@ func TestTeamWatchEndsWhenEventsAreMissed(t *testing.T) {
 		// The reader is stalled: checkout's own facts fill its buffer, so the
 		// move to frontend is dropped for it.
 		for factIndex := range defaultWatchSubscriberBuffer + 16 {
-			_, _ = factStore.Put(ctx, types.KeyDesiredServiceConfigEnv("checkout", "K"+strconv.Itoa(factIndex)), []byte("v"))
+			putAndAwaitFanOut(ctx, t, factStore, fanOutProbe, types.KeyDesiredServiceConfigEnv("checkout", "K"+strconv.Itoa(factIndex)), "v")
 		}
-		_, _ = factStore.Put(ctx, types.KeyDesiredServiceOwner("checkout"), []byte("frontend"))
+		putAndAwaitFanOut(ctx, t, factStore, fanOutProbe, types.KeyDesiredServiceOwner("checkout"), "frontend")
+		// The fan-out offers one event to every subscriber before it reads the
+		// next, so once the probe has this later write, the stalled reader was
+		// offered the move (and missed it) before its stream starts.
+		putAndAwaitFanOut(ctx, t, factStore, fanOutProbe, types.KeyDesiredServiceImage(fanOutBarrierService), "barrier")
 		writer := newStreamCaptureWriter()
 		streamEnded := runTeamStream(ctx, eventChannel, writer, ownerMemo, factStore)
 		for range defaultWatchSubscriberBuffer { // the buffered events are delivered
