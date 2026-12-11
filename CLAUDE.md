@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M266 — Agents Rewrite Unchanged Instance State Every Second; M298 — Memory Store Watch Replay Drops Events Silently; M303 — Release Several Milestones at Once (v1.111.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M304 — Store Contract Suite (v1.112.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 

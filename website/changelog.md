@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.111.0-beta <Badge type="tip" text="latest" /> {#v1-111-0-beta}
+## v1.112.0-beta <Badge type="tip" text="latest" /> {#v1-112-0-beta}
+
+**2026-12-11** — Store Contract Suite.
+
+- **Store Contract Suite** (M304) — Tests (user decision 2026-12-10): one contract suite proves that the in-memory store and etcd give the same guarantees: reads and writes, revisions, transactions and compare-and-swap under concurrent writers, watch order, replay, overflow, compaction and recovery, leases, and closing. The in-memory store now reports that it has no leases instead of granting leases it never enforced, and refuses lease IDs it never granted. Fixed along the way: the in-memory store could deliver concurrent writers' watch events out of revision order, and etcd reported an oversized transaction with its own error instead of `ErrTransactionTooLarge`. The suite runs on a real etcd in the required CI test job, and a store backend the server accepts without contract coverage fails CI. Known gaps are listed by milestone and fail the suite once fixed. One etcd test harness replaces three.
+
+---
+
+## v1.111.0-beta {#v1-111-0-beta}
 
 **2026-12-10** — Agents Rewrite Unchanged Instance State Every Second; Memory Store Watch Replay Drops Events Silently; Release Several Milestones at Once.
 
