@@ -22,7 +22,10 @@ import (
 // Every production watch consumer is classified and tested (M305 D6, spec
 // fact-store-watches). The scan finds each point that acquires a store
 // watch, directly or through a helper that hands out a watch channel, and
-// fails on one the inventory does not list.
+// fails on one the inventory does not list. A direct watch is a three-argument
+// .Watch( call whose third argument is a WatchOption literal or a name holding
+// one: a parameter or variable of that type, or a name assigned a literal
+// (user decision 2026-12-11; the event projector passes a variable).
 
 // watchConsumerKind classifies a watch acquisition point.
 type watchConsumerKind string
@@ -55,10 +58,10 @@ func (consumerKey watchConsumerKey) describe() string {
 
 // watchConsumerEntry is one inventory entry.
 type watchConsumerEntry struct {
-	key             watchConsumerKey  // key is the acquisition point
-	kind            watchConsumerKind // kind is its classification
-	owner           string            // owner is the owning milestone; empty for pass-through
-	behaviouralTest string            // behaviouralTest is "package-directory/TestName"; empty for pass-through and deferred API streams
+	key              watchConsumerKey  // key is the acquisition point
+	kind             watchConsumerKind // kind is its classification
+	owner            string            // owner is the owning milestone(s); empty for pass-through
+	behaviouralTests []string          // behaviouralTests are "package-directory/TestName"; none for pass-through and deferred API streams
 }
 
 // watchConsumerInventory lists every production watch acquisition point. It
@@ -66,21 +69,26 @@ type watchConsumerEntry struct {
 // design/graphs/CALL_GRAPH.md, which the graph sub-case checks against it.
 var watchConsumerInventory = []watchConsumerEntry{
 	{key: watchConsumerKey{"agent/agent.go", "Agent.runWatchLoop"}, kind: watchConsumerTriggerOnly, owner: "M305",
-		behaviouralTest: "agent/TestAgentRunsFullCycleOnEveryOverflowMarker"},
+		behaviouralTests: []string{"agent/TestAgentRunsFullCycleOnEveryOverflowMarker"}},
 	{key: watchConsumerKey{"agent/gate_key_syncer.go", "GateKeySyncer.watchGateTLSFacts"}, kind: watchConsumerTriggerOnly, owner: "M305",
-		behaviouralTest: "agent/TestGateKeySyncerSyncsOnOverflowMarker"},
+		behaviouralTests: []string{"agent/TestGateKeySyncerSyncsOnOverflowMarker"}},
 	{key: watchConsumerKey{"controllers/runner.go", "Runner.setupControllerWatches"}, kind: watchConsumerTriggerOnly, owner: "M305",
-		behaviouralTest: "controllers/TestRunnerRunsFullCycleOnEveryOverflowMarker"},
+		behaviouralTests: []string{"controllers/TestRunnerRunsFullCycleOnEveryOverflowMarker"}},
 	{key: watchConsumerKey{"security/envelope_codec.go", "KeyringEnvelopeCodec.RunKeyringWatch"}, kind: watchConsumerTriggerOnly, owner: "M305",
-		behaviouralTest: "security/TestKeyringWatchRefreshesOnOverflowMarker"},
+		behaviouralTests: []string{"security/TestKeyringWatchRefreshesOnOverflowMarker"}},
 	{key: watchConsumerKey{"controllers/event_projector.go", "EventProjector.watchPrefixWithReconnect"}, kind: watchConsumerIncremental, owner: "M298",
-		behaviouralTest: "controllers/TestEventProjectorResyncsWhenReplayOverflows"},
+		behaviouralTests: []string{"controllers/TestEventProjectorResyncsWhenReplayOverflows"}},
+	// The team watch is classified where it opens its store watch (user decision 2026-12-11).
+	{key: watchConsumerKey{"tenant/team_fact_stream.go", "OpenTeamFactStream"}, kind: watchConsumerIncremental, owner: "M296/M298",
+		behaviouralTests: []string{"api/TestTeamWatchEndsWhenEventsAreMissed", "api/TestTeamWatchEndsWhenReplayOverflows",
+			"api/TestTeamWatchEndsOnIdleStoreAfterMissedEvents"}},
 	{key: watchConsumerKey{"api/server.go", "Server.handleAuditFollow"}, kind: watchConsumerAPIStream, owner: "M310"},
 	{key: watchConsumerKey{"api/server.go", "Server.handleEventStream"}, kind: watchConsumerAPIStream, owner: "M310"},
+	// handleWatch serves the cluster-scope /api/watch; its team watch is OpenTeamFactStream's entry.
+	{key: watchConsumerKey{"api/server.go", "Server.handleWatch"}, kind: watchConsumerAPIStream, owner: "M310"},
 	{key: watchConsumerKey{"api/watch_multiplexer.go", "WatchMultiplexer.createSharedWatcher"}, kind: watchConsumerAPIStream, owner: "M310"},
 	{key: watchConsumerKey{"api/server.go", "Server.openWatchStream"}, kind: watchPassThrough},
 	{key: watchConsumerKey{"api/watch_multiplexer.go", "WatchMultiplexer.Subscribe"}, kind: watchPassThrough},
-	{key: watchConsumerKey{"tenant/team_fact_stream.go", "OpenTeamFactStream"}, kind: watchPassThrough},
 	{key: watchConsumerKey{"security/envelope_codec.go", "KeyringEnvelopeCodec.subscribeKeyringWatch"}, kind: watchPassThrough},
 	{key: watchConsumerKey{"security/authorized_store.go", "AuthorizedStore.Watch"}, kind: watchPassThrough},
 	{key: watchConsumerKey{"chaos/partitioned_store.go", "PartitionedStore.Watch"}, kind: watchPassThrough},
@@ -382,13 +390,13 @@ func behaviouralTestExists(moduleRoot string, behaviouralTest string) (bool, err
 }
 
 // validateWatchConsumerEntry returns what is wrong with one entry's fields:
-// a pass-through has no owner or test; a classified entry has an owner and a
-// test that exists, unless it is an API stream whose owner defers it.
+// a pass-through has no owner or test; a classified entry has an owner and
+// tests that exist, unless it is an API stream whose owner defers it.
 func validateWatchConsumerEntry(moduleRoot string, entry watchConsumerEntry) []string {
 	entryName := entry.key.describe()
 	switch entry.kind {
 	case watchPassThrough:
-		if entry.owner != "" || entry.behaviouralTest != "" {
+		if entry.owner != "" || len(entry.behaviouralTests) > 0 {
 			return []string{"pass-through entry " + entryName + " names an owner or a test; the consumers behind it carry them"}
 		}
 		return nil
@@ -399,20 +407,23 @@ func validateWatchConsumerEntry(moduleRoot string, entry watchConsumerEntry) []s
 	if entry.owner == "" {
 		return []string{"entry " + entryName + " names no owning milestone"}
 	}
-	if entry.behaviouralTest == "" {
+	if len(entry.behaviouralTests) == 0 {
 		if entry.kind == watchConsumerAPIStream {
 			return nil
 		}
 		return []string{"entry " + entryName + " names no behavioural test"}
 	}
-	testExists, lookupError := behaviouralTestExists(moduleRoot, entry.behaviouralTest)
-	if lookupError != nil {
-		return []string{"entry " + entryName + ": " + lookupError.Error()}
+	var problems []string
+	for _, behaviouralTest := range entry.behaviouralTests {
+		testExists, lookupError := behaviouralTestExists(moduleRoot, behaviouralTest)
+		switch {
+		case lookupError != nil:
+			problems = append(problems, "entry "+entryName+": "+lookupError.Error())
+		case !testExists:
+			problems = append(problems, "entry "+entryName+" names behavioural test "+behaviouralTest+", which does not exist")
+		}
 	}
-	if !testExists {
-		return []string{"entry " + entryName + " names behavioural test " + entry.behaviouralTest + ", which does not exist"}
-	}
-	return nil
+	return problems
 }
 
 // checkWatchConsumerInventory scans the parsed files and returns every
@@ -523,10 +534,10 @@ func parseSyntheticSources(t *testing.T, fileSet *token.FileSet, sourcesByPath m
 
 // watchConsumerGraphRow is one row of the graph's "Watch consumers" table.
 type watchConsumerGraphRow struct {
-	key             watchConsumerKey  // key is the row's file and function (the line is not compared)
-	kind            watchConsumerKind // kind is the row's classification
-	behaviouralTest string            // behaviouralTest is the row's test, "" for none
-	owner           string            // owner is the row's owning milestone, "" for none
+	key              watchConsumerKey  // key is the row's file and function (the line is not compared)
+	kind             watchConsumerKind // kind is the row's classification
+	behaviouralTests []string          // behaviouralTests are the row's tests, comma-separated in the cell; none for a dash
+	owner            string            // owner is the row's owning milestone(s), "" for none
 }
 
 // normalizeGraphCell trims a table cell and its backticks; a dash means none.
@@ -536,6 +547,18 @@ func normalizeGraphCell(cell string) string {
 		return ""
 	}
 	return trimmedCell
+}
+
+// splitGraphTestCell returns the tests of a comma-separated test cell, each
+// trimmed of spaces and backticks; nil for an empty cell or a dash.
+func splitGraphTestCell(cell string) []string {
+	var behaviouralTests []string
+	for _, testCell := range strings.Split(cell, ",") {
+		if behaviouralTest := normalizeGraphCell(testCell); behaviouralTest != "" {
+			behaviouralTests = append(behaviouralTests, behaviouralTest)
+		}
+	}
+	return behaviouralTests
 }
 
 // parseWatchConsumerGraphTable returns the rows of the first table after the
@@ -577,10 +600,10 @@ func parseWatchConsumerGraphTable(graphPath string) ([]watchConsumerGraphRow, er
 			return nil, fmt.Errorf("%s: acquisition point %q is not file:function:line", graphPath, cells[0])
 		}
 		rows = append(rows, watchConsumerGraphRow{
-			key:             watchConsumerKey{file: pointParts[0], function: pointParts[1]},
-			kind:            watchConsumerKind(normalizeGraphCell(cells[1])),
-			behaviouralTest: normalizeGraphCell(cells[3]),
-			owner:           normalizeGraphCell(cells[4]),
+			key:              watchConsumerKey{file: pointParts[0], function: pointParts[1]},
+			kind:             watchConsumerKind(normalizeGraphCell(cells[1])),
+			behaviouralTests: splitGraphTestCell(cells[3]),
+			owner:            normalizeGraphCell(cells[4]),
 		})
 	}
 	if scanError := lineScanner.Err(); scanError != nil {
@@ -609,9 +632,9 @@ func compareGraphWithInventory(rows []watchConsumerGraphRow, inventory []watchCo
 		switch {
 		case !present:
 			differences = append(differences, "graph index has no row for "+entry.key.describe())
-		case row.kind != entry.kind || row.behaviouralTest != entry.behaviouralTest || row.owner != entry.owner:
+		case row.kind != entry.kind || !slices.Equal(row.behaviouralTests, entry.behaviouralTests) || row.owner != entry.owner:
 			differences = append(differences, fmt.Sprintf("graph row %s: %q, %q, %q; inventory: %q, %q, %q", entry.key.describe(),
-				row.kind, row.behaviouralTest, row.owner, entry.kind, entry.behaviouralTest, entry.owner))
+				row.kind, row.behaviouralTests, row.owner, entry.kind, entry.behaviouralTests, entry.owner))
 		}
 	}
 	for extraKey := range rowsByKey {
@@ -710,7 +733,7 @@ func TestEveryProductionWatchConsumerIsClassified(t *testing.T) {
 		scanContext := watchScanContext{fileSet: token.NewFileSet(), modulePath: syntheticModulePrefix}
 		sourceFiles := parseSyntheticSources(t, scanContext.fileSet, map[string]string{"sample/direct.go": syntheticDirectWatchSource})
 		missingTestEntry := watchConsumerEntry{key: watchConsumerKey{"sample/direct.go", "consumeDirectly"}, kind: watchConsumerTriggerOnly,
-			owner: "M305", behaviouralTest: "agent/TestThisTestDoesNotExist"}
+			owner: "M305", behaviouralTests: []string{"agent/TestThisTestDoesNotExist"}}
 		violations := checkWatchConsumerInventory(scanContext, moduleRoot, sourceFiles, []watchConsumerEntry{missingTestEntry})
 		wantViolations := []string{"entry sample/direct.go consumeDirectly names behavioural test agent/TestThisTestDoesNotExist, which does not exist"}
 		if !slices.Equal(violations, wantViolations) {

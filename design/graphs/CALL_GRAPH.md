@@ -459,6 +459,34 @@ EtcdStore.Watch(ctx, key, opts)                               :312
         └── marker owed → send EventOverflow (a nil channel otherwise) → owed cleared, the gap is closed
 ```
 
+## Watch consumers
+
+Every production point that acquires a store watch, directly or through a helper returning `<-chan store.Event`
+(M305 D6). The authority is the inventory in `store/watch_consumer_inventory_test.go`
+(`TestEveryProductionWatchConsumerIsClassified`), which fails when a row is missing or extra, or differs in
+classification, tests or owner. Line numbers and the overflow response are kept by the graph update rule. How each kind
+reacts to `EventOverflow`: the `StateStore.Watch` comment (store/store.go) and Flow 39.
+
+| Acquisition point | Classification | Overflow response | Behavioural test | Owner |
+|---|---|---|---|---|
+| `agent/agent.go:Agent.runWatchLoop:375` | trigger-only | runs a cycle that scans its placements, keeps the watch | `agent/TestAgentRunsFullCycleOnEveryOverflowMarker` | M305 |
+| `agent/gate_key_syncer.go:GateKeySyncer.watchGateTLSFacts:276` | trigger-only | `forwardGateTLSEvents` signals a full key sync, keeps the watches | `agent/TestGateKeySyncerSyncsOnOverflowMarker` | M305 |
+| `controllers/runner.go:Runner.setupControllerWatches:313` | trigger-only | `forwardWatchEvents` marks the delta buffer overflowed, wakes a full cycle | `controllers/TestRunnerRunsFullCycleOnEveryOverflowMarker` | M305 |
+| `security/envelope_codec.go:KeyringEnvelopeCodec.RunKeyringWatch:173` | trigger-only | refreshes the keyring from the store | `security/TestKeyringWatchRefreshesOnOverflowMarker` | M305 |
+| `controllers/event_projector.go:EventProjector.watchPrefixWithReconnect:99` | incremental | cancels the watch, rescans and rewatches | `controllers/TestEventProjectorResyncsWhenReplayOverflows` | M298 |
+| `tenant/team_fact_stream.go:OpenTeamFactStream:93` | incremental | the team stream ends with the close frame "events may have been missed; reconnect" | `api/TestTeamWatchEndsWhenEventsAreMissed`, `api/TestTeamWatchEndsWhenReplayOverflows`, `api/TestTeamWatchEndsOnIdleStoreAfterMissedEvents` | M296/M298 |
+| `api/server.go:Server.handleAuditFollow:1458` | API stream | ignored: the marker fails to decode as an audit entry | — | M310 |
+| `api/server.go:Server.handleEventStream:1638` | API stream | ignored | — | M310 |
+| `api/server.go:Server.handleWatch:851` | API stream | cluster scope: skipped (`admitWatchEvent`); the team watch is `OpenTeamFactStream`'s row | — | M310 |
+| `api/watch_multiplexer.go:WatchMultiplexer.createSharedWatcher:94` | API stream | `deliverEvent`: its own marker with the next event | — | M310 |
+| `api/server.go:Server.openWatchStream:895` | pass-through | hands the watch to `handleWatch` | — | — |
+| `api/watch_multiplexer.go:WatchMultiplexer.Subscribe:48` | pass-through | hands a subscriber channel on | — | — |
+| `security/envelope_codec.go:KeyringEnvelopeCodec.subscribeKeyringWatch:217` | pass-through | hands the watch to `RunKeyringWatch` | — | — |
+| `security/authorized_store.go:AuthorizedStore.Watch:186` | pass-through | store wrapper | — | — |
+| `chaos/partitioned_store.go:PartitionedStore.Watch:126` | pass-through | store wrapper | — | — |
+| `store/memory.go:MemoryStore.Watch:365` | pass-through | store implementation | — | — |
+| `store/etcd.go:EtcdStore.Watch:312` | pass-through | store implementation | — | — |
+
 ## Error Propagation Paths
 
 Shows how errors propagate through the agent call chain. Critical for debugging
