@@ -42,9 +42,15 @@ The user ordered it right after M304 and before bug bundle 3 (2026-12-10).
     the gate key syncer), runs a full cycle on every marker and may keep the stream.
   - `store/store.go` states both rules instead of one rule for every consumer, and each trigger-only consumer gets a
     test.
-- **The gate key syncer reacts to the marker** (found while checking the contract; waits for the user's
-  confirmation). Today it ignores it, because it looks only at TLS fact keys, and a marker has no key; its 5-minute
-  fallback fetch bounds the delay.
+- **The gate key syncer reacts to the marker** (found while checking the contract; approved 2026-12-11). Today it
+  ignores it, because it looks only at TLS fact keys, and a marker has no key; its 5-minute fallback fetch bounds
+  the delay. With the fix, a marker triggers a full key sync from the current store state.
+- **Every production watch consumer is classified by a test** (design D6, approved 2026-12-11).
+  - One inventory names each acquisition point, direct or through a helper, with its kind, owning milestone and
+    behavioural test.
+  - A Go AST test fails on any unlisted consumer.
+  - A "Watch consumers" table in `design/graphs/CALL_GRAPH.md` is checked against the inventory, so it cannot
+    drift.
 - **Not changed:** delivery stays non-blocking and every buffer stays bounded. A consumer that falls further behind
   than its channel still gets `EventOverflow` and resyncs; this change makes sure it is told. No new event type.
 

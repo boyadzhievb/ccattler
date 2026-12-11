@@ -5,9 +5,11 @@ Milestone M305. Design: [design.md](design.md). Spec deltas:
 - [specs/fact-store-watches/spec.md](specs/fact-store-watches/spec.md)
 - [specs/service-ownership/spec.md](specs/service-ownership/spec.md)
 
-The user approved M305 on 2026-12-11 with conditions, recorded in design.md "Decisions with the user": D1 required
-properties 1–5, the D2 scope and boundary test, and the D5 consumer contract. The gate key syncer fix (task 2.10)
-waits for the user's confirmation.
+The user approved M305 on 2026-12-11, recorded in design.md "Decisions with the user":
+- D1 required properties 1–5;
+- the D2 scope and boundary test;
+- the D5 consumer contract, with the gate key syncer fix (task 2.10);
+- D6, the classification test and the consumer index.
 
 Every tagged run uses `ETCD_BIN` (etcd v3.5.16, as pinned in CI). Base commit: the commit that records the user's
 final approval.
@@ -61,15 +63,41 @@ final approval.
   - `controllers/TestRunnerRunsFullCycleOnEveryOverflowMarker`;
   - `agent/TestAgentRunsFullCycleOnEveryOverflowMarker`;
   - `security/TestKeyringWatchRefreshesOnOverflowMarker`;
-  - `agent/TestGateKeySyncerSignalsOnOverflowMarker`.
+  - `agent/TestGateKeySyncerSyncsOnOverflowMarker`: the syncer runs (`Run`) with a fetcher that answers from the
+    memory store's current gate TLS facts. After its first sync, a TLS fact changes with no event and a marker
+    arrives. The next delivery must contain the change within a few seconds (debounce included), far below
+    `gateKeyFallbackFetchInterval`. Do it twice, with an idle interval between.
+  - Fresh-read condition (D5, the user's): in every test the change is committed before the marker with no event,
+    every other trigger (resync ticker, agent interval, fallback fetch) is set far beyond the wait, and the
+    consumer's own read path is used, caches included. The assertion is that the marker's cycle sees the change.
   - Record on the base: the runner, agent and keyring tests are expected to pass, because they make today's
-    behaviour explicit. The gate key syncer test is expected to fail, because it ignores the marker.
+    behaviour explicit. The gate key syncer test is expected to fail, because it ignores the marker. If a cycle
+    reads stale state (a cache or pinned snapshot), stop and report; it is a finding, not a test to adjust.
   - If a test needs a production seam to inject the channel, the seam must have a production caller (CLAUDE.md "No
     dead code"). Prefer wrapping the store's `Watch` in the test.
-- [ ] 1.8 Run the whole suite on the base with the new tests:
+- [ ] 1.8 `store/TestEveryProductionWatchConsumerIsClassified` (spec `fact-store-watches`, "Every production watch
+  consumer is classified and tested"; D6).
+  - `go/ast` over the non-test Go files, as `agent/instance_write_guard_test.go` does (design D6). A direct store
+    watch is a `.Watch(` call whose third argument is a `WatchOption` literal. A helper is any production function
+    returning `<-chan store.Event`; every call to it is an acquisition point too.
+  - One inventory: per acquisition point, file, function, kind (`incremental`, `trigger-only`, `API stream`), owning
+    milestone, and the behavioural test (from 1.6 and 1.7, or the existing M296/M298 tests for the projector and
+    team watch). The API streams have only owner `M310`: cluster `/api/watch`, `/api/events?follow`,
+    `/api/audit?follow`, and the multiplexer. Helpers and store implementations are listed as pass-through.
+  - Sub-cases on synthetic sources: `unlisted call fails`, `unlisted helper call fails`, `missing test fails`. Sub-case
+    `graph index matches inventory` parses the "Watch consumers" table in `design/graphs/CALL_GRAPH.md`.
+  - Record on the base:
+    - the real inventory passes;
+    - the synthetic sub-cases pass;
+    - `graph index matches inventory` fails, because the table does not exist yet (2.8 adds it);
+    - removing one real entry fails (mutation proof: the command and the failure line).
+  - `store.ChangeStream` (design D6, "Expected unknown"): do not classify it. Report it at 1.10.
+- [ ] 1.9 Run the whole suite on the base with the new tests:
   `go test -race -count=1 -tags etcd_integration ./store/ ./api/ ./controllers/ ./agent/ ./security/`.
-  - Record which tests fail; they must be exactly the ones listed in 1.1–1.7 as failing.
+  - Record which tests fail; they must be exactly the ones listed in 1.1–1.8 as failing.
   - Any other failure stops the work and goes to the user.
+- [ ] 1.10 Stop point: commit section 1 (tests and recorded results) and report to the main session. Section 2
+  starts only after the main session has checked the base results.
 
 ## 2. Implementation
 
@@ -119,15 +147,19 @@ final approval.
 - [ ] 2.8 Docs:
   - `design/graphs/CALL_GRAPH.md`: the memory store watch section gets the retry loop and the constant; the etcd
     forwarder gets the `select`.
-  - `design/TESTING.md` "Contract suites": no known gaps left.
+  - `design/graphs/CALL_GRAPH.md`: a new "Watch consumers" table (D6). Each row gives the acquisition point
+    (file:function and line), classification, overflow response, behavioural test and owner milestone, linking
+    1.8's inventory as the authority. Verify: 1.8's `graph index matches inventory` passes.
+  - `design/TESTING.md` "Contract suites": no known gaps left; name the classification test.
   - The M305 references in the store contract comments.
   - Verify: graph line numbers match the code, and `TestDocCrossCheck*` passes.
 - [ ] 2.9 1.6 passes. If it does not, stop and report; D4 says no team-watch code change is needed.
-- [ ] 2.10 Gate key syncer (D5; waits for the user's confirmation of the scope addition): `forwardGateTLSEvents`
-  signals a change on `EventOverflow` as on a TLS fact event.
-  - Verify: `agent/TestGateKeySyncerSignalsOnOverflowMarker` passes; the agent graph is updated if it lists the
-    function's conditions.
-- [ ] 2.11 1.7's runner, agent and keyring tests still pass after section 2.
+- [ ] 2.10 Gate key syncer (D5, confirmed by the user on 2026-12-11): `forwardGateTLSEvents` signals a change on
+  `EventOverflow` as on a TLS fact event, so the syncer runs a full key sync from the current store state. It infers
+  nothing from the marker and keeps its watches.
+  - Verify: `agent/TestGateKeySyncerSyncsOnOverflowMarker` passes. `design/graphs/NETWORK_GRAPH.md:665` reads "key
+    contains /tls/ or EventOverflow → signal".
+- [ ] 2.11 After section 2, 1.7's four trigger-only tests and 1.8's whole classification test pass.
 
 ## 3. Verification and review
 
@@ -144,8 +176,8 @@ final approval.
   - `code-reviewer` on correctness, with the Codex adversarial review, or Codex recorded as unavailable;
   - a separate patterns review against `design/Anti-pattern.md`.
   - Not `security-audit`: no auth, secrets, enrollment or network-facing change (the user agreed on 2026-12-11).
-    Task 2.10 touches the gate TLS key path, but only adds a wake-up for the existing fetch; if the user wants it
-    audited, that is decided with 2.10.
+    Task 2.10 touches the gate TLS key path but only adds a wake-up for the existing authorized fetch; the user
+    approved it without an audit.
   - The reviewer runs the new tests on the base commit and confirms that the ones recorded failing in section 1 fail
     there.
   - Record each finding as fixed or rejected with one line of reasoning. Stop after each round for the user; at most

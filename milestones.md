@@ -233,8 +233,12 @@ of the drop. Controllers are covered by the runner's forced full reconcile every
   M305 gap entries are removed.
 
 Change: [`idle-watch-overflow-marker`](openspec/changes/idle-watch-overflow-marker/), proposed 2026-12-11.
-**Approved by the user on 2026-12-11** with conditions, recorded in the change's design.md. The gate key syncer
-fix (D5) waits for the user's confirmation.
+**Approved by the user on 2026-12-11** with conditions, recorded in the change's design.md, including:
+- the gate key syncer fix (D5);
+- every production watch consumer classified by a Go AST test, with a "Watch consumers" index in CALL_GRAPH.md
+  checked against it (D6).
+
+Implementation started on 2026-12-11 with the `lead-developer` subagent.
 - Both stores retry an owed marker by themselves: the memory store in one loop under `eventMutex`, etcd in its
   forwarder's `select`.
 - Both stores get one watch channel capacity of 256, so a 128-operation transaction fits a caught-up watch.

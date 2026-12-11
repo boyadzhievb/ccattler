@@ -176,6 +176,12 @@ while the runner and agent keep reading.
   and sends the marker after the drop. So a read that starts after the consumer received the marker includes every
   dropped change. The runner's trigger channel holds one pending wake-up, so a marker that arrives during a cycle
   still causes one more cycle after it.
+- **Condition** (the user, 2026-12-11): this holds only if the cycle the marker triggers reads fresh state. It must
+  not reuse a cache or a snapshot pinned before the missed commit. Each trigger-only test proves it:
+  - the change is committed before the marker, with no event for it;
+  - every other trigger (resync ticker, agent interval, fallback fetch) is set far beyond the test's wait, so the
+    cycle that sees the change is the marker's;
+  - the consumer's own read path is used, caches included.
 
 **Every production watch consumer** (checked in the code on 2026-12-11):
 
@@ -191,12 +197,14 @@ while the runner and agent keep reading.
 | `/api/audit?follow` (api/server.go:1458, store watch) | forwards to a client | ignored: the marker fails to decode as an audit entry and is skipped | M310 (found here) |
 | `store.ChangeStream` (store/change_stream.go:72) | incremental | skipped | none: no production caller |
 
-- **The gate key syncer fix** is one condition: a marker signals a change like a TLS fact does. It is a scope
-  addition found while checking this contract, and waits for the user's confirmation.
+- **The gate key syncer fix** (confirmed by the user on 2026-12-11): a trigger-only consumer. On `EventOverflow` it
+  runs a full key sync from the current store state, as on a TLS fact event, and infers nothing from the marker. It
+  keeps its watches.
 - **Tests that make it explicit**, one per trigger-only consumer:
   - `controllers/TestRunnerRunsFullCycleOnEveryOverflowMarker`;
   - `agent/TestAgentRunsFullCycleOnEveryOverflowMarker`;
-  - `agent/TestGateKeySyncerSignalsOnOverflowMarker`;
+  - `agent/TestGateKeySyncerSyncsOnOverflowMarker`: a TLS fact change missed in an overflow is in the delivery of the
+    sync the marker triggers, within seconds, not after the 5-minute fallback;
   - `security/TestKeyringWatchRefreshesOnOverflowMarker`.
   - Each test feeds the consumer a watch channel it controls, over a real memory store. A change is committed to
     the store with no event for it, then the channel delivers a marker; this is done twice, with an idle interval
@@ -205,6 +213,40 @@ while the runner and agent keep reading.
 - **Rejected:** make the trigger-only consumers drop and reopen their watches on every marker. That brings no
   correctness gain, because their cycles read the full state anyway, and it adds churn at the moment the store is
   busiest.
+- **Prior art:** this is Kubernetes' split. Controller-runtime reconcilers are level-triggered: an event only queues
+  work, and Reconcile reads the current state (trigger-only). Informer caches build state from events, and relist and
+  replace it when their watch breaks (incremental).
+
+### D6: Every production watch consumer is classified by a test, and indexed in the call graph
+
+- **Why** (the user, 2026-12-11): the gate key syncer (M176) ignored the marker for a month, because the rule lived
+  only in a store.go comment and M298's audit covered only watches from a past revision. CLAUDE.md: "what must always
+  hold gets a test, not only a rule" (as M267's `agent/instance_write_guard_test.go`).
+- **The inventory** is one list in the test package: one entry per acquisition point, with file and function, kind
+  (`incremental`, `trigger-only` or `API stream`), owning milestone, and the behavioural test (absent only while the
+  owner milestone defers the handling: the API streams, M310, with `/api/audit?follow` among them).
+- **The test,** `store/TestEveryProductionWatchConsumerIsClassified` (Go AST, `go/parser` and `go/ast`, no new
+  dependency; it mirrors `agent/instance_write_guard_test.go`):
+  - It finds every direct store watch: a `.Watch(` call whose third argument is a `WatchOption` literal. That leaves
+    out `Controller.Watch()` and the etcd client's own `Watch`.
+  - It follows helpers (the user's condition): any production function that returns a `<-chan store.Event` (in
+    package store, `<-chan Event`) hands out a watch. Examples: `subscribeKeyringWatch`, `tenant.OpenTeamFactStream`,
+    `WatchMultiplexer.Subscribe`, `Server.openWatchStream`, and the `StateStore.Watch` wrappers (`AuthorizedStore`,
+    `PartitionedStore`). Every call to such a helper is an acquisition point too, so the consumer behind the helper
+    is listed, not only the helper.
+  - Helpers and the store implementations are listed separately as pass-through, with no kind of their own. The
+    consumers behind them carry the classification.
+  - It fails on an unlisted acquisition point (naming file, function and line), on a behavioural test that does not
+    exist in the named package, and on an entry that matches no code.
+  - Entries match by file and function, not line, so edits elsewhere in a file do not break it.
+  - The inventory is a guard; it does not replace the behavioural tests.
+- **The index:** `design/graphs/CALL_GRAPH.md` gets a "Watch consumers" table. Each row gives the acquisition point
+  (file:function and line), classification, overflow response, behavioural test, and owner milestone. The same test
+  parses the table and fails if a row is missing or extra, or if its classification, test or owner differs from the
+  inventory. So there is one list, and the graph cannot drift from it. Line numbers and the response text are kept
+  by the graph update rule, not by the test.
+- **Expected unknown:** `store.ChangeStream` (store/change_stream.go:61) acquires a watch, skips markers, and has
+  no production caller. It is reported at the section 1 stop point for the user to decide, not classified silently.
 
 ## Flow
 
@@ -270,5 +312,15 @@ etcd transaction limit are not affected.
 - The API watch multiplexer, with cluster-scope `/api/watch` and `/api/events?follow`, is filed as its own bug
   milestone, M310, right after M305 in the bug queue. M310 is an API-layer fix, not a store-level one.
   `/api/audit?follow`, found while checking D5, is listed in M310 as a candidate; its scope is decided at M310's
-  proposal.
-- **Waiting for the user:** the gate key syncer fix in D5, a scope addition.
+  proposal, and it does not expand M305.
+- **2026-12-11, final approval (the user):**
+  - Task 2.10 is in M305. The gate key syncer is a trigger-only consumer: on `EventOverflow` it runs a full key sync
+    from the current store state and may keep its watch. Its test proves that a TLS change missed in an overflow is
+    picked up by the sync the marker triggers, without waiting for the fallback.
+  - D6 (the classification test and the consumer index) is in M305, with the user's conditions: three kinds, an
+    owning milestone and a behavioural test per entry, Go AST that follows helpers, and one inventory that the graph
+    index is checked against. `/api/audit?follow` appears as an API-stream entry owned by M310.
+  - Every trigger-only consumer's test proves that the marker-triggered cycle reads fresh state (D5 "Condition").
+  - Two adjacent markers can be two distinct gaps, when the first marker took the only freed slot; that is not
+    duplicate delivery (D1 property 4).
+  - Implementation starts with the `lead-developer` subagent.
