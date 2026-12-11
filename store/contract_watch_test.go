@@ -398,7 +398,8 @@ func checkOverflowMarkerPrecedesLaterChanges(t contractT, fixture storeContractF
 }
 
 // checkOverflowMarkerReachesIdleWatcher: after events were dropped and nothing
-// else is committed, the consumer still reads EventOverflow within a bound.
+// else is committed, the consumer still reads EventOverflow within a bound
+// (M305 D1; a known gap on both backends until M305).
 func checkOverflowMarkerReachesIdleWatcher(t contractT, fixture storeContractFixture) {
 	stateStore := fixture.stateStore
 	overflowWatch, fillRevisions := fillWatchPastItsChannel(t, stateStore, "/overflow/")

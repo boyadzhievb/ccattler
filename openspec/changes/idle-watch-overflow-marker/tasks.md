@@ -122,7 +122,7 @@ final approval.
     EventOverflow on desired/route/ (fallback fetch: 5m0s)`. Control (temporary, reverted with `git checkout`):
     `forwardGateTLSEvents` also signalling on `EventOverflow` → PASS (5.04 s).
   - No cycle read stale state: every marker cycle saw its change (no stop condition).
-- [ ] 1.8 `store/TestEveryProductionWatchConsumerIsClassified` (spec `fact-store-watches`, "Every production watch
+- [x] 1.8 `store/TestEveryProductionWatchConsumerIsClassified` (spec `fact-store-watches`, "Every production watch
   consumer is classified and tested"; D6).
   - `go/ast` over the non-test Go files, as `agent/instance_write_guard_test.go` does (design D6). A direct store
     watch is a `.Watch(` call whose third argument is a `WatchOption` literal. A helper is any production function
@@ -169,6 +169,9 @@ final approval.
   controllers/event_projector.go:93–99, and `ChangeStream` has no reference outside its own files. The user decided
   the three points on 2026-12-11 (design.md, "at the section 1 stop point"); tasks 2.12–2.14 carry them out, and 1.8
   is ticked when its real inventory passes (2.12).
+  Result (2026-12-11, lead-developer; commit feeb232): with 2.12 and 2.13 done, `go test -count=1 ./store/ -run
+  'TestEveryProductionWatchConsumerIsClassified' -v` → PASS: `real_inventory`, `unlisted_call_fails`,
+  `unlisted_helper_call_fails`, `missing_test_fails`, `graph_index_matches_inventory`.
 - [x] 1.9 Run the whole suite on the base with the new tests:
   `go test -race -count=1 -tags etcd_integration ./store/ ./api/ ./controllers/ ./agent/ ./security/`.
   - Record which tests fail; they must be exactly the ones listed in 1.1–1.8 as failing.
@@ -192,13 +195,21 @@ final approval.
 
 ## 2. Implementation
 
-- [ ] 2.1 Add Flow 39, "A watch consumer learns of lost events (M305)", to `design/runtime-invariant-flows.md`, as
+- [x] 2.1 Add Flow 39, "A watch consumer learns of lost events (M305)", to `design/runtime-invariant-flows.md`, as
   in design.md "Flow". Link it from the C8 line of Flow 38. Verify: `TestDocCrossCheck*` passes.
-- [ ] 2.2 The shared marker-only helper in `store/watch_delivery.go` (D1): `sendOwedOverflowMarker(sender) bool`,
+  Result (2026-12-11, lead-developer): Flow 39 added after Flow 38 (chain, the design's block, what must hold, what
+  must not happen, M310 out of scope, links to the specs and the CALL_GRAPH sections); Flow 38's C8 entry links it.
+  `go test -count=1 ./integration/ ./api/ -run 'TestDocCrossCheck' -v` → 6 PASS, 0 FAIL.
+- [x] 2.2 The shared marker-only helper in `store/watch_delivery.go` (D1): `sendOwedOverflowMarker(sender) bool`,
   next to `deliverWatchEvent`.
   - Verify: a unit test in `store/watch_delivery_test.go`: the marker is sent when there is room and reported unsent
     when the channel is full, and the channel never holds two markers for one gap.
-- [ ] 2.3 Memory store retry loop (D1, required properties 1, 2 and 4).
+  Result (2026-12-11, lead-developer): `sendOwedOverflowMarker` (store/watch_delivery.go:35); `deliverWatchEvent`
+  sends its owed marker through it, so the marker send exists once. `TestSendOwedOverflowMarkerOncePerGap`: a 4-slot
+  channel, refused while full, sent after two reads, a later event then goes in without a second marker; the channel
+  reads k/0–k/3, one marker, k/later. `go test -count=1 ./store/ -run
+  'TestSendOwedOverflowMarkerOncePerGap|TestWatchOverflowMarkerPrecedesLaterEvents'` → ok.
+- [x] 2.3 Memory store retry loop (D1, required properties 1, 2 and 4).
   - Start it under `eventMutex` when a drop makes a watcher owe the marker and no loop is running.
   - Each `overflowMarkerRetryInterval` (100 ms, a named constant) it takes `eventMutex` for one pass of non-blocking
     sends of owed markers through the helper, and releases it before waiting. It exits when nothing is owed or the
@@ -210,7 +221,22 @@ final approval.
       `Close`, with no send on a closed channel and no goroutine left (counted before and after);
     - a unit test shows a `Put` completes while a marker is owed to a consumer that never reads;
     - `go test -race -count=50 ./store/ -run 'TestStoreContract/memory/OverflowMarker'` passes.
-- [ ] 2.4 etcd forwarder (D1, required properties 3 and 4): while a marker is owed, `forwardEtcdWatchEvents` also
+  Result (2026-12-11, lead-developer; commit 0054529): `broadcastEventLocked` calls `ensureOverflowMarkerRetryLocked`
+  (memory.go:669) for a watcher still owing the marker; `retryOwedOverflowMarkers` (:681) waits on a ticker of
+  `overflowMarkerRetryInterval` (100 ms, :665) with no lock and runs `sendOwedOverflowMarkersOnce` (:695) under
+  `eventMutex` only (one non-blocking pass through `sendOwedOverflowMarker`; nothing owed or store closed → clears
+  `overflowMarkerRetryRunning` under the same lock and exits). Lock order written in its comment.
+  - Contract (all cases, tagged, one run): `go test -count=1 -tags etcd_integration ./store/ -run 'TestStoreContract'
+    -v` → ok; memory `OverflowMarkerReachesIdleWatcher` 0.10 s, `...Again` 1.50 s, `OverflowMarkerSentOncePerGap`
+    6.01 s, all PASS.
+  - Unit tests in `store/memory_overflow_retry_test.go`: `TestMemoryOverflowRetryStopsWhenNothingIsOwed`,
+    `...StopsWhenTheWatchEnds`, `...StopsWhenTheStoreCloses` (channel closes holding only the 2 puts, no panic) each
+    wait for the running flag to clear and `runtime.NumGoroutine()` to return to its count before the watch;
+    `TestMemoryWritesCompleteWhileMarkerIsOwed`: 500 puts within 5 s to a never-reading consumer, loop still running.
+    `go test -race -count=3 ./store/ -run 'TestMemoryOverflowRetry|TestMemoryWritesCompleteWhileMarkerIsOwed'` → ok.
+  - `go test -race -count=50 ./store/ -run 'TestStoreContract/memory/OverflowMarker' -v` → exit 0, 200 PASS (4 cases
+    × 50), 0 FAIL, 385 s.
+- [x] 2.4 etcd forwarder (D1, required properties 3 and 4): while a marker is owed, `forwardEtcdWatchEvents` also
   offers it in its `select`, on a channel that is nil unless the marker is owed. Responses, cancellation and
   compaction are handled in the same `select` as today.
   - Verify:
@@ -219,23 +245,55 @@ final approval.
     - `WatchFromCompactedRevisionIsCompacted` still passes;
     - a tagged test cancels a watch that owes a marker to a consumer that never reads, and the forwarder returns (the
       goroutine count is back).
-- [ ] 2.5 One capacity (D2): `defaultWatchChannelCapacity` = 256 in package store replaces `defaultEtcdWatchBuffer`
+  Result (2026-12-11, lead-developer; commit 0054529): `forwardEtcdWatchEvents` (etcd.go:339) loops on one `select`:
+  the next clientv3 response (closed → return) or, only while owed (`owedMarkerChannel` nil otherwise), a send of
+  `EventOverflow` that clears the owed state. Responses go through `forwardEtcdWatchResponse` (:366; compaction →
+  blocking `EventCompacted` and return, cancellation → return, events → `deliverWatchEvent`), events built by
+  `eventFromEtcdEvent` (:391), which keeps each function under 80 lines.
+  - 1.1, 1.3, 1.4 on etcd: PASS in the full tagged contract run above (1.24 s, 2.67 s, 7.36 s).
+  - `go test -race -count=20 -timeout=30m -tags etcd_integration ./store/ -run
+    'TestStoreContract/etcd/(OverflowMarker|TransactionAtLimit)' -v` → exit 0, 100 PASS (5 cases × 20), 0 FAIL, 306 s.
+  - `TestStoreContract/etcd/WatchFromCompactedRevisionIsCompacted` → PASS.
+  - New tagged test `store/etcd_watch_forwarder_test.go` `TestEtcdForwarderReturnsWhenAWatchOwingAMarkerIsCancelled`:
+    stalls a watch past its channel (shared `stallWatchPastItsChannel`, sentinel confirms the drop), cancels it, and
+    waits until the goroutines whose stack runs `forwardEtcdWatchEvents` are back to the count before (the sentinel
+    watch's remains); the channel then holds the 256 puts and no marker. `go test -race -count=3 -tags
+    etcd_integration ./store/ -run TestEtcdForwarderReturnsWhenAWatchOwingAMarkerIsCancelled -v` → 3 PASS.
+- [x] 2.5 One capacity (D2): `defaultWatchChannelCapacity` = 256 in package store replaces `defaultEtcdWatchBuffer`
   and `defaultWatchChannelBufferSize`. Its comment states why 256 (at least twice `TransactionOperationLimit`) and
   that it covers one transaction reaching a caught-up watcher, not concurrent writes or a slow consumer.
   - Verify: 1.5 passes on both backends.
-- [ ] 2.6 Remove both `OverflowMarkerReachesIdleWatcher` entries from `store/contract_gaps_test.go` (D3), with an
+  Result (2026-12-11, lead-developer; commit 0054529): `defaultWatchChannelCapacity = 2 * TransactionOperationLimit`
+  (store/watch_delivery.go:10), used by `EtcdStore.Watch` and `NewMemoryStore`; both old constants removed (and their
+  rows in HA_GRAPH, BACKUP_GRAPH, EXTENSIBILITY_GRAPH replaced). `TransactionAtLimitReachesCaughtUpWatcher` PASS on
+  etcd (1.35 s) and memory (0.30 s) in the full tagged contract run.
+- [x] 2.6 Remove both `OverflowMarkerReachesIdleWatcher` entries from `store/contract_gaps_test.go` (D3), with an
   empty-list check if the runner needs one.
   - Verify:
     - `TestStoreContract` passes on both backends with no known gap;
     - `TestStoreContractKnownGapsAreStrict` passes;
     - 1.2 passes `-count=20` on each backend, with and without `-race`.
-- [ ] 2.7 Doc comments:
+  Result (2026-12-11, lead-developer; commit 0054529): `storeContractKnownGaps` is now a nil slice with its comment
+  saying none is open; `idleOverflowGapReason` removed; the runner needs no empty-list check (a nil list validates and
+  indexes to nothing). `go test -count=1 -tags etcd_integration ./store/ -run 'TestStoreContract' -v` → ok:
+  `TestStoreContract` PASS (etcd 51.5 s, memory 9.1 s), no "known gap" log line, `TestStoreContractKnownGapsAreStrict`
+  PASS (3 sub-cases). 1.2 (`go test [-race] -count=20 -timeout=30m -tags etcd_integration ./store/ -run
+  'TestStoreContract/<backend>/ResyncAfterCompactionConverges$' -v`): memory 20/20, memory `-race` 20/20, etcd 20/20
+  (24 s), etcd `-race` 20/20 (28 s); on the base etcd failed 7 of 20 without `-race`.
+- [x] 2.7 Doc comments:
   - `store/store.go` `EventOverflow` and `Watch` state the D5 contract: an incremental consumer drops the stream and
     resyncs (M298); a trigger-only consumer runs a full cycle from a fresh read on every marker and may keep the
     stream. Remove "a hint" and the drop-the-stream rule stated for every consumer.
   - `factWatcher.overflowDetected` and `deliverWatchEvent` say that the marker arrives without a later write.
   - Verify by reading the diff: no comment still states one rule for every consumer.
-- [ ] 2.8 Docs:
+  Result (2026-12-11, lead-developer; commit 0054529): `EventOverflow` says one marker per gap, before any later event
+  and also without a later write, and points to `StateStore.Watch` ("a hint" removed). `Watch` states both rules:
+  incremental drops the stream and resyncs (M298); trigger-only discards event-built buffers, runs a full cycle from a
+  fresh read (no earlier cache or snapshot) and may keep the stream (M305 D5). `WatchOption.StartRevision` now states
+  its drop-the-stream rule for an incremental consumer and refers to `Watch` for the trigger-only one.
+  `factWatcher.overflowDetected` and `deliverWatchEvent` say the marker also arrives without a later write.
+  `grep -rn -i "hint\|broken stream\|treat EventOverflow" store/*.go` (non-test) → nothing.
+- [x] 2.8 Docs:
   - `design/graphs/CALL_GRAPH.md`: the memory store watch section gets the retry loop and the constant; the etcd
     forwarder gets the `select`.
   - `design/graphs/CALL_GRAPH.md`: a new "Watch consumers" table (D6). Each row gives the acquisition point
@@ -244,14 +302,28 @@ final approval.
   - `design/TESTING.md` "Contract suites": no known gaps left; name the classification test.
   - The M305 references in the store contract comments.
   - Verify: graph line numbers match the code, and `TestDocCrossCheck*` passes.
-- [ ] 2.9 1.6 passes. If it does not, stop and report; D4 says no team-watch code change is needed.
-- [ ] 2.10 Gate key syncer (D5, confirmed by the user on 2026-12-11): `forwardGateTLSEvents` signals a change on
+  Result (2026-12-11, lead-developer; commits 0054529, feeb232): CALL_GRAPH "Memory Store Transactions and Watch
+  Replay" gains the retry loop, its constant and the capacity (line numbers refreshed); a new "etcd Store Watch
+  Forwarder" section shows the `select`; a new "Watch consumers" table (17 rows, lines from the scan's own output)
+  names the inventory as the authority. AUTHZ_GRAPH's team-watch note says the marker also arrives on an idle store.
+  TESTING.md "Contract suites": no gap open, the classification test named. The idle case's comment in
+  `store/contract_watch_test.go` names M305. `TestEveryProductionWatchConsumerIsClassified/graph_index_matches_inventory`
+  PASS; `TestDocCrossCheck*` 6 PASS.
+- [x] 2.9 1.6 passes. If it does not, stop and report; D4 says no team-watch code change is needed.
+  Result (2026-12-11, lead-developer; no team-watch code change): `go test -race -count=1 ./api/ -run
+  'TestTeamWatchEndsOnIdleStoreAfterMissedEvents' -v` → PASS (0.10 s).
+- [x] 2.10 Gate key syncer (D5, confirmed by the user on 2026-12-11): `forwardGateTLSEvents` signals a change on
   `EventOverflow` as on a TLS fact event, so the syncer runs a full key sync from the current store state. It infers
   nothing from the marker and keeps its watches.
   - Verify: `agent/TestGateKeySyncerSyncsOnOverflowMarker` passes. `design/graphs/NETWORK_GRAPH.md:665` reads "key
     contains /tls/ or EventOverflow → signal".
+  Result (2026-12-11, lead-developer; commit 0054529): `forwardGateTLSEvents` signals when `routeEvent.Type ==
+  store.EventOverflow` or the key contains the TLS marker; its comment states the trigger-only rule. `go test -race
+  -count=1 ./agent/ -run 'TestGateKeySyncer|TestAgentRunsFullCycleOnEveryOverflowMarker' -v` → all PASS,
+  `TestGateKeySyncerSyncsOnOverflowMarker` 4.01 s (base: FAIL after 7.02 s). NETWORK_GRAPH.md:665 reads `key contains
+  "/tls/" or EventOverflow → signal`, with a line naming M305 D5.
 - [ ] 2.11 After section 2, 1.7's four trigger-only tests and 1.8's whole classification test pass.
-- [ ] 2.12 Inventory, as the user decided on 2026-12-11 (design.md decisions 2 and 3):
+- [x] 2.12 Inventory, as the user decided on 2026-12-11 (design.md decisions 2 and 3):
   - classify the team watch at `tenant.OpenTeamFactStream`'s store watch: incremental, owners M296/M298, tests
     `api/TestTeamWatchEndsWhenEventsAreMissed`, `api/TestTeamWatchEndsWhenReplayOverflows` and
     `api/TestTeamWatchEndsOnIdleStoreAfterMissedEvents`;
@@ -259,17 +331,39 @@ final approval.
   - keep the wider detection rule, and make the test's doc comment state it.
   - Verify: `real inventory` passes once 2.13 is done, the mutation proof still fails as recorded, and 1.8 is ticked
     with its result.
-- [ ] 2.13 Delete `store/change_stream.go` and `store/change_stream_test.go` (design.md decision 1; M37 dead code that
+  Result (2026-12-11, lead-developer; commit feeb232): the team watch entry is `tenant/team_fact_stream.go
+  OpenTeamFactStream`, incremental, owner `M296/M298`, the three api tests; `api/server.go Server.handleWatch` is an
+  API stream owned by M310; the file's doc comment states the wider direct-watch rule and the user decision. To carry
+  three tests, an entry's and a graph row's test field became a list (`behaviouralTests`; the graph cell is
+  comma-separated, compared in order); every test in the list must exist. `go test -count=1 ./store/ -run
+  'TestEveryProductionWatchConsumerIsClassified' -v` → PASS, all 5 sub-cases. Mutation proofs (temporary, reverted with
+  `git checkout`; output in the scratchpad `t2_12_mutation.txt`): the `Runner.setupControllerWatches` entry removed →
+  `real_inventory` FAIL `unlisted watch acquisition point controllers/runner.go:313 Runner.setupControllerWatches
+  (direct store Watch)` (as recorded at 1.8) and `graph_index_matches_inventory` FAIL (`... matches no inventory
+  entry`); one test dropped from the team watch's graph cell → `graph_index_matches_inventory` FAIL naming the row.
+- [x] 2.13 Delete `store/change_stream.go` and `store/change_stream_test.go` (design.md decision 1; M37 dead code that
   skipped the marker).
   - Verify: `go build ./...` and `go vet ./...` with and without the tag pass, and `grep -rn ChangeStream --include=*.go .`
     finds nothing. Remove any graph or doc mention found by `grep -rn "ChangeStream\|change_stream" design/`.
-- [ ] 2.14 CI (design.md decision 4): in `.github/workflows/test.yml`, a step next to the scale step runs `go test
+  Result (2026-12-11, lead-developer; commit feeb232): both files removed with `git rm`. `go build ./...`, `go vet
+  ./...`, `go vet -tags etcd_integration ./...` → ok; `grep -rn ChangeStream --include=*.go .` → nothing; `grep -rn
+  "ChangeStream\|change_stream" design/` → nothing, so no doc change was needed (only this change's own artifacts and
+  the archive mention it).
+- [x] 2.14 CI (design.md decision 4): in `.github/workflows/test.yml`, a step next to the scale step runs `go test
   -count=10 -timeout=5m -tags etcd_integration -run '^TestStoreContract$/^etcd$/^ResyncAfterCompactionConverges$'
   ./store/` without `-race`.
   - Verify: the command fails on the base commit a485c93, plus the 1.2 test change, in at least one of its 10 runs
     (record the count), and passes after section 2. Record wall time; it must fit the step's timeout.
   - Update `design/TESTING.md` "Contract suites" (or the CI section) to name the step and why it runs without
     `-race`.
+  Result (2026-12-11, lead-developer; commit 0054529): step "Store resync after compaction, repeated (etcd tier,
+  without -race)" right after the scale step, with a comment on why. Base: `git worktree add --detach
+  <scratchpad>/m305/base-worktree d6e81f2` (d6e81f2 = a485c93 plus the section 1 test files only, the 1.2 change among
+  them; `git diff --name-only a485c93 d6e81f2` lists only `_test.go` files and tasks.md), the command run there → exit
+  1, 2 of 10 FAIL (`consumer at revision 115 did not reach the writer's last revision 300`), 8 PASS, 33 s wall with
+  compilation; then `git worktree remove <scratchpad>/m305/base-worktree`. After section 2 (commit feeb232, binary
+  built first) → exit 0, 10 of 10 PASS, 12.2 s wall (11.5 s test time), well inside the 5 min timeout. TESTING.md
+  "Contract suites" names the step and why it runs without `-race`.
 
 ## 3. Verification and review
 
