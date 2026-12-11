@@ -474,6 +474,28 @@ final approval.
     there.
   - Record each finding as fixed or rejected with one line of reasoning. Stop after each round for the user; at most
     2 rounds.
+  Round 1 (2026-12-11, diff a485c93..37360b0; full reviews in
+  `~/.claude/projects/-home-bozhan-REPOS-ccattler/handoff/m305/review1_{correctness,patterns}.md`):
+  - **Codex** adversarial review: unavailable for both, because its usage limit lasts until 2026-12-18.
+  - **Correctness** (`code-reviewer`): APPROVE, no Critical, High or Medium finding.
+    - It traced the memory retry loop, the etcd forwarder and the D5 fresh reads of all four trigger-only
+      consumers.
+    - Base vs HEAD: every test recorded failing in section 1 fails on a485c93 and passes on HEAD. The CI resync
+      step failed 3 of 10 times on the base and passed 10 of 10 on HEAD.
+    - Eight temporary code breaks were each caught by an assertion.
+    - It noted the limits of the D6 detection rule (a field or function-call option, a two-way or named channel
+      type, a helper called through a function value). No current consumer uses them, so they are not findings.
+  - **Patterns** (`code-reviewer`): APPROVE, two Low findings, both confirmed in the code by the main session:
+    - P-1, graph line references drifted by this diff:
+      - EXTENSIBILITY_GRAPH.md:367 (store.go 124–182 → 126–189) and :390 (memory.go:121 → 122);
+      - BACKUP_GRAPH.md:155 (etcd.go:67 → 62);
+      - CONTROLLER_DATA_FLOW_GRAPH.md:41 (etcd.go:258 → 253) and :42 (memory.go:305 → 306).
+      - Proposed: fix.
+    - P-2, eight new test doc comments longer than 4 lines (CLAUDE.md "Comment every function ... (max 4 lines)"):
+      store/watch_consumer_inventory_test.go:686, store/contract_watch_test.go:311 and :423,
+      api/team_watch_idle_overflow_test.go:37, agent/agent_overflow_marker_test.go:91 and :195,
+      controllers/runner_overflow_marker_test.go:81, security/keyring_overflow_marker_test.go:85. Proposed: fix.
+  - Stopped for the user's decision (review-rounds rule).
 - [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run. Record the run ID and result.
 
