@@ -401,6 +401,24 @@ final approval.
     gaps, inventory and helper tests; the api team-watch tests; the four trigger-only tests with `-race`; the CI
     resync step 10 of 10 (13 s); gofmt; go vet and golangci-lint with and without the tag (0 issues).
 - [ ] 3.3 Push runs on the user's push:
+  Result (2026-12-11, main session; push of ed4b8c0): 6 of 7 workflows passed (E2E Cluster Test 48820510079,
+  Security Tests, Authentication Tests, Trivy, CodeQL, Pages). Test 48820509793 failed in the job `test`, step
+  "Test with race detector (with the etcd tier)", on one subtest:
+  `api/TestTeamWatchEndsWhenEventsAreMissed/dropped_by_the_multiplexer` (M230's test), "the team stream did not end
+  after the multiplexer dropped an event for it". Nothing was rerun. The new non-race resync step was not reached.
+  - **Classified as a test bug that predates M305, not an M305 defect:**
+    - **Code:** `Put` returns once the event is in the multiplexer's store channel. `fanOutEvents` delivers to
+      subscribers in its own goroutine. The test assumes the subscriber's 64-slot buffer is full, and the owner move
+      dropped, before its reader starts, and nothing makes it wait for that.
+    - **Proof** (`scratchpad/m305/slow-fanout-proof.sh`): on the base a485c93, with no M305 code, a 1 ms delay per
+      event in `fanOutEvents` (in a temporary worktree) makes the subtest fail 5 of 5 times with the CI message.
+    - **Without the delay** (`classify-multiplexer-test.sh`): 0 of 300 failures on the base and 0 of 300 on HEAD
+      (`-race`, cpu 1, 2 and 4).
+    - **CI history** (`ci-history.sh`): the same subtest failed on 2026-12-10, in run 48574493442 on e66b421, before
+      M305. That failure was never recorded. It is one of only 2 Test failures in the last 60 runs.
+    - **M305's diff** does not touch the multiplexer. The memory store's new code runs only after a store-level
+      drop, and this test writes 81 facts into a 256-slot channel.
+  - Where the fix goes is the user's decision (asked 2026-12-11).
   - the `test` job passes with the etcd tier;
   - the E2E push run passes.
 - [ ] 3.4 Independent review (CLAUDE.md):
