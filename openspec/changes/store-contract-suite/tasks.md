@@ -463,10 +463,34 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     (`TestStatefulServiceThreeInstancesOrderedStartup` passed). The scale step's command → exit 0, **19 s**.
     `go test -race -short -count=1 ./...` rerun after the rework → exit 0, **34 s**. The store contract counts are
     unchanged (memory 27, etcd 29).
-- [ ] 3.3 Push runs on the user's push:
+- [x] 3.3 Push runs on the user's push:
   - The `test` job log shows the etcd install step and every `TestStoreContract/etcd/...` and
     `TestStoreContract/memory/...` case run. Record the job's duration against the previous push's.
   - The E2E push run passes.
+
+  Result (2026-12-11, main session), push of 0957730: all seven push runs succeeded.
+  - Test 48649405538, job `test` 149520369838:
+    - The log shows `etcd-v3.5.16-linux-amd64.tar.gz: OK` (the SHA-256 check).
+    - The log shows `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...`, with
+      `ok store 52.344s`, `ok integration 28.741s`, `ok security 5.410s` and `ok cmd/cca 62.015s`.
+    - The log shows the step `go test -count=1 -timeout=5m -tags etcd_integration -run
+      '^TestSchedulerSnapshotReadSizeAtScale$' ./integration/`, with `ok integration 13.102s`.
+  - The job does not run `-v`, so its log does not name each case. That every case ran rests on two facts:
+    - Nothing in `store/contract*_test.go` or `store/etcdtest` calls `Skip`; the harness fails when etcd is missing.
+    - The tagged coverage test (`store/contract_coverage_test.go`) passes only when every `store.Backends()` entry
+      has a harness.
+
+    So `ok store` means every case on both backends ran. The local `-v` run gave the per-case counts (memory 27,
+    etcd 29, 3.2).
+  - Job `test` duration: 3 min 2 s (21:16:09–21:19:11 UTC). The previous push's Test run 48602702993 on cc5e3ce
+    took 2 min 17 s, so the job is 45 s longer.
+  - E2E 48649405480: step "Run e2e cluster test" = success. CodeQL 48649405439, Security 48649405504, Auth
+    48649405451, Pages 48649405448 and Trivy 48649405567 all succeeded.
+  - Not M304: the nightly Cluster Health Check 48762520295 (2026-12-11 10:51 UTC) failed.
+    - m4800 had just rebooted (`uptime` 1 h 7 min at 13:58 local), and the deploy VMs were still booting. Check 1
+      lost ctrl at 12:51:57, and the same VM answered check 8 at 12:52:18.
+    - It is a testbed event. At 13:58, `vmherd ssh` (runner Herdfile) showed all three VMs up, with server, agent
+      and etcd active on ctrl. `cca status` showed every service at its desired count.
 - [ ] 3.4 Independent review (CLAUDE.md).
   - `code-reviewer` (correctness, with the Codex adversarial review, or Codex recorded as unavailable while its
     usage limit applies).
