@@ -30,6 +30,21 @@ const watchInFlightShareOfChannel = 2
 // marker after the consumer has read every held event.
 const overflowIdleBound = 2 * time.Second
 
+// overflowIdleInterval is how long the two-gap case keeps the store idle
+// between its gaps (spec: at least 1 second), expecting no event.
+const overflowIdleInterval = time.Second
+
+// overflowGapsOnOneWatch is how many gaps the two-gap case makes on one watch.
+const overflowGapsOnOneWatch = 2
+
+// overflowOncePerGapRounds is how many rounds the once-per-gap case runs on
+// one watch; with a 256-slot channel they stay under etcd's write burst.
+const overflowOncePerGapRounds = 3
+
+// overflowFreedSlots is how many held changes the once-per-gap case reads
+// before its later change: room for the marker and the change together.
+const overflowFreedSlots = 2
+
 // overflowSentinelKey is written after the fill, outside the overflowed
 // watch's prefix, to know the store has sent every fill event.
 const overflowSentinelKey = "/overflow-sentinel"
@@ -39,11 +54,6 @@ const resyncWriterCommits = 300
 
 // resyncWriterKeyCount is how many keys the resync writer cycles through.
 const resyncWriterKeyCount = 10
-
-// resyncWriterInFlightLimit bounds the resync writer's unobserved changes;
-// with a resync's early release at most twice this (32) are in flight, under
-// the smallest watch channel (etcd, 64).
-const resyncWriterInFlightLimit = 16
 
 // resyncDeleteEvery makes every third resync change a delete.
 const resyncDeleteEvery = 3
@@ -295,15 +305,42 @@ func fillWatchPastItsChannel(t contractT, stateStore StateStore, prefix string) 
 	t.Helper()
 	overflowWatch := openWatchFromNextRevision(t, t.Context(), stateStore, prefix, true)
 	sentinelWatch := openWatchFromNextRevision(t, t.Context(), stateStore, overflowSentinelKey, false)
+	return overflowWatch, stallWatchPastItsChannel(t, stateStore, overflowWatch, sentinelWatch, prefix, 2*cap(overflowWatch))
+}
+
+// stallWatchPastItsChannel commits fillCount puts under keyPrefix (more than
+// the channel holds) while overflowWatch's consumer reads nothing, retrying a
+// rate-limited put. It returns their revisions once the channel is full and
+// the store has sent every one: a sentinel put, valued keyPrefix so each gap
+// writes a new value, arrived on sentinelWatch.
+func stallWatchPastItsChannel(t contractT, stateStore StateStore, overflowWatch <-chan Event, sentinelWatch <-chan Event, keyPrefix string, fillCount int) []int64 {
+	t.Helper()
 	channelCapacity := cap(overflowWatch)
-	fillRevisions := make([]int64, 0, 2*channelCapacity)
-	for fillIndex := range 2 * channelCapacity {
-		fillRevisions = append(fillRevisions, mustPut(t, stateStore, prefix+strconv.Itoa(fillIndex), "fill"))
+	fillRevisions := make([]int64, 0, fillCount)
+	for fillIndex := range fillCount {
+		fillRevisions = append(fillRevisions, mustPutRetryingRateLimit(t, stateStore, keyPrefix+strconv.Itoa(fillIndex), "fill"))
 	}
 	waitForContractCondition(t, "the overflowed watch's channel to fill", func() bool { return len(overflowWatch) == channelCapacity })
-	mustPut(t, stateStore, overflowSentinelKey, "sent")
-	expectPutEvent(t, sentinelWatch, overflowSentinelKey, "sent")
-	return overflowWatch, fillRevisions
+	mustPutRetryingRateLimit(t, stateStore, overflowSentinelKey, keyPrefix)
+	expectPutEvent(t, sentinelWatch, overflowSentinelKey, keyPrefix)
+	return fillRevisions
+}
+
+// mustPutRetryingRateLimit puts key = value, retrying while the store answers
+// ErrWriteRateLimited (which tells callers to retry), and returns the
+// revision; any other error fails the case.
+func mustPutRetryingRateLimit(t contractT, stateStore StateStore, key string, value string) int64 {
+	t.Helper()
+	for {
+		revision, putError := stateStore.Put(t.Context(), key, []byte(value))
+		if errors.Is(putError, ErrWriteRateLimited) {
+			continue
+		}
+		if putError != nil {
+			t.Fatalf("Put(%s): %v", key, putError)
+		}
+		return revision
+	}
 }
 
 // waitForContractCondition polls condition until it holds, failing the case
@@ -327,10 +364,17 @@ func waitForContractCondition(t contractT, description string, condition func() 
 // are the first fill changes, in order.
 func readHeldFillEvents(t contractT, overflowWatch <-chan Event, fillRevisions []int64) {
 	t.Helper()
-	for heldIndex := range cap(overflowWatch) {
+	expectFillPuts(t, overflowWatch, fillRevisions[:cap(overflowWatch)])
+}
+
+// expectFillPuts reads one event per revision and checks each is the fill put
+// at that revision, in order.
+func expectFillPuts(t contractT, overflowWatch <-chan Event, wantRevisions []int64) {
+	t.Helper()
+	for heldIndex, wantRevision := range wantRevisions {
 		event := receiveContractEvent(t, overflowWatch, "held fill event")
-		if event.Type != EventPut || event.Fact.Revision != fillRevisions[heldIndex] {
-			t.Fatalf("held event %d is %s, want the fill put at revision %d", heldIndex, describeContractEvent(event), fillRevisions[heldIndex])
+		if event.Type != EventPut || event.Fact.Revision != wantRevision {
+			t.Fatalf("held event %d is %s, want the fill put at revision %d", heldIndex, describeContractEvent(event), wantRevision)
 		}
 	}
 }
@@ -359,13 +403,110 @@ func checkOverflowMarkerReachesIdleWatcher(t contractT, fixture storeContractFix
 	stateStore := fixture.stateStore
 	overflowWatch, fillRevisions := fillWatchPastItsChannel(t, stateStore, "/overflow/")
 	readHeldFillEvents(t, overflowWatch, fillRevisions)
+	expectOverflowMarkerWithoutWrite(t, overflowWatch, "idle store")
+}
+
+// expectOverflowMarkerWithoutWrite fails the case unless the next event is
+// EventOverflow, arriving within overflowIdleBound with no further write.
+func expectOverflowMarkerWithoutWrite(t contractT, overflowWatch <-chan Event, situation string) {
+	t.Helper()
 	markerEvent, received := receiveWithin(overflowWatch, overflowIdleBound)
 	if !received {
-		t.Fatalf("idle store: no EventOverflow within %s after the %d held events", overflowIdleBound, cap(overflowWatch))
+		t.Fatalf("%s: no EventOverflow within %s after the %d held events", situation, overflowIdleBound, cap(overflowWatch))
 	}
 	if markerEvent.Type != EventOverflow {
-		t.Fatalf("idle store: got %s after the held events, want EventOverflow", describeContractEvent(markerEvent))
+		t.Fatalf("%s: got %s after the held events, want EventOverflow", situation, describeContractEvent(markerEvent))
 	}
+}
+
+// checkOverflowMarkerReachesIdleWatcherAgain: two gaps on one watch, with an
+// idle interval between them and nothing committed after either; the
+// consumer keeps reading the same channel and reads, in order, the first
+// gap's held changes, one marker, nothing while idle, the second gap's held
+// changes, one marker, and then a later change (M305 D1 property 5).
+func checkOverflowMarkerReachesIdleWatcherAgain(t contractT, fixture storeContractFixture) {
+	stateStore := fixture.stateStore
+	overflowWatch := openWatchFromNextRevision(t, t.Context(), stateStore, "/again/", true)
+	sentinelWatch := openWatchFromNextRevision(t, t.Context(), stateStore, overflowSentinelKey, false)
+	gapFillCount := cap(overflowWatch) + 1
+	for gapIndex := range overflowGapsOnOneWatch {
+		situation := "idle store, gap " + strconv.Itoa(gapIndex+1)
+		if gapIndex > 0 {
+			expectNoContractEventFor(t, overflowWatch, overflowIdleInterval, "the idle interval after the first marker")
+		}
+		gapPrefix := "/again/gap-" + strconv.Itoa(gapIndex+1) + "-"
+		fillRevisions := stallWatchPastItsChannel(t, stateStore, overflowWatch, sentinelWatch, gapPrefix, gapFillCount)
+		readHeldFillEvents(t, overflowWatch, fillRevisions)
+		expectOverflowMarkerWithoutWrite(t, overflowWatch, situation)
+	}
+	mustPutRetryingRateLimit(t, stateStore, "/again/last", "last")
+	expectPutEvent(t, overflowWatch, "/again/last", "last")
+	expectNoContractEvent(t, overflowWatch, "after the last change")
+}
+
+// checkOverflowMarkerSentOncePerGap: in each round a stalled consumer frees
+// two slots, one more change is committed while the store may be retrying
+// the marker, and the consumer reads the rest of the held changes, exactly
+// one marker, then the later change, and nothing else (M305 D1 property 4).
+func checkOverflowMarkerSentOncePerGap(t contractT, fixture storeContractFixture) {
+	stateStore := fixture.stateStore
+	overflowWatch := openWatchFromNextRevision(t, t.Context(), stateStore, "/once/", true)
+	sentinelWatch := openWatchFromNextRevision(t, t.Context(), stateStore, overflowSentinelKey, false)
+	channelCapacity := cap(overflowWatch)
+	for roundIndex := range overflowOncePerGapRounds {
+		roundPrefix := "/once/round-" + strconv.Itoa(roundIndex) + "-"
+		fillRevisions := stallWatchPastItsChannel(t, stateStore, overflowWatch, sentinelWatch, roundPrefix, channelCapacity+1)
+		expectFillPuts(t, overflowWatch, fillRevisions[:overflowFreedSlots])
+		laterKey := roundPrefix + "later"
+		mustPutRetryingRateLimit(t, stateStore, laterKey, "later")
+		expectFillPuts(t, overflowWatch, fillRevisions[overflowFreedSlots:channelCapacity])
+		if markerEvent := receiveContractEvent(t, overflowWatch, "the round's marker"); markerEvent.Type != EventOverflow {
+			t.Fatalf("round %d: got %s after the held changes, want one EventOverflow", roundIndex, describeContractEvent(markerEvent))
+		}
+		if laterEvent := receiveContractEvent(t, overflowWatch, "the later change"); laterEvent.Type != EventPut || laterEvent.Fact.Key != laterKey {
+			t.Fatalf("round %d: got %s after the marker, want the put of %s", roundIndex, describeContractEvent(laterEvent), laterKey)
+		}
+		expectNoContractEventFor(t, overflowWatch, overflowIdleBound, "round "+strconv.Itoa(roundIndex)+" after the later change")
+	}
+}
+
+// checkTransactionAtLimitReachesCaughtUpWatcher: a watcher that has read
+// every earlier event receives all puts of one transaction at the operation
+// limit, in revision order and without EventOverflow (M305 D2).
+func checkTransactionAtLimitReachesCaughtUpWatcher(t contractT, fixture storeContractFixture) {
+	stateStore := fixture.stateStore
+	transactionWatch := openWatchFromNextRevision(t, t.Context(), stateStore, "/t/", true)
+	sentinelWatch := openWatchFromNextRevision(t, t.Context(), stateStore, overflowSentinelKey, false)
+	mustPut(t, stateStore, "/t/first", "first")
+	expectPutEvent(t, transactionWatch, "/t/first", "first")
+	transactionPuts := contractPutOperations("/t/transaction-", TransactionOperationLimit)
+	if !mustTransaction(t, stateStore, nil, transactionPuts, nil) {
+		t.Fatalf("the transaction of %d puts reported failure", TransactionOperationLimit)
+	}
+	waitForContractCondition(t, "the transaction's events to reach the watch", func() bool {
+		return len(transactionWatch) >= min(TransactionOperationLimit, cap(transactionWatch))
+	})
+	mustPut(t, stateStore, overflowSentinelKey, "transaction sent")
+	expectPutEvent(t, sentinelWatch, overflowSentinelKey, "transaction sent")
+	if heldCount := len(transactionWatch); heldCount != TransactionOperationLimit {
+		t.Fatalf("the caught-up watch (channel capacity %d) holds %d of the transaction's %d puts",
+			cap(transactionWatch), heldCount, TransactionOperationLimit)
+	}
+	wantKeys := make(map[string]bool, TransactionOperationLimit)
+	for _, transactionPut := range transactionPuts {
+		wantKeys[transactionPut.Key] = true
+	}
+	var previousRevision int64
+	for eventIndex := range TransactionOperationLimit {
+		event := receiveContractEvent(t, transactionWatch, "a transaction put")
+		if event.Type != EventPut || !wantKeys[event.Fact.Key] || event.Fact.Revision < previousRevision {
+			t.Fatalf("event %d is %s, want a not yet received put of the transaction at revision %d or later",
+				eventIndex, describeContractEvent(event), previousRevision)
+		}
+		delete(wantKeys, event.Fact.Key)
+		previousRevision = event.Fact.Revision
+	}
+	expectNoContractEvent(t, transactionWatch, "after the transaction's puts")
 }
 
 // checkWatchFromCompactedRevisionIsCompacted: a watch from a compacted
@@ -394,12 +535,11 @@ func checkResyncAfterCompactionConverges(t contractT, fixture storeContractFixtu
 	seedRevision := mustPut(t, stateStore, "/r/seed", "seed")
 	writerLastRevision := make(chan int64, 1)
 	writerError := make(chan error, 1)
-	// The writer keeps fewer changes in flight than any watch channel holds, so
-	// this case tests compaction recovery alone; the idle-overflow path is the
-	// M305 gap case (OverflowMarkerReachesIdleWatcher).
-	inFlightChanges := make(chan struct{}, resyncWriterInFlightLimit)
+	// The writer commits as fast as it can, with no limit on the changes the
+	// consumer has not read yet (M305 D3): an overflow during the resync must
+	// reach the consumer as a marker, also after the writer's last change.
 	go func() {
-		lastRevision, writeError := writeResyncChanges(t.Context(), stateStore, inFlightChanges)
+		lastRevision, writeError := writeResyncChanges(t.Context(), stateStore)
 		writerError <- writeError
 		writerLastRevision <- lastRevision
 	}()
@@ -411,7 +551,7 @@ func checkResyncAfterCompactionConverges(t contractT, fixture storeContractFixtu
 	if event := receiveContractEvent(t, compactedWatch, "watch from the compacted seed revision"); event.Type != EventCompacted {
 		t.Fatalf("got %s, want EventCompacted", describeContractEvent(event))
 	}
-	consumerCopy := followPrefixUntil(t, stateStore, "/r/", writerLastRevision, inFlightChanges)
+	consumerCopy := followPrefixUntil(t, stateStore, "/r/", writerLastRevision)
 	if writeError := <-writerError; writeError != nil {
 		t.Fatalf("resync writer: %v", writeError)
 	}
@@ -425,24 +565,16 @@ func checkResyncAfterCompactionConverges(t contractT, fixture storeContractFixtu
 }
 
 // writeResyncChanges commits resyncWriterCommits changes under /r/, ending
-// with a put, and returns the revision of that last put. Each change takes a
-// slot in inFlightChanges (the consumer frees it); a delete of a missing key
-// makes no event and gives its slot back. It does not touch the test.
-func writeResyncChanges(ctx context.Context, stateStore StateStore, inFlightChanges chan struct{}) (int64, error) {
+// with a put, as fast as it can, and returns the revision of that last put.
+// A delete of a missing key makes no event and is skipped. It does not touch
+// the test.
+func writeResyncChanges(ctx context.Context, stateStore StateStore) (int64, error) {
 	var lastRevision int64
 	for commitIndex := range resyncWriterCommits {
-		select {
-		case inFlightChanges <- struct{}{}:
-		case <-ctx.Done():
-			return lastRevision, ctx.Err()
-		}
 		key := "/r/key-" + strconv.Itoa(commitIndex%resyncWriterKeyCount)
 		isLast := commitIndex == resyncWriterCommits-1
 		if commitIndex%resyncDeleteEvery == resyncDeleteEvery-1 && !isLast {
-			deleteError := stateStore.Delete(ctx, key)
-			if errors.Is(deleteError, ErrKeyNotFound) {
-				releaseInFlightSlot(inFlightChanges)
-			} else if deleteError != nil {
+			if deleteError := stateStore.Delete(ctx, key); deleteError != nil && !errors.Is(deleteError, ErrKeyNotFound) {
 				return lastRevision, deleteError
 			}
 			continue
@@ -459,9 +591,8 @@ func writeResyncChanges(ctx context.Context, stateStore StateStore, inFlightChan
 // followPrefixUntil is a consumer as the Watch contract describes it: scan,
 // watch from the scan's revision + 1, apply events, and rescan on
 // EventOverflow or EventCompacted. It returns its copy once it has seen the
-// writer's last revision. It frees an inFlightChanges slot per applied event,
-// and all of them on a resync, whose scan covers every committed change.
-func followPrefixUntil(t contractT, stateStore StateStore, prefix string, writerLastRevision <-chan int64, inFlightChanges chan struct{}) map[string]string {
+// writer's last revision.
+func followPrefixUntil(t contractT, stateStore StateStore, prefix string, writerLastRevision <-chan int64) map[string]string {
 	t.Helper()
 	var consumerCopy map[string]string
 	var observedRevision int64
@@ -473,11 +604,6 @@ func followPrefixUntil(t contractT, stateStore StateStore, prefix string, writer
 		scanResult, scanError := stateStore.ScanWithRevision(t.Context(), prefix)
 		if scanError != nil {
 			t.Fatalf("resync ScanWithRevision: %v", scanError)
-		}
-		// After the scan, so no slot of a change the scan covers stays taken;
-		// at most resyncWriterInFlightLimit more changes are then in flight.
-		for len(inFlightChanges) > 0 {
-			releaseInFlightSlot(inFlightChanges)
 		}
 		consumerCopy, observedRevision = factValuesByKey(scanResult.Facts), scanResult.Revision
 		var watchContext context.Context
@@ -501,7 +627,6 @@ func followPrefixUntil(t contractT, stateStore StateStore, prefix string, writer
 			}
 			applyEventToCopy(consumerCopy, event)
 			observedRevision = event.Fact.Revision
-			releaseInFlightSlot(inFlightChanges)
 		case <-time.After(contractEventTimeout):
 			t.Fatalf("consumer at revision %d did not reach the writer's last revision %d", observedRevision, lastRevision)
 		}

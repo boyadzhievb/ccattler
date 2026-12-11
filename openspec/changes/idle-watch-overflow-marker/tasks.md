@@ -16,18 +16,30 @@ final approval.
 
 ## 1. Tests first (record each result on the base commit before section 2)
 
-- [ ] 1.1 Record the existing gap case on the base commit.
+- [x] 1.1 Record the existing gap case on the base commit.
   - Command: `go test -count=1 -tags etcd_integration ./store/ -run
     'TestStoreContract/(memory|etcd)/OverflowMarkerReachesIdleWatcher$' -v`.
   - Verify: it fails on both backends ("no EventOverflow within 2s"), and the known-gap runner reports both entries
     as open gaps (M305).
-- [ ] 1.2 `ResyncAfterCompactionConverges` with an unlimited writer (D3).
+  Result (2026-12-11, lead-developer; base a485c93, no code change): the command above → `ok` (5.09 s); both
+  sub-tests PASS as open gaps: `known gap (M305): ...; observed: idle store: no EventOverflow within 2s after the 64
+  held events` (etcd) and `... after the 256 held events` (memory).
+- [x] 1.2 `ResyncAfterCompactionConverges` with an unlimited writer (D3).
   - Remove `resyncWriterInFlightLimit` and the case's slot channel, and remove `releaseInFlightSlot` only if no other
     case uses it. Keep every assertion.
   - Record on the base: `-count=20` on each backend, without `-race` and with it, giving runs and failures.
   - Verify: etcd fails in some runs, as M304 measured (about 3 in 10). If both backends pass 20 of 20, record that
     and report it before section 2: the case would then not prove the fix.
-- [ ] 1.3 The new contract case `OverflowMarkerReachesIdleWatcherAgain` (spec: "Two gaps on the same watch, with
+  Result (2026-12-11, lead-developer; base a485c93 plus the test change): `resyncWriterInFlightLimit`, the slot
+  channel and its parameters of `writeResyncChanges` and `followPrefixUntil` removed; `releaseInFlightSlot` stays
+  (`WatchOrdersConcurrentWriters` uses it); every assertion kept. Command per backend and flag:
+  `go test [-race] -count=20 -timeout=30m -tags etcd_integration ./store/ -run
+  'TestStoreContract/<backend>/ResyncAfterCompactionConverges$' -v`:
+  - memory: 20 of 20 pass; memory `-race`: 20 of 20 pass;
+  - etcd: 13 pass, 7 fail (`consumer at revision 107…140 did not reach the writer's last revision 300`);
+  - etcd `-race`: 20 of 20 pass (the race detector slows the writer).
+  - Not the stop condition: etcd fails without `-race`, so the case proves the fix there.
+- [x] 1.3 The new contract case `OverflowMarkerReachesIdleWatcherAgain` (spec: "Two gaps on the same watch, with
   an idle interval between them"; D1 property 5).
   - First gap: stall, commit `cap + 1` changes with nothing afterwards, then read the held changes and the marker.
   - Idle interval of at least 1 s: nothing arrives.
@@ -36,7 +48,14 @@ final approval.
   - Check the whole order as the spec lists it, with exactly one marker per gap.
   - Stay under etcd's write burst (D3). Record it failing on both backends on the base: on the idle store the first
     marker never arrives.
-- [ ] 1.4 The new contract case `OverflowMarkerSentOncePerGap` (spec: "A later change arriving while the marker is
+  Result (2026-12-11, lead-developer; base a485c93 plus the test files): `checkOverflowMarkerReachesIdleWatcherAgain`
+  with the shared `stallWatchPastItsChannel` (fill of `cap + 1`, puts retried on `ErrWriteRateLimited`; with a
+  256-slot channel 257 + 1 + 257 + 1 + 1 = 517 writes). Command: `go test -count=1 -tags etcd_integration ./store/
+  -run 'TestStoreContract/(memory|etcd)/(OverflowMarkerReachesIdleWatcherAgain|OverflowMarkerSentOncePerGap|
+  TransactionAtLimitReachesCaughtUpWatcher|OverflowMarkerReachesIdleWatcher|OverflowMarkerPrecedesLaterChanges)$'
+  -v` → FAIL on both, as expected: `idle store, gap 1: no EventOverflow within 2s after the 64 held events` (etcd),
+  `... after the 256 held events` (memory).
+- [x] 1.4 The new contract case `OverflowMarkerSentOncePerGap` (spec: "A later change arriving while the marker is
   owed"; D1 property 4).
   - Each round: stall, commit `cap + 1` changes, read two held changes, commit one more change, then read
     everything. Expect the rest of the held changes, exactly one marker, then the later change, and nothing else
@@ -44,20 +63,33 @@ final approval.
   - Several rounds, as many as etcd's write limiter allows (retry on `ErrWriteRateLimited`).
   - Record on the base: expected to pass on both backends, because the later write carries the marker today. It
     guards against the retry and the later event both sending a marker.
-- [ ] 1.5 The new contract case `TransactionAtLimitReachesCaughtUpWatcher` (spec: "Transaction at the operation
+  Result (2026-12-11, lead-developer; same command as 1.3): `checkOverflowMarkerSentOncePerGap`, 3 rounds on one
+  watch (`overflowOncePerGapRounds`), 2 s quiet check per round; PASS on etcd (7.13 s) and memory (6.01 s), as
+  expected.
+- [x] 1.5 The new contract case `TransactionAtLimitReachesCaughtUpWatcher` (spec: "Transaction at the operation
   limit"; D2).
   - Open a prefix watch on `/t/`, write one change and read it, so the watcher is caught up. Then commit exactly one
     transaction of `TransactionOperationLimit` (128) puts, and read.
   - Expect all 128 puts in revision order and no `EventOverflow`.
   - Record on the base: it fails on etcd (a 64-slot channel) and passes on memory (256).
-- [ ] 1.6 `api/TestTeamWatchEndsOnIdleStoreAfterMissedEvents` (spec `service-ownership`).
+  Result (2026-12-11, lead-developer; same command as 1.3): `checkTransactionAtLimitReachesCaughtUpWatcher` waits
+  until the channel holds min(128, cap) events and a sentinel arrived on another watch, then requires all 128 held,
+  each a not yet received put of the transaction at a non-decreasing revision, and no event after them. etcd FAIL as
+  expected: `the caught-up watch (channel capacity 64) holds 64 of the transaction's 128 puts`; memory PASS (0.30 s).
+- [x] 1.6 `api/TestTeamWatchEndsOnIdleStoreAfterMissedEvents` (spec `service-ownership`).
   - Set up a memory store with a small watch channel (`SetWatchChannelBufferSize`), and a `team/payments` stream on
     `desired/service/` opened through `tenant.OpenTeamFactStream`, the production path.
   - The reader stalls while more of `checkout`'s facts are committed than the channel holds; nothing is written after
     them.
   - Expect the close frame "events may have been missed; reconnect" within 2 s after the held facts.
   - Record it failing on the base: the stream stays open.
-- [ ] 1.7 Trigger-only consumer tests (spec `fact-store-watches`, "A trigger-only consumer runs a full cycle on
+  Result (2026-12-11, lead-developer; base a485c93 plus `api/team_watch_idle_overflow_test.go`): channel capacity 4,
+  7 of checkout's env facts while no stream goroutine runs; the test waits for the 4 flushes, then 2 s for the end
+  and requires the body to end with the `event: closed` frame. `go test -count=1 ./api/ -run
+  'TestTeamWatchEndsOnIdleStoreAfterMissedEvents' -v` → FAIL as expected: `idle store: the team stream stayed open 2s
+  after the held facts` (body: K0–K3 only). Control (temporary, reverted): one more put after the held facts → PASS,
+  so the close-frame assertion matches the real frame.
+- [x] 1.7 Trigger-only consumer tests (spec `fact-store-watches`, "A trigger-only consumer runs a full cycle on
   every overflow marker"; D5). Each one feeds the consumer a watch channel the test controls, over a real memory
   store, as the spec's scenarios state:
   - `controllers/TestRunnerRunsFullCycleOnEveryOverflowMarker`;
@@ -75,6 +107,21 @@ final approval.
     reads stale state (a cache or pinned snapshot), stop and report; it is a finding, not a test to adjust.
   - If a test needs a production seam to inject the channel, the seam must have a production caller (CLAUDE.md "No
     dead code"). Prefer wrapping the store's `Watch` in the test.
+  Result (2026-12-11, lead-developer; base a485c93 plus the test files; no production seam): each test wraps the
+  memory store in a test type whose `Watch` returns a test-controlled channel and counts calls; every other call,
+  reads included, goes to the memory store through the consumer's own path. Per round: commit with no event, wait
+  1 s and require no action (proves no other trigger), send `EventOverflow`, require the action; two rounds; then
+  require one watch per watched prefix. Other triggers: runner resync 1 h, agent interval 1 h, keyring fallback 60 s
+  (constant), gate fallback 5 min (constant). Command: `go test -race -count=1 ./controllers/ ./agent/ ./security/
+  -run '<test>' -v`:
+  - `controllers/TestRunnerRunsFullCycleOnEveryOverflowMarker` PASS (2.10 s): each marker's cycle read the fact.
+  - `agent/TestAgentRunsFullCycleOnEveryOverflowMarker` PASS (2.03 s): each marker's cycle started the placement.
+  - `security/TestKeyringWatchRefreshesOnOverflowMarker` PASS (2.03 s): each marker's refresh made the new KEK active
+    (the test waits for the refresh after subscribing by counting reads of keyring/legacy).
+  - `agent/TestGateKeySyncerSyncsOnOverflowMarker` FAIL as expected (7.02 s): `round 0: no sync within 6s after
+    EventOverflow on desired/route/ (fallback fetch: 5m0s)`. Control (temporary, reverted with `git checkout`):
+    `forwardGateTLSEvents` also signalling on `EventOverflow` → PASS (5.04 s).
+  - No cycle read stale state: every marker cycle saw its change (no stop condition).
 - [ ] 1.8 `store/TestEveryProductionWatchConsumerIsClassified` (spec `fact-store-watches`, "Every production watch
   consumer is classified and tested"; D6).
   - `go/ast` over the non-test Go files, as `agent/instance_write_guard_test.go` does (design D6). A direct store
@@ -92,12 +139,50 @@ final approval.
     - `graph index matches inventory` fails, because the table does not exist yet (2.8 adds it);
     - removing one real entry fails (mutation proof: the command and the failure line).
   - `store.ChangeStream` (design D6, "Expected unknown"): do not classify it. Report it at 1.10.
-- [ ] 1.9 Run the whole suite on the base with the new tests:
+  Result (2026-12-11, lead-developer; base a485c93 plus `store/watch_consumer_inventory_test.go`). Left unticked:
+  two points await the user's decision (below).
+  - Scan: `go/parser` and `go/ast` over every non-test `.go` file under the module root. One deviation from the
+    literal rule, reported at 1.10: a direct watch is a `.Watch(` call with three arguments whose third is a
+    `WatchOption` literal **or a name holding one** (a parameter or var of that type, or a name assigned a literal).
+    `EventProjector.watchPrefixWithReconnect` passes a local `watchOptions` (controllers/event_projector.go:93–99),
+    so the literal-only rule would miss the projector, a consumer D5 lists. The wider rule only finds more.
+  - Inventory: 16 entries (4 trigger-only M305 with the 1.7 tests, the projector incremental M298 with
+    `controllers/TestEventProjectorResyncsWhenReplayOverflows`, 3 API streams M310 (`Server.handleAuditFollow`,
+    `Server.handleEventStream`, `WatchMultiplexer.createSharedWatcher`), 8 pass-through helpers and store
+    implementations).
+  - `go test -count=1 ./store/ -run 'TestEveryProductionWatchConsumerIsClassified' -v` → FAIL:
+    - `real inventory` fails on exactly the two unlisted points:
+      `api/server.go:851 Server.handleWatch (helper Server.openWatchStream)`: one point carries both the team watch
+      (incremental, tests M296/M298/1.6) and the cluster `/api/watch` (API stream, M310), so it has no single
+      classification; reported, not guessed. And `store/change_stream.go:61 ChangeStream.Start (direct store
+      Watch)`: D6's expected unknown, not classified. No stale entry, no other unlisted point.
+    - `unlisted call fails`, `unlisted helper call fails` (cross-package helper through an import alias),
+      `missing test fails`: PASS.
+    - `graph index matches inventory` fails as expected: `design/graphs/CALL_GRAPH.md has no "Watch consumers"
+      table`.
+  - Mutation proof (temporary, reverted): with the `Runner.setupControllerWatches` entry removed, `go test -count=1
+    ./store/ -run 'TestEveryProductionWatchConsumerIsClassified/real_inventory' -v` adds `unlisted watch acquisition
+    point controllers/runner.go:313 Runner.setupControllerWatches (direct store Watch)`.
+- [x] 1.9 Run the whole suite on the base with the new tests:
   `go test -race -count=1 -tags etcd_integration ./store/ ./api/ ./controllers/ ./agent/ ./security/`.
   - Record which tests fail; they must be exactly the ones listed in 1.1–1.8 as failing.
   - Any other failure stops the work and goes to the user.
-- [ ] 1.10 Stop point: commit section 1 (tests and recorded results) and report to the main session. Section 2
+  Result (2026-12-11, lead-developer; base a485c93 plus the section 1 tests): the command above with `-v` → exit 1;
+  1298 top-level tests pass, 4 fail, 1 skips (`TestMaterialStoreRefusesDiskBackedDirectoryWhenRequired`, an existing
+  skip); `controllers` and `security` ok. The failures are exactly the expected ones:
+  - `TestStoreContract`: `etcd/OverflowMarkerReachesIdleWatcherAgain`, `etcd/TransactionAtLimitReachesCaughtUpWatcher`,
+    `memory/OverflowMarkerReachesIdleWatcherAgain` (1.3, 1.5);
+  - `TestEveryProductionWatchConsumerIsClassified`: `real_inventory` (the two points reported at 1.8) and
+    `graph_index_matches_inventory` (1.8);
+  - `api/TestTeamWatchEndsOnIdleStoreAfterMissedEvents` (1.6); `agent/TestGateKeySyncerSyncsOnOverflowMarker` (1.7).
+  - `ResyncAfterCompactionConverges` passed on both backends in this `-race` run, matching 1.2's 20 of 20 with
+    `-race` (its etcd failures show without `-race`).
+- [x] 1.10 Stop point: commit section 1 (tests and recorded results) and report to the main session. Section 2
   starts only after the main session has checked the base results.
+  Result (2026-12-11, lead-developer): section 1 committed (tests and these results only, no product code);
+  `gofmt -l` clean, `golangci-lint run ./...` with and without `--build-tags etcd_integration`: 0 issues each; `go
+  vet ./...` with and without the tag: ok. For the main session: `ChangeStream.Start` (D6 expected unknown),
+  `Server.handleWatch` (team watch and cluster `/api/watch` in one point) and the wider direct-watch rule (1.8).
 
 ## 2. Implementation
 

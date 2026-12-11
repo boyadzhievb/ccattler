@@ -120,6 +120,9 @@ var storeContractCases = []storeContractCase{
 	{name: "WatchFromNextRevisionWaits", run: checkWatchFromNextRevisionWaits},
 	{name: "OverflowMarkerPrecedesLaterChanges", run: checkOverflowMarkerPrecedesLaterChanges},
 	{name: "OverflowMarkerReachesIdleWatcher", run: checkOverflowMarkerReachesIdleWatcher},
+	{name: "OverflowMarkerReachesIdleWatcherAgain", run: checkOverflowMarkerReachesIdleWatcherAgain},
+	{name: "OverflowMarkerSentOncePerGap", run: checkOverflowMarkerSentOncePerGap},
+	{name: "TransactionAtLimitReachesCaughtUpWatcher", run: checkTransactionAtLimitReachesCaughtUpWatcher},
 	{name: "WatchFromCompactedRevisionIsCompacted", run: checkWatchFromCompactedRevisionIsCompacted},
 	{name: "ResyncAfterCompactionConverges", run: checkResyncAfterCompactionConverges},
 	{name: "LeaseSupportMatchesDeclaration", run: checkLeaseSupportMatchesDeclaration},
@@ -277,7 +280,13 @@ func receiveContractEvent(t contractT, watchChannel <-chan Event, description st
 // expectNoContractEvent fails the case if an event arrives within contractQuietPeriod.
 func expectNoContractEvent(t contractT, watchChannel <-chan Event, description string) {
 	t.Helper()
-	quietPeriod := time.NewTimer(contractQuietPeriod)
+	expectNoContractEventFor(t, watchChannel, contractQuietPeriod, description)
+}
+
+// expectNoContractEventFor fails the case if an event arrives within quietDuration.
+func expectNoContractEventFor(t contractT, watchChannel <-chan Event, quietDuration time.Duration, description string) {
+	t.Helper()
+	quietPeriod := time.NewTimer(quietDuration)
 	defer quietPeriod.Stop()
 	select {
 	case event, open := <-watchChannel:
