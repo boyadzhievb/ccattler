@@ -562,6 +562,59 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
   - Each of the four weakened cases (C1, P-M1, P-O6, P-O7) must be shown failing against deliberately broken store
     code, in a throwaway worktree that is never committed, and passing on the real code.
   - Round 2 is the last: one `code-reviewer` on the rework diff only.
+
+  **Rework (2026-12-11, lead-developer, commit 56b21d1).**
+  - **C1, fixed:** `expectChannelClosed` (contract_watch_test.go) tells a close from an event and from a timeout, and
+    fails on either. It is used in `ClosedStoreRefusesWork`, `WatchFromCompactedRevisionIsCompacted` and
+    `WatchClosesOnCancel`. `receiveWithin` stays only where a timeout is the expected outcome (lease expiry, idle
+    marker).
+  - **P-M1, fixed:** both refused transactions assert `!succeeded` as well as `ErrTransactionTooLarge`.
+  - **P-O6, fixed:** `SnapshotReadSeesOneRevision` adds the old load: 5 writers creating keys under `/snap/created/`
+    (`snapshotKeyCreators`) while the reads run. `checkOneScanWithRevision` scans `/snap/`, so it covers their keys.
+    The transactional writer retries `ErrWriteRateLimited`. Assertions unchanged.
+  - **P-O7, fixed:** `WatchFromRevisionReplaysTheGap` overwrites `/s/kept`, written before the scan revision, in the
+    gap. It expects the replayed put with value `overwritten`. The old tests checked only the value, not `Prev`.
+  - **P-S1, fixed:** `ErrTransactionTooLarge` and `TransactionOperationLimit` moved to store/store.go:193/:198, next
+    to `checkTransactionOperationCount`, with comments saying both stores refuse more than 128 compares plus
+    operations. EXTENSIBILITY_GRAPH updated.
+  - **P-S2, fixed:** EXTENSIBILITY_GRAPH points to cmd/cca/helpers.go:160.
+  - **P-S3, fixed:** SECRETS_GRAPH: `SealEnvelopeForKey` :112, `SealEnvelopeV2ForKey` :126, `OpenEnvelopeForKey`
+    :134, `RunKeyringWatch` :172. These are all the envelope_codec.go references in that file. Lines 14–23 point
+    into key_provider.go and were not touched.
+  - **P-S4, fixed:** `WatchOrdersConcurrentWriters` calls `releaseInFlightSlot`.
+  - **P-S5, fixed:** `drainEvents` is deleted. Its 3 callers in conformance_test.go use `collectEventsUntil(…, nil)`
+    (`onEvent` may be nil). `drainEvents` skipped markers; the new helper counts them, so each caller also asserts
+    its events are puts. The old checks are kept.
+  - **P-S6, fixed:** `openEtcdContractStore` calls `createTestEtcdStore`.
+  - **P-S7, fixed:** in the resync writer, `ErrKeyNotFound` releases the slot and any other Delete error returns it.
+  - **P-O2, fixed:** `createStateStoreFromServerConfig`'s default branch returns
+    `store backend %q has no constructor` once `ParseBackend` accepts the name, so it can never return `(nil, nil)`.
+  - Graph line numbers moved by removing 12 lines from memory.go were refreshed in CALL_GRAPH (memory section),
+    EXTENSIBILITY_GRAPH and CONTROLLER_DATA_FLOW_GRAPH (`ScanPrefixesAtOneRevision` :305).
+  - **Proof for the four cases.** Throwaway worktree `wt-m304-proof` at 56b21d1, removed afterwards with
+    `git worktree remove`. Script: scratchpad `m304-mutation-proofs.sh`; results in `m304-mutation-proofs.txt` and
+    `m304-mutation-*.txt`. Each mutation was applied to store/memory.go, the memory case was run with `go test -count=N ./store/
+    -run 'TestStoreContract/memory/<case>$'`, then the file was restored.
+    - C1, no `close` in `MemoryStore.Close`: `ClosedStoreRefusesWork` 1/1 fail ("open watch after Close: the channel
+      did not close within 10s").
+    - C1, no `close` on the compacted path: `WatchFromCompactedRevisionIsCompacted` 1/1 fail (both start revisions:
+      "the channel did not close within 10s").
+    - P-M1, the oversized transaction returns `true, countError`: `TransactionOperationLimit` 1/1 fail (contract_test.go
+      :668 and :681, "succeeded true").
+    - P-O6, `ScanWithRevision` releases and retakes the read lock between the revision and the facts:
+      `SnapshotReadSeesOneRevision` 20/20 fail (6155 failed assertions, e.g. "returned /snap/created/0-199 at 218"
+      at revision 217). With the creators switched off it still fails 20/20 (2330 failed assertions): the restored load
+      makes the race show more often; it is not the only thing that catches it.
+    - P-O7, replay skips puts that have a `Prev` (overwrites): `WatchFromRevisionReplaysTheGap` 1/1 fail ("got put
+      /s/a, want a put of /s/kept = overwritten").
+    - Real code: `ETCD_BIN=… go test -race -count=1 -tags etcd_integration ./store/...` → ok (53 s). All four cases
+      pass on `memory` and `etcd`.
+  - **Verification:** `gofmt -l .` is empty; `golangci-lint run` and `golangci-lint run --build-tags etcd_integration`
+    both report 0 issues.
+    - `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...` → exit 1, **81 s**. Every package
+      passes except `integration`: `TestControlPlaneRestart_NoDataLoss` (`ha_resilience_test.go:236: running instances
+      during outage: got 6, want 9`). This is the known flaky test (milestones.md:1122); recorded and not rerun.
+    - The scale step's command → exit 0, **19 s**. Logs: scratchpad `m304-r1-tagged.txt`, `m304-r1-scale.txt`.
 - [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says
   `full run`, and every daemon starts with `--store etcd`. Record the run ID and result.
 
