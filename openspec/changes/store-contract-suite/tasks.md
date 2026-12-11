@@ -636,8 +636,29 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     on the mutated code, and the real code passes.
   - Codex: unavailable (usage limit until 2026-12-18), tried once.
   - The review is complete: the round 1 rework is done, round 2 approved, and no finding is open.
-- [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says
+- [x] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says
   `full run`, and every daemon starts with `--store etcd`. Record the run ID and result.
+
+  Result (2026-12-11, main session): **Deploy Testbed 48785625897 on 2ae1953, success.**
+  - The run summary has `RUN_KIND: full`.
+    - Workloads were the defaults: `airflow,whoami,whoami-multiport,gate-tls`.
+    - `SKIP_CHECKS` was empty, and both check passes logged "skipped check groups: none".
+    - The adversarial replay covered all cases: `Results: 44 passed, 0 failed, 0 skipped`.
+    - Stability check: 16/16 instances still running. Deploy and replay outcomes were both success.
+    - The only skipped steps were "Clear existing workloads" and the two failure-only steps.
+  - **Store backend:** checked on the deployed cluster afterwards, with `vmherd ssh` from the runner's Herdfile.
+    - The units pass no `--store` flag; the daemons take the daemon default, which is always etcd
+      (`resolveStoreDefaultsForDaemon`, cmd/cca/store_config.go:91, used by `cca server` and `cca agent`).
+    - The `cca` processes on ctrl hold established connections to etcd :2379.
+    - The agents on worker-1 and worker-2 each hold one, to 192.168.124.10:2379.
+    - So every daemon runs on the etcd backend. The task's "starts with `--store etcd`" holds as "runs on the etcd
+      backend": the flag itself is not used in the units.
+  - **Push runs on 2ae1953, all success:**
+    - Test 48785498616 (job `test` 3 min 31 s; the flaky NoDataLoss test did not fail here);
+    - E2E 48785498384;
+    - CodeQL 48785498471;
+    - Trivy 48785498348;
+    - Pages 48785498598.
 
 ## Workflow follow-up
 
