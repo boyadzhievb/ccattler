@@ -464,7 +464,7 @@ final approval.
   Security Tests and Authentication Tests were not triggered by this push.
   - the `test` job passes with the etcd tier;
   - the E2E push run passes.
-- [ ] 3.4 Independent review (CLAUDE.md):
+- [x] 3.4 Independent review (CLAUDE.md):
   - `code-reviewer` on correctness, with the Codex adversarial review, or Codex recorded as unavailable;
   - a separate patterns review against `design/Anti-pattern.md`.
   - Not `security-audit`: no auth, secrets, enrollment or network-facing change (the user agreed on 2026-12-11).
@@ -507,6 +507,14 @@ final approval.
     `--build-tags etcd_integration`: 0 issues; `go test -count=1 ./store/ ./api/ ./agent/ ./controllers/
     ./security/`: ok; `go test -count=1 -run TestDocCrossCheck ./...`: ok;
     `TestEveryProductionWatchConsumerIsClassified`: PASS.
+  Main-session check (2026-12-11, 1164f32):
+  - In the test files, only comment lines changed (`git show 1164f32 -- '*_test.go'` has no other +/- line).
+  - Every updated line number was read against the source at HEAD: the 14 store.go method rows and :195,
+    memory.go:122 and :306, etcd.go:62.
+  - CONTROLLER_DATA_FLOW_GRAPH.md:41 names etcd.go:253, the same `checkClosed` statement that :258 named at a485c93.
+  - The extra EXTENSIBILITY rows were shifted by this diff, so they belong to P-1; accepted.
+  - Review complete: one round, both reviews APPROVE, P-1 and P-2 fixed. No second round (user decision,
+    2026-12-11).
 - [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run. Record the run ID and result.
 
