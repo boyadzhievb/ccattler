@@ -389,6 +389,17 @@ final approval.
   - the new CI resync step's command → exit 0, 13 s (10 of 10);
   - `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./store/ -v` → exit 0, 75 s: `TestStoreContract`
     memory 30 PASS, etcd 32 PASS, 0 FAIL, 0 SKIP, no known gap logged.
+  Main-session check (2026-12-11, 2efd4a1): the product diff matches D1–D6.
+  - Memory: one pass of non-blocking sends under `eventMutex`, no lock while waiting; it stops when nothing is owed
+    or the store is closed.
+  - etcd: the marker send is one case of the same `select` as the responses, so cancellation and compaction are
+    still observed.
+  - Gate key syncer: it signals on `EventOverflow`.
+  - Inventory: every listed behavioural test is checked for existence, and an incremental or trigger-only entry still
+    needs one.
+  - Script `scratchpad/m305/verify-section2.sh`, all PASS: the contract watch cases with `-race` (26 s); the strict
+    gaps, inventory and helper tests; the api team-watch tests; the four trigger-only tests with `-race`; the CI
+    resync step 10 of 10 (13 s); gofmt; go vet and golangci-lint with and without the tag (0 issues).
 - [ ] 3.3 Push runs on the user's push:
   - the `test` job passes with the etcd tier;
   - the E2E push run passes.
