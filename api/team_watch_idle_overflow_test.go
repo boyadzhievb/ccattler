@@ -28,12 +28,10 @@ const idleTeamWatchDroppedFacts = 3
 const idleTeamWatchCloseBound = 2 * time.Second
 
 // TestTeamWatchEndsOnIdleStoreAfterMissedEvents: spec service-ownership, "A
-// team watch that missed events on an idle store ends" (M305 D4). A
-// team/payments stream on desired/service/, opened through the production
-// tenant.OpenTeamFactStream, stalls while more of checkout's facts are
-// committed than its store watch holds; nothing is written after them. Once
-// the reader resumes, the stream delivers the held facts and ends with the
-// "events may have been missed" close frame within 2 seconds.
+// team watch that missed events on an idle store ends" (M305 D4). A stalled
+// tenant.OpenTeamFactStream overflows with nothing written after; resumed, it
+// delivers the held facts and the "events may have been missed" close frame
+// within 2 seconds.
 func TestTeamWatchEndsOnIdleStoreAfterMissedEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), ownershipWatchTimeout)
 	defer cancel()

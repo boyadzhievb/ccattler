@@ -364,30 +364,30 @@ Agent.Run(ctx)                                       (agent/agent.go:291)
 
 ## State Store Interface (store/store.go)
 
-### Interface methods (store/store.go:124–182)
+### Interface methods (store/store.go:126–189)
 
 | Method | Signature | Line |
 |---|---|---|
-| `Get` | `(ctx, key string) (*Fact, error)` | `:127` |
-| `Put` | `(ctx, key string, value []byte) (int64, error)` | `:130` |
-| `Delete` | `(ctx, key string) error` | `:133` |
-| `Scan` | `(ctx, prefix string) ([]Fact, error)` | `:136` |
-| `ScanWithRevision` | `(ctx, prefix string) (*ScanResult, error)` | `:141` |
-| `ScanPrefixesAtOneRevision` | `(ctx, prefixes []string) (*ScanResult, error)`: all prefixes at one revision, at most `MaxPrefixesPerSnapshotRead` (`:188`), M265 | `:147` |
-| `Watch` | `(ctx, key string, opts WatchOption) (<-chan Event, error)` | `:157` |
-| `GrantLease` | `(ctx, ttlSeconds int64) (int64, error)` | `:162` |
-| `PutWithLease` | `(ctx, key string, value []byte, leaseID int64) (int64, error)` | `:165` |
-| `RenewLease` | `(ctx, leaseID int64) (int64, error)` | `:168` |
-| `RevokeLease` | `(ctx, leaseID int64) error` | `:170` |
-| `Transaction` | `(ctx, []Compare, []Op, []Op) (bool, error)` | `:175` |
-| `Revision` | `(ctx) (int64, error)` | `:178` |
-| `Close` | `() error` | `:181` |
+| `Get` | `(ctx, key string) (*Fact, error)` | `:129` |
+| `Put` | `(ctx, key string, value []byte) (int64, error)` | `:132` |
+| `Delete` | `(ctx, key string) error` | `:135` |
+| `Scan` | `(ctx, prefix string) ([]Fact, error)` | `:138` |
+| `ScanWithRevision` | `(ctx, prefix string) (*ScanResult, error)` | `:143` |
+| `ScanPrefixesAtOneRevision` | `(ctx, prefixes []string) (*ScanResult, error)`: all prefixes at one revision, at most `MaxPrefixesPerSnapshotRead` (`:195`), M265 | `:149` |
+| `Watch` | `(ctx, key string, opts WatchOption) (<-chan Event, error)` | `:164` |
+| `GrantLease` | `(ctx, ttlSeconds int64) (int64, error)` | `:169` |
+| `PutWithLease` | `(ctx, key string, value []byte, leaseID int64) (int64, error)` | `:172` |
+| `RenewLease` | `(ctx, leaseID int64) (int64, error)` | `:175` |
+| `RevokeLease` | `(ctx, leaseID int64) error` | `:177` |
+| `Transaction` | `(ctx, []Compare, []Op, []Op) (bool, error)` | `:182` |
+| `Revision` | `(ctx) (int64, error)` | `:185` |
+| `Close` | `() error` | `:188` |
 
 ### Implementations
 
 | Store | File | Use Case | Watch | Leases |
 |---|---|---|---|---|
-| `MemoryStore` | `store/memory.go:121` | Tests, `cca run`, `--store memory` | Ring buffer (4096 events) | None: `GrantLease` returns 0, a lease ID ≠ 0 is refused (M304 D7) |
+| `MemoryStore` | `store/memory.go:122` | Tests, `cca run`, `--store memory` | Ring buffer (4096 events) | None: `GrantLease` returns 0, a lease ID ≠ 0 is refused (M304 D7) |
 | `EtcdStore` | `store/etcd.go` | Production clusters, `--store etcd` | etcd watch API | Real TTL |
 
 ### Backend list (store/backends.go, M304 D1)

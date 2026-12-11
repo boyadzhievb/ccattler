@@ -684,10 +684,9 @@ func consumeThroughHelper(ctx context.Context, factStore store.StateStore) {
 `
 
 // TestEveryProductionWatchConsumerIsClassified: spec fact-store-watches,
-// "Every production watch consumer is classified and tested" (M305 D6). The
-// production sources' acquisition points match the inventory, the scan
-// catches an unlisted direct watch and an unlisted helper call, a missing
-// behavioural test fails, and the call graph's index matches the inventory.
+// "Every production watch consumer is classified and tested" (M305 D6).
+// Watch acquisitions match the inventory, unlisted watches and helper calls
+// and missing behavioural tests fail, and the call graph's index matches.
 func TestEveryProductionWatchConsumerIsClassified(t *testing.T) {
 	moduleRoot, rootError := filepath.Abs("..")
 	if rootError != nil {

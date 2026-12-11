@@ -152,7 +152,7 @@ StateStore interface                                [store/store.go:120]
 
 ### NewEtcdStore → connect to etcd cluster
 ```
-NewEtcdStore(config)                                [store/etcd.go:67]
+NewEtcdStore(config)                                [store/etcd.go:62]
 ├── clientv3.New(clientv3.Config{
 │       Endpoints, DialTimeout, Username, Password, TLS,
 │   })

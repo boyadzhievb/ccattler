@@ -77,11 +77,9 @@ func waitForKeyringCondition(timeout time.Duration, condition func() bool) bool 
 }
 
 // TestKeyringWatchRefreshesOnOverflowMarker: spec fact-store-watches, "A
-// trigger-only consumer runs a full cycle on every overflow marker",
-// scenario "Keyring codec" (M305 D5). A new active KEK is committed with no
-// event for it, the keyring watch delivers EventOverflow, and the codec's
-// refresh makes it the active KEK; twice, with an idle interval between, on
-// one watch.
+// trigger-only consumer runs a full cycle on every overflow marker", scenario
+// "Keyring codec" (M305 D5). A KEK committed without an event becomes active
+// after the refresh EventOverflow triggers; twice, idle between, on one watch.
 func TestKeyringWatchRefreshesOnOverflowMarker(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	memoryStore := store.NewMemoryStore()

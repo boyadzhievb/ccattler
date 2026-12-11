@@ -83,11 +83,9 @@ func waitForAgentTestCondition(timeout time.Duration, condition func() bool) boo
 }
 
 // TestAgentRunsFullCycleOnEveryOverflowMarker: spec fact-store-watches, "A
-// trigger-only consumer runs a full cycle on every overflow marker",
-// scenario "Node agent" (M305 D5). A placement for the node is committed with
-// no event for it, the placement watch delivers EventOverflow, and the
-// agent's next cycle starts the placed instance; twice, with an idle interval
-// between, on one watch.
+// trigger-only consumer runs a full cycle on every overflow marker", scenario
+// "Node agent" (M305 D5). A placement committed without an event is started
+// by the cycle EventOverflow triggers; twice, idle between, on one watch.
 func TestAgentRunsFullCycleOnEveryOverflowMarker(t *testing.T) {
 	const nodeID = "node-1"
 	memoryStore := store.NewMemoryStore()
@@ -186,12 +184,10 @@ func receiveDeliveredGates(deliveredGates <-chan []string, timeout time.Duration
 }
 
 // TestGateKeySyncerSyncsOnOverflowMarker: spec fact-store-watches, "A
-// trigger-only consumer runs a full cycle on every overflow marker",
-// scenario "Gate key syncer" (M305 D5, task 2.10). After the syncer's first
-// sync, a gate's TLS fact is committed with no event for it and a route watch
-// delivers EventOverflow; the sync the marker triggers delivers that gate
-// within seconds, not after the 5-minute fallback. Twice, with an idle
-// interval between, once on each route watch.
+// trigger-only consumer runs a full cycle on every overflow marker", scenario
+// "Gate key syncer" (M305 D5). A gate TLS fact committed without an event is
+// delivered by the sync EventOverflow triggers, not the 5-minute fallback;
+// twice, idle between, once on each route watch.
 func TestGateKeySyncerSyncsOnOverflowMarker(t *testing.T) {
 	memoryStore := store.NewMemoryStore()
 	defer memoryStore.Close()

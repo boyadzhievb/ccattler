@@ -308,11 +308,10 @@ func fillWatchPastItsChannel(t contractT, stateStore StateStore, prefix string) 
 	return overflowWatch, stallWatchPastItsChannel(t, stateStore, overflowWatch, sentinelWatch, prefix, 2*cap(overflowWatch))
 }
 
-// stallWatchPastItsChannel commits fillCount puts under keyPrefix (more than
-// the channel holds) while overflowWatch's consumer reads nothing, retrying a
-// rate-limited put. It returns their revisions once the channel is full and
-// the store has sent every one: a sentinel put, valued keyPrefix so each gap
-// writes a new value, arrived on sentinelWatch.
+// stallWatchPastItsChannel commits fillCount puts under keyPrefix, more than
+// the channel holds, while overflowWatch is unread, retrying rate-limited
+// puts. It returns their revisions once a sentinel put (valued keyPrefix, new
+// per gap) arrives on sentinelWatch, so the store has sent every one.
 func stallWatchPastItsChannel(t contractT, stateStore StateStore, overflowWatch <-chan Event, sentinelWatch <-chan Event, keyPrefix string, fillCount int) []int64 {
 	t.Helper()
 	channelCapacity := cap(overflowWatch)
@@ -420,11 +419,10 @@ func expectOverflowMarkerWithoutWrite(t contractT, overflowWatch <-chan Event, s
 	}
 }
 
-// checkOverflowMarkerReachesIdleWatcherAgain: two gaps on one watch, with an
-// idle interval between them and nothing committed after either; the
-// consumer keeps reading the same channel and reads, in order, the first
-// gap's held changes, one marker, nothing while idle, the second gap's held
-// changes, one marker, and then a later change (M305 D1 property 5).
+// checkOverflowMarkerReachesIdleWatcherAgain (M305 D1 property 5): two gaps
+// on one watch, idle between them, nothing committed after either. The same
+// channel yields, in order: gap 1's held changes, one marker, nothing while
+// idle, gap 2's held changes, one marker, then a later change.
 func checkOverflowMarkerReachesIdleWatcherAgain(t contractT, fixture storeContractFixture) {
 	stateStore := fixture.stateStore
 	overflowWatch := openWatchFromNextRevision(t, t.Context(), stateStore, "/again/", true)

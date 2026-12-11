@@ -74,10 +74,9 @@ func (recorder *cycleRecordingController) Reconcile(_ context.Context, facts []s
 }
 
 // TestRunnerRunsFullCycleOnEveryOverflowMarker: spec fact-store-watches, "A
-// trigger-only consumer runs a full cycle on every overflow marker",
-// scenario "Controller runner" (M305 D5). A fact is committed with no event
-// for it, the watch delivers EventOverflow, and the controller's next cycle
-// reads the fact; twice, with an idle interval between, on one watch.
+// trigger-only consumer runs a full cycle on every overflow marker", scenario
+// "Controller runner" (M305 D5). A fact committed without an event is read by
+// the cycle EventOverflow triggers; twice, idle between, on one watch.
 func TestRunnerRunsFullCycleOnEveryOverflowMarker(t *testing.T) {
 	memoryStore := store.NewMemoryStore()
 	defer memoryStore.Close()

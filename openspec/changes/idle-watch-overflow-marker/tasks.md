@@ -496,6 +496,17 @@ final approval.
       api/team_watch_idle_overflow_test.go:37, agent/agent_overflow_marker_test.go:91 and :195,
       controllers/runner_overflow_marker_test.go:81, security/keyring_overflow_marker_test.go:85. Proposed: fix.
   - Stopped for the user's decision (review-rounds rule).
+  Round 1 fixes (2026-12-11, lead-developer; the user approved both, no second round):
+  - P-1 fixed: the five references now match HEAD (store.go 126–189, memory.go:122, etcd.go:62, etcd.go:253,
+    memory.go:306). The method rows under EXTENSIBILITY_GRAPH.md:367 (Get … Close, `MaxPrefixesPerSnapshotRead`)
+    matched a485c93 and were shifted by this diff too, so they now match HEAD (:129 … :188, :195).
+    BACKUP_GRAPH.md:133 and CONTROLLER_DATA_FLOW_GRAPH.md:319 left as they are (stale before M305).
+  - P-2 fixed: the eight doc comments are at most 4 lines, each with its spec reference and claim; no test body
+    changed.
+  - Checks: gofmt clean; `go vet ./...` and with `-tags etcd_integration`: clean; golangci-lint with and without
+    `--build-tags etcd_integration`: 0 issues; `go test -count=1 ./store/ ./api/ ./agent/ ./controllers/
+    ./security/`: ok; `go test -count=1 -run TestDocCrossCheck ./...`: ok;
+    `TestEveryProductionWatchConsumerIsClassified`: PASS.
 - [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run. Record the run ID and result.
 
