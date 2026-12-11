@@ -437,7 +437,7 @@ final approval.
   - Script `scratchpad/m305/verify-section2.sh`, all PASS: the contract watch cases with `-race` (26 s); the strict
     gaps, inventory and helper tests; the api team-watch tests; the four trigger-only tests with `-race`; the CI
     resync step 10 of 10 (13 s); gofmt; go vet and golangci-lint with and without the tag (0 issues).
-- [ ] 3.3 Push runs on the user's push:
+- [x] 3.3 Push runs on the user's push:
   Result (2026-12-11, main session; push of ed4b8c0): 6 of 7 workflows passed (E2E Cluster Test 48820510079,
   Security Tests, Authentication Tests, Trivy, CodeQL, Pages). Test 48820509793 failed in the job `test`, step
   "Test with race detector (with the etcd tier)", on one subtest:
@@ -455,7 +455,13 @@ final approval.
       M305. That failure was never recorded. It is one of only 2 Test failures in the last 60 runs.
     - **M305's diff** does not touch the multiplexer. The memory store's new code runs only after a store-level
       drop, and this test writes 81 facts into a 256-slot channel.
-  - Where the fix goes is the user's decision (asked 2026-12-11).
+  - Where the fix goes is the user's decision (asked 2026-12-11). The user decided to fix it in M305 (task 2.15).
+  Result (2026-12-11, main session; push of 37360b0, after 2.15): all 5 workflows the push triggered passed:
+  - Test 48824950730: the race step with the etcd tier, the scale step, and the new step "Store resync after
+    compaction, repeated (etcd tier, without -race)";
+  - E2E Cluster Test 48824950896;
+  - CodeQL, Trivy and Pages.
+  Security Tests and Authentication Tests were not triggered by this push.
   - the `test` job passes with the etcd tier;
   - the E2E push run passes.
 - [ ] 3.4 Independent review (CLAUDE.md):
