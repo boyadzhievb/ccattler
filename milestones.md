@@ -235,7 +235,8 @@ before bundle 3. This is the API layer's own responsibility to keep the store co
 - **Also found (candidate, scope decided at the proposal):** `/api/audit?follow` (api/server.go:1458) reads the store
   directly; a marker fails to decode as an audit entry and is skipped.
 
-To be proposed as an OpenSpec change after M305.
+Change: [`api-watch-streams-missed-events`](openspec/changes/api-watch-streams-missed-events/), proposed
+2026-12-11. Waiting for the user's approval of D1–D6.
 
 ### Phase 311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances (M311, bug)
 
