@@ -370,6 +370,20 @@ final approval.
   built first) → exit 0, 10 of 10 PASS, 12.2 s wall (11.5 s test time), well inside the 5 min timeout. TESTING.md
   "Contract suites" names the step and why it runs without `-race`.
 
+- [ ] 2.15 Fix the race in M230's test `api/TestTeamWatchEndsWhenEventsAreMissed/dropped_by_the_multiplexer`
+  (design.md, "after the push runs"; classified at 3.3). Test-only; the assertion stays the same.
+  - Before starting the team stream, the test waits until the multiplexer has offered every write, the owner move
+    included, to the stalled subscriber. For example: a second subscriber on the same prefix, drained continuously,
+    receives the owner move. No sleep, and no reading of fields the fan-out goroutine owns (that would be a data
+    race).
+  - Verify:
+    - `go test -race -count=50` of the subtest passes;
+    - with a temporary 1 ms delay per event in `fanOutEvents`, which failed 5 of 5 before the fix, the subtest passes
+      (command and result);
+    - with a temporary change that stops `deliverEvent` sending the missed-events signal, the subtest fails, so it
+      still proves the end of the stream;
+    - both temporary changes are reverted and do not appear in `git diff`.
+
 ## 3. Verification and review
 
 - [x] 3.1 gofmt, plus golangci-lint with and without `--build-tags etcd_integration`: 0 issues.

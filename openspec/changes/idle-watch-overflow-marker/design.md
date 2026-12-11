@@ -339,6 +339,13 @@ etcd transaction limit are not affected.
      - On the base it failed on etcd in 7 of 20 runs without `-race`, and never with it. CI's tagged tier runs only
        with `-race`, so it could not catch a regression of the etcd burst fix.
      - 10 runs miss a 7-in-20 failure rate with a probability of about 1.3%.
+- **2026-12-11, after the push runs (the user, "yes"):** the race in M230's test
+  `api/TestTeamWatchEndsWhenEventsAreMissed/dropped_by_the_multiplexer` (tasks.md 3.3) is fixed in M305, as a
+  test-only change (task 2.15).
+  - The test waits until the multiplexer has offered every write to the stalled subscriber, and only then starts its
+    reader. Its assertion stays the same.
+  - The product fix for the multiplexer stays in M310.
+  - Review round 1 starts after this fix is pushed, so the round covers it.
   - Two adjacent markers can be two distinct gaps, when the first marker took the only freed slot; that is not
     duplicate delivery (D1 property 4).
   - Implementation starts with the `lead-developer` subagent.
