@@ -322,7 +322,12 @@ final approval.
   -count=1 ./agent/ -run 'TestGateKeySyncer|TestAgentRunsFullCycleOnEveryOverflowMarker' -v` → all PASS,
   `TestGateKeySyncerSyncsOnOverflowMarker` 4.01 s (base: FAIL after 7.02 s). NETWORK_GRAPH.md:665 reads `key contains
   "/tls/" or EventOverflow → signal`, with a line naming M305 D5.
-- [ ] 2.11 After section 2, 1.7's four trigger-only tests and 1.8's whole classification test pass.
+- [x] 2.11 After section 2, 1.7's four trigger-only tests and 1.8's whole classification test pass.
+  Result (2026-12-11, lead-developer; commit 5ed0d1d): `go test -race -count=1 ./agent/ ./controllers/ ./security/
+  ./store/ -run 'TestAgentRunsFullCycleOnEveryOverflowMarker|TestGateKeySyncerSyncsOnOverflowMarker|
+  TestRunnerRunsFullCycleOnEveryOverflowMarker|TestKeyringWatchRefreshesOnOverflowMarker|
+  TestEveryProductionWatchConsumerIsClassified' -v` → all 5 PASS (agent 2.03 s, gate key syncer 4.01 s, runner
+  2.10 s, keyring 2.03 s, classification 1.52 s).
 - [x] 2.12 Inventory, as the user decided on 2026-12-11 (design.md decisions 2 and 3):
   - classify the team watch at `tenant.OpenTeamFactStream`'s store watch: incremental, owners M296/M298, tests
     `api/TestTeamWatchEndsWhenEventsAreMissed`, `api/TestTeamWatchEndsWhenReplayOverflows` and
@@ -367,12 +372,23 @@ final approval.
 
 ## 3. Verification and review
 
-- [ ] 3.1 gofmt, plus golangci-lint with and without `--build-tags etcd_integration`: 0 issues.
-- [ ] 3.2 Full runs:
+- [x] 3.1 gofmt, plus golangci-lint with and without `--build-tags etcd_integration`: 0 issues.
+  Result (2026-12-11, lead-developer; commit 5ed0d1d): `gofmt -l .` → no file; `golangci-lint run ./...` and
+  `golangci-lint run --build-tags etcd_integration ./...` → 0 issues each; `go vet ./...` and `go vet -tags
+  etcd_integration ./...` → ok. Also run before each of the section 2 commits.
+- [x] 3.2 Full runs:
   - `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...` and the CI scale step's command, with
     wall times. Record the per-backend `TestStoreContract` counts from a `-v` run of `./store/`.
   - A known flaky test (`TestControlPlaneRestart_NoDataLoss`, milestones.md Runner hardening; M293) is recorded and
     not rerun.
+  Result (2026-12-11, lead-developer; tree of commit feeb232 plus a comment-only test edit, committed in 5ed0d1d;
+  script `scratchpad/m305/scripts/full-3_2.sh`, ETCD_BIN as pinned):
+  - the full tier → exit 0, 103 s: 21 packages ok, 2 without test files (chaos, infra), none failed;
+    `TestControlPlaneRestart_NoDataLoss` did not fail, nothing rerun;
+  - the CI scale step's command → exit 0, 17 s;
+  - the new CI resync step's command → exit 0, 13 s (10 of 10);
+  - `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./store/ -v` → exit 0, 75 s: `TestStoreContract`
+    memory 30 PASS, etcd 32 PASS, 0 FAIL, 0 SKIP, no known gap logged.
 - [ ] 3.3 Push runs on the user's push:
   - the `test` job passes with the etcd tier;
   - the E2E push run passes.
