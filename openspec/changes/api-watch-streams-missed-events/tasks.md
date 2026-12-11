@@ -4,7 +4,9 @@ Milestone M310. Design: [design.md](design.md). Spec deltas:
 - [specs/api-watch-streams/spec.md](specs/api-watch-streams/spec.md)
 - [specs/fact-store-watches/spec.md](specs/fact-store-watches/spec.md)
 
-Base commit: the commit that records the user's approval. Every tagged run uses `ETCD_BIN` (etcd v3.5.16, as pinned
+The user approved M310 on 2026-12-11 (option A: D1–D6 with D4 and its conditions), recorded in design.md "Decisions
+with the user". Implementation is approved only after the stop point (1.12). Base commit: the commit that records
+the approval. Every tagged run uses `ETCD_BIN` (etcd v3.5.16, as pinned
 in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleStoreAfterMissedEvents` does. Every
 "within 2 seconds" uses one named constant, measured from the moment the reader has taken the held events.
 
@@ -32,14 +34,18 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
 - [ ] 1.9 Write `api/TestClusterWatchReceivesTransactionAtLimitWhole` (one 128-operation transaction to a caught-up
   cluster stream). Verify on the base: it fails with fewer than 128 puts, because the 64-slot subscriber buffer
   overflows.
-- [ ] 1.10 Only if the user accepts D4: write `cmd/cca/TestStreamCommandsReportEndWithoutCloseFrame` (three
-  commands, a stream that ends with no frame). Verify on the base: exit 0, so it fails. Record the planned change to
-  `TestStreamCommandsReportServerClose`'s exit-0 sub-case, with the user's decision; do not change it yet.
+- [ ] 1.10 Write `cmd/cca/TestStreamCommandsReportEndWithoutCloseFrame` (sub-cases `watch`, `events --follow`,
+  `audit --follow`): a stream that sends one event, then ends with no frame.
+  - It asserts: the event is printed on stdout; stderr has "stream ended unexpectedly without a close frame;
+    reconnect"; the exit code is 1.
+  - Verify on the base: exit 0 with no message, so each sub-case fails.
+  - Record the approved change to `TestStreamCommandsReportServerClose`'s exit-0 sub-case; change it in 2.5, not here.
 - [ ] 1.11 Add the sub-case `API stream without test fails` to
   `store/TestEveryProductionWatchConsumerIsClassified`. Verify on the base: it fails, because an `API stream` entry
   without a test is accepted today.
-- [ ] 1.12 Stop point: report every result of section 1, with commands and output, to the main session. The main
-  session reruns them on the base before section 2 starts.
+- [ ] 1.12 Stop point and implementation gate: report every result of section 1, with commands and output, to the
+  main session. The main session reruns them on the base and shows them to the user. Section 2 starts only on the
+  user's go.
 
 ## 2. Implementation (each task ends with its tests passing)
 
@@ -70,9 +76,13 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   close frame, every stream end is logged at Info, and an entry that does not decode is still skipped.
   - Verify: 1.1–1.6 pass. The existing tests still pass: `api/TestTeamWatch*`, `api/TestStream*`,
     `api/TestForcedTeamWatchEndSendsCloseFrame`, the audit tests and `api/TestWatchMultiplexer*`.
-- [ ] 2.5 Only if the user accepts D4: `streamCloseTracker` exits 1 with "stream ended without a close frame" when
-  no frame came. `TestStreamCommandsReportServerClose`'s exit-0 sub-case changes as recorded in 1.10. Verify: 1.10
-  and `cmd/cca/TestStreamCommandsReportServerClose` pass.
+- [ ] 2.5 D4: when the stream ends remotely and no close frame came, `streamCloseTracker` prints "stream ended
+  unexpectedly without a close frame; reconnect" on stderr after the events received, and exits 1.
+  - A scanner error from `bufio.ErrTooLong` is reported as the local error it is, never as a remote end.
+  - A close frame keeps its output, "stream ended by the server: <reason>".
+  - `TestStreamCommandsReportServerClose`'s exit-0 sub-case changes as the user approved (design.md, 2026-12-11).
+  - Verify: 1.10 passes, `cmd/cca/TestStreamCommandsReportServerClose` passes, and so does
+    `cmd/cca/TestWatchReportsForcedTeamStreamEnd`.
 - [ ] 2.6 D6:
   - The inventory's exception for a deferred API stream is removed.
   - The four M310 rows get the tests in design.md D6.
@@ -98,8 +108,8 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   - `code-reviewer` for correctness against this design: D1's single-sender rule and lock order, retirement, no
     goroutine leak, every stream's end.
   - A patterns review of the diff against `design/Anti-pattern.md`.
-  - `security-audit`, because these are network-facing API streams. No authorization changes; the user may waive
-    it.
+  - `security-audit` (kept by the user, 2026-12-11): network-facing stream lifecycle, isolation between readers,
+    buffering and cleanup. It checks for leaks, interference between readers and failure to end.
   - Every finding is recorded as fixed or rejected, with one line of reasoning. Stop after each round for the user.
 - [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run. Record the run ID and result.

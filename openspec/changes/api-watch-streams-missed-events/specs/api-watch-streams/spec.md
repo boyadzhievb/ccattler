@@ -91,9 +91,10 @@ of up to `TransactionOperationLimit` operations under its prefix, in order, and 
 - Test: `api/TestClusterWatchReceivesTransactionAtLimitWhole`
 
 ### Requirement: A stream that ends without a close frame is reported by the CLI
-`cca watch`, `cca events --follow` and `cca audit --follow` SHALL exit non-zero when their stream ends. With a close
-frame, they SHALL print its reason. Without one (connection lost, server stopped), they SHALL print "stream ended
-without a close frame".
+`cca watch`, `cca events --follow` and `cca audit --follow` SHALL exit non-zero when the server ends their stream.
+With a close frame, they SHALL print its reason. When the stream ends remotely without one (connection lost, server
+stopped), they SHALL print every event received before the end and then "stream ended unexpectedly without a close
+frame; reconnect". Ending the command locally, such as with Ctrl-C, is not such an end.
 
 #### Scenario: The server sends a close frame
 - **GIVEN** each of the three commands reading a stream that ends with the close frame "events may have been missed;
@@ -103,7 +104,10 @@ without a close frame".
 - Test: `cmd/cca/TestStreamCommandsReportServerClose`
 
 #### Scenario: The stream ends without a close frame
-- **GIVEN** each of the three commands reading a stream that ends with no close frame
+- **GIVEN** each of the three commands reading a stream that sends one event and then ends with no close frame, while
+  the command is still reading
 - **WHEN** the stream ends
-- **THEN** the command prints "stream ended without a close frame" and exits 1
-- Test: `cmd/cca/TestStreamCommandsReportEndWithoutCloseFrame`
+- **THEN** the command prints the event, then "stream ended unexpectedly without a close frame; reconnect" on stderr,
+  and exits 1
+- Test: `cmd/cca/TestStreamCommandsReportEndWithoutCloseFrame` (sub-cases `watch`, `events --follow`,
+  `audit --follow`)

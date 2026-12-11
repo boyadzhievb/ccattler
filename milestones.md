@@ -236,7 +236,9 @@ before bundle 3. This is the API layer's own responsibility to keep the store co
   directly; a marker fails to decode as an audit entry and is skipped.
 
 Change: [`api-watch-streams-missed-events`](openspec/changes/api-watch-streams-missed-events/), proposed
-2026-12-11. Waiting for the user's approval of D1–D6.
+2026-12-11. **Approved by the user on 2026-12-11 (option A):** D1–D6 with D4, so a stream that ends without a close
+frame exits 1. The conditions are recorded in the change's design.md. Tests come first; implementation starts after
+the section 1 stop point.
 
 ### Phase 311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances (M311, bug)
 

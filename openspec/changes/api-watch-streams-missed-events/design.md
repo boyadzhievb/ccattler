@@ -103,16 +103,25 @@ stream and audit follow each have their own copy, three places in all (CLAUDE.md
 
 Every stream end the loop causes is logged at Info, with the stream kind and the reason.
 
-### D4 (for the user's decision): the CLI reports a stream that ends without a close frame
+### D4 (approved 2026-12-11, option A): the CLI reports a stream that ends without a close frame
 
-`streamCloseTracker` would exit 1 with "stream ended without a close frame" when the stream ends and no close frame
-came. This applies to `cca watch`, `cca events --follow` and `cca audit --follow`.
+`streamCloseTracker` exits 1 with "stream ended unexpectedly without a close frame; reconnect" when the stream ends
+remotely and no close frame came. This applies to `cca watch`, `cca events --follow` and `cca audit --follow`.
 - After D3, the server never ends these streams without a frame while the client is reading. So a bare end means a
   lost connection or a stopped server, which is also a possible gap.
+- Every event received before the end is printed first, as today. The message goes to stderr, then the command
+  exits 1.
+- A server close frame keeps its current output: "stream ended by the server: <reason>", exit 1.
+- **Remote versus local end.** The three commands set no client timeout and install no signal handler. So Ctrl-C
+  ends the process through the default signal action, and no Go code runs that could report a remote end. The read
+  loop therefore ends only:
+  - on a remote EOF or a connection error, which gets the new message;
+  - on the scanner's own limit, a line over `sseMaxLineBytes` (`bufio.ErrTooLong`), which is a local error. It is
+    reported as such ("stream line longer than 4 MiB"), exit 1, and never as a remote end.
+
+  If one of the commands ever adds local cancellation, that path must exit without this message.
 - This reverses M216's recorded choice, "a stream that just ends exits 0 as before". The sub-case of
-  `TestStreamCommandsReportServerClose` that asserts exit 0 would change, recorded with the user's decision.
-- If the user declines, the CLI requirement keeps only its "close frame" scenario, and the
-  `cmd/cca/TestStreamCommandsReportEndWithoutCloseFrame` task is dropped.
+  `TestStreamCommandsReportServerClose` that asserts exit 0 changes, as the user approved.
 
 ### D5: `/api/audit?follow` is in scope, with the same end
 
@@ -160,7 +169,9 @@ handler (cluster watch, team watch, events, audit): marker or closed channel →
 | The last subscriber of a retired watcher leaves | Cleanup deletes the prefix entry only when it still holds that watcher, so the fresh watcher stays registered. |
 | Opening the fresh store watch fails | `Subscribe` returns the error, and the handler answers 500 as today. |
 | Server shutdown closes the store | Open streams end with the close frame. Clients exit 1 and reconnect to another replica or after the restart. |
-| Connection lost (no close frame) | With D4: the CLI exits 1, "stream ended without a close frame". Without D4: exit 0, as today. |
+| Connection lost (no close frame) | The CLI prints what it received, then "stream ended unexpectedly without a close frame; reconnect", and exits 1 (D4). |
+| An SSE line over 4 MiB (local scanner limit) | The CLI reports the local error and exits 1. It is never reported as a remote end. |
+| Ctrl-C | The process ends through the default signal action, with no stream-end message. |
 | An event that does not decode (events, audit) | Skipped, as today. Only markers and a closed channel end a stream. |
 
 ## Store keys
@@ -179,8 +190,8 @@ No write is added, so there is no new fencing and no per-cycle output budget.
 - [A store-level gap on a shared watch ends every cluster stream on that prefix at once] → Those streams all missed
   the same events, so each must reconnect. The shared store channel only fills if the non-blocking fan-out falls
   256 events behind, which needs a stalled goroutine rather than a slow client.
-- [D4 turns a lost connection into exit 1] → A follow stream has no normal end, so exit 0 only hid the gap. This is
-  for the user to decide.
+- [D4 turns a lost connection into exit 1] → A follow stream has no normal end, so exit 0 only hid the gap (approved
+  by the user).
 
 ## Migration Plan
 
@@ -189,4 +200,19 @@ Rollback is a revert.
 
 ## Decisions with the user
 
-Pending: D1–D6 are proposed. Nothing is approved yet.
+- **2026-12-11, the user approved M310, option A:** D1–D6 as described, including D4.
+  - **D4 conditions:**
+    - the message is "stream ended unexpectedly without a close frame; reconnect";
+    - it applies only to a remote end while the client is still connected, never to a local cancellation or
+      Ctrl-C;
+    - all three commands are tested, and events received before the end are still printed before the non-zero exit;
+    - a server close frame keeps its current behaviour and reason.
+  - The user approved reversing M216's exit-0 sub-case of `TestStreamCommandsReportServerClose`. It was
+    compatibility behaviour, not a guarantee that an interrupted stream completed.
+  - **Retirement of a dead shared watcher is required:** a closed store watch must not stay registered as usable,
+    and its readers must be told that their stream ended.
+  - **The security audit stays.** Authorization is unchanged, but the change alters a network-facing stream
+    lifecycle, isolation between readers, buffering and cleanup. The audit checks for leaks, interference between
+    readers and failure to end.
+  - **Implementation is not yet approved.** Section 1 runs first. Implementation starts only after its tests are
+    shown failing on the base commit at the stop point (task 1.12).

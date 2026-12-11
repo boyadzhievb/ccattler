@@ -47,11 +47,12 @@ The user ordered M310 right after M305, before bug bundle 3, as the API layer's 
 - **The CLI is unchanged for the close frame** (D4). `cca watch`, `cca events --follow` and `cca audit --follow`
   already print the server's reason and exit 1 (`streamCloseTracker`, M216 and M296). No automatic resync is
   proposed in the CLI.
-  - **Proposed, for the user's decision:** a stream that ends without any close frame (connection lost, server
-    stopped) also exits 1, with "stream ended without a close frame", instead of exit 0. After this change the
-    server never ends one of these streams silently, so exit 0 would only ever mean a lost connection.
+  - **Approved by the user (2026-12-11, option A):** a stream that ends remotely without any close frame
+    (connection lost, server stopped) also exits 1, with "stream ended unexpectedly without a close frame;
+    reconnect", instead of exit 0. After this change the server never ends one of these streams silently, so exit 0
+    would only ever mean a lost connection.
   - This reverses a recorded M216 decision: `TestStreamCommandsReportServerClose` asserts that "a stream that just
-    ends exits 0 as before". Its sub-case would change with the user's approval, and the change would be recorded.
+    ends exits 0 as before". The user approved changing that sub-case.
 - **`/api/audit?follow` is in scope** (D5; listed as a candidate when M310 was filed). It reads the audit store's
   watch directly. Since M305 that watch delivers its marker on an idle store, so the handler change is enough. An
   auditor following the log is a security-relevant reader that must not miss entries silently.
@@ -119,7 +120,7 @@ How it is proven done:
 - `api/server.go`: one shared SSE loop for the three streams; cluster `/api/watch`, `/api/events/stream` and
   `/api/audit?follow` end with the close frame.
 - `store`: the watch channel capacity constant is exported for the multiplexer (no behaviour change).
-- `cmd/cca/stream_close.go`: only if the user accepts the "no close frame exits 1" proposal (D4).
+- `cmd/cca/stream_close.go`: a stream that ends without a close frame exits 1 (D4).
 - Tests in `api/` (and `cmd/cca/` for D4); `store/watch_consumer_inventory_test.go`.
 - Docs: Flow 39 in `design/runtime-invariant-flows.md` (its "Not covered here: M310" line); `CALL_GRAPH.md` "Watch
   consumers"; `AUTHZ_GRAPH.md` (`streamWatchEventsAsSSE`); `AUDIT_GRAPH.md` (follow mode); `OBSERVABILITY_GRAPH.md`.
