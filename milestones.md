@@ -237,6 +237,28 @@ before bundle 3. This is the API layer's own responsibility to keep the store co
 
 To be proposed as an OpenSpec change after M305.
 
+### Phase 311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances (M311, bug)
+
+Filed 2026-12-11 (user decision: a bug milestone right after M310). The node debug proxy
+(`api/node_debug_proxy.go:67`, `handleNodeDebugProxy`) checks every endpoint's capability at cluster scope.
+- **The bug:** `workload.exec` or `workload.read` granted at a team scope (`team/payments`) does nothing for
+  `cca exec` and `cca logs`. A team member cannot exec into or read the logs of their own team's instances. The grant
+  is accepted but never honoured. The request is refused, so it fails closed and leaks nothing.
+- **Prior art:** Kubernetes `pods/exec` and `pods/log` are namespaced subresources, and Nomad's `alloc-exec` is a
+  namespace capability.
+- **Wanted (user decision 2026-12-11):**
+  - `exec` and `logs` resolve the instance's service and then its team, and check the capability at that team
+    scope, the way `/api/state` decides visibility.
+  - The node-level endpoints (`containers`, `images`, `stats`, `images/pull`) stay cluster-scope only.
+- **To settle at the proposal:**
+  - Deny-by-default (CLAUDE.md): an instance whose service or team cannot be resolved is refused.
+  - Tests cover:
+    - a team member's exec and logs on their own instance (allowed);
+    - another team's instance (refused);
+    - node-level endpoints at team scope (refused).
+
+To be proposed as an OpenSpec change after M310.
+
 ### Phase 289 — Clusters Set Up by Hand Have No Overlay Between Nodes (M289, bug)
 
 Found on 2026-11-30 in M286 task 3.2: the two-node check with Rocky .108 as the control plane and Debian .103 as a
@@ -1312,7 +1334,8 @@ deliberate exception to the order above: a confirmed confidentiality leak, built
 stays after the open bugs. **M304 and M305 go next, before bundle 3** (user decision 2026-12-10, a deliberate
 exception to bugs first: shared contract suites catch mismatches between implementations before they become more
 bugs). M306–M309 (one contract suite per further component) follow as separate work, scheduled by their dependencies
-and test infrastructure. **M310 goes right after M305, before bundle 3** (user decision 2026-12-11).
+and test infrastructure. **M310 goes right after M305, before bundle 3** (user decision 2026-12-11). **M311 goes
+right after M310** (user decision 2026-12-11).
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
@@ -1345,6 +1368,7 @@ After the bundles: M264, M302, M300, then M281.
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
 | M310 — API Watch Streams Hide Missed Events | 310 | Bug fix (found proposing M305, 2026-12-11): the API watch multiplexer sent its missed-events signal only with the next event, and cluster-scope `/api/watch` and `/api/events?follow` dropped the signal, so `cca watch` and event followers continued silently after losing events; the API streams now report the gap to the client. |
+| M311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances | 311 | Bug fix (filed 2026-12-11): the node debug proxy checked every capability at cluster scope, so `workload.exec` and `workload.read` granted to a team did nothing for `cca exec` and `cca logs`; exec and logs are now checked at the instance's team scope, and node-level debug endpoints stay cluster-only. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
 | M242 — Names the DSL Accepts Are Refused Elsewhere | 242 | Bug fix (found in the M238 reviews): names the configuration language accepts for services and jobs (dots, colons, underscores, uppercase) produced instance IDs that secret delivery and the container runtime refused; one naming rule is now enforced when a configuration is applied. |
