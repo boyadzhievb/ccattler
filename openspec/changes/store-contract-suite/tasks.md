@@ -556,6 +556,12 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
     - **P-O3** `ParseBackend` runs 3 times: D1 asked for both flag checks, and the constructor is the last guard.
     - **P-O4** `productionBackendNames` and **P-O5** the in-flight slot: 2 copies each, below the 3-copy rule.
     - **P-O8** `controllers/runner.go:43` duplicates the 128 limit: it predates M304 and is not in the diff.
+
+  **User go 2026-12-11 ("yes"):** the rework is to be done as proposed above.
+  - Fix C1, P-M1, P-O6, P-O7, P-S1–P-S7 and P-O2; reject P-O1, P-O3, P-O4, P-O5 and P-O8.
+  - Each of the four weakened cases (C1, P-M1, P-O6, P-O7) must be shown failing against deliberately broken store
+    code, in a throwaway worktree that is never committed, and passing on the real code.
+  - Round 2 is the last: one `code-reviewer` on the rework diff only.
 - [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says
   `full run`, and every daemon starts with `--store etcd`. Record the run ID and result.
 
