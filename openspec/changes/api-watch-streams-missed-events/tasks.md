@@ -97,6 +97,19 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
 - [ ] 1.12 Stop point and implementation gate: report every result of section 1, with commands and output, to the
   main session. The main session reruns them on the base and shows them to the user. Section 2 starts only on the
   user's go.
+  Main-session check (2026-12-11, HEAD 3172875 = base a33164f plus tests only: no production file differs):
+  - Script: `scratchpad/m310/verify-section1.sh`. Each test was run once, the api tests with `-race`.
+  - All 11 fail for the cause their task names, matching the subagent's results: 1.1–1.3 "stayed open 2s after the
+    held events, with no close frame"; 1.4 "delivered fact 67, committed after the first missed fact 64"; 1.5
+    "delivered facts [0 1], want only fact 0"; 1.6 watch and events stay open and audit ends bare; 1.7 "store watches
+    opened for it: 0"; 1.8 only the stalled stream fails; 1.9 "65 of the transaction's 128 puts"; 1.10 "exit 0, want
+    1"; 1.11 "violations [], want [...names no behavioural test]".
+  - `TestStreamCommandsReportServerClose` passes unchanged.
+  - 1.6 differs from its task text: on the base, watch and events never end, because the multiplexer never closes
+    subscriber channels. The test is right for the spec; the difference is recorded.
+  - The audit cases use a real memory store with a 4-slot watch channel (`SetWatchChannelBufferSize`), so the
+    store's own M305 marker produces the overflow.
+  - Waiting for the user's go before section 2.
 
 ## 2. Implementation (each task ends with its tests passing)
 
