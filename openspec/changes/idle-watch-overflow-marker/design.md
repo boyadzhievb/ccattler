@@ -227,8 +227,10 @@ while the runner and agent keep reading.
   owner milestone defers the handling: the API streams, M310, with `/api/audit?follow` among them).
 - **The test,** `store/TestEveryProductionWatchConsumerIsClassified` (Go AST, `go/parser` and `go/ast`, no new
   dependency; it mirrors `agent/instance_write_guard_test.go`):
-  - It finds every direct store watch: a `.Watch(` call whose third argument is a `WatchOption` literal. That leaves
-    out `Controller.Watch()` and the etcd client's own `Watch`.
+  - It finds every direct store watch: a `.Watch(` call whose third argument is a `WatchOption` literal, or a name
+    that holds one (a parameter, a variable, or a name assigned a literal). That leaves out `Controller.Watch()` and
+    the etcd client's own `Watch`. The name case was added on 2026-12-11 (user decision): the event projector passes
+    a variable, and a literal-only rule missed it.
   - It follows helpers (the user's condition): any production function that returns a `<-chan store.Event` (in
     package store, `<-chan Event`) hands out a watch. Examples: `subscribeKeyringWatch`, `tenant.OpenTeamFactStream`,
     `WatchMultiplexer.Subscribe`, `Server.openWatchStream`, and the `StateStore.Watch` wrappers (`AuthorizedStore`,
@@ -247,6 +249,12 @@ while the runner and agent keep reading.
   by the graph update rule, not by the test.
 - **Expected unknown:** `store.ChangeStream` (store/change_stream.go:61) acquires a watch, skips markers, and has
   no production caller. It is reported at the section 1 stop point for the user to decide, not classified silently.
+  Decided on 2026-12-11: it is deleted (below).
+- **A point that serves two kinds** (found at the section 1 stop point): `Server.handleWatch` gets its watch through
+  `openWatchStream`, which opens the team watch (incremental) or the cluster-scope `/api/watch` (API stream). One
+  entry cannot carry both. The team watch is classified where it opens its store watch, inside
+  `tenant.OpenTeamFactStream`: incremental, owned by M296/M298, with its existing tests. `handleWatch` is an API
+  stream owned by M310.
 
 ## Flow
 
@@ -321,6 +329,16 @@ etcd transaction limit are not affected.
     owning milestone and a behavioural test per entry, Go AST that follows helpers, and one inventory that the graph
     index is checked against. `/api/audit?follow` appears as an API-stream entry owned by M310.
   - Every trigger-only consumer's test proves that the marker-triggered cycle reads fresh state (D5 "Condition").
+- **2026-12-11, at the section 1 stop point (the user, "Yes" to all four):**
+  1. `store.ChangeStream` and its test are deleted in M305. It was added in M37, never had a production caller
+     (CLAUDE.md "No dead code"), and skipped the marker.
+  2. The team watch is classified at `tenant.OpenTeamFactStream`'s store watch (incremental), and `handleWatch` as an
+     API stream owned by M310 (D6, "A point that serves two kinds").
+  3. The D6 detection rule also matches a name holding a `WatchOption`.
+  4. CI gets a step that runs `TestStoreContract/etcd/ResyncAfterCompactionConverges` without `-race`, 10 times.
+     - On the base it failed on etcd in 7 of 20 runs without `-race`, and never with it. CI's tagged tier runs only
+       with `-race`, so it could not catch a regression of the etcd burst fix.
+     - 10 runs miss a 7-in-20 failure rate with a probability of about 1.3%.
   - Two adjacent markers can be two distinct gaps, when the first marker took the only freed slot; that is not
     duplicate delivery (D1 property 4).
   - Implementation starts with the `lead-developer` subagent.

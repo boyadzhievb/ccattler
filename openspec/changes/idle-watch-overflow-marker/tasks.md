@@ -163,6 +163,12 @@ final approval.
   - Mutation proof (temporary, reverted): with the `Runner.setupControllerWatches` entry removed, `go test -count=1
     ./store/ -run 'TestEveryProductionWatchConsumerIsClassified/real_inventory' -v` adds `unlisted watch acquisition
     point controllers/runner.go:313 Runner.setupControllerWatches (direct store Watch)`.
+  Main-session check (2026-12-11, d6e81f2): `git diff --name-only a485c93..d6e81f2` lists only `_test.go` files and
+  this file. Re-ran 1.1, 1.3–1.8 (script `scratchpad/m305/verify-section1.sh`); every result matches the records
+  above, including both unlisted points. The projector's `watchOptions` variable is confirmed at
+  controllers/event_projector.go:93–99, and `ChangeStream` has no reference outside its own files. The user decided
+  the three points on 2026-12-11 (design.md, "at the section 1 stop point"); tasks 2.12–2.14 carry them out, and 1.8
+  is ticked when its real inventory passes (2.12).
 - [x] 1.9 Run the whole suite on the base with the new tests:
   `go test -race -count=1 -tags etcd_integration ./store/ ./api/ ./controllers/ ./agent/ ./security/`.
   - Record which tests fail; they must be exactly the ones listed in 1.1–1.8 as failing.
@@ -245,6 +251,25 @@ final approval.
   - Verify: `agent/TestGateKeySyncerSyncsOnOverflowMarker` passes. `design/graphs/NETWORK_GRAPH.md:665` reads "key
     contains /tls/ or EventOverflow → signal".
 - [ ] 2.11 After section 2, 1.7's four trigger-only tests and 1.8's whole classification test pass.
+- [ ] 2.12 Inventory, as the user decided on 2026-12-11 (design.md decisions 2 and 3):
+  - classify the team watch at `tenant.OpenTeamFactStream`'s store watch: incremental, owners M296/M298, tests
+    `api/TestTeamWatchEndsWhenEventsAreMissed`, `api/TestTeamWatchEndsWhenReplayOverflows` and
+    `api/TestTeamWatchEndsOnIdleStoreAfterMissedEvents`;
+  - list `Server.handleWatch` as an API stream owned by M310;
+  - keep the wider detection rule, and make the test's doc comment state it.
+  - Verify: `real inventory` passes once 2.13 is done, the mutation proof still fails as recorded, and 1.8 is ticked
+    with its result.
+- [ ] 2.13 Delete `store/change_stream.go` and `store/change_stream_test.go` (design.md decision 1; M37 dead code that
+  skipped the marker).
+  - Verify: `go build ./...` and `go vet ./...` with and without the tag pass, and `grep -rn ChangeStream --include=*.go .`
+    finds nothing. Remove any graph or doc mention found by `grep -rn "ChangeStream\|change_stream" design/`.
+- [ ] 2.14 CI (design.md decision 4): in `.github/workflows/test.yml`, a step next to the scale step runs `go test
+  -count=10 -timeout=5m -tags etcd_integration -run '^TestStoreContract$/^etcd$/^ResyncAfterCompactionConverges$'
+  ./store/` without `-race`.
+  - Verify: the command fails on the base commit a485c93, plus the 1.2 test change, in at least one of its 10 runs
+    (record the count), and passes after section 2. Record wall time; it must fit the step's timeout.
+  - Update `design/TESTING.md` "Contract suites" (or the CI section) to name the step and why it runs without
+    `-race`.
 
 ## 3. Verification and review
 
