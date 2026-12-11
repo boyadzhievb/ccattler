@@ -2724,6 +2724,11 @@ Implemented on 2026-12-11 by the `lead-developer` subagent.
   - Patterns had two Lows: P-1 (stale graph line references) and P-2 (test doc comments over 4 lines), both fixed in
     1164f32.
   - Codex was unavailable (usage limit until 2026-12-18).
+- **Release runs (v1.113.0-beta, tag on a32a796):**
+  - Release 48840258701 passed. The release was published 2026-12-11 17:50Z with 23 assets, neither draft nor
+    prerelease.
+  - Install Script Test 48840258860 passed every job: ShellCheck, Debian 12, Ubuntu 24.04, RHEL 9 and macOS.
+  - Push runs on fd7d8f8 passed: Test 48840258797, CodeQL, Trivy and Pages.
 
 ### Backlog
 
