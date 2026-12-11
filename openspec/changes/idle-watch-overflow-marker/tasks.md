@@ -397,6 +397,15 @@ final approval.
   - Both reverted from a copy of the original file; `git status --short` → only the test file and this tasks.md.
   - `go test -race ./api/` → `ok` (13.9 s); `go vet` and `golangci-lint run` on `./api/...` with and without
     `etcd_integration` → ok, 0 issues; `gofmt -l api/` → no file.
+  Main-session check (2026-12-11, 940b7a0):
+  - The added barrier write is accepted as keeping the scenario. `shared.subscribers` is a map, so the fan-out order
+    is random, and only a later write proves that the owner move's pass over every subscriber finished. The barrier
+    service is owned by no team, so the payments stream hides it anyway.
+  - Script `scratchpad/m305/verify-2.15.sh`, run in a temporary worktree of 940b7a0:
+    - `-race -count=50`: 50 of 50 pass;
+    - with the 1 ms fan-out delay: 5 of 5 pass;
+    - with the missed-events signal disabled: 3 of 3 fail.
+  - gofmt clean; golangci-lint `./api/...` with and without the tag: 0 issues.
 
 ## 3. Verification and review
 
