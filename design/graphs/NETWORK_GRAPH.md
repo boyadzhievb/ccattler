@@ -662,7 +662,8 @@ cca agent start (cmd/cca/command_agent.go)
     ├── NewHTTPGateKeyClient(resolveAgentAPIServerAddress, node mTLS)   [nil without cert/API address]
     └── go GateKeySyncer.Run(ctx)                              agent/gate_key_syncer.go
         ├── no fetcher → gate_keys = waiting(not_configured), return
-        ├── go watchGateTLSFacts → Watch(desired/route/, derived/route/), key contains "/tls/" → signal
+        ├── go watchGateTLSFacts → Watch(desired/route/, derived/route/), key contains "/tls/" or EventOverflow → signal
+        │   (forwardGateTLSEvents; trigger-only, M305 D5: a marker runs a full key sync, the watches stay open)
         └── loop: timer (0 at start; 5 min fallback; 2s…30s backoff on failure or pending gates; 1s debounce on change)
             └── syncOnce
                 ├── HTTPGateKeyClient.FetchGateKeys → POST /api/node/gate-keys  [403 → refused, other → unreachable]

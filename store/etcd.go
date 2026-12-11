@@ -22,11 +22,6 @@ import (
 // (types imports store).
 const defaultEtcdDialTimeout = 5 * time.Second
 
-// defaultEtcdWatchBuffer is the channel buffer size for etcd watch event
-// delivery. Must be large enough to absorb event bursts without blocking the
-// etcd gRPC stream, but small enough to bound memory per watch.
-const defaultEtcdWatchBuffer = 64
-
 // EtcdStore is a distributed implementation of StateStore backed by an etcd cluster.
 // It provides strongly consistent reads, prefix-based watches, optimistic-concurrency
 // transactions, and global revision tracking — all mapped from the StateStore interface
@@ -319,7 +314,7 @@ func (etcdStore *EtcdStore) Watch(ctx context.Context, key string, opts WatchOpt
 		return nil, closedError
 	}
 
-	eventChannel := make(chan Event, defaultEtcdWatchBuffer)
+	eventChannel := make(chan Event, defaultWatchChannelCapacity)
 
 	var watchOptions []clientv3.OpOption
 	if opts.Prefix {
@@ -337,70 +332,88 @@ func (etcdStore *EtcdStore) Watch(ctx context.Context, key string, opts WatchOpt
 	return eventChannel, nil
 }
 
-// forwardEtcdWatchEvents reads from the etcd watch channel and translates each event
-// into a CCattler Event, forwarding it to the output channel. The output channel is
-// closed when the etcd watch channel closes (e.g., on context cancellation or store close).
-// If etcd reports a compacted revision, an EventCompacted is emitted before closing.
+// forwardEtcdWatchEvents translates the etcd watch's events into CCattler Events
+// on the output channel, closed when the etcd channel closes (context cancelled,
+// store closed) or after EventCompacted. While a marker is owed, one select also
+// offers it, so it goes in as soon as the consumer frees a slot (M305 D1).
 func (etcdStore *EtcdStore) forwardEtcdWatchEvents(etcdWatchChannel clientv3.WatchChan, outputChannel chan Event) {
 	defer close(outputChannel)
-	eventsDropped := false
-
-	for watchResponse := range etcdWatchChannel {
-		if watchResponse.CompactRevision > 0 {
-			outputChannel <- Event{Type: EventCompacted}
-			return
+	overflowOwed := false
+	for {
+		var owedMarkerChannel chan Event // nil, so never chosen, unless a marker is owed
+		if overflowOwed {
+			owedMarkerChannel = outputChannel
 		}
-		if watchResponse.Canceled {
-			if watchResponse.Err() != nil {
-				logging.Default().Warn("etcd watch cancelled with error", "error", watchResponse.Err().Error())
+		select {
+		case watchResponse, open := <-etcdWatchChannel:
+			if !open {
+				return
 			}
-			return
-		}
-
-		for _, etcdEvent := range watchResponse.Events {
-			var eventType EventType
-			if etcdEvent.IsCreate() || etcdEvent.IsModify() {
-				eventType = EventPut
-			} else {
-				eventType = EventDelete
+			var watchEnded bool
+			overflowOwed, watchEnded = etcdStore.forwardEtcdWatchResponse(watchResponse, outputChannel, overflowOwed)
+			if watchEnded {
+				return
 			}
-
-			var currentFact Fact
-			if etcdEvent.Kv != nil {
-				currentFact = Fact{
-					Key:            etcdStore.unprefixedKey(string(etcdEvent.Kv.Key)),
-					Value:          etcdEvent.Kv.Value,
-					Revision:       etcdEvent.Kv.ModRevision,
-					CreateRevision: etcdEvent.Kv.CreateRevision,
-					LeaseID:        int64(etcdEvent.Kv.Lease),
-				}
-			}
-
-			var previousFact *Fact
-			if etcdEvent.PrevKv != nil {
-				previousFact = &Fact{
-					Key:            etcdStore.unprefixedKey(string(etcdEvent.PrevKv.Key)),
-					Value:          etcdEvent.PrevKv.Value,
-					Revision:       etcdEvent.PrevKv.ModRevision,
-					CreateRevision: etcdEvent.PrevKv.CreateRevision,
-					LeaseID:        int64(etcdEvent.PrevKv.Lease),
-				}
-			}
-
-			event := Event{
-				Type: eventType,
-				Fact: currentFact,
-				Prev: previousFact,
-			}
-
-			overflowWasOwed := eventsDropped
-			var eventDropped bool
-			eventsDropped, eventDropped = deliverWatchEvent(bufferedWatchChannel(outputChannel), event, overflowWasOwed)
-			if eventDropped && !overflowWasOwed {
-				logging.Default().Warn("etcd watch event dropped (channel buffer full)", "key", currentFact.Key)
-			}
+		case owedMarkerChannel <- Event{Type: EventOverflow}:
+			overflowOwed = false // the gap is closed; the next drop starts a new one
 		}
 	}
+}
+
+// forwardEtcdWatchResponse delivers one etcd watch response through
+// deliverWatchEvent and returns whether a marker is still owed and whether
+// the watch ended: compaction (after a blocking EventCompacted) or cancellation.
+func (etcdStore *EtcdStore) forwardEtcdWatchResponse(watchResponse clientv3.WatchResponse, outputChannel chan Event, overflowOwed bool) (stillOwed bool, watchEnded bool) {
+	if watchResponse.CompactRevision > 0 {
+		outputChannel <- Event{Type: EventCompacted}
+		return overflowOwed, true
+	}
+	if watchResponse.Canceled {
+		if watchResponse.Err() != nil {
+			logging.Default().Warn("etcd watch cancelled with error", "error", watchResponse.Err().Error())
+		}
+		return overflowOwed, true
+	}
+	for _, etcdEvent := range watchResponse.Events {
+		event := etcdStore.eventFromEtcdEvent(etcdEvent)
+		overflowWasOwed := overflowOwed
+		var eventDropped bool
+		overflowOwed, eventDropped = deliverWatchEvent(bufferedWatchChannel(outputChannel), event, overflowWasOwed)
+		if eventDropped && !overflowWasOwed {
+			logging.Default().Warn("etcd watch event dropped (channel buffer full)", "key", event.Fact.Key)
+		}
+	}
+	return overflowOwed, false
+}
+
+// eventFromEtcdEvent translates one etcd watch event into a CCattler Event,
+// with the store's namespace prefix stripped from the current and previous keys.
+func (etcdStore *EtcdStore) eventFromEtcdEvent(etcdEvent *clientv3.Event) Event {
+	eventType := EventDelete
+	if etcdEvent.IsCreate() || etcdEvent.IsModify() {
+		eventType = EventPut
+	}
+	var currentFact Fact
+	if etcdEvent.Kv != nil {
+		currentFact = Fact{
+			Key:            etcdStore.unprefixedKey(string(etcdEvent.Kv.Key)),
+			Value:          etcdEvent.Kv.Value,
+			Revision:       etcdEvent.Kv.ModRevision,
+			CreateRevision: etcdEvent.Kv.CreateRevision,
+			LeaseID:        int64(etcdEvent.Kv.Lease),
+		}
+	}
+	var previousFact *Fact
+	if etcdEvent.PrevKv != nil {
+		previousFact = &Fact{
+			Key:            etcdStore.unprefixedKey(string(etcdEvent.PrevKv.Key)),
+			Value:          etcdEvent.PrevKv.Value,
+			Revision:       etcdEvent.PrevKv.ModRevision,
+			CreateRevision: etcdEvent.PrevKv.CreateRevision,
+			LeaseID:        int64(etcdEvent.PrevKv.Lease),
+		}
+	}
+	return Event{Type: eventType, Fact: currentFact, Prev: previousFact}
 }
 
 // Transaction atomically evaluates the compare preconditions and executes the

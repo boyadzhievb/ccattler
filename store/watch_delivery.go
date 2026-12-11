@@ -3,6 +3,12 @@
 
 package store
 
+// defaultWatchChannelCapacity, 256, is every store's watch channel capacity
+// (M305 D2). At least twice TransactionOperationLimit, so one transaction at
+// the limit reaches a caught-up watcher whole. It does not keep concurrent
+// writes or a slow consumer from overflowing a watch; EventOverflow reports that.
+const defaultWatchChannelCapacity = 2 * TransactionOperationLimit
+
 // watchEventSender sends one event to a watch consumer without blocking.
 type watchEventSender interface {
 	// trySend delivers event and reports false when the consumer's buffer is full.
@@ -22,12 +28,20 @@ func (watchChannel bufferedWatchChannel) trySend(event Event) bool {
 	}
 }
 
+// sendOwedOverflowMarker sends only the owed EventOverflow marker, without
+// blocking, and reports whether it went in. Used by deliverWatchEvent and by
+// the memory store's retry loop, so an owed marker arrives without a later
+// write (M305 D1); the caller clears its owed state when this returns true.
+func sendOwedOverflowMarker(sender watchEventSender) bool {
+	return sender.trySend(Event{Type: EventOverflow})
+}
+
 // deliverWatchEvent sends event after an owed EventOverflow marker. While the
 // marker is owed and cannot be sent, event is dropped too and the marker stays
-// owed, so no event reaches the consumer before it learns of the loss (M230).
+// owed (M230); it also arrives without a later event (sendOwedOverflowMarker).
 // Returns whether the marker is still owed and whether event was dropped.
 func deliverWatchEvent(sender watchEventSender, event Event, overflowOwed bool) (stillOwed bool, eventDropped bool) {
-	if overflowOwed && !sender.trySend(Event{Type: EventOverflow}) {
+	if overflowOwed && !sendOwedOverflowMarker(sender) {
 		return true, true
 	}
 	if !sender.trySend(event) {

@@ -184,7 +184,8 @@ streamWatchEventsAsSSE :921 → admitWatchEvent :949
           anything else → "events may have been missed; reconnect" (streamClosedEventsMayBeMissed)
     the stores send their own EventOverflow before any later event (store.deliverWatchEvent, used by
     MemoryStore.broadcastEventLocked and EtcdStore.forwardEtcdWatchEvents: while the marker is owed and cannot be
-    sent, the event is dropped too)
+    sent, the event is dropped too), and also on an idle store, without a later write (M305: the memory retry loop,
+    the etcd forwarder's select), so a team watch that missed events ends with the close frame
 handleStatus → buildStatusFromStore(factStore, serviceOwnerStore, …) (api/status.go:185)
 ├── loadStatusFactSnapshot: ScanWithRevision(derived/instance/) = R1 first, then the other scans concurrently
 ├── collectServiceOwners → FilterServiceNamesByTeams (owner "" never matches a team)

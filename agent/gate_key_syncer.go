@@ -288,8 +288,10 @@ func (gateKeySyncer *GateKeySyncer) watchGateTLSFacts(ctx context.Context, chang
 	}
 }
 
-// forwardGateTLSEvents signals changeSignal for gate TLS events until either
-// watch channel closes or ctx is cancelled.
+// forwardGateTLSEvents signals changeSignal for gate TLS events and for every
+// EventOverflow, until either watch channel closes or ctx is cancelled. A
+// marker triggers a full key sync from the current store state and the
+// watches stay open: the syncer is a trigger-only consumer (M305 D5).
 func forwardGateTLSEvents(ctx context.Context, desiredEvents, derivedEvents <-chan store.Event, changeSignal chan<- struct{}) {
 	for {
 		var routeEvent store.Event
@@ -303,7 +305,7 @@ func forwardGateTLSEvents(ctx context.Context, desiredEvents, derivedEvents <-ch
 		if !open {
 			return
 		}
-		if strings.Contains(routeEvent.Fact.Key, gateTLSFactMarker) {
+		if routeEvent.Type == store.EventOverflow || strings.Contains(routeEvent.Fact.Key, gateTLSFactMarker) {
 			signalGateKeyChange(changeSignal)
 		}
 	}

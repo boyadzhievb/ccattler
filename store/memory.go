@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // secretKeyPattern matches /secret/ and everything after it for redaction in log messages.
@@ -35,9 +36,9 @@ type factWatcher struct {
 	// eventChannel is the buffered channel on which matching events are delivered.
 	eventChannel chan Event
 	// overflowDetected is set when an event could not be delivered because
-	// the channel buffer was full. The next successful send delivers an
-	// EventOverflow marker before the real event; while the marker cannot be
-	// sent, later events are dropped too (deliverWatchEvent).
+	// the channel buffer was full. The EventOverflow marker goes in before the
+	// next event that fits, or without a later write through the retry loop
+	// (retryOwedOverflowMarkers); until then later events are dropped too.
 	overflowDetected bool
 }
 
@@ -135,6 +136,9 @@ type MemoryStore struct {
 	eventMutex sync.Mutex
 	// activeWatchers is the list of currently registered watch subscriptions.
 	activeWatchers []factWatcher
+	// overflowMarkerRetryRunning is true while the retry loop for owed
+	// EventOverflow markers runs (M305 D1). Guarded by eventMutex.
+	overflowMarkerRetryRunning bool
 	// eventHistory is a bounded ring buffer of recent events for revision-based
 	// watch replay, closing the gap between Scan and Watch.
 	eventHistory *eventHistoryBuffer
@@ -146,16 +150,13 @@ type MemoryStore struct {
 	closeMutex sync.Mutex
 }
 
-// defaultWatchChannelBufferSize is the per-watcher event channel capacity.
-const defaultWatchChannelBufferSize = 256
-
 // NewMemoryStore creates and returns a new empty in-memory fact store.
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		facts:                  make(map[string]*Fact),
 		keyIndex:               newPrefixTrie(),
 		eventHistory:           newEventHistoryBuffer(defaultEventHistoryCapacity),
-		watchChannelBufferSize: defaultWatchChannelBufferSize,
+		watchChannelBufferSize: defaultWatchChannelCapacity,
 	}
 }
 
@@ -652,5 +653,61 @@ func (memStore *MemoryStore) broadcastEventLocked(event Event) {
 			sanitizedKey = secretKeyPattern.ReplaceAllString(sanitizedKey, "/secret/[REDACTED]")
 			log.Printf("WARNING: watch event dropped for key %s (channel buffer full)", sanitizedKey)
 		}
+		if activeWatcher.overflowDetected {
+			memStore.ensureOverflowMarkerRetryLocked()
+		}
 	}
+}
+
+// overflowMarkerRetryInterval is how often the retry loop offers owed
+// EventOverflow markers; an idle watcher learns of its gap at most this long
+// after it frees a slot (the contract's bound is 2 s, M305 D1).
+const overflowMarkerRetryInterval = 100 * time.Millisecond
+
+// ensureOverflowMarkerRetryLocked starts the retry loop for owed markers when
+// it is not running. Must be called with eventMutex held.
+func (memStore *MemoryStore) ensureOverflowMarkerRetryLocked() {
+	if memStore.overflowMarkerRetryRunning {
+		return
+	}
+	memStore.overflowMarkerRetryRunning = true
+	go memStore.retryOwedOverflowMarkers()
+}
+
+// retryOwedOverflowMarkers offers every owed marker once per
+// overflowMarkerRetryInterval until none is owed or the store is closed. It
+// waits without any lock and takes only eventMutex for each pass, keeping the
+// lock order dataMutex → eventMutex, so it never blocks a write for long.
+func (memStore *MemoryStore) retryOwedOverflowMarkers() {
+	retryTicker := time.NewTicker(overflowMarkerRetryInterval)
+	defer retryTicker.Stop()
+	for range retryTicker.C {
+		if !memStore.sendOwedOverflowMarkersOnce() {
+			return
+		}
+	}
+}
+
+// sendOwedOverflowMarkersOnce is one pass of non-blocking marker sends under
+// eventMutex; a sent marker closes its watcher's gap. It reports whether a
+// marker is still owed; when none is, or the store is closed, it marks the
+// loop stopped under the same lock, so the next drop starts a new one.
+func (memStore *MemoryStore) sendOwedOverflowMarkersOnce() bool {
+	memStore.eventMutex.Lock()
+	defer memStore.eventMutex.Unlock()
+	markerStillOwed := false
+	if !memStore.isClosed.Load() {
+		for watcherIndex := range memStore.activeWatchers {
+			activeWatcher := &memStore.activeWatchers[watcherIndex]
+			if !activeWatcher.overflowDetected {
+				continue
+			}
+			activeWatcher.overflowDetected = !sendOwedOverflowMarker(bufferedWatchChannel(activeWatcher.eventChannel))
+			markerStillOwed = markerStillOwed || activeWatcher.overflowDetected
+		}
+	}
+	if !markerStillOwed {
+		memStore.overflowMarkerRetryRunning = false
+	}
+	return markerStillOwed
 }

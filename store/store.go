@@ -45,8 +45,9 @@ const (
 	// EventDelete indicates a fact was removed from the store.
 	EventDelete
 	// EventOverflow indicates that watch events were dropped because the
-	// channel buffer was full. The consumer should treat this as a hint to
-	// perform a full resync.
+	// channel buffer was full. It arrives once per gap, before any later
+	// event and also without a later write. How each kind of consumer must
+	// react is stated on StateStore.Watch (M298, M305 D5).
 	EventOverflow
 	// EventCompacted indicates that the watch's start revision has been
 	// compacted by the store backend. The consumer must perform a full
@@ -101,9 +102,10 @@ type WatchOption struct {
 	// event is emitted and the channel is closed. MemoryStore delivers the
 	// whole replay when it fits the watch's channel, otherwise only one
 	// EventOverflow, already in the channel when Watch returns, and no
-	// replay event (M298 D4). On EventOverflow, also as the first event, the
-	// consumer must drop the stream and release its watch, discard its
-	// incremental state, resync from a fresh snapshot and open a new watch.
+	// replay event (M298 D4). On EventOverflow, also as the first event, an
+	// incremental consumer must drop the stream and release its watch, discard
+	// its incremental state, resync from a fresh snapshot and open a new watch;
+	// StateStore.Watch states the trigger-only consumer's rule.
 	StartRevision int64
 }
 
@@ -148,12 +150,17 @@ type StateStore interface {
 	// Watch creates a subscription that receives events for changes to the specified
 	// key (or key prefix, if opts.Prefix is true). The returned channel is closed
 	// when the store is closed. If the internal buffer fills, events may be dropped
-	// and an EventOverflow is sent before any later event. A replay from
+	// and one EventOverflow per gap is sent before any later event, and also
+	// without a later write once the consumer frees a slot. A replay from
 	// opts.StartRevision is whole or replaced by one EventOverflow, never partial
-	// (see WatchOption.StartRevision). Consumers MUST treat EventOverflow, also as
-	// the first event, as a broken stream: stop using it and cancel its context,
-	// resync from a fresh snapshot and open a new watch — dropped events must
-	// never cause permanent state drift.
+	// (see WatchOption.StartRevision). On EventOverflow, also as the first event,
+	// a consumer MUST react by its kind, so dropped events never cause drift:
+	//   - incremental (applies event contents to state it holds): drop the stream
+	//     and cancel its context, discard that state, resync from a fresh snapshot
+	//     and open a new watch (M298);
+	//   - trigger-only (uses events only as wake-ups): discard anything buffered
+	//     from events, run a full cycle from a fresh read (no cache or snapshot
+	//     taken before the marker), and it may keep reading the stream (M305 D5).
 	Watch(ctx context.Context, key string, opts WatchOption) (<-chan Event, error)
 
 	// GrantLease creates a new lease with the given time-to-live in seconds.

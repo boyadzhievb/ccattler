@@ -35,14 +35,9 @@ type contractGapKey struct {
 	caseName    string // the case name
 }
 
-// idleOverflowGapReason is what both backends do instead of the idle-store marker.
-const idleOverflowGapReason = "the owed EventOverflow is sent only with a later change, so an idle store never delivers it"
-
-// storeContractKnownGaps lists the open gaps; each case still runs and must fail.
-var storeContractKnownGaps = []storeContractKnownGap{
-	{backendName: string(BackendMemory), caseName: "OverflowMarkerReachesIdleWatcher", milestone: "M305", reason: idleOverflowGapReason},
-	{backendName: string(BackendEtcd), caseName: "OverflowMarkerReachesIdleWatcher", milestone: "M305", reason: idleOverflowGapReason},
-}
+// storeContractKnownGaps lists the open gaps; each case still runs and must
+// fail. None is open: M305 closed the last ones (the idle-store marker).
+var storeContractKnownGaps []storeContractKnownGap
 
 // productionBackendNames returns the names of store.Backends(), against which
 // gap entries are checked (the etcd harness exists only with the tag).

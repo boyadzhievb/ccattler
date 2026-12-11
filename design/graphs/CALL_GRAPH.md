@@ -411,28 +411,52 @@ EtcdStore.Put / Delete / PutWithLease / Transaction
 The test and single-process store follows etcd where a write loop could hide (M266 D3, M298 D4):
 
 ```
-MemoryStore.Put(key, value)                                   :193   [dataMutex]
+MemoryStore.Put(key, value)                                   :194   [dataMutex]
 ├── value unchanged → return the stored revision, no event (as EtcdStore.Put)
 └── applyPut → releaseDataLockAndDeliver([event])
-MemoryStore.Delete(key)                                       :250   [dataMutex] → releaseDataLockAndDeliver([event])
-MemoryStore.Transaction(compares, onSuccess, onFailure)       :447
-├── checkTransactionOperationCount (store/store.go:203): compares + ops > 128 → ErrTransactionTooLarge
+MemoryStore.Delete(key)                                       :251   [dataMutex] → releaseDataLockAndDeliver([event])
+MemoryStore.Transaction(compares, onSuccess, onFailure)       :448
+├── checkTransactionOperationCount (store/store.go:210): compares + ops > 128 → ErrTransactionTooLarge
 ├── [dataMutex] transactionWouldMutateState: any put (unchanged too), a delete of an existing key
 ├── executeTransactionOperations → applyPut per put: new mod revision, same create revision, put event
 └── releaseDataLockAndDeliver(events)
-releaseDataLockAndDeliver(events)                             :621   (M304 2.10: events in revision order)
+releaseDataLockAndDeliver(events)                             :622   (M304 2.10: events in revision order)
 ├── take eventMutex, then release dataMutex   lock order: dataMutex → eventMutex, never the reverse
-└── broadcastEventLocked per event                            :632   history append → deliverWatchEvent per watcher
-MemoryStore.Watch(ctx, key, opts)                             :364   [under eventMutex]
+└── broadcastEventLocked per event                            :633   history append → deliverWatchEvent per watcher
+    └── watcher still owes the marker → ensureOverflowMarkerRetryLocked :669 (starts the loop if not running)
+retryOwedOverflowMarkers                                      :681   [goroutine, one per store, M305 D1]
+└── every overflowMarkerRetryInterval (100 ms, :665), waiting without a lock:
+    sendOwedOverflowMarkersOnce                               :695   [eventMutex only, one non-blocking pass]
+    ├── store closed → no send (Close already closed the channels under eventMutex)
+    ├── per watcher owing a marker: sendOwedOverflowMarker (store/watch_delivery.go:35) → sent clears it
+    └── nothing owed → overflowMarkerRetryRunning = false, loop exits (the next drop starts a new one)
+MemoryStore.Watch(ctx, key, opts)                             :365   [under eventMutex]
+├── channel of watchChannelBufferSize (defaultWatchChannelCapacity = 256, store/watch_delivery.go:10)
 ├── StartRevision older than eventHistory → EventCompacted, channel closed
-├── queueWatchReplay(eventChannel, history, key, prefix)      :405
+├── queueWatchReplay(eventChannel, history, key, prefix)      :406
 │   ├── matching events ≤ cap(eventChannel) → all of them, in order
 │   └── more → one EventOverflow, no replay event (in the channel before Watch returns)
 └── register the watcher; live events via broadcastEventLocked → deliverWatchEvent
-removeWatcher :432 [eventMutex]; Close :588 [closeMutex → eventMutex]
-GrantLease :556 → 0 (no leases, M304 D7); PutWithLease :562 lease ≠ 0 and RenewLease :571 →
-    ungrantedMemoryLeaseError :582; RevokeLease :577 no-op
-SetWatchChannelBufferSize(n)                                  :169   n < 1 → 1 (minimumWatchChannelBufferSize)
+removeWatcher :433 [eventMutex]; Close :589 [closeMutex → eventMutex]
+GrantLease :557 → 0 (no leases, M304 D7); PutWithLease :563 lease ≠ 0 and RenewLease :572 →
+    ungrantedMemoryLeaseError :583; RevokeLease :578 no-op
+SetWatchChannelBufferSize(n)                                  :170   n < 1 → 1 (minimumWatchChannelBufferSize)
+```
+
+## etcd Store Watch Forwarder (store/etcd.go)
+
+```
+EtcdStore.Watch(ctx, key, opts)                               :312
+├── channel of defaultWatchChannelCapacity (256, store/watch_delivery.go:10; M305 D2)
+├── clientv3 Watch(prefixed key, WithPrefix?, WithPrevKV, WithRev(StartRevision)?)
+└── go forwardEtcdWatchEvents                                 :339   [one goroutine per watch, the only sender]
+    └── loop: select (M305 D1)
+        ├── next clientv3 response (closed → return, channel closed)
+        │   └── forwardEtcdWatchResponse                      :366
+        │       ├── CompactRevision > 0 → EventCompacted (blocking send) → return
+        │       ├── Canceled → return
+        │       └── per event: eventFromEtcdEvent :391 → deliverWatchEvent (store/watch_delivery.go:43)
+        └── marker owed → send EventOverflow (a nil channel otherwise) → owed cleared, the gap is closed
 ```
 
 ## Error Propagation Paths

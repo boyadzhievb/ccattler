@@ -502,7 +502,7 @@ release() CAS-deletes leader/controlplane + holder
 | `defaultMaxTotalChangesPerCycle` | 58 | controllers/nodefailure.go:29 | NodeFailure change budget |
 | `defaultMaxNodeStateChangesPerCycle` | 12 | controllers/nodefailure.go:35 | Node state changes per cycle |
 | `defaultEtcdDialTimeout` | 5s | store/etcd.go:23 | etcd connection timeout |
-| `defaultEtcdWatchBuffer` | 64 | store/etcd.go:28 | Watch event channel buffer |
+| `defaultWatchChannelCapacity` | 256 | store/watch_delivery.go:10 | Watch event channel buffer, both stores (M305) |
 | `defaultWriteRatePerSecond` | 500 | store/write_rate_limiter.go:17 | Sustained etcd write rate |
 | `controllerRestartBackoffDelays` | 100ms→30s | controllers/runner.go:62 | Controller restart backoff sequence |
 

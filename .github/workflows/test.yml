@@ -52,6 +52,11 @@ jobs:
       - name: Scheduler snapshot read size at scale (etcd tier, without -race)
         run: go test -count=1 -timeout=5m -tags etcd_integration -run '^TestSchedulerSnapshotReadSizeAtScale$' ./integration/
 
+      # M305: the race detector slows the writer, so only a run without -race
+      # catches a regression of the etcd watch-burst fix (failed 7 of 20 on the base).
+      - name: Store resync after compaction, repeated (etcd tier, without -race)
+        run: go test -count=10 -timeout=5m -tags etcd_integration -run '^TestStoreContract$/^etcd$/^ResyncAfterCompactionConverges$' ./store/
+
   lint:
     runs-on: ubuntu-latest
     steps:

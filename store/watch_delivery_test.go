@@ -83,3 +83,44 @@ func TestMemoryWatchSendsOverflowBeforeNextEvent(t *testing.T) {
 		t.Errorf("event after the marker is %q, want k/after", nextEvent.Fact.Key)
 	}
 }
+
+// TestSendOwedOverflowMarkerOncePerGap: the marker-only send (M305 D1) is
+// refused while the channel is full and goes in once a slot frees. After it,
+// the gap is closed: a later event goes in without a second marker, so the
+// channel holds exactly one marker for the gap, after the held events.
+func TestSendOwedOverflowMarkerOncePerGap(t *testing.T) {
+	const channelCapacity = 4
+	watchChannel := make(bufferedWatchChannel, channelCapacity)
+	overflowOwed := false
+	for writeIndex := range channelCapacity + 1 { // the last event is dropped
+		overflowOwed, _ = deliverWatchEvent(watchChannel, Event{Type: EventPut, Fact: Fact{Key: "k/" + strconv.Itoa(writeIndex)}}, overflowOwed)
+	}
+	if !overflowOwed {
+		t.Fatal("no marker owed after the channel overflowed")
+	}
+	if sendOwedOverflowMarker(watchChannel) {
+		t.Fatal("marker sent while the channel is full")
+	}
+	firstHeld, secondHeld := <-watchChannel, <-watchChannel
+	if !sendOwedOverflowMarker(watchChannel) {
+		t.Fatal("marker refused after two slots freed")
+	}
+	overflowOwed = false
+	overflowOwed, laterDropped := deliverWatchEvent(watchChannel, Event{Type: EventPut, Fact: Fact{Key: "k/later"}}, overflowOwed)
+	if overflowOwed || laterDropped {
+		t.Fatalf("later event: marker owed %v, dropped %v; want neither", overflowOwed, laterDropped)
+	}
+	close(watchChannel)
+	receivedKeys := []string{firstHeld.Fact.Key, secondHeld.Fact.Key}
+	for receivedEvent := range watchChannel {
+		if receivedEvent.Type == EventOverflow {
+			receivedKeys = append(receivedKeys, "marker")
+			continue
+		}
+		receivedKeys = append(receivedKeys, receivedEvent.Fact.Key)
+	}
+	wantKeys := []string{"k/0", "k/1", "k/2", "k/3", "marker", "k/later"}
+	if !slices.Equal(receivedKeys, wantKeys) {
+		t.Errorf("received %q, want %q", receivedKeys, wantKeys)
+	}
+}

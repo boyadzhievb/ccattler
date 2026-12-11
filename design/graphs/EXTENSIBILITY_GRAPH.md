@@ -430,9 +430,10 @@ for a listed backend without a case).
 
 | Constant | Value | File:Line |
 |---|---|---|
-| `defaultEventHistoryCapacity` | `4096` | `store/memory.go:47` |
-| `defaultWatchChannelBufferSize` | `256` | `store/memory.go:150` |
-| `TransactionOperationLimit` | `128` (compares + operations; both stores refuse more with `ErrTransactionTooLarge` (`:193`) via `checkTransactionOperationCount`, `store/store.go:203`) | `store/store.go:198` |
+| `defaultEventHistoryCapacity` | `4096` | `store/memory.go:48` |
+| `defaultWatchChannelCapacity` | `256` (both stores' watch channels, `2 × TransactionOperationLimit`, M305) | `store/watch_delivery.go:10` |
+| `overflowMarkerRetryInterval` | `100ms` (memory store's owed-marker retry, M305) | `store/memory.go:665` |
+| `TransactionOperationLimit` | `128` (compares + operations; both stores refuse more with `ErrTransactionTooLarge` (`:200`) via `checkTransactionOperationCount`, `store/store.go:210`) | `store/store.go:205` |
 
 MemoryStore locking (lock order dataMutex → eventMutex): [CALL_GRAPH.md](CALL_GRAPH.md) "Memory Store Transactions
 and Watch Replay".

@@ -43,7 +43,13 @@ the harnesses differ. A harness declares whether its backend has leases; the lea
 
 **Known gaps** are entries in `store/contract_gaps_test.go`: backend, case, milestone and reason. The case still runs
 and must fail; its log names the milestone. When the gap closes, the suite fails until the entry is removed
-(`TestStoreContractKnownGapsAreStrict`). Entries are validated against `store.Backends()` and the case table.
+(`TestStoreContractKnownGapsAreStrict`). Entries are validated against `store.Backends()` and the case table. No gap
+is open: M305 closed the last ones (the overflow marker on an idle store).
+
+**Watch consumers** (M305 D6): `store/TestEveryProductionWatchConsumerIsClassified` finds, by Go AST, every production
+point that acquires a store watch, directly or through a helper returning `<-chan store.Event`, and fails on one its
+inventory does not list as `incremental`, `trigger-only` or `API stream` with an owner and a behavioural test. It also
+checks the "Watch consumers" table in `design/graphs/CALL_GRAPH.md` against the inventory.
 
 **Running the etcd tier locally:** download the pinned etcd release (v3.5.16, the version the deploy cluster runs;
 URL and SHA-256 in `.github/workflows/test.yml`), then
@@ -57,6 +63,11 @@ ETCD_BIN=/path/to/etcd go test -tags etcd_integration ./store/ -run 'TestStoreCo
 only without the race detector (`etcd_integration && !race`): its simulated cluster never converges under `-race`.
 CI runs it in its own `test` job step,
 `go test -count=1 -timeout=5m -tags etcd_integration -run '^TestSchedulerSnapshotReadSizeAtScale$' ./integration/`.
+
+`ResyncAfterCompactionConverges` on etcd also runs 10 times without `-race` in its own step (M305),
+`go test -count=10 -timeout=5m -tags etcd_integration -run '^TestStoreContract$/^etcd$/^ResyncAfterCompactionConverges$' ./store/`.
+Its writer is unlimited, and the race detector slows the writer enough that a regression of etcd's watch-burst
+handling never shows under `-race` (on the M305 base it failed 7 of 20 runs without `-race`, none with it).
 
 Without `ETCD_BIN` the harness uses `etcd` on `PATH`; with neither, tagged tests fail with a message naming
 `ETCD_BIN` (they never skip). Each test gets its own etcd on loopback ports and a temporary data directory.

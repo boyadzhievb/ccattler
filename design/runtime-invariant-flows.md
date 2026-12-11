@@ -2161,5 +2161,32 @@ scanFactsForController(ctx, controller)
   one-transaction deletion and `derived/instance/` after it, then wrote unplaced facts for a removed instance.
 - **Not yet guaranteed (the rest of the contract):** C2, a commit that fails when a read-only input changed after
   the read (M269); C3, absence guards (M180); C4, no unchanged writes (M266, M298); C5, budgets (M269); C6, leader
-  fencing (M180); C7, fair retries (M269); C8, convergence after compaction or watch loss (store contract suite on real etcd, M304).
+  fencing (M180); C7, fair retries (M269); C8, convergence after compaction or watch loss (store contract suite on real etcd, M304; how a consumer learns of lost events: [Flow 39](#flow-39-a-watch-consumer-learns-of-lost-events-m305)).
 - Behaviour: `openspec/specs/reconciliation-consistency`. Calls: [graphs/CONTROLLER_DATA_FLOW_GRAPH.md](graphs/CONTROLLER_DATA_FLOW_GRAPH.md) §1.
+
+## Flow 39: A watch consumer learns of lost events (M305)
+
+**Chain:** write → watch delivery (memory: the writer's goroutine under `eventMutex`; etcd: the watch's forwarder
+goroutine) → `deliverWatchEvent` (store/watch_delivery.go) → the consumer's channel → the consumer's reaction by kind.
+
+```
+write → delivery (memory: writer goroutine under eventMutex; etcd: forwarder goroutine)
+  channel has room, nothing owed → event
+  channel full → drop, marker owed; later events dropped while owed
+  marker owed + room → marker (memory: next event or retry loop ≤ 100 ms; etcd: next response or select send)
+consumer: EventOverflow → trigger-only (runner, agent, keyring codec, gate key syncer): discard event-built
+          buffers, full cycle from a fresh read, keep reading (D5); incremental (projector): rescan and rewatch;
+          team watch: close frame "events may have been missed; reconnect"
+```
+
+- **What must hold:** a consumer never reads a change committed after a dropped one without first reading
+  `EventOverflow`, and it reads that marker without a further write: one marker per gap, after the events its channel
+  held. Both stores' watch channels hold `defaultWatchChannelCapacity` (256, twice `TransactionOperationLimit`), so one
+  transaction at the limit reaches a caught-up watcher whole.
+- **What must NOT happen:** a team stream that stays open and silently stale after a drop (the M298 "known limit"),
+  or a trigger-only consumer whose marker cycle reuses a cache or a snapshot taken before the missed commit.
+- **Not covered here:** the API watch streams (`/api/watch` at cluster scope, `/api/events?follow`,
+  `/api/audit?follow`) skip or ignore the marker: M310.
+- Behaviour: `openspec/specs/fact-store-contract`, `openspec/specs/fact-store-watches`. Calls:
+  [graphs/CALL_GRAPH.md](graphs/CALL_GRAPH.md) "Memory Store Transactions and Watch Replay", "etcd Store Watch
+  Forwarder" and "Watch consumers".
