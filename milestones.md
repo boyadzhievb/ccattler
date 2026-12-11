@@ -232,14 +232,38 @@ of the drop. Controllers are covered by the runner's forced full reconcile every
   same case (`ResyncAfterCompactionConverges`) with a writer that has no limit converges on both stores, and the two
   M305 gap entries are removed.
 
-Change: [`idle-watch-overflow-marker`](openspec/changes/idle-watch-overflow-marker/), proposed 2026-12-11, waiting
-for the user's go.
+Change: [`idle-watch-overflow-marker`](openspec/changes/idle-watch-overflow-marker/), proposed 2026-12-11.
+**Approved by the user on 2026-12-11** with conditions, recorded in the change's design.md. The gate key syncer
+fix (D5) waits for the user's confirmation.
 - Both stores retry an owed marker by themselves: the memory store in one loop under `eventMutex`, etcd in its
   forwarder's `select`.
 - Both stores get one watch channel capacity of 256, so a 128-operation transaction fits a caught-up watch.
 - The gap entries are removed.
-- Out of scope: the API watch multiplexer has the same copy of the rule, but its consumers ignore the signal, so a
-  cluster-scope `cca watch` never learns of missed events. It is to be proposed as its own bug.
+- The consumer contract names incremental consumers (drop the stream and resync, M298) and trigger-only consumers
+  (a full cycle on every marker, may keep the stream), each with tests.
+- Out of scope: the API watch streams, filed as M310.
+
+### Phase 310 — API Watch Streams Hide Missed Events (M310, bug)
+
+Found 2026-12-11 while proposing M305. **Order (user decision 2026-12-11):** right after M305 in the bug queue,
+before bundle 3. This is the API layer's own responsibility to keep the store contract, not another store fix.
+- **The multiplexer** (`api/watch_multiplexer.go`, `watchSubscriber.deliverEvent`) has its own copy of the "marker
+  only with the next event" rule. A subscriber whose 64-slot buffer filled learns of the drop only when another event
+  arrives under the multiplexer's prefix.
+- **Its consumers ignore the signal:**
+  - cluster-scope `/api/watch` skips missed-event signals by design (`admitWatchEvent`, api/server.go:951), so
+    `cca watch` never learns it missed events, idle store or not;
+  - `/api/events?follow` (api/server.go:1638) does not check for them and silently continues.
+- **Wanted (user decision 2026-12-11):**
+  - cluster-scope `/api/watch`: the signal reaches the client, and `cca watch` reports the discontinuity and exits
+    non-zero, or performs a resync defined in the proposal;
+  - `/api/events?follow` must not continue silently after losing events;
+  - idle-store tests: cause a multiplexer overflow, stop all writes, and the consumer still learns it missed events.
+    Also test recovery or the end of the stream under later writes.
+- **Also found (candidate, scope decided at the proposal):** `/api/audit?follow` (api/server.go:1458) reads the store
+  directly; a marker fails to decode as an audit entry and is skipped.
+
+To be proposed as an OpenSpec change after M305.
 
 ### Phase 289 — Clusters Set Up by Hand Have No Overlay Between Nodes (M289, bug)
 
@@ -1297,7 +1321,7 @@ deliberate exception to the order above: a confirmed confidentiality leak, built
 stays after the open bugs. **M304 and M305 go next, before bundle 3** (user decision 2026-12-10, a deliberate
 exception to bugs first: shared contract suites catch mismatches between implementations before they become more
 bugs). M306–M309 (one contract suite per further component) follow as separate work, scheduled by their dependencies
-and test infrastructure.
+and test infrastructure. **M310 goes right after M305, before bundle 3** (user decision 2026-12-11).
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
@@ -1330,6 +1354,7 @@ After the bundles: M264, M302, M300, then M281.
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
 | M305 — An Idle Store Never Reports Lost Watch Events | 305 | Bug fix (found in M298, 2026-12-10): a watcher whose last event was dropped learned of the drop only when another write arrived under its prefix, so on an idle store it never did; the overflow marker now reaches the watcher within a bounded time on both stores. |
+| M310 — API Watch Streams Hide Missed Events | 310 | Bug fix (found proposing M305, 2026-12-11): the API watch multiplexer sent its missed-events signal only with the next event, and cluster-scope `/api/watch` and `/api/events?follow` dropped the signal, so `cca watch` and event followers continued silently after losing events; the API streams now report the gap to the client. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
 | M242 — Names the DSL Accepts Are Refused Elsewhere | 242 | Bug fix (found in the M238 reviews): names the configuration language accepts for services and jobs (dots, colons, underscores, uppercase) produced instance IDs that secret delivery and the container runtime refused; one naming rule is now enforced when a configuration is applied. |

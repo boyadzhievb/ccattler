@@ -32,20 +32,31 @@ The user ordered it right after M304 and before bug bundle 3 (2026-12-10).
   - So a transaction at the operation limit (128) reaches a watcher that had read everything, whole and without
     `EventOverflow`, on both stores.
   - Today an etcd watch can overflow on a single transaction of more than 64 changes under its prefix.
+  - This covers one transaction reaching a caught-up watcher only. Concurrent writes or a slow consumer can still
+    overflow a watch, and the marker then tells the consumer.
 - **The two M305 known-gap entries are removed.** M304's compaction-resync case writes without a limit and must
   converge on both stores.
+- **The consumer contract names two kinds of consumer** (the user's M298 clarification, design D5).
+  - An incremental consumer, which applies event contents to state it holds, drops the stream and resyncs (M298).
+  - A trigger-only consumer, which reads the full state in every cycle (the runner, the agent, the keyring codec and
+    the gate key syncer), runs a full cycle on every marker and may keep the stream.
+  - `store/store.go` states both rules instead of one rule for every consumer, and each trigger-only consumer gets a
+    test.
+- **The gate key syncer reacts to the marker** (found while checking the contract; waits for the user's
+  confirmation). Today it ignores it, because it looks only at TLS fact keys, and a marker has no key; its 5-minute
+  fallback fetch bounds the delay.
 - **Not changed:** delivery stays non-blocking and every buffer stays bounded. A consumer that falls further behind
-  than its channel still gets `EventOverflow` and resyncs; this change makes sure it is told. No new event type, and
-  no change to how consumers react to the marker.
+  than its channel still gets `EventOverflow` and resyncs; this change makes sure it is told. No new event type.
 
 Out of scope:
-- **The API watch multiplexer** (`api/watch_multiplexer.go`, `deliverEvent`).
-  - It has its own copy of the "marker with the next event" rule, found while writing this proposal.
-  - Its two consumers ignore the signal anyway. A cluster-scope `/api/watch` skips missed-event signals by design
+- **The API watch streams: M310**, filed on 2026-12-11 as its own bug, right after M305.
+  - The API watch multiplexer (`api/watch_multiplexer.go`, `deliverEvent`) has its own copy of the "marker with the
+    next event" rule.
+  - Its consumers ignore the signal anyway. A cluster-scope `/api/watch` skips missed-event signals by design
     (`admitWatchEvent`, api/server.go:951), and `/api/events?follow` does not check for them. So a cluster-scope
     `cca watch` never learns of missed events, idle or not.
-  - Fixing the multiplexer alone would change nothing observable. Both parts are proposed to the user as their own
-    bug milestone.
+  - `/api/audit?follow` (api/server.go:1458) reads the store directly and skips the marker too. It is listed in M310
+    as a candidate.
 - etcd progress notifications or Kubernetes-style bookmarks: periodic revision events to every watcher (see the
   design for why).
 - A bounded queue in etcd's forwarder for bursts larger than one transaction.
@@ -66,10 +77,11 @@ closing the watch: the signal must reach the consumer even when no further event
 How it is proven done:
 - the contract case `OverflowMarkerReachesIdleWatcher` passes on both backends with its gap entries removed;
 - `ResyncAfterCompactionConverges` passes with an unlimited writer on both backends;
-- the new cases `OverflowMarkerReachesIdleWatcherAgain` and `TransactionAtLimitReachesCaughtUpWatcher` pass on
-  both backends;
+- the new cases `OverflowMarkerReachesIdleWatcherAgain` (two gaps with an idle interval between them),
+  `OverflowMarkerSentOncePerGap` and `TransactionAtLimitReachesCaughtUpWatcher` pass on both backends;
 - the new API test `TestTeamWatchEndsOnIdleStoreAfterMissedEvents` passes: a team watch that missed events on an
   idle store ends with its close frame;
+- one test per trigger-only consumer shows a full cycle after every marker;
 - the tagged `-race` CI run passes;
 - a full Deploy Testbed run closes the milestone.
 
@@ -88,6 +100,7 @@ None.
   - New: one transaction's changes reach a caught-up watcher whole.
   - "A known gap is explicit and strict": its "gap still open" scenario no longer uses the M305 entry as its
     example.
+- `fact-store-watches`: new requirement "A trigger-only consumer runs a full cycle on every overflow marker".
 - `service-ownership`: "A forced end of a team watch is reported to the client" also covers a missed event on an
   idle store.
 
@@ -97,11 +110,13 @@ None.
   - `store/watch_delivery.go`: the shared rule gains the marker-only retry;
   - `store/memory.go`: retrying owed markers, and the capacity constant;
   - `store/etcd.go`: `forwardEtcdWatchEvents` and the capacity;
-  - `store/store.go`: the `EventOverflow` and `Watch` comments.
+  - `store/store.go`: the `EventOverflow` and `Watch` comments state the two consumer rules;
+  - `agent/gate_key_syncer.go`: `forwardGateTLSEvents` signals on a marker (if the user confirms).
 - **Tests:**
-  - `store/contract_watch_test.go`: the resync writer's limit is removed, and the two new cases are added;
+  - `store/contract_watch_test.go`: the resync writer's limit is removed, and the three new cases are added;
   - `store/contract_gaps_test.go`: the entries are removed;
-  - a new team-watch test in `api/`.
+  - a new team-watch test in `api/`;
+  - trigger-only consumer tests in `controllers/`, `agent/` and `security/`.
 - **Docs:**
   - a new flow in `design/runtime-invariant-flows.md` for watch loss;
   - `design/graphs/CALL_GRAPH.md` (the memory store watch section, and the etcd store section if it lists the
