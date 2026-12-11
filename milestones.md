@@ -232,7 +232,14 @@ of the drop. Controllers are covered by the runner's forced full reconcile every
   same case (`ResyncAfterCompactionConverges`) with a writer that has no limit converges on both stores, and the two
   M305 gap entries are removed.
 
-To be proposed as an OpenSpec change.
+Change: [`idle-watch-overflow-marker`](openspec/changes/idle-watch-overflow-marker/), proposed 2026-12-11, waiting
+for the user's go.
+- Both stores retry an owed marker by themselves: the memory store in one loop under `eventMutex`, etcd in its
+  forwarder's `select`.
+- Both stores get one watch channel capacity of 256, so a 128-operation transaction fits a caught-up watch.
+- The gap entries are removed.
+- Out of scope: the API watch multiplexer has the same copy of the rule, but its consumers ignore the signal, so a
+  cluster-scope `cca watch` never learns of missed events. It is to be proposed as its own bug.
 
 ### Phase 289 — Clusters Set Up by Hand Have No Overlay Between Nodes (M289, bug)
 
