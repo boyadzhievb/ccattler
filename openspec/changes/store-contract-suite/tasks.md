@@ -499,6 +499,63 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
   - The reviewer runs the new tests on the base commit and confirms they fail there.
   - Record each finding as fixed or rejected with one line of reasoning. Stop after each round for the user; at most
     2 rounds.
+
+  **Round 1 (2026-12-11, on fe20385..1fb9c54).** Opus high. Reports are in
+  `~/.claude/projects/-home-bozhan-REPOS-ccattler/handoff/m304/review1_{correctness,security,patterns}.md`.
+  - **Security audit:** pass, with no findings.
+    - On etcd, the keyring reporter is unchanged.
+    - On the memory store, a replica report cannot outlive its replica: the store is in-process and starts empty.
+    - An unknown or empty `--store` is refused in all three places.
+    - CI checks the etcd checksum before extracting it.
+    - `store/etcdtest` never reaches production builds.
+  - **Correctness:** request changes, with one Medium in the tests and no product defect.
+    - Lock order is clean, and `WatchOrdersConcurrentWriters` passed 200 of 200 runs under `-race` at HEAD.
+    - All 32 production `Transaction` call sites stay at 128 operations or fewer.
+    - Codex was unavailable because of its usage limit; it was tried once.
+    - Red on base confirmed: every new test fails on fe20385 as recorded in 1.3–1.8. Memory
+      `WatchOrdersConcurrentWriters` failed 48 of 100 runs under `-race`, raised by a load the reviewer ran at the same
+      time.
+  - **Patterns:** request changes. All four D3 conditions hold, D1 is the single list, and CALL_GRAPH and CI_GRAPH
+    match the code.
+
+  Findings, each verified in the code by the main session. The proposed action awaits the user's go.
+  - **C1 (Medium):** `receiveWithin` (store/contract_watch_test.go:167) returns `open == false` on a timeout as well
+    as on a close.
+    - `ClosedStoreRefusesWork` (contract_lease_test.go:193) and `WatchFromCompactedRevisionIsCompacted`
+      (contract_watch_test.go:363) therefore pass when a channel never closes. The reviewer showed this by removing
+      both `close` calls in `MemoryStore`; the cases still passed.
+    - The base `TestCloseStopsWatchers` and the base compacted-watch conformance test both used a blocking receive.
+      This breaks D5.
+    - Proposed: fix, using a helper that tells closed from timed out and fails on a timeout.
+  - **P-M1 (must):** the two refused-transaction calls (contract_test.go:638, :668) ignore `succeeded`. The base
+    `TestTransactionTooLargeIsRejected` asserted `!succeeded`. This breaks D5. Proposed: fix.
+  - **P-O6:** `SnapshotReadSeesOneRevision` runs 1 transactional writer on 2 keys. The moved
+    `TestScanWithRevisionConsistency` ran 5 writers creating keys, so the case has less contention. This breaks D5.
+    Proposed: fix by restoring the old writer load.
+  - **P-O7:** no contract case replays an overwrite. The moved `TestWatchFromRevisionCapturesGap` and
+    `TestScanThenWatchNoGap` replayed overwrites of existing keys. This breaks D5. Proposed: fix, by adding the
+    overwrite to `WatchFromRevisionReplaysTheGap`.
+  - **P-S1:** the `ErrTransactionTooLarge` and `TransactionOperationLimit` comments (store/memory.go:25-36) still say
+    only MemoryStore enforces the limit. Both stores now use them. Proposed: fix, moving them to store/store.go next to
+    `checkTransactionOperationCount` and updating EXTENSIBILITY_GRAPH:434.
+  - **P-S2:** EXTENSIBILITY_GRAPH:403 places `createStateStoreFromServerConfig` in `store_config.go`; it is in
+    `cmd/cca/helpers.go:160`. Proposed: fix.
+  - **P-S3:** SECRETS_GRAPH line numbers are off. `SealEnvelopeForKey` :111→:112 moved in this diff;
+    `RunKeyringWatch` :163→:172 was already stale before (base :171). Proposed: fix both.
+  - **P-S4:** contract_watch_test.go:80-85 is an inline copy of `releaseInFlightSlot`. Proposed: fix.
+  - **P-S5:** `collectEventsUntil` (contract_watch_test.go:146) nearly duplicates `drainEvents`
+    (conformance_test.go:218), about 17 lines against the 10-line rule. Proposed: fix with one helper.
+  - **P-S6:** `openEtcdContractStore` repeats `createTestEtcdStore` (etcd_test.go:21). Proposed: fix by reusing it.
+  - **P-S7:** the resync writer treats any Delete error as "missing key" (contract_watch_test.go:421). Proposed: fix:
+    `ErrKeyNotFound` releases the slot, and any other error returns.
+  - **P-O2:** `createStateStoreFromServerConfig`'s default branch (cmd/cca/helpers.go:167) would return `(nil, nil)`
+    for a backend added to `Backends()` without a case. That is not reachable today. Proposed: fix with an explicit
+    "no constructor for backend" error, so it fails closed.
+  - Proposed rejections:
+    - **P-O1** raw harness keys: a recorded decision (fe20385).
+    - **P-O3** `ParseBackend` runs 3 times: D1 asked for both flag checks, and the constructor is the last guard.
+    - **P-O4** `productionBackendNames` and **P-O5** the in-flight slot: 2 copies each, below the 3-copy rule.
+    - **P-O8** `controllers/runner.go:43` duplicates the 128 limit: it predates M304 and is not in the diff.
 - [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says
   `full run`, and every daemon starts with `--store etcd`. Record the run ID and result.
 
