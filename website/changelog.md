@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.112.0-beta <Badge type="tip" text="latest" /> {#v1-112-0-beta}
+## v1.113.0-beta <Badge type="tip" text="latest" /> {#v1-113-0-beta}
+
+**2026-12-11** — An Idle Store Never Reports Lost Watch Events.
+
+- **An Idle Store Never Reports Lost Watch Events** (M305) — Bug fix (found in M298, 2026-12-10): a watcher whose last event was dropped learned of the drop only when another write arrived under its prefix, so on an idle store it never did; the overflow marker now reaches the watcher within a bounded time on both stores, one marker per gap. etcd watches hold 256 events like the memory store, so one transaction at the 128-operation limit reaches a caught-up watcher whole. The gate key syncer now runs a full key sync on a missed-events marker instead of waiting up to 5 minutes. Every production watch consumer is classified (incremental, trigger-only or API stream) by a test that fails on an unlisted one, and the unused `store.ChangeStream` is removed.
+
+---
+
+## v1.112.0-beta {#v1-112-0-beta}
 
 **2026-12-11** — Store Contract Suite.
 

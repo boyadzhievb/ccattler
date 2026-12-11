@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M304 — Store Contract Suite (v1.112.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M305 — An Idle Store Never Reports Lost Watch Events (v1.113.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 
