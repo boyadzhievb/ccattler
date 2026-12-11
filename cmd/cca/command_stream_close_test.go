@@ -26,6 +26,41 @@ func startClosingStreamAPI(t *testing.T, sendCloseFrame bool) *httptest.Server {
 	return server
 }
 
+// streamEndedWithoutCloseFrameMessage is what the CLI prints when a stream
+// ends remotely without the server's close frame (M310 D4).
+const streamEndedWithoutCloseFrameMessage = "stream ended unexpectedly without a close frame; reconnect"
+
+// TestStreamCommandsReportEndWithoutCloseFrame: spec api-watch-streams, "The
+// stream ends without a close frame" (M310 D4). A stream that sends one event
+// and then ends with no close frame: cca watch, events --follow and audit
+// --follow print the event, then the message on stderr, and exit 1.
+func TestStreamCommandsReportEndWithoutCloseFrame(t *testing.T) {
+	streamCommands := []struct {
+		name        string   // name is the sub-case name from the spec
+		commandArgs []string // commandArgs are the cca arguments
+	}{
+		{"watch", []string{"watch", "desired"}},
+		{"events --follow", []string{"events", "--follow"}},
+		{"audit --follow", []string{"audit", "--follow"}},
+	}
+	for _, streamCommand := range streamCommands {
+		t.Run(streamCommand.name, func(t *testing.T) {
+			plainEndAPI := startClosingStreamAPI(t, false)
+			environment := []string{"CCA_API=" + plainEndAPI.URL, "CCA_TOKEN=test-token", "HOME=" + t.TempDir()}
+			stdoutContent, stderrContent, exitCode := runCCAWithEnv(t, environment, streamCommand.commandArgs...)
+			if !strings.Contains(stdoutContent, "web") {
+				t.Errorf("the event before the end was not printed:\n%s", stdoutContent)
+			}
+			if !strings.Contains(stderrContent, streamEndedWithoutCloseFrameMessage) {
+				t.Errorf("stderr %q, want %q", stderrContent, streamEndedWithoutCloseFrameMessage)
+			}
+			if exitCode != 1 {
+				t.Errorf("exit %d, want 1", exitCode)
+			}
+		})
+	}
+}
+
 // TestStreamCommandsReportServerClose (M216): when the server ends a stream
 // with its close frame, cca watch, events --follow and audit --follow print
 // the event, then the reason on stderr, and exit 1; a stream that just ends

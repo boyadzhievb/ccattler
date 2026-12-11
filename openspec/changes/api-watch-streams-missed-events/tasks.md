@@ -12,37 +12,88 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
 
 ## 1. Tests first (record each result on the base commit before section 2)
 
-- [ ] 1.1 Write `api/TestClusterWatchEndsOnIdleStoreAfterMissedEvents`: a cluster-scope `/api/watch` through the
+- [x] 1.1 Write `api/TestClusterWatchEndsOnIdleStoreAfterMissedEvents`: a cluster-scope `/api/watch` through the
   multiplexer, a stalled reader, more than a subscriber holds, then no write. Verify on the base: it fails, with no
   close frame (the cluster stream skips the marker, and the multiplexer's marker waits for a later event).
-- [ ] 1.2 Write `api/TestEventStreamEndsOnIdleStoreAfterMissedEvents` (`/api/events/stream`). Verify on the base:
+  Result (2026-12-11, lead-developer; base a33164f): `go test -race -count=1 -run
+  '^TestClusterWatchEndsOnIdleStoreAfterMissedEvents$' ./api/ -v` → FAIL (2.01 s): `idle store:
+  /api/watch?prefix=desired/service/ stayed open 2s after the 64 held events, with no close frame`. Same with
+  `-race -count=3` (3 of 3; all nine api tests together: 27 of 27 runs FAIL in 108 s, each within its 2 s bound,
+  no hang, no race; handoff/m310/section1_results.md).
+- [x] 1.2 Write `api/TestEventStreamEndsOnIdleStoreAfterMissedEvents` (`/api/events/stream`). Verify on the base:
   it fails, with no close frame.
-- [ ] 1.3 Write `api/TestAuditFollowEndsOnIdleStoreAfterMissedEvents` (`/api/audit?follow=true` on its own store
+  Result (2026-12-11, lead-developer; base a33164f): `go test -race -count=1 -run
+  '^TestEventStreamEndsOnIdleStoreAfterMissedEvents$' ./api/ -v` → FAIL (2.01 s): `idle store: /api/events/stream
+  stayed open 2s after the 64 held events, with no close frame`. `-race -count=3`: 3 of 3 FAIL.
+- [x] 1.3 Write `api/TestAuditFollowEndsOnIdleStoreAfterMissedEvents` (`/api/audit?follow=true` on its own store
   watch). Verify on the base: it fails (the marker does not decode and is skipped).
-- [ ] 1.4 Write `api/TestEventStreamsSendNothingAfterMissedEvents` (sub-cases `watch`, `events`, `audit`) with
+  Result (2026-12-11, lead-developer; base a33164f): `go test -race -count=1 -run
+  '^TestAuditFollowEndsOnIdleStoreAfterMissedEvents$' ./api/ -v` → FAIL (2.00 s): `idle store:
+  /api/audit?follow=true stayed open 2s after the 4 held events, with no close frame` (the audit store's watch
+  channel is set to 4 slots). `-race -count=3`: 3 of 3 FAIL.
+- [x] 1.4 Write `api/TestEventStreamsSendNothingAfterMissedEvents` (sub-cases `watch`, `events`, `audit`) with
   numbered facts and a writer that keeps going. Verify on the base: each sub-case fails, with a fact after the gap
   delivered or no close frame.
-- [ ] 1.5 Write `api/TestEventStreamsEndOnStoreMarker` (per stream: `EventOverflow` and `EventCompacted` from the
+  Result (2026-12-11, lead-developer; base a33164f): `go test -race -count=1 -run
+  '^TestEventStreamsSendNothingAfterMissedEvents$' ./api/ -v` → FAIL, every sub-case for both causes. `watch` and
+  `events`: `delivered fact 67, committed after the first missed fact 64` and `stayed open 2s after the held facts,
+  with no close frame`. `audit`: `delivered fact 7, committed after the first missed fact 4`, and no close frame.
+  `-race -count=3`: 9 of 9 sub-cases FAIL.
+- [x] 1.5 Write `api/TestEventStreamsEndOnStoreMarker` (per stream: `EventOverflow` and `EventCompacted` from the
   store watch). Verify on the base: the cluster watch, events and audit sub-cases fail.
-- [ ] 1.6 Write `api/TestEventStreamsEndWhenTheirWatchCloses` (sub-cases `watch`, `events`, `audit`). Verify on the
+  Result (2026-12-11, lead-developer; base a33164f): `go test -race -count=1 -run '^TestEventStreamsEndOnStoreMarker$'
+  ./api/ -v` → FAIL in all six sub-cases (`watch|events|audit` × `overflow|compaction`): `stayed open 2s after the
+  store's <marker> marker, with no close frame` and `delivered facts [0 1], want only fact 0 (fact 1 came after the
+  marker)`. `-race -count=3`: 18 of 18 FAIL.
+- [x] 1.6 Write `api/TestEventStreamsEndWhenTheirWatchCloses` (sub-cases `watch`, `events`, `audit`). Verify on the
   base: each ends without a close frame and fails.
-- [ ] 1.7 Write `api/TestClusterWatchesRecoverWhenTheSharedWatchEnds`, with a store wrapper whose shared watch
+  Result (2026-12-11, lead-developer; base a33164f): `go test -race -count=1 -run
+  '^TestEventStreamsEndWhenTheirWatchCloses$' ./api/ -v` → FAIL in each sub-case, none with a close frame. `audit`
+  ends at once, a bare end of stream (`ended without the close frame (a bare end of stream)`). `watch` and `events`
+  never end (`stayed open 2s after its store watch closed, with no close frame`): on the base the multiplexer's
+  fan-out returns when the store channel closes, but the subscriber channels stay open until the request ends. For
+  these two the base cause is "never ends", not "ends without a frame" as the task says. `-race -count=3`: 9 of 9.
+- [x] 1.7 Write `api/TestClusterWatchesRecoverWhenTheSharedWatchEnds`, with a store wrapper whose shared watch
   channel the test closes. Verify on the base: the earlier streams get no close frame, and the third stream gets
   no event (it joins the dead watcher).
-- [ ] 1.8 Write `api/TestClusterWatchLaggingReaderDoesNotAffectOthers`. Verify on the base: it fails because the
+  Result (2026-12-11, lead-developer; base a33164f): `go test -race -count=1 -run
+  '^TestClusterWatchesRecoverWhenTheSharedWatchEnds$' ./api/ -v` → FAIL (4.00 s): `stream 1` and `stream 2 stayed
+  open 2s after the shared watch ended, with no close frame`; `the third stream received no event within 2s of
+  fact 1 (store watches opened for it: 0; 0 means it joined the ended shared watch)`. `-race -count=3`: 3 of 3.
+- [x] 1.8 Write `api/TestClusterWatchLaggingReaderDoesNotAffectOthers`. Verify on the base: it fails because the
   stalled stream never ends, while the other stream receives every fact. Record that the second half passes.
-- [ ] 1.9 Write `api/TestClusterWatchReceivesTransactionAtLimitWhole` (one 128-operation transaction to a caught-up
+  Result (2026-12-11, lead-developer; base a33164f): `go test -race -count=1 -run
+  '^TestClusterWatchLaggingReaderDoesNotAffectOthers$' ./api/ -v` → FAIL (2.01 s) with exactly one error: `the
+  stalled stream stayed open 2s after its 64 held facts, with no close frame`. The second half passes: the reading
+  stream's checks (all 68 facts in revision order, not ended, no close frame) report nothing. `-race -count=3`: 3
+  of 3, the same single error.
+- [x] 1.9 Write `api/TestClusterWatchReceivesTransactionAtLimitWhole` (one 128-operation transaction to a caught-up
   cluster stream). Verify on the base: it fails with fewer than 128 puts, because the 64-slot subscriber buffer
   overflows.
-- [ ] 1.10 Write `cmd/cca/TestStreamCommandsReportEndWithoutCloseFrame` (sub-cases `watch`, `events --follow`,
+  Result (2026-12-11, lead-developer; base a33164f): `go test -race -count=1 -run
+  '^TestClusterWatchReceivesTransactionAtLimitWhole$' ./api/ -v` → FAIL (2.01 s): `the stream delivered 65 of the
+  transaction's 128 puts: [1 … 65]` (64 buffered plus the one the handler held; the fan-out logged `watch
+  subscriber channel full, dropping event`). `-race -count=3`: 3 of 3.
+- [x] 1.10 Write `cmd/cca/TestStreamCommandsReportEndWithoutCloseFrame` (sub-cases `watch`, `events --follow`,
   `audit --follow`): a stream that sends one event, then ends with no frame.
   - It asserts: the event is printed on stdout; stderr has "stream ended unexpectedly without a close frame;
     reconnect"; the exit code is 1.
   - Verify on the base: exit 0 with no message, so each sub-case fails.
   - Record the approved change to `TestStreamCommandsReportServerClose`'s exit-0 sub-case; change it in 2.5, not here.
-- [ ] 1.11 Add the sub-case `API stream without test fails` to
+  Result (2026-12-11, lead-developer; base a33164f): `go test -count=1 -run
+  '^TestStreamCommandsReportEndWithoutCloseFrame$' ./cmd/cca/ -v` → FAIL in `watch`, `events_--follow` and
+  `audit_--follow`, each with `stderr "", want "stream ended unexpectedly without a close frame; reconnect"` and
+  `exit 0, want 1`; the stdout check (the event `web` printed) passes. `-count=3`: 9 of 9. Approved change recorded,
+  not made: the plain-end check of `TestStreamCommandsReportServerClose` (`want 0`) becomes exit 1 with the new
+  message in 2.5. It is unchanged here and passes on the base (`go test -count=1 -run
+  '^(TestStreamCommandsReportServerClose|TestWatchReportsForcedTeamStreamEnd)$' ./cmd/cca/` → ok).
+- [x] 1.11 Add the sub-case `API stream without test fails` to
   `store/TestEveryProductionWatchConsumerIsClassified`. Verify on the base: it fails, because an `API stream` entry
   without a test is accepted today.
+  Result (2026-12-11, lead-developer; base a33164f): `go test -count=1 -run
+  '^TestEveryProductionWatchConsumerIsClassified$' ./store/ -v` → FAIL only in `API_stream_without_test_fails`:
+  `violations [], want ["entry sample/direct.go consumeDirectly names no behavioural test"]`; the other five
+  sub-cases pass. `-race -count=3`: 3 of 3.
 - [ ] 1.12 Stop point and implementation gate: report every result of section 1, with commands and output, to the
   main session. The main session reruns them on the base and shows them to the user. Section 2 starts only on the
   user's go.

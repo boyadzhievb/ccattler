@@ -739,6 +739,17 @@ func TestEveryProductionWatchConsumerIsClassified(t *testing.T) {
 			t.Errorf("violations %q, want %q", violations, wantViolations)
 		}
 	})
+	t.Run("API stream without test fails", func(t *testing.T) {
+		scanContext := watchScanContext{fileSet: token.NewFileSet(), modulePath: syntheticModulePrefix}
+		sourceFiles := parseSyntheticSources(t, scanContext.fileSet, map[string]string{"sample/direct.go": syntheticDirectWatchSource})
+		untestedStreamEntry := watchConsumerEntry{key: watchConsumerKey{"sample/direct.go", "consumeDirectly"}, kind: watchConsumerAPIStream,
+			owner: "M310"}
+		violations := checkWatchConsumerInventory(scanContext, moduleRoot, sourceFiles, []watchConsumerEntry{untestedStreamEntry})
+		wantViolations := []string{"entry sample/direct.go consumeDirectly names no behavioural test"}
+		if !slices.Equal(violations, wantViolations) {
+			t.Errorf("violations %q, want %q", violations, wantViolations)
+		}
+	})
 	t.Run("graph index matches inventory", func(t *testing.T) {
 		rows, tableError := parseWatchConsumerGraphTable(filepath.Join(moduleRoot, filepath.FromSlash(watchConsumerGraphPath)))
 		if tableError != nil {
