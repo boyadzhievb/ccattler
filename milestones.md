@@ -215,38 +215,6 @@ Decision (2026-11-16): kube-apiserver, etcd, Consul and Vault all stop at startu
   - noted, pre-existing — `--listen ""` and non-TLS `--listen 0.0.0.0:…` only warn
 - [x] Unit tests, Deploy Testbed (run 43836945179 on 5a0751c green: servers and agents start through the new parsers, workers enrol with `cca join`)
 
-### Phase 305 — An Idle Store Never Reports Lost Watch Events (M305, bug)
-
-Found 2026-12-10 in M298 ("Known limit" in the archived design of `agent-unchanged-state-writes`): live delivery on
-both stores, and etcd's replay through the same forwarder, send the overflow marker only before the next event
-(`deliverWatchEvent`). If the dropped event was the last one and the store then stays idle, the watcher never learns
-of the drop. Controllers are covered by the runner's forced full reconcile every 30 s
-(`defaultControllerResyncInterval`); a team watch (`tenant.OpenTeamFactStream`) is not.
-- **Wanted:** the marker reaches the watcher within a bounded time without a further write, on both stores. Prior
-  art: etcd progress notifications (`WithProgressNotify`), Kubernetes watch bookmarks.
-- **Order (user decision 2026-12-10):** right after M304; its failing test is written first in M304's store
-  contract suite, so it runs against both stores.
-- **Also seen in M304 (user decision 2026-12-10):** etcd's watch forwarder (`store/etcd.go`, `forwardEtcdWatchEvents`)
-  drops events from a catch-up burst when the 64-slot channel is full, even while the consumer reads. When the writer
-  then stops, the owed marker never comes, so M304's compaction-resync case limits its writer. **Wanted here:** the
-  same case (`ResyncAfterCompactionConverges`) with a writer that has no limit converges on both stores, and the two
-  M305 gap entries are removed.
-
-Change: [`idle-watch-overflow-marker`](openspec/changes/idle-watch-overflow-marker/), proposed 2026-12-11.
-**Approved by the user on 2026-12-11** with conditions, recorded in the change's design.md, including:
-- the gate key syncer fix (D5);
-- every production watch consumer classified by a Go AST test, with a "Watch consumers" index in CALL_GRAPH.md
-  checked against it (D6).
-
-Implementation started on 2026-12-11 with the `lead-developer` subagent.
-- Both stores retry an owed marker by themselves: the memory store in one loop under `eventMutex`, etcd in its
-  forwarder's `select`.
-- Both stores get one watch channel capacity of 256, so a 128-operation transaction fits a caught-up watch.
-- The gap entries are removed.
-- The consumer contract names incremental consumers (drop the stream and resync, M298) and trigger-only consumers
-  (a full cycle on every marker, may keep the stream), each with tests.
-- Out of scope: the API watch streams, filed as M310.
-
 ### Phase 310 — API Watch Streams Hide Missed Events (M310, bug)
 
 Found 2026-12-11 while proposing M305. **Order (user decision 2026-12-11):** right after M305 in the bug queue,
@@ -1357,7 +1325,6 @@ After the bundles: M264, M302, M300, then M281.
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
-| M305 — An Idle Store Never Reports Lost Watch Events | 305 | Bug fix (found in M298, 2026-12-10): a watcher whose last event was dropped learned of the drop only when another write arrived under its prefix, so on an idle store it never did; the overflow marker now reaches the watcher within a bounded time on both stores, one marker per gap. etcd watches hold 256 events like the memory store, so one transaction at the 128-operation limit reaches a caught-up watcher whole. The gate key syncer now runs a full key sync on a missed-events marker instead of waiting up to 5 minutes. Every production watch consumer is classified (incremental, trigger-only or API stream) by a test that fails on an unlisted one, and the unused `store.ChangeStream` is removed. |
 | M310 — API Watch Streams Hide Missed Events | 310 | Bug fix (found proposing M305, 2026-12-11): the API watch multiplexer sent its missed-events signal only with the next event, and cluster-scope `/api/watch` and `/api/events?follow` dropped the signal, so `cca watch` and event followers continued silently after losing events; the API streams now report the gap to the client. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |

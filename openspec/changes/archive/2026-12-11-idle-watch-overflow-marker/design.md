@@ -349,3 +349,8 @@ etcd transaction limit are not affected.
   - Two adjacent markers can be two distinct gaps, when the first marker took the only freed slot; that is not
     duplicate delivery (D1 property 4).
   - Implementation starts with the `lead-developer` subagent.
+- **2026-12-11, at the archive (the user, "a"):** the overflow requirement in `fact-store-contract` was 538
+  characters, over the 500 that `openspec validate --specs --strict` allows. The change itself validated, since the
+  length is not checked on a modified requirement.
+  - The requirement text is shortened to 389 characters with the same meaning, in the delta and the main spec.
+  - The scenarios and their tests are unchanged.

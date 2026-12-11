@@ -2671,6 +2671,60 @@ Change: [`store-contract-suite`](openspec/changes/archive/2026-12-11-store-contr
     Debian 12, Ubuntu 24.04, RHEL 9 and **macOS**. That covers the macOS install that v1.111.0-beta could not run.
     Push runs on 3f2e941 passed: Test, CodeQL, Trivy and Pages.
 
+### Phase 305 — An Idle Store Never Reports Lost Watch Events (M305, bug)
+
+Found 2026-12-10 in M298 ("Known limit" in the archived design of `agent-unchanged-state-writes`): live delivery on
+both stores, and etcd's replay through the same forwarder, send the overflow marker only before the next event
+(`deliverWatchEvent`). If the dropped event was the last one and the store then stays idle, the watcher never learns
+of the drop. Controllers are covered by the runner's forced full reconcile every 30 s
+(`defaultControllerResyncInterval`); a team watch (`tenant.OpenTeamFactStream`) is not.
+- **Wanted:** the marker reaches the watcher within a bounded time without a further write, on both stores. Prior
+  art: etcd progress notifications (`WithProgressNotify`), Kubernetes watch bookmarks.
+- **Order (user decision 2026-12-10):** right after M304; its failing test is written first in M304's store
+  contract suite, so it runs against both stores.
+- **Also seen in M304 (user decision 2026-12-10):** etcd's watch forwarder (`store/etcd.go`, `forwardEtcdWatchEvents`)
+  drops events from a catch-up burst when the 64-slot channel is full, even while the consumer reads. When the writer
+  then stops, the owed marker never comes, so M304's compaction-resync case limits its writer. **Wanted here:** the
+  same case (`ResyncAfterCompactionConverges`) with a writer that has no limit converges on both stores, and the two
+  M305 gap entries are removed.
+
+Change: [`idle-watch-overflow-marker`](openspec/changes/archive/2026-12-11-idle-watch-overflow-marker/), proposed
+2026-12-11. **Approved by the user on 2026-12-11** with conditions, recorded in the change's design.md, including:
+- the gate key syncer fix (D5);
+- every production watch consumer classified by a Go AST test, with a "Watch consumers" index in CALL_GRAPH.md
+  checked against it (D6).
+
+Implemented on 2026-12-11 by the `lead-developer` subagent.
+- Both stores retry an owed marker by themselves: the memory store in one loop under `eventMutex`, etcd in its
+  forwarder's `select`.
+- Both stores get one watch channel capacity of 256, so a 128-operation transaction fits a caught-up watch.
+- The gap entries are removed.
+- The consumer contract names incremental consumers (drop the stream and resync, M298) and trigger-only consumers
+  (a full cycle on every marker, may keep the stream), each with tests.
+- Out of scope: the API watch streams, filed as M310.
+
+**Released as v1.113.0-beta (2026-12-11).**
+- **User decisions during the work:**
+  - At the section 1 stop point: `store.ChangeStream` (unused since M37) is deleted, and the D6 rule also matches a
+    name that holds a `WatchOption`.
+  - The unlimited-writer resync case runs 10 times without `-race` in its own CI step.
+  - M230's test race in `TestTeamWatchEndsWhenEventsAreMissed/dropped_by_the_multiplexer` was fixed here, as a
+    test-only change (task 2.15).
+- **Specs:**
+  - `fact-store-contract`: 3 requirements modified, 1 added.
+  - `fact-store-watches`: 2 added.
+  - `service-ownership`: 1 modified.
+  - At the archive, the overflow requirement's text was shortened to fit strict validation (user decision "a"),
+    with the same meaning.
+  - 23 of 23 specs pass strict validation.
+- **Closing run:** Deploy Testbed 48833536309 (full run on e3a0a5e; replay 44 passed, 0 failed, 0 skipped).
+- **Push runs on e3a0a5e:** all 8 workflows passed (Test 48833458610, E2E 48833458655).
+- **Review:** 1 round, and both reviews approved.
+  - Correctness had no findings.
+  - Patterns had two Lows: P-1 (stale graph line references) and P-2 (test doc comments over 4 lines), both fixed in
+    1164f32.
+  - Codex was unavailable (usage limit until 2026-12-18).
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
@@ -2888,5 +2942,6 @@ Change: [`store-contract-suite`](openspec/changes/archive/2026-12-11-store-contr
 | M298 — Memory Store Watch Replay Drops Events Silently | 298 | Bug fix (found 2026-12-08 during M296): a memory-store watch that starts from a past revision dropped replayed events without an overflow marker once its buffer was full (the memory store serves tests and the single-process modes). A replay that does not fit now delivers only the overflow marker, at once and without any replayed event; the controllers' event projector then resyncs and opens a new watch, and a team watch ends with "events may have been missed; reconnect". |
 | M303 — Release Several Milestones at Once | 303 | Tooling (2026-12-10): `scripts/release.sh` releases a bundle of milestones under one tag (`scripts/release.sh M266,M298 v1.111.0-beta`), with a changelog line for each milestone from its own row and a status line, commit and tag that name every one; it checks everything before writing anything, and a test runs it on a fixture repository. |
 | M304 — Store Contract Suite | 304 | Tests (user decision 2026-12-10): one contract suite proves that the in-memory store and etcd give the same guarantees: reads and writes, revisions, transactions and compare-and-swap under concurrent writers, watch order, replay, overflow, compaction and recovery, leases, and closing. The in-memory store now reports that it has no leases instead of granting leases it never enforced, and refuses lease IDs it never granted. Fixed along the way: the in-memory store could deliver concurrent writers' watch events out of revision order, and etcd reported an oversized transaction with its own error instead of `ErrTransactionTooLarge`. The suite runs on a real etcd in the required CI test job, and a store backend the server accepts without contract coverage fails CI. Known gaps are listed by milestone and fail the suite once fixed. One etcd test harness replaces three. |
+| M305 — An Idle Store Never Reports Lost Watch Events | 305 | Bug fix (found in M298, 2026-12-10): a watcher whose last event was dropped learned of the drop only when another write arrived under its prefix, so on an idle store it never did; the overflow marker now reaches the watcher within a bounded time on both stores, one marker per gap. etcd watches hold 256 events like the memory store, so one transaction at the 128-operation limit reaches a caught-up watcher whole. The gate key syncer now runs a full key sync on a missed-events marker instead of waiting up to 5 minutes. Every production watch consumer is classified (incremental, trigger-only or API stream) by a test that fails on an unlisted one, and the unused `store.ChangeStream` is removed. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.

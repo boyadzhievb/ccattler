@@ -188,7 +188,9 @@ revision + 1 SHALL see every change committed after its scan exactly once.
 
 ### Requirement: A watcher that falls behind learns of it before any later event
 When changes for a watcher are dropped because it did not keep up, the watcher SHALL receive `EventOverflow` before
-any change committed after a dropped one, and SHALL never receive a later change after a gap without that marker.
+any change committed after a dropped one. The marker SHALL arrive within 2 seconds after the watcher has read the
+changes its channel held, also when nothing is committed after the dropped ones. Each gap SHALL get exactly one
+marker, also when a later change arrives first.
 
 #### Scenario: Slow consumer, then a further write
 - **GIVEN** a watch whose consumer reads nothing while more changes are committed than its channel holds
@@ -199,9 +201,29 @@ any change committed after a dropped one, and SHALL never receive a later change
 #### Scenario: Slow consumer on an idle store
 - **GIVEN** the same watch, with no change committed after the dropped ones
 - **WHEN** the consumer reads
-- **THEN** it reads `EventOverflow` within a bounded time
-- Test: `TestStoreContract`, case `OverflowMarkerReachesIdleWatcher`, on every backend; a known gap on both backends
-  until M305
+- **THEN** after the changes the channel held, it reads `EventOverflow` within 2 seconds, with no further write to
+  the store
+- Test: `TestStoreContract`, case `OverflowMarkerReachesIdleWatcher`, on every backend
+
+#### Scenario: Two gaps on the same watch, with an idle interval between them
+- **GIVEN** a watch whose consumer stalled while more changes were committed than its channel holds, with nothing
+  committed afterwards, and then read the held changes and the first gap's `EventOverflow`
+- **WHEN** the store stays idle for at least 1 second while the consumer keeps reading the same channel, the consumer
+  then stalls again while more changes are committed than its channel holds, nothing is committed afterwards, the
+  consumer reads, and then one more change is committed
+- **THEN** the consumer reads, in this order: the first gap's held changes, one `EventOverflow`, nothing during the
+  idle interval, the second gap's held changes, one `EventOverflow` within 2 seconds with no further write, and the
+  last change
+- Test: `TestStoreContract`, case `OverflowMarkerReachesIdleWatcherAgain`, on every backend
+
+#### Scenario: A later change arriving while the marker is owed
+- **GIVEN** a watch whose consumer stalled while more changes were committed than its channel holds
+- **WHEN** the consumer frees two slots by reading two held changes, and one more change is committed while the
+  store may be retrying the marker, repeated over several rounds
+- **THEN** in every round the consumer reads the rest of the held changes, exactly one `EventOverflow`, then the
+  later change, and nothing else within 2 seconds: never a second marker for the gap, and never the later change
+  without the marker in front of it
+- Test: `TestStoreContract`, case `OverflowMarkerSentOncePerGap`, on every backend
 
 ### Requirement: Compaction ends a watch, and a rescan recovers
 A watch whose start revision has been compacted SHALL receive `EventCompacted` and then have its channel closed. A
@@ -215,10 +237,26 @@ changes committed while it resynced (M269 guarantee C8).
 - Test: `TestStoreContract`, case `WatchFromCompactedRevisionIsCompacted`, on every backend
 
 #### Scenario: Resync after compaction converges
-- **GIVEN** a consumer whose watch received `EventCompacted`, and a writer still committing under its prefix
-- **WHEN** the consumer rescans, watches from the scan's revision + 1, and the writer stops
+- **GIVEN** a consumer whose watch received `EventCompacted`, and a writer still committing under its prefix as fast
+  as it can, with no limit on the changes the consumer has not read yet
+- **WHEN** the consumer rescans, watches from the scan's revision + 1, rescans again on every `EventOverflow` or
+  `EventCompacted`, and the writer stops
 - **THEN** the consumer's copy equals a final scan of the prefix
 - Test: `TestStoreContract`, case `ResyncAfterCompactionConverges`, on every backend
+
+### Requirement: One transaction's changes reach a caught-up watcher whole
+A watcher that has read every earlier event SHALL receive all changes of one transaction of up to
+`TransactionOperationLimit` operations under its key or prefix, in order and without `EventOverflow`, on every
+backend. This covers one transaction reaching a caught-up watcher only. Concurrent writes or a consumer that does not
+keep up can still overflow the watch, and the watcher then learns of it by `EventOverflow`.
+
+#### Scenario: Transaction at the operation limit
+- **GIVEN** a prefix watch on `/t/` whose consumer has read every earlier event, including a first change written to
+  confirm that it is caught up
+- **WHEN** exactly one transaction puts `TransactionOperationLimit` (128) keys under `/t/`, and the consumer then
+  reads
+- **THEN** it receives all 128 puts, in revision order, and no `EventOverflow`
+- Test: `TestStoreContract`, case `TransactionAtLimitReachesCaughtUpWatcher`, on every backend
 
 ### Requirement: A store supports leases fully or reports that it has none
 A backend SHALL either support leases or report that it has none, and the suite SHALL check which one each backend
@@ -279,10 +317,10 @@ milestone that fixes it. The case SHALL still run and SHALL be required to fail.
 until the entry is removed; an entry without a milestone, or naming an unknown case or backend, SHALL fail the suite.
 
 #### Scenario: Gap still open
-- **GIVEN** the known gap `OverflowMarkerReachesIdleWatcher` on `memory`, for M305
-- **WHEN** the suite runs and the case fails on `memory`
-- **THEN** the suite passes and its output names the gap and M305
-- Test: `TestStoreContract` (gap entries); `TestStoreContractKnownGapsAreStrict` (sub-case `open gap passes`)
+- **GIVEN** a known gap entry for a case that fails on its backend, naming the milestone that fixes it
+- **WHEN** the suite runs and the case fails on that backend
+- **THEN** the suite passes and its output names the gap and its milestone
+- Test: `TestStoreContractKnownGapsAreStrict` (sub-case `open gap passes`)
 
 #### Scenario: Gap closed but still listed
 - **GIVEN** a known gap entry for a case that passes on its backend

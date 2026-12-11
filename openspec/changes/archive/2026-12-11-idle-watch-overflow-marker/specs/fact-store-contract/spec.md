@@ -2,10 +2,9 @@
 
 ### Requirement: A watcher that falls behind learns of it before any later event
 When changes for a watcher are dropped because it did not keep up, the watcher SHALL receive `EventOverflow` before
-any change committed after a dropped one, and SHALL never receive a later change after a gap without that marker.
-The marker SHALL reach the watcher without a further write: within 2 seconds after it has read the changes its
-channel held, also when nothing is committed after the dropped ones. Each gap SHALL get exactly one marker: never a
-second one for the same gap, and never none because a later change arrived first.
+any change committed after a dropped one. The marker SHALL arrive within 2 seconds after the watcher has read the
+changes its channel held, also when nothing is committed after the dropped ones. Each gap SHALL get exactly one
+marker, also when a later change arrives first.
 
 #### Scenario: Slow consumer, then a further write
 - **GIVEN** a watch whose consumer reads nothing while more changes are committed than its channel holds
