@@ -515,8 +515,19 @@ final approval.
   - The extra EXTENSIBILITY rows were shifted by this diff, so they belong to P-1; accepted.
   - Review complete: one round, both reviews APPROVE, P-1 and P-2 fixed. No second round (user decision,
     2026-12-11).
-- [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
+- [x] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run. Record the run ID and result.
+  Result (2026-12-11, main session): Deploy Testbed Cluster 48833536309 on e3a0a5e (the final M305 commit),
+  `workflow_dispatch`, job `deploy` = success.
+  - `RUN_KIND: full`, `DEPLOY_OUTCOME: success`, `REPLAY_OUTCOME: success`, so the summary reads "This is a **full
+    run** and it passed".
+  - `skipped check groups: none` (`SKIP_CHECKS` empty).
+  - Workloads `airflow,whoami,whoami-multiport,gate-tls`.
+  - Adversarial replay `Results: 44 passed, 0 failed, 0 skipped`.
+  - Skipped steps: only "Clear existing workloads" and the two on-failure steps.
+  - Checked with `scratchpad/m305-3.5-check.sh 48833536309`.
+  - An earlier dispatch on 37360b0 (48833362285) was cancelled by the user before the push of e3a0a5e and is not
+    cited.
 
 ## Workflow follow-up
 
