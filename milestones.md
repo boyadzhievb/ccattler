@@ -215,24 +215,6 @@ Decision (2026-11-16): kube-apiserver, etcd, Consul and Vault all stop at startu
   - noted, pre-existing — `--listen ""` and non-TLS `--listen 0.0.0.0:…` only warn
 - [x] Unit tests, Deploy Testbed (run 43836945179 on 5a0751c green: servers and agents start through the new parsers, workers enrol with `cca join`)
 
-### Phase 304 — Store Contract Suite (M304, tests)
-
-User decisions 2026-12-10 (after v1.111.0-beta, "we need something general"):
-- **The rule:** a component with replaceable implementations has one contract suite. It runs against every
-  implementation production can select, not only the test stand-in.
-  - The list of implementations comes from the production wiring, never from a hand-kept list or a source grep.
-  - The suite checks externally observable guarantees, not only that implementations agree.
-- **For the state store:** one suite on `MemoryStore` and a real etcd, run in the required `test` job.
-- **Taken from M270:** the store-level real-etcd tests and the single etcd harness, plus M269's C8. M270 keeps the
-  system-level tests and reuses the harness.
-
-Goes next, before bundle 3, as a deliberate exception to bugs first. M306–M309 do the same for the other
-components. Change: [`store-contract-suite`](openspec/changes/store-contract-suite/), proposed 2026-12-10.
-- D3 (a tagged `store/etcdtest` harness package) was approved with conditions.
-- D7 was revised by the user: the memory store reports that it has no leases, and the keyring reporter handles
-  that. There is no memory lease implementation and no bug milestone for it.
-- The user approved the revised proposal on 2026-12-10 ("yes"). Apply runs to the task 1.7 stop point first.
-
 ### Phase 305 — An Idle Store Never Reports Lost Watch Events (M305, bug)
 
 Found 2026-12-10 in M298 ("Known limit" in the archived design of `agent-unchanged-state-writes`): live delivery on
@@ -1340,7 +1322,6 @@ After the bundles: M264, M302, M300, then M281.
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
-| M304 — Store Contract Suite | 304 | Tests (user decision 2026-12-10): one contract suite proves that the in-memory store and etcd give the same guarantees: reads and writes, revisions, transactions and compare-and-swap under concurrent writers, watch order, replay, overflow, compaction and recovery, leases, and closing. The in-memory store now reports that it has no leases instead of granting leases it never enforced, and refuses lease IDs it never granted. Fixed along the way: the in-memory store could deliver concurrent writers' watch events out of revision order, and etcd reported an oversized transaction with its own error instead of `ErrTransactionTooLarge`. The suite runs on a real etcd in the required CI test job, and a store backend the server accepts without contract coverage fails CI. Known gaps are listed by milestone and fail the suite once fixed. One etcd test harness replaces three. |
 | M305 — An Idle Store Never Reports Lost Watch Events | 305 | Bug fix (found in M298, 2026-12-10): a watcher whose last event was dropped learned of the drop only when another write arrived under its prefix, so on an idle store it never did; the overflow marker now reaches the watcher within a bounded time on both stores. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |

@@ -69,19 +69,3 @@ SHALL be sent and the controller's pending post-commit operations SHALL still ru
 - **THEN** no transaction is sent, the controller is not woken again by its own proposal, and the post-commit
   operation runs
 - Test: `TestRunnerDropsUnchangedPuts` (sub-case `nothing left`)
-
-### Requirement: The memory store treats unchanged puts in transactions as etcd does
-A put inside `MemoryStore.Transaction` SHALL get a new revision and deliver a watch event even when the value is
-unchanged, as etcd does. `MemoryStore.Put` SHALL keep skipping an unchanged value, as `EtcdStore.Put` does.
-
-#### Scenario: Unchanged put in a transaction
-- **GIVEN** a memory store with `k = v` at revision R and a watch on `k`
-- **WHEN** a transaction puts `k = v`
-- **THEN** `k`'s revision is greater than R and the watch receives a put event for `k`
-- Test: `TestMemoryStoreTransactionUnchangedPutBumpsRevision`
-
-#### Scenario: Unchanged plain put
-- **GIVEN** the same store
-- **WHEN** `Put(k, v)` is called
-- **THEN** `k`'s revision stays R and no event is delivered
-- Test: `TestMemoryStoreTransactionUnchangedPutBumpsRevision` (sub-case `plain put skips`)

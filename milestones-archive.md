@@ -2629,6 +2629,44 @@ on 2026-12-10.
     acquired by Runner of type hosted", 17:20Z and 17:49Z), no step ran. Not a product failure; install scripts
     unchanged.
 
+### Phase 304 — Store Contract Suite (M304, tests)
+
+User decisions 2026-12-10 (after v1.111.0-beta, "we need something general"):
+- **The rule:** a component with replaceable implementations has one contract suite. It runs against every
+  implementation production can select, not only the test stand-in.
+  - The list of implementations comes from the production wiring, never from a hand-kept list or a source grep.
+  - The suite checks externally observable guarantees, not only that implementations agree.
+- **For the state store:** one suite on `MemoryStore` and a real etcd, run in the required `test` job.
+- **Taken from M270:** the store-level real-etcd tests and the single etcd harness, plus M269's C8. M270 keeps the
+  system-level tests and reuses the harness.
+
+It went before bundle 3, as a deliberate exception to bugs first. M306–M309 do the same for the other components.
+Change: [`store-contract-suite`](openspec/changes/archive/2026-12-11-store-contract-suite/), approved by the user on
+2026-12-10.
+- D3 (a tagged `store/etcdtest` harness package) was approved with conditions.
+- D7 was revised by the user: the memory store reports that it has no leases, and the keyring reporter handles
+  that. There is no memory lease implementation and no bug milestone for it.
+- **Released as v1.112.0-beta (2026-12-11).**
+  - **Stop point 1.7, user decision "In m304":** the suite found two bugs, both fixed in M304:
+    - the memory store delivered concurrent writers' watch events out of revision order;
+    - etcd returned its own error for an oversized transaction.
+
+    The memory store also now refuses lease IDs it never granted.
+  - **Pre-push decision, "Yes":** the M265 scale test runs outside `-race` in its own CI step. The compaction-resync
+    case limits its writer, and M305 got the unlimited-writer case.
+  - New spec `fact-store-contract` (13 requirements). `fact-store-writes` lost its memory-only requirement, and
+    `secret-keyring` gained the replica-report requirement. Specs: 23 of 23 pass strict validation.
+  - Closing run: Deploy Testbed 48785625897 (full, on 2ae1953, replay 44/0/0). Every daemon runs on etcd. Push runs
+    on 0957730 and 2ae1953 were green (E2E 48649405480, 48785498384), and the `test` job runs the etcd tier.
+  - **Review:** 2 rounds.
+    - Round 1: security passed. Correctness C1 (two cases took a timeout for "closed") and patterns P-M1, P-O6 and
+      P-O7 (moved cases checking less) were fixed with mutation proofs, along with P-S1–S7 and P-O2. P-O1, O3, O4, O5
+      and O8 were rejected.
+    - Round 2 (rework diff) approved.
+    - Codex was unavailable (usage limit until 2026-12-18).
+  - Flaky `TestControlPlaneRestart_NoDataLoss` (milestones.md, Runner hardening) failed in 3 local tagged runs during
+    M304, and was recorded each time and not rerun.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
@@ -2845,5 +2883,6 @@ on 2026-12-10.
 | M266 — Agents Rewrite Unchanged Instance State Every Second | 266 | Bug fix (found in the M262 testbed check, 2026-11-23): every agent rewrote each running instance's unchanged state and node once per second, etcd writes per instance per second that woke every controller watching instances. The agent now writes them only when they change, the controller runner no longer commits a put of a value that is already stored, and the test store treats unchanged writes in transactions like etcd, so such loops fail unit tests. Also in this release: `golang.org/x/net` v0.64.0 and Go 1.26.12, for CVE-2026-97044 and CVE-2026-97047 (excessive CPU on a long invalid hostname, and on a backend returning very many trailers). |
 | M298 — Memory Store Watch Replay Drops Events Silently | 298 | Bug fix (found 2026-12-08 during M296): a memory-store watch that starts from a past revision dropped replayed events without an overflow marker once its buffer was full (the memory store serves tests and the single-process modes). A replay that does not fit now delivers only the overflow marker, at once and without any replayed event; the controllers' event projector then resyncs and opens a new watch, and a team watch ends with "events may have been missed; reconnect". |
 | M303 — Release Several Milestones at Once | 303 | Tooling (2026-12-10): `scripts/release.sh` releases a bundle of milestones under one tag (`scripts/release.sh M266,M298 v1.111.0-beta`), with a changelog line for each milestone from its own row and a status line, commit and tag that name every one; it checks everything before writing anything, and a test runs it on a fixture repository. |
+| M304 — Store Contract Suite | 304 | Tests (user decision 2026-12-10): one contract suite proves that the in-memory store and etcd give the same guarantees: reads and writes, revisions, transactions and compare-and-swap under concurrent writers, watch order, replay, overflow, compaction and recovery, leases, and closing. The in-memory store now reports that it has no leases instead of granting leases it never enforced, and refuses lease IDs it never granted. Fixed along the way: the in-memory store could deliver concurrent writers' watch events out of revision order, and etcd reported an oversized transaction with its own error instead of `ErrTransactionTooLarge`. The suite runs on a real etcd in the required CI test job, and a store backend the server accepts without contract coverage fails CI. Known gaps are listed by milestone and fail the suite once fixed. One etcd test harness replaces three. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.
