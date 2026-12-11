@@ -491,7 +491,7 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
       lost ctrl at 12:51:57, and the same VM answered check 8 at 12:52:18.
     - It is a testbed event. At 13:58, `vmherd ssh` (runner Herdfile) showed all three VMs up, with server, agent
       and etcd active on ctrl. `cca status` showed every service at its desired count.
-- [ ] 3.4 Independent review (CLAUDE.md).
+- [x] 3.4 Independent review (CLAUDE.md).
   - `code-reviewer` (correctness, with the Codex adversarial review, or Codex recorded as unavailable while its
     usage limit applies).
   - A separate patterns review against `design/Anti-pattern.md` and its references. It covers the D3 exception's
@@ -615,6 +615,27 @@ These tasks follow the user's decisions of 2026-12-10 (design.md, "Decisions wit
       passes except `integration`: `TestControlPlaneRestart_NoDataLoss` (`ha_resilience_test.go:236: running instances
       during outage: got 6, want 9`). This is the known flaky test (milestones.md:1122); recorded and not rerun.
     - The scale step's command → exit 0, **19 s**. Logs: scratchpad `m304-r1-tagged.txt`, `m304-r1-scale.txt`.
+  - **Main session check (2026-12-11):**
+    - In the code: `expectChannelClosed` fails on a timeout, both refused transactions check `succeeded`, and the
+      P-O2 default branch returns "has no constructor".
+    - `go test -race -count=1 -tags etcd_integration ./store/... ./cmd/cca/ ./security/` → ok (55 s).
+    - The flaky test's occurrence is recorded in milestones.md:1122 (a782810).
+
+  **Round 2, the last (2026-12-11):** one `code-reviewer`, Opus high, on the rework diff 3c9ba4e..56b21d1.
+  Report: `handoff/m304/review2_correctness.md`. **APPROVE**, with no Critical, High or Medium finding.
+  - C1, P-M1, P-O6, P-O7, P-S1–P-S7 and P-O2 are closed.
+    - The only remaining `receiveWithin` calls fail unless an event arrives.
+    - P-O6's retry repeats only `ErrWriteRateLimited`.
+    - The moved constants keep their values.
+  - P-S5 weakened nothing.
+    - The 3 former `drainEvents` callers keep their counts and now also require puts.
+    - None of their watches can get a marker: there is a 256-slot channel and 4096 events of history.
+    - 20 runs under `-race` passed.
+  - Every graph reference the rework changed matches the code.
+  - The reviewer reran two mutation proofs (no close in `Close`; an oversized transaction returning `true`): both fail
+    on the mutated code, and the real code passes.
+  - Codex: unavailable (usage limit until 2026-12-18), tried once.
+  - The review is complete: the round 1 rework is done, round 2 approved, and no finding is open.
 - [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says
   `full run`, and every daemon starts with `--store etcd`. Record the run ID and result.
 
