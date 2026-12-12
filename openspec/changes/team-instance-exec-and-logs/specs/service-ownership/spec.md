@@ -51,8 +51,8 @@ that capability at exactly `team/<owner>`. Every other case SHALL get one and th
 ### Requirement: The instance checked is the instance the agent receives
 For one exec or logs request, the agent SHALL act only on the instance the proxy authorized. An exec body SHALL
 reach the agent as the request that was checked, with one `instance_id`. A logs request SHALL carry exactly one
-`instance` parameter, otherwise 400. An ID that does not match the runtime's instance ID pattern SHALL be refused
-with 400 for every caller, before any lookup.
+`instance` parameter, otherwise 400. An invalid instance ID SHALL return 400 for every caller that holds the
+capability at cluster scope or at a team scope, before any lookup.
 
 #### Scenario: Duplicate and case-variant exec keys
 - **GIVEN** a payments member, `checkout-a1` (owner `payments`) and `web-b2` (owner `frontend`)
@@ -71,6 +71,18 @@ with 400 for every caller, before any lookup.
 - **WHEN** each sends exec and logs with an empty ID, `../x`, `a/b` and `-x`
 - **THEN** each answer is 400 and the agent receives no request
 - Test: `api/TestProxyForwardsTheInstanceItChecked`
+
+#### Scenario: An invalid instance ID is refused before any lookup
+- **GIVEN** a payments member and a cluster-scope user, and a store whose every instance mapping and service owner read fails
+- **WHEN** each sends exec and logs with an empty ID, `../x`, `a/b` and `-x`
+- **THEN** each answer is 400, not 503, and the agent receives no request
+- Test: `api/TestInvalidInstanceIDIsCheckedAfterAuthorizationAndBeforeLookup`
+
+#### Scenario: An invalid instance ID from a caller without the capability
+- **GIVEN** a user with no grant, and a user with only `node.read` at cluster scope
+- **WHEN** each sends exec and logs with an empty ID, `../x`, `a/b` and `-x`
+- **THEN** each answer is 403 and the agent receives no request
+- Test: `api/TestInvalidInstanceIDIsCheckedAfterAuthorizationAndBeforeLookup`
 
 ### Requirement: A log stream ends when access to its instance ends
 An open logs stream with `follow=true` SHALL be re-authorized at the interval of the other API streams. It SHALL

@@ -279,3 +279,17 @@ Read only. M311 writes no fact, so there is no change budget or transaction limi
 
   Section 2 commits are implementation progress, not approval of the milestone. Section 3 (checks, reviews, closing
   run) stays.
+- **2026-12-12, the user approved authorization before input validation** for an invalid instance ID. This resolves
+  a conflict between D2 ("400 for every caller") and the existing `api-route-authorization` requirement that every
+  route refuses a principal without the required capability (`api/TestEveryRouteRefusesPrincipalWithoutGrants`).
+  - A caller with no applicable grant gets 403, whether or not the instance ID is malformed.
+  - A caller holding the capability at cluster scope or at a team scope gets 400 for an invalid ID, before any store
+    lookup.
+  - The requirement "The instance checked is the instance the agent receives" is amended to: "An invalid instance
+    ID SHALL return 400 for every caller that holds the capability at cluster scope or at a team scope, before any
+    lookup." This is the user's sentence in the spec's normative form.
+  - Tests must prove both sides (task 2.9): authorized callers get 400 with every lookup failing, so no lookup ran
+    before it; callers without the capability get 403, even with malformed IDs.
+- **2026-12-12, accepted by the user:** a team logs follow is checked twice at open, by the re-authorization
+  wrapper and by the handler, so it makes the instance lookup twice. The cluster path makes none. This is not a
+  reason to expand M311 or to weaken either check.

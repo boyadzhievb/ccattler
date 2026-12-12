@@ -334,6 +334,17 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
   - Before the last commit: `go test -race -count=1 ./api/ ./cmd/cca/ ./tenant/ ./agent/ ./types/` all ok; section 1
     tests with `-race -count=3` all PASS every run (log: `handoff/m311/section2_results.md`). `gofmt -l` clean,
     `golangci-lint run` and `--build-tags etcd_integration`: 0 issues.
+- [ ] 2.9 Write `api/TestInvalidInstanceIDIsCheckedAfterAuthorizationAndBeforeLookup`. This was added by the
+  user's decision of 2026-12-12 (authorization before input validation, design.md), and covers the two new spec
+  scenarios for an invalid instance ID.
+  - Authorized callers, a payments member and a cluster-scope user: every instance mapping and service owner read
+    fails. Exec and logs with each of `""`, `../x`, `a/b` and `-x` must answer 400, not 503, with no agent request.
+  - Callers without the capability, a user with no grant and a user with only `node.read` at cluster scope: the
+    same requests must answer 403, with no agent request.
+
+  Verify on the base production code: a temporary worktree at 64f4ef0 with only this test file added. It must fail
+  on the authorized-caller sub-cases; the no-grant sub-cases may pass there, which is recorded. Remove the worktree
+  with `git worktree remove`. On HEAD it must pass, with `-race -count=3`.
 
 ## 3. Close
 
