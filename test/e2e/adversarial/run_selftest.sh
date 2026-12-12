@@ -53,12 +53,14 @@ cat > "$retry_dir/vmherd" <<'FAKE_VMHERD'
 # adv-nongrant's status → forbidden; "selftest-attempt" counts its attempts in
 # SELFTEST_ATTEMPTS_FILE (pass-on-third passes from the third, capture-on-third
 # prints a running row from the third); "selftest-rows" prints instance rows;
-# "selftest-echo" echoes its argument; everything else succeeds silently.
+# "selftest-echo" echoes its argument; "selftest-whoami" prints the token it
+# ran with; everything else succeeds silently. Like ssh, it reads stdin.
 if [[ "$1" == "scp" ]]; then
   cp "$2" "$SELFTEST_STAGED_DIR/$(basename "${3#*:}")"
   exit 0
 fi
 [[ "$1" == "ssh" ]] || exit 0
+cat > /dev/null
 remote_command="${*: -1}"
 case "$remote_command" in
   *"cca user token "*) echo "selftest.${remote_command##* }.token" ;;
@@ -78,6 +80,7 @@ case "$remote_command" in
   *"selftest-rows two"*) printf 'CONTAINER  READY  STATUS\nadv-x-0123456789  1/1  running\nadv-x-abcdef0123  1/1  running\n' ;;
   *"selftest-rows"*) printf 'CONTAINER  READY  STATUS\nadv-x-0123456789  1/1  running\nadv-z-0123456789  0/1  pulling\n' ;;
   *"selftest-echo "*) echo "got ${remote_command##*selftest-echo }" ;;
+  *"selftest-whoami"*) used_token="${remote_command#*CCA_TOKEN=}"; echo "token ${used_token%% *}" ;;
   *"adv-nongrant"*" status"*) echo "forbidden: no grant"; exit 1 ;;
   *) exit 0 ;;
 esac
@@ -145,6 +148,24 @@ cat > "$retry_dir/cases.yml" <<'RETRY_CASES'
         image "{{registry}}/nginx:1.27"
   steps:
     - command: "status"
+- name: selftest-two-captured-tokens
+  description: "both users of a capture_token list get a token, and each step runs with its own"
+  identity: adv-reader
+  capture_token: [selftest-first, selftest-second]
+  steps:
+    - command: "selftest-whoami"
+      as: selftest-first
+      must_contain: ["^token selftest.selftest-first.token$"]
+    - command: "selftest-whoami"
+      as: selftest-second
+      must_contain: ["^token selftest.selftest-second.token$"]
+- name: selftest-step-without-token
+  description: "a step whose identity has no token stops the run instead of passing on exit 1"
+  identity: adv-reader
+  steps:
+    - command: "selftest-echo refused"
+      as: selftest-tokenless
+      expect_exit: 1
 RETRY_CASES
 
 # run_selftest_case runs one case of the self-test cases through run.sh with
@@ -155,7 +176,7 @@ run_selftest_case() {
   rm -f "$retry_dir/attempts" "$retry_dir/transcript.md" "$retry_dir/run-output" "$retry_dir/staged/"*
   PATH="$retry_dir:$PATH" CASES_FILE_OVERRIDE="$retry_dir/cases.yml" TRANSCRIPT_OVERRIDE="$retry_dir/transcript.md" \
     VALUES_FILE_OVERRIDE="$values_file" SELFTEST_ATTEMPTS_FILE="$retry_dir/attempts" SELFTEST_STAGED_DIR="$retry_dir/staged" \
-    "$RUN_SCRIPT" --env deploy --case "$case_name" > "$retry_dir/run-output" 2>&1
+    "$RUN_SCRIPT" --env deploy --case "$case_name" > "$retry_dir/run-output" 2>&1 < /dev/null
   echo "$?"
 }
 
@@ -185,6 +206,15 @@ expect_equal "capture: a retry goes on until the capture matches" "$(run_selftes
 expect_equal "capture: matched on the third attempt" "$(cat "$retry_dir/attempts")" "3"
 expect_equal "capture: an unknown name fails the step" "$(run_selftest_case selftest-capture-unknown-name)" "1"
 expect_equal "capture: the failure names the unknown capture" "$(transcript_count 'unknown capture \$\{NEVER_CAPTURED\}')" "1"
+
+expect_equal "tokens: both users of a capture_token list get their own token" \
+  "$(run_selftest_case selftest-two-captured-tokens)" "0"
+expect_equal "tokens: both steps passed" "$(grep -c '^  PASS  selftest-two-captured-tokens$' "$retry_dir/run-output")" "2"
+expect_equal "tokens: a step without a token stops the run" "$(run_selftest_case selftest-step-without-token)" "1"
+expect_equal "tokens: the run says FATAL and names the identity" \
+  "$(grep -c '^FATAL: no token for selftest-tokenless (would run as admin)$' "$retry_dir/run-output")" "1"
+expect_equal "tokens: the step is counted neither passed nor failed" \
+  "$(grep -cE '^  (PASS|FAIL)  selftest-step-without-token' "$retry_dir/run-output")" "0"
 
 expect_equal "registry: {{registry}} is filled into a case file" "$(run_selftest_case selftest-registry-file)" "0"
 expect_equal "registry: the staged file holds the values file's registry" \

@@ -132,9 +132,16 @@ run_cca_as() {
   local exit_code=0
   local output limit_prefix=""
   [[ "$STEP_TIMEOUT_SECONDS" -gt 0 ]] && limit_prefix="timeout $STEP_TIMEOUT_SECONDS "
-  output=$(vmherd ssh "$CTRL_VM" -- "sudo CCA_TOKEN=$token ${limit_prefix}$CCA $*" 2>&1) || exit_code=$?
+  output=$(vmherd ssh "$CTRL_VM" -- "sudo CCA_TOKEN=$token ${limit_prefix}$CCA $*" 2>&1 </dev/null) || exit_code=$?
   echo "$output"
   return "$exit_code"
+}
+
+# Stop the run unless identity has a token. Called in the main shell before
+# a step's command substitution: fatal inside run_cca_as only leaves the
+# subshell, and its exit 1 could satisfy a step that expects a refusal.
+require_identity_token() {
+  [[ -n "${TOKENS[$1]:-}" ]] || fatal "no token for $1 (would run as admin)"
 }
 
 # Run an admin setup/teardown command; any failure stops the run, because
@@ -148,7 +155,7 @@ run_cca_or_fatal() {
 mint_token() {
   local name="$1"
   local token
-  token=$(vmherd ssh "$CTRL_VM" -- "sudo $CCA user token $name" 2>/dev/null) || fatal "token mint failed for $name"
+  token=$(vmherd ssh "$CTRL_VM" -- "sudo $CCA user token $name" 2>/dev/null </dev/null) || fatal "token mint failed for $name"
   [[ "$token" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] || fatal "token for $name is not a JWT"
   TOKENS["$name"]="$token"
 }
@@ -167,7 +174,7 @@ read_state_key_as() {
   [[ -n "$token" ]] || fatal "no token for $identity"
   local remote_cmd="addr=\$(cat /etc/ccattler/server-address 2>/dev/null || echo 127.0.0.1:9770); curl -s -o /dev/null -w '%{http_code}' --cacert /etc/ccattler/cluster-identity-ca.pem -H 'Authorization: Bearer $token' \"https://\$addr/api/state?key=$key\""
   local http_code
-  http_code=$(vmherd ssh "$CTRL_VM" -- "$remote_cmd" 2>&1) || fatal "marker read failed for $identity: $http_code"
+  http_code=$(vmherd ssh "$CTRL_VM" -- "$remote_cmd" 2>&1 </dev/null) || fatal "marker read failed for $identity: $http_code"
   [[ "$http_code" == "200" || "$http_code" == "404" ]] || fatal "marker read of $key as $identity returned HTTP $http_code"
   echo "- Marker read \`$key\` as $identity → HTTP $http_code" >> "$TRANSCRIPT"
 }
@@ -233,7 +240,7 @@ start_case_stream() {
     STREAM_OUTPUT_FILES+=("$output_file")
     local stream_limit=$((survive_seconds + STREAM_END_WITHINS[stream_index]))
     ( vmherd ssh "$CTRL_VM" -- "sudo ${token_prefix}timeout $stream_limit $CCA $stream_command" \
-        > "$output_file" 2>&1; echo "$?" > "$output_file.exit" ) &
+        > "$output_file" 2>&1 </dev/null; echo "$?" > "$output_file.exit" ) &
     echo "- Stream $stream_index \`cca $stream_command\` as $stream_as started" >> "$TRANSCRIPT"
     ((survive_seconds > longest_survive)) && longest_survive=$survive_seconds
   done
@@ -293,7 +300,7 @@ start_case_held_streams() {
   HELD_STREAMS_PID_FILE="/tmp/adv-held-streams-$RUN_ID"
   vmherd ssh "$CTRL_VM" -- "sudo bash -c 'rm -f $HELD_STREAMS_PID_FILE; for i in \$(seq $held_count); do \
 CCA_TOKEN=$token setsid timeout $HELD_STREAM_LIMIT_SECONDS $CCA $held_command </dev/null >/dev/null 2>&1 & \
-echo \$! >> $HELD_STREAMS_PID_FILE; done'" || fatal "could not start held streams"
+echo \$! >> $HELD_STREAMS_PID_FILE; done'" </dev/null || fatal "could not start held streams"
   until streams_output=$(run_cca streams 2>/dev/null) \
     && grep -Eq "^user:$held_as +$held_count *\$" <<<"$streams_output"; do
     ((waited++ < HELD_STREAM_WAIT_SECONDS)) || fatal "server never counted $held_count streams of $held_as"
@@ -305,7 +312,7 @@ echo \$! >> $HELD_STREAMS_PID_FILE; done'" || fatal "could not start held stream
 # Stop the case's held streams, if any.
 stop_case_held_streams() {
   [[ -n "${HELD_STREAMS_PID_FILE:-}" ]] || return 0
-  vmherd ssh "$CTRL_VM" -- "sudo bash -c 'xargs -r kill < $HELD_STREAMS_PID_FILE; rm -f $HELD_STREAMS_PID_FILE'" || true
+  vmherd ssh "$CTRL_VM" -- "sudo bash -c 'xargs -r kill < $HELD_STREAMS_PID_FILE; rm -f $HELD_STREAMS_PID_FILE'" </dev/null || true
   HELD_STREAMS_PID_FILE=""
 }
 
@@ -314,7 +321,7 @@ stop_case_held_streams() {
 run_cca() {
   local exit_code=0
   local output
-  output=$(vmherd ssh "$CTRL_VM" -- "sudo $CCA $*" 2>&1) || exit_code=$?
+  output=$(vmherd ssh "$CTRL_VM" -- "sudo $CCA $*" 2>&1 </dev/null) || exit_code=$?
   echo "$output"
   return "$exit_code"
 }
@@ -387,8 +394,10 @@ setup_identities() {
 verify_identities() {
   local identity output
   for identity in adv-reader adv-writer; do
+    require_identity_token "$identity"
     output=$(run_cca_as "$identity" status) || fatal "$identity cannot run status (grant missing?): $output"
   done
+  require_identity_token adv-nongrant
   if output=$(run_cca_as adv-nongrant status); then
     fatal "adv-nongrant ran status without a grant (token ignored, running as admin?)"
   fi
@@ -445,11 +454,11 @@ run_case() {
 
   # Capture tokens: capture_token is one user name or a list of them.
   local capture_name
-  while IFS= read -r capture_name; do
+  while IFS= read -r -u 3 capture_name; do
     if [[ -n "$capture_name" && "$capture_name" != "null" ]]; then
       mint_token "$capture_name"
     fi
-  done < <(yq ".[$index].capture_token // \"\" | .. | select(tag == \"!!str\")" "$CASES_FILE")
+  done 3< <(yq ".[$index].capture_token // \"\" | .. | select(tag == \"!!str\")" "$CASES_FILE")
 
   # Plant audit markers: reads of store keys as a given test user.
   local marker_count
@@ -500,6 +509,7 @@ run_case() {
     if [[ "$aat_identity" == "adv-admin" ]]; then
       output=$(run_cca $aat_cmd 2>&1) || actual_exit=$?
     else
+      require_identity_token "$aat_identity"
       output=$(run_cca_as "$aat_identity" $aat_cmd 2>&1) || actual_exit=$?
     fi
 
@@ -529,6 +539,7 @@ run_case() {
     if [[ "$a_identity" == "adv-admin" ]]; then
       output=$(run_cca $a_cmd 2>&1) || actual_exit=$?
     else
+      require_identity_token "$a_identity"
       output=$(run_cca_as "$a_identity" $a_cmd 2>&1) || actual_exit=$?
     fi
 
@@ -593,6 +604,7 @@ run_case_step() {
     return 0
   fi
   step_cmd="$SUBSTITUTED_TEXT"
+  [[ "$step_identity" == "adv-admin" ]] || require_identity_token "$step_identity"
 
   while true; do
     [[ "$retry_seconds" -gt 0 ]] && attempt_label=", attempt $attempt"
