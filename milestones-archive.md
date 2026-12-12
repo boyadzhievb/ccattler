@@ -2784,6 +2784,11 @@ Implemented on 2026-12-12 by the `lead-developer` subagent.
   - Patterns had four Lows, all fixed in 3aaf4b9: P-1 (doc comments over 4 lines), P-2 (embedded fields without a
     comment), P-3 (two near-duplicate test helpers) and P-4 (a raw int retirement selector in a test).
   - Codex was unavailable (usage limit until 2026-12-18).
+- **Release runs (v1.114.0-beta, tag on 4e1a6be):**
+  - Release 48978370188 passed. The release was published 2026-12-12 13:15Z with 23 assets, neither draft nor
+    prerelease.
+  - Install Script Test 48978370140 passed every job: ShellCheck, Debian 12, Ubuntu 24.04, RHEL 9 and macOS.
+  - Push runs on 4e1a6be passed: Test 48978370011, CodeQL, Trivy and Pages.
 
 ### Backlog
 
