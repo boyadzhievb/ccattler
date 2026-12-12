@@ -37,23 +37,6 @@ func subscribeOrFail(ctx context.Context, t *testing.T, multiplexer *WatchMultip
 	return eventChannel
 }
 
-// putAndExpectNextEvent writes key and requires probeChannel's next event to
-// be its put: the probe, drained after every write, misses no event.
-func putAndExpectNextEvent(ctx context.Context, t *testing.T, factStore store.StateStore, probeChannel <-chan store.Event, key string) {
-	t.Helper()
-	if _, putError := factStore.Put(ctx, key, []byte("v")); putError != nil {
-		t.Fatalf("put %s: %v", key, putError)
-	}
-	select {
-	case probeEvent := <-probeChannel:
-		if probeEvent.Type != store.EventPut || probeEvent.Fact.Key != key {
-			t.Fatalf("the reading subscriber got type %d key %q, want the put of %q", probeEvent.Type, probeEvent.Fact.Key, key)
-		}
-	case <-ctx.Done():
-		t.Fatalf("the reading subscriber did not receive %s", key)
-	}
-}
-
 // overflowStalledSubscriber writes one subscriber buffer plus extra facts,
 // each the next event on probeChannel, so a subscriber nobody reads misses events.
 // Returns the number of facts written.
@@ -61,7 +44,7 @@ func overflowStalledSubscriber(ctx context.Context, t *testing.T, factStore stor
 	t.Helper()
 	writtenFacts := store.WatchChannelCapacity + laggingSubscriberExtraWrites
 	for factIndex := range writtenFacts {
-		putAndExpectNextEvent(ctx, t, factStore, probeChannel, laggingSubscriberFactKey(factIndex))
+		putAndAwaitFanOut(ctx, t, factStore, probeChannel, laggingSubscriberFactKey(factIndex), "v", probeRequiresNextEvent)
 	}
 	return writtenFacts
 }
@@ -112,7 +95,7 @@ func TestWatchMultiplexerEndsLaggingSubscriberAfterHeldEvents(t *testing.T) {
 	}
 
 	for factIndex := writtenFacts; factIndex < writtenFacts+laggingSubscriberExtraWrites; factIndex++ {
-		putAndExpectNextEvent(ctx, t, factStore, probeChannel, laggingSubscriberFactKey(factIndex))
+		putAndAwaitFanOut(ctx, t, factStore, probeChannel, laggingSubscriberFactKey(factIndex), "v", probeRequiresNextEvent)
 	}
 	// The fan-out offers each event to every subscriber before it reads the
 	// next, so once the probe has the later writes, none can still reach the

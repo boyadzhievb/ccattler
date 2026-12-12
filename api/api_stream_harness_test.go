@@ -173,7 +173,7 @@ func (harness *apiStreamHarness) commitNumberedFact(ctx context.Context, t *test
 	t.Helper()
 	numberedFact := streamKind.numberedFact(factIndex)
 	if probeChannel != nil {
-		putAndAwaitFanOut(ctx, t, harness.factStore, probeChannel, numberedFact.Key, string(numberedFact.Value))
+		putAndAwaitFanOut(ctx, t, harness.factStore, probeChannel, numberedFact.Key, string(numberedFact.Value), probeSkipsToKey)
 		return
 	}
 	if _, putError := harness.storeFor(streamKind).Put(ctx, numberedFact.Key, numberedFact.Value); putError != nil {
@@ -185,12 +185,12 @@ func (harness *apiStreamHarness) commitNumberedFact(ctx context.Context, t *test
 // so the handler stops reading its watch: a stalled HTTP reader. The header
 // flush is held like any other but never counted in flushed.
 type stallableStreamWriter struct {
-	*streamCaptureWriter
-	requestContext context.Context // requestContext releases a held flush when the request ends
-	gateMutex      sync.Mutex      // gateMutex guards flushGate
-	flushGate      chan struct{}   // flushGate, when set, holds every flush until it is closed
-	flushHeld      chan struct{}   // flushHeld gets a value when a flush is held
-	headerFlushed  bool            // headerFlushed is set after the handler's first flush (handler goroutine only)
+	*streamCaptureWriter                 // streamCaptureWriter captures the body and counts released flushes
+	requestContext       context.Context // requestContext releases a held flush when the request ends
+	gateMutex            sync.Mutex      // gateMutex guards flushGate
+	flushGate            chan struct{}   // flushGate, when set, holds every flush until it is closed
+	flushHeld            chan struct{}   // flushHeld gets a value when a flush is held
+	headerFlushed        bool            // headerFlushed is set after the handler's first flush (handler goroutine only)
 }
 
 // newStallableStreamWriter returns a writer whose flushes are held from the
@@ -389,8 +389,8 @@ func consecutiveFactNumbers(count int) []int {
 // Watch forwards the inner store's events, and the test can inject events
 // (store markers) or end the watch, as etcd compaction or cancellation would.
 type controlledWatchStore struct {
-	store.StateStore
-	openedWatches chan *controlledWatch // openedWatches receives every watch opened, in order
+	store.StateStore                       // StateStore serves every method but Watch
+	openedWatches    chan *controlledWatch // openedWatches receives every watch opened, in order
 }
 
 // newControlledWatchStore wraps innerStore.

@@ -464,19 +464,19 @@ EtcdStore.Watch(ctx, key, opts)                               :312
 One store watch per prefix, shared by the cluster-scope `/api/watch` and `/api/events/stream` subscribers of one API
 replica. Lock order everywhere: `multiplexer.mutex` → `shared.mutex`.
 ```
-WatchMultiplexer.Subscribe(ctx, prefix)                       :44   [multiplexer.mutex]
-├── no registered watcher → createSharedWatcher(prefix)       :141  store Watch (Prefix) → go runSharedWatcher :94
-├── channel of store.WatchChannelCapacity (256) → shared.addSubscriber :179 (ID, laggedSignal)
-└── go: awaitSubscriptionEnd(ctx, channel, laggedSignal)      :118
+WatchMultiplexer.Subscribe(ctx, prefix)                       :42   [multiplexer.mutex]
+├── no registered watcher → createSharedWatcher(prefix)       :139  store Watch (Prefix) → go runSharedWatcher :92
+├── channel of store.WatchChannelCapacity (256) → shared.addSubscriber :177 (ID, laggedSignal)
+└── go: awaitSubscriptionEnd(ctx, channel, laggedSignal)      :116
         ctx done → return; laggedSignal closed → one EventOverflow (blocking send, also on ctx), then wait for ctx
-        → removeSubscription :74 → removeSubscriber; last one → stop + unregisterSharedWatcherLocked :86
+        → removeSubscription :72 → removeSubscriber; last one → stop + unregisterSharedWatcherLocked :84
           (deletes the prefix entry only while the map still holds this watcher) → close(channel)
-runSharedWatcher :94 → fanOutEvents :261 → retireSharedWatcher :103
+runSharedWatcher :92 → fanOutEvents :258 → retireSharedWatcher :101
 fanOutEvents: per store event [shared.mutex read]
 ├── EventOverflow / EventCompacted, or the store channel closes → return
-└── per subscriber not ended: offerEvent :236 (non-blocking); full → endSubscription :248 (ended, close
+└── per subscriber not ended: offerEvent :234 (non-blocking); full → endSubscription :246 (ended, close
     laggedSignal; never offered another event), Info "watch subscriber fell behind, ending its stream"
-retireSharedWatcher: [multiplexer.mutex] unregisterSharedWatcherLocked → endEverySubscription :204 [shared.mutex]
+retireSharedWatcher: [multiplexer.mutex] unregisterSharedWatcherLocked → endEverySubscription :202 [shared.mutex]
     → unlock → stop (cancel the store watch); Info "shared watch ended, ending its subscribers' streams"
 Senders: the fan-out goroutine until laggedSignal closes, the subscriber goroutine after; it closes the channel only
 after its own send returned.
@@ -503,9 +503,9 @@ reacts to `EventOverflow`: the `StateStore.Watch` comment (store/store.go) and F
 | `api/server.go:Server.handleAuditFollow:1371` | API stream | ends the stream with the close frame (`streamWatchEventsAsSSE`, api/fact_stream_sse.go) | `api/TestAuditFollowEndsOnIdleStoreAfterMissedEvents` | M310 |
 | `api/server.go:Server.handleEventStream:1539` | API stream | ends the stream with the close frame (`streamWatchEventsAsSSE`) | `api/TestEventStreamEndsOnIdleStoreAfterMissedEvents` | M310 |
 | `api/server.go:Server.handleWatch:851` | API stream | cluster scope: ends the stream with the close frame (`streamWatchEventsAsSSE`); the team watch is `OpenTeamFactStream`'s row | `api/TestClusterWatchEndsOnIdleStoreAfterMissedEvents` | M310 |
-| `api/watch_multiplexer.go:WatchMultiplexer.createSharedWatcher:144` | API stream | ends the lagging subscriber (one `EventOverflow`, then nothing); retires on a store gap (`retireSharedWatcher`) | `api/TestClusterWatchLaggingReaderDoesNotAffectOthers`, `api/TestClusterWatchesRecoverWhenTheSharedWatchEnds` | M310 |
+| `api/watch_multiplexer.go:WatchMultiplexer.createSharedWatcher:142` | API stream | ends the lagging subscriber (one `EventOverflow`, then nothing); retires on a store gap (`retireSharedWatcher`) | `api/TestClusterWatchLaggingReaderDoesNotAffectOthers`, `api/TestClusterWatchesRecoverWhenTheSharedWatchEnds` | M310 |
 | `api/server.go:Server.openWatchStream:895` | pass-through | hands the watch to `handleWatch` | — | — |
-| `api/watch_multiplexer.go:WatchMultiplexer.Subscribe:44` | pass-through | hands a subscriber channel on | — | — |
+| `api/watch_multiplexer.go:WatchMultiplexer.Subscribe:42` | pass-through | hands a subscriber channel on | — | — |
 | `security/envelope_codec.go:KeyringEnvelopeCodec.subscribeKeyringWatch:217` | pass-through | hands the watch to `RunKeyringWatch` | — | — |
 | `security/authorized_store.go:AuthorizedStore.Watch:186` | pass-through | store wrapper | — | — |
 | `chaos/partitioned_store.go:PartitionedStore.Watch:126` | pass-through | store wrapper | — | — |

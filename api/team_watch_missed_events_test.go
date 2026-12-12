@@ -72,10 +72,23 @@ func runTeamStream(ctx context.Context, eventChannel <-chan store.Event, writer 
 // before it.
 const fanOutBarrierService = "fanout-barrier"
 
+// fanOutProbeExpectation says how putAndAwaitFanOut reads the probe.
+type fanOutProbeExpectation string
+
+const (
+	// probeSkipsToKey skips puts of other keys until the put of the written key.
+	probeSkipsToKey fanOutProbeExpectation = "skip to the key"
+	// probeRequiresNextEvent requires the probe's very next event to be the put
+	// of the written key: the probe misses no event.
+	probeRequiresNextEvent fanOutProbeExpectation = "require the next event"
+)
+
 // putAndAwaitFanOut writes key and waits until the multiplexer delivered it
-// to probeChannel, a subscriber the test drains after every write. Fails the
-// test when the probe misses an event or ctx ends first.
-func putAndAwaitFanOut(ctx context.Context, t *testing.T, factStore store.StateStore, probeChannel <-chan store.Event, key, value string) {
+// to probeChannel, a subscriber the test drains after every write, read as
+// expectation says. Fails the test on a non-put, a closed probe, a wrong next
+// event (probeRequiresNextEvent), or when ctx ends first.
+func putAndAwaitFanOut(ctx context.Context, t *testing.T, factStore store.StateStore, probeChannel <-chan store.Event, key, value string,
+	expectation fanOutProbeExpectation) {
 	t.Helper()
 	if _, putError := factStore.Put(ctx, key, []byte(value)); putError != nil {
 		t.Fatalf("put %s: %v", key, putError)
@@ -88,6 +101,9 @@ func putAndAwaitFanOut(ctx context.Context, t *testing.T, factStore store.StateS
 			}
 			if probeEvent.Fact.Key == key {
 				return
+			}
+			if expectation == probeRequiresNextEvent {
+				t.Fatalf("the fan-out probe got the put of %q, want the put of %q next", probeEvent.Fact.Key, key)
 			}
 		case <-ctx.Done():
 			t.Fatalf("the multiplexer did not deliver %s to the fan-out probe", key)
@@ -126,13 +142,13 @@ func TestTeamWatchEndsWhenEventsAreMissed(t *testing.T) {
 		// The reader is stalled: checkout's own facts fill its buffer, so the
 		// move to frontend is dropped for it.
 		for factIndex := range store.WatchChannelCapacity + 16 {
-			putAndAwaitFanOut(ctx, t, factStore, fanOutProbe, types.KeyDesiredServiceConfigEnv("checkout", "K"+strconv.Itoa(factIndex)), "v")
+			putAndAwaitFanOut(ctx, t, factStore, fanOutProbe, types.KeyDesiredServiceConfigEnv("checkout", "K"+strconv.Itoa(factIndex)), "v", probeSkipsToKey)
 		}
-		putAndAwaitFanOut(ctx, t, factStore, fanOutProbe, types.KeyDesiredServiceOwner("checkout"), "frontend")
+		putAndAwaitFanOut(ctx, t, factStore, fanOutProbe, types.KeyDesiredServiceOwner("checkout"), "frontend", probeSkipsToKey)
 		// The fan-out offers one event to every subscriber before it reads the
 		// next, so once the probe has this later write, the stalled reader was
 		// offered the move (and missed it) before its stream starts.
-		putAndAwaitFanOut(ctx, t, factStore, fanOutProbe, types.KeyDesiredServiceImage(fanOutBarrierService), "barrier")
+		putAndAwaitFanOut(ctx, t, factStore, fanOutProbe, types.KeyDesiredServiceImage(fanOutBarrierService), "barrier", probeSkipsToKey)
 		writer := newStreamCaptureWriter()
 		streamEnded := runTeamStream(ctx, eventChannel, writer, ownerMemo, factStore)
 		for range store.WatchChannelCapacity { // the buffered events are delivered

@@ -35,12 +35,10 @@ func NewWatchMultiplexer(factStore store.StateStore) *WatchMultiplexer {
 	}
 }
 
-// Subscribe returns an event channel for the given prefix. If another
-// subscriber is already watching the same prefix, events are shared from
-// a single underlying store watch. The returned channel is closed when
-// the provided context is cancelled. A subscriber that falls behind gets
-// the events it holds, then one store.EventOverflow, then nothing more
-// (M310 D1): its consumer ends its stream on the marker.
+// Subscribe returns an event channel for prefix, sharing one store watch per
+// prefix; the channel closes when ctx is cancelled. A subscriber that falls
+// behind gets the events it holds, then one store.EventOverflow, then nothing
+// more (M310 D1): its consumer ends its stream on the marker.
 func (multiplexer *WatchMultiplexer) Subscribe(ctx context.Context, prefix string) (<-chan store.Event, error) {
 	multiplexer.mutex.Lock()
 
@@ -253,11 +251,10 @@ func (subscriber *watchSubscriber) endSubscription() {
 	close(subscriber.laggedSignal)
 }
 
-// fanOutEvents reads from the store watch channel and offers each event to
-// every subscriber that is not ended. The first event a subscriber's full
-// channel cannot take ends that subscriber (endSubscription); the others are
-// not affected. Returns on the store's EventOverflow or EventCompacted, or
-// when the store channel closes.
+// fanOutEvents offers each store event to every subscriber not ended; the
+// first event a full channel cannot take ends that subscriber alone
+// (endSubscription). Returns on the store's EventOverflow or EventCompacted,
+// or when the store channel closes.
 func (shared *sharedPrefixWatcher) fanOutEvents(storeChannel <-chan store.Event) {
 	for event := range storeChannel {
 		if isMissedEventsSignal(event) {

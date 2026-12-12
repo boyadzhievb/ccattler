@@ -17,10 +17,6 @@ import (
 // Subscribe concurrently with a retirement (tasks.md 2.3: 1000 times).
 const retirementRaceIterations = 1000
 
-// retirementCauses is how many ways the race test retires a shared watcher:
-// the store channel closes, or it delivers EventOverflow or EventCompacted.
-const retirementCauses = 3
-
 // handOpenedStoreWatches is a StateStore whose Watch hands out a channel the
 // test feeds and closes itself; every other method is the inner store's.
 type handOpenedStoreWatches struct {
@@ -45,17 +41,19 @@ func (watchStore *handOpenedStoreWatches) openedWatches() []chan store.Event {
 	return append([]chan store.Event(nil), watchStore.openedChannels...)
 }
 
-// retireStoreWatch makes watchChannel report a gap by cause: closed, or one
-// EventOverflow or EventCompacted.
-func retireStoreWatch(watchChannel chan store.Event, cause int) {
-	switch cause {
-	case 0:
-		close(watchChannel)
-	case 1:
-		watchChannel <- store.Event{Type: store.EventOverflow}
-	default:
-		watchChannel <- store.Event{Type: store.EventCompacted}
-	}
+// storeWatchRetirement is one way the race test makes a store watch report a
+// gap, named for failure messages.
+type storeWatchRetirement struct {
+	name   string                              // name names the cause in failure messages
+	retire func(watchChannel chan store.Event) // retire makes watchChannel report the gap
+}
+
+// storeWatchRetirements are the causes the race test rotates through: the
+// store channel closes, or it delivers EventOverflow or EventCompacted.
+var storeWatchRetirements = []storeWatchRetirement{
+	{name: "closed channel", retire: func(watchChannel chan store.Event) { close(watchChannel) }},
+	{name: "EventOverflow", retire: func(watchChannel chan store.Event) { watchChannel <- store.Event{Type: store.EventOverflow} }},
+	{name: "EventCompacted", retire: func(watchChannel chan store.Event) { watchChannel <- store.Event{Type: store.EventCompacted} }},
 }
 
 // receiveMultiplexerEvent returns the next event on eventChannel, failing the
@@ -97,7 +95,7 @@ func drainUntilClosed(t *testing.T, eventChannel <-chan store.Event, description
 func TestWatchMultiplexerSubscribeRacesRetirement(t *testing.T) {
 	joinedFreshWatcher := 0
 	for iteration := range retirementRaceIterations {
-		if runSubscribeRetirementRace(t, iteration%retirementCauses) {
+		if runSubscribeRetirementRace(t, storeWatchRetirements[iteration%len(storeWatchRetirements)]) {
 			joinedFreshWatcher++
 		}
 		if t.Failed() {
@@ -107,9 +105,15 @@ func TestWatchMultiplexerSubscribeRacesRetirement(t *testing.T) {
 	t.Logf("%d of %d racing subscribers joined a fresh watcher, the rest were ended with the old one", joinedFreshWatcher, retirementRaceIterations)
 }
 
-// runSubscribeRetirementRace runs one Subscribe against one retirement by
-// cause and reports whether the racing subscriber joined a fresh watcher.
-func runSubscribeRetirementRace(t *testing.T, cause int) bool {
+// runSubscribeRetirementRace runs one Subscribe against one retirement and
+// reports whether the racing subscriber joined a fresh watcher; a failure
+// names the retirement cause.
+func runSubscribeRetirementRace(t *testing.T, retirement storeWatchRetirement) bool {
+	defer func() {
+		if t.Failed() {
+			t.Logf("retirement cause: %s", retirement.name)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), ownershipWatchTimeout)
 	defer cancel()
 	innerStore := store.NewMemoryStore()
@@ -126,7 +130,7 @@ func runSubscribeRetirementRace(t *testing.T, cause int) bool {
 	var racingChannel <-chan store.Event
 	var racingSubscribeError error
 	var raceGroup sync.WaitGroup
-	raceGroup.Go(func() { retireStoreWatch(oldStoreWatch, cause) })
+	raceGroup.Go(func() { retirement.retire(oldStoreWatch) })
 	raceGroup.Go(func() {
 		racingChannel, racingSubscribeError = multiplexer.Subscribe(racingContext, types.ScanDesiredServices)
 	})
