@@ -324,6 +324,28 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   - `security-audit` (kept by the user, 2026-12-11): network-facing stream lifecycle, isolation between readers,
     buffering and cleanup. It checks for leaks, interference between readers and failure to end.
   - Every finding is recorded as fixed or rejected, with one line of reasoning. Stop after each round for the user.
+  Round 1 (2026-12-12, diff a33164f..b06b012; reports in the handoff folder `m310/review1_*.md`):
+  - **Correctness** (`code-reviewer`, effort high): APPROVE, no admitted finding.
+    - Checked: D1 single sender, lock order, retirement with identity checks, leaks, every stream's close frame,
+      CLI D4, the D6 inventory.
+    - All 11 section 1 tests fail on the base (worktree 3172875 plus d282c65's api diff) and pass on HEAD.
+    - Codex unavailable (usage limit until 2026-12-18).
+  - **Security** (`security-audit`, effort high): PASS, no admitted finding.
+    - A stress probe outside the repo: 150 rounds × 12 subscribers, a third stalled, bursts and random overflows,
+      `-race -count=3`. No race, no event after a marker, and no watch or goroutine left.
+  - **Patterns** (`code-reviewer`, effort high): APPROVE with four Low findings, each verified in the code by the
+    main session:
+    - P-1: doc comments over 4 lines: `Subscribe` (watch_multiplexer.go:38, 6 lines), `fanOutEvents` (:256, 5
+      lines), `TestStreamCommandsReportServerClose` (command_stream_close_test.go:64, 5 lines).
+    - P-2: embedded fields without an inline comment: api_stream_harness_test.go:188, :392.
+    - P-3: near-duplicate test helpers: `putAndExpectNextEvent` (watch_multiplexer_lagging_test.go:42) and
+      `putAndAwaitFanOut` (team_watch_missed_events_test.go:78). One requires the next event, the other skips to
+      the key.
+    - P-4: raw int selector `retireStoreWatch(cause int)` and a hand-kept `retirementCauses = 3`
+      (watch_multiplexer_retirement_test.go:22, :50).
+    - Not counted: OBSERVABILITY_GRAPH rows for `handleStatus`, `handleLogs`, `handleMetric` and `handleDescribe`
+      were already stale at a33164f, outside this diff.
+  - Handling: waiting for the user's decision.
 - [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run. Record the run ID and result.
 
