@@ -20,7 +20,8 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # CASES_FILE_OVERRIDE lets the self-test point the selection at a modified copy.
 CASES_FILE="${CASES_FILE_OVERRIDE:-${SCRIPT_DIR}/cases.yml}"
-TRANSCRIPT="${SCRIPT_DIR}/transcript.md"
+# TRANSCRIPT_OVERRIDE lets the self-test keep its transcript out of the repository.
+TRANSCRIPT="${TRANSCRIPT_OVERRIDE:-${SCRIPT_DIR}/transcript.md}"
 ENV="deploy"
 CTRL_VM=""
 PASS=0
@@ -33,6 +34,9 @@ HELD_STREAM_LIMIT_SECONDS=180
 HELD_STREAM_WAIT_SECONDS=30
 # STEP_TIMEOUT_SECONDS bounds the current step on the VM (timeout_seconds:); 0 = none.
 STEP_TIMEOUT_SECONDS=0
+# RETRY_INTERVAL_SECONDS is the wait between attempts of a step with
+# retry_seconds: N (re-run until its assertions hold or N seconds passed).
+RETRY_INTERVAL_SECONDS=5
 
 # CASE_PATTERNS selects cases by name (comma-separated shell globs); empty = all.
 CASE_PATTERNS=""
@@ -374,7 +378,8 @@ cleanup_identities() {
   echo "" >> "$TRANSCRIPT"
   echo "## Cleanup" >> "$TRANSCRIPT"
   echo "" >> "$TRANSCRIPT"
-  for name in adv-reader adv-writer adv-nongrant adv-ephemeral adv-reuse adv-streamer adv-follower adv-teamread; do
+  for name in adv-reader adv-writer adv-nongrant adv-ephemeral adv-reuse adv-streamer adv-follower adv-teamread \
+    adv-teamdebug adv-teamexec; do
     run_cca user delete "$name" >/dev/null 2>&1 || true
     echo "- Deleted user \`$name\`" >> "$TRANSCRIPT"
   done
@@ -414,12 +419,13 @@ run_case() {
 
   stage_case_files "$index"
 
-  # Capture token if needed.
-  local capture_token
-  capture_token=$(yq ".[$index].capture_token // \"\"" "$CASES_FILE")
-  if [[ -n "$capture_token" && "$capture_token" != "null" ]]; then
-    mint_token "$capture_token"
-  fi
+  # Capture tokens: capture_token is one user name or a list of them.
+  local capture_name
+  while IFS= read -r capture_name; do
+    if [[ -n "$capture_name" && "$capture_name" != "null" ]]; then
+      mint_token "$capture_name"
+    fi
+  done < <(yq ".[$index].capture_token // \"\" | .. | select(tag == \"!!str\")" "$CASES_FILE")
 
   # Plant audit markers: reads of store keys as a given test user.
   local marker_count
@@ -438,31 +444,7 @@ run_case() {
   local step_count
   step_count=$(yq ".[$index].steps // [] | length" "$CASES_FILE")
   for ((st=0; st<step_count; st++)); do
-    local step_cmd step_as step_identity
-    step_cmd=$(yq ".[$index].steps[$st].command" "$CASES_FILE")
-    step_as=$(yq ".[$index].steps[$st].as // \"\"" "$CASES_FILE")
-    step_identity="${step_as:-$identity}"
-    if [[ "$step_identity" == "null" || -z "$step_identity" ]]; then
-      step_identity="$identity"
-    fi
-
-    local actual_exit=0
-    local output=""
-    STEP_TIMEOUT_SECONDS=$(yq ".[$index].steps[$st].timeout_seconds // 0" "$CASES_FILE")
-    if [[ "$step_identity" == "adv-admin" ]]; then
-      output=$(run_cca $step_cmd 2>&1) || actual_exit=$?
-    else
-      output=$(run_cca_as "$step_identity" $step_cmd 2>&1) || actual_exit=$?
-    fi
-    STEP_TIMEOUT_SECONDS=0
-
-    echo "\`cca $step_cmd\` (as $step_identity) → exit $actual_exit" >> "$TRANSCRIPT"
-    echo '```' >> "$TRANSCRIPT"
-    head -20 <<< "$output" >> "$TRANSCRIPT"
-    echo '```' >> "$TRANSCRIPT"
-    echo "" >> "$TRANSCRIPT"
-
-    assert_step "$index" "$st" "$actual_exit" "$output" "steps"
+    run_case_step "$index" "$st" "$identity"
   done
 
   finish_case_stream "$index"
@@ -545,53 +527,105 @@ run_case() {
   done
 }
 
-assert_step() {
+# Run step st of case index once as step_identity and write the command,
+# exit code and output to the transcript (attempt_label marks a retry
+# attempt). Sets STEP_EXIT and STEP_OUTPUT.
+run_step_once() {
+  local index="$1" st="$2" step_identity="$3" step_cmd="$4" attempt_label="$5"
+  STEP_EXIT=0
+  STEP_OUTPUT=""
+  STEP_TIMEOUT_SECONDS=$(yq ".[$index].steps[$st].timeout_seconds // 0" "$CASES_FILE")
+  if [[ "$step_identity" == "adv-admin" ]]; then
+    STEP_OUTPUT=$(run_cca $step_cmd 2>&1) || STEP_EXIT=$?
+  else
+    STEP_OUTPUT=$(run_cca_as "$step_identity" $step_cmd 2>&1) || STEP_EXIT=$?
+  fi
+  STEP_TIMEOUT_SECONDS=0
+
+  echo "\`cca $step_cmd\` (as $step_identity$attempt_label) → exit $STEP_EXIT" >> "$TRANSCRIPT"
+  echo '```' >> "$TRANSCRIPT"
+  head -20 <<< "$STEP_OUTPUT" >> "$TRANSCRIPT"
+  echo '```' >> "$TRANSCRIPT"
+  echo "" >> "$TRANSCRIPT"
+}
+
+# Run step st of case index and assert it. With retry_seconds: N the step is
+# re-run every RETRY_INTERVAL_SECONDS until its assertions hold or N seconds
+# have passed, every attempt in the transcript; the last attempt is asserted.
+run_case_step() {
+  local index="$1" st="$2" identity="$3"
+  local step_cmd step_as step_identity retry_seconds attempt=1 started_at="$SECONDS" attempt_label=""
+  step_cmd=$(yq ".[$index].steps[$st].command" "$CASES_FILE")
+  step_as=$(yq ".[$index].steps[$st].as // \"\"" "$CASES_FILE")
+  step_identity="${step_as:-$identity}"
+  if [[ "$step_identity" == "null" || -z "$step_identity" ]]; then
+    step_identity="$identity"
+  fi
+  retry_seconds=$(yq ".[$index].steps[$st].retry_seconds // 0" "$CASES_FILE")
+
+  while true; do
+    [[ "$retry_seconds" -gt 0 ]] && attempt_label=", attempt $attempt"
+    run_step_once "$index" "$st" "$step_identity" "$step_cmd" "$attempt_label"
+    [[ "$retry_seconds" -gt 0 ]] || break
+    check_step_assertions "$index" "$st" "$STEP_EXIT" "$STEP_OUTPUT" "steps" && break
+    if (( SECONDS - started_at >= retry_seconds )); then
+      echo "- Attempt $attempt failed ($STEP_FAILURE); ${retry_seconds}s passed, no retry" >> "$TRANSCRIPT"
+      break
+    fi
+    echo "- Attempt $attempt failed ($STEP_FAILURE); retrying in ${RETRY_INTERVAL_SECONDS}s" >> "$TRANSCRIPT"
+    sleep "$RETRY_INTERVAL_SECONDS"
+    attempt=$((attempt + 1))
+  done
+  assert_step "$index" "$st" "$STEP_EXIT" "$STEP_OUTPUT" "steps"
+}
+
+# Check a step's exit code and output against expect_exit, must_contain and
+# must_not_contain. Returns 1 on the first mismatch, with STEP_FAILURE
+# naming it; counts nothing.
+check_step_assertions() {
   local case_index="$1" step_index="$2" actual_exit="$3" output="$4" section="$5"
-  local case_name
-  case_name=$(yq ".[$case_index].name" "$CASES_FILE")
-
-  local expected_exit
+  local expected_exit pattern_count m pattern
+  STEP_FAILURE=""
   expected_exit=$(yq ".[$case_index].${section}[$step_index].expect_exit // 0" "$CASES_FILE")
-
   if [[ "$actual_exit" -ne "$expected_exit" ]]; then
-    echo "  FAIL  $case_name: expected exit $expected_exit, got $actual_exit"
-    echo "**FAIL**: expected exit $expected_exit, got $actual_exit" >> "$TRANSCRIPT"
-    ((FAIL++))
-    return 0
+    STEP_FAILURE="expected exit $expected_exit, got $actual_exit"
+    return 1
   fi
 
-  # Check must_contain patterns.
-  local mc_count
-  mc_count=$(yq ".[$case_index].${section}[$step_index].must_contain // [] | length" "$CASES_FILE")
-  for ((m=0; m<mc_count; m++)); do
-    local pattern
+  pattern_count=$(yq ".[$case_index].${section}[$step_index].must_contain // [] | length" "$CASES_FILE")
+  for ((m=0; m<pattern_count; m++)); do
     pattern=$(yq ".[$case_index].${section}[$step_index].must_contain[$m]" "$CASES_FILE")
     pattern="${pattern//@RUN@/$RUN_ID}"
     # Here-string, not a pipe: with pipefail, grep -q exiting early on a large
     # output kills echo (SIGPIPE) and the pipeline reads as "no match".
     if ! grep -qi -- "$pattern" <<< "$output"; then
-      echo "  FAIL  $case_name: output missing '$pattern'"
-      echo "**FAIL**: output missing \`$pattern\`" >> "$TRANSCRIPT"
-      ((FAIL++))
-      return 0
+      STEP_FAILURE="output missing '$pattern'"
+      return 1
     fi
   done
 
-  # Check must_not_contain patterns.
-  local mnc_count
-  mnc_count=$(yq ".[$case_index].${section}[$step_index].must_not_contain // [] | length" "$CASES_FILE")
-  for ((m=0; m<mnc_count; m++)); do
-    local pattern
+  pattern_count=$(yq ".[$case_index].${section}[$step_index].must_not_contain // [] | length" "$CASES_FILE")
+  for ((m=0; m<pattern_count; m++)); do
     pattern=$(yq ".[$case_index].${section}[$step_index].must_not_contain[$m]" "$CASES_FILE")
     pattern="${pattern//@RUN@/$RUN_ID}"
     if grep -qi -- "$pattern" <<< "$output"; then
-      echo "  FAIL  $case_name: output contains '$pattern' (must not)"
-      echo "**FAIL**: output contains \`$pattern\` (must not)" >> "$TRANSCRIPT"
-      ((FAIL++))
-      return 0
+      STEP_FAILURE="output contains '$pattern' (must not)"
+      return 1
     fi
   done
+  return 0
+}
 
+# Assert a step (check_step_assertions) and count it as passed or failed.
+assert_step() {
+  local case_index="$1" case_name
+  case_name=$(yq ".[$case_index].name" "$CASES_FILE")
+  if ! check_step_assertions "$@"; then
+    echo "  FAIL  $case_name: $STEP_FAILURE"
+    echo "**FAIL**: $STEP_FAILURE" >> "$TRANSCRIPT"
+    ((FAIL++))
+    return 0
+  fi
   echo "  PASS  $case_name"
   echo "**PASS**" >> "$TRANSCRIPT"
   echo "" >> "$TRANSCRIPT"
