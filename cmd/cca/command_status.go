@@ -144,7 +144,6 @@ func executeEventsFollowMode(serviceFilter string) {
 
 	scanner := newSSELineScanner(httpResponse.Body)
 	var closeTracker streamCloseTracker
-	defer closeTracker.exitIfClosedByServer()
 	for scanner.Scan() {
 		line := scanner.Text()
 		if closeTracker.observe(line) || !strings.HasPrefix(line, "data: ") {
@@ -164,10 +163,7 @@ func executeEventsFollowMode(serviceFilter string) {
 		displayTarget := stripEventTargetPrefix(event.Target)
 		fmt.Printf("%-24s  %-22s  %-30s  %s\n", formattedTimestamp, event.Kind, displayTarget, event.Detail)
 	}
-	if scanError := scanner.Err(); scanError != nil {
-		fmt.Fprintf(os.Stderr, "event stream error: %v\n", scanError)
-		os.Exit(1)
-	}
+	closeTracker.exitOnStreamEnd(scanner.Err())
 }
 
 // logsCommandConfig holds parsed flags for the "logs" command.
@@ -2084,7 +2080,7 @@ func executeWatchCommand(prefix string) {
 			fmt.Println(line)
 		}
 	}
-	closeTracker.exitIfClosedByServer()
+	closeTracker.exitOnStreamEnd(scanner.Err())
 }
 
 // executeSecretCommand dispatches cca secret subcommands: set, get, list,

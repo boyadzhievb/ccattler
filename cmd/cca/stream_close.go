@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 // stream_close.go recognizes the close frame the API server sends before it
-// ends a stream whose credentials or access changed (M216), so cca watch,
-// cca events --follow and cca audit --follow say why and exit non-zero.
+// ends a stream whose credentials or access changed (M216) or that may have
+// missed events (M296, M310), so cca watch, cca events --follow and cca audit
+// --follow say why and exit non-zero; so does a stream that ends without one.
 package main
 
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,6 +26,11 @@ const (
 	// sseInitialLineBufferBytes is the scanner's starting buffer; it grows up
 	// to sseMaxLineBytes.
 	sseInitialLineBufferBytes = 64 << 10
+	// bytesPerMebibyte converts sseMaxLineBytes to MiB for its error message.
+	bytesPerMebibyte = 1 << 20
+	// remoteStreamEndWithoutCloseFrame reports a stream that ended remotely
+	// with no close frame: a lost connection or a stopped server (M310 D4).
+	remoteStreamEndWithoutCloseFrame = "stream ended unexpectedly without a close frame; reconnect"
 )
 
 // streamCloseTracker follows SSE lines and remembers the close frame's reason.
@@ -60,12 +67,18 @@ func (tracker *streamCloseTracker) observe(line string) bool {
 	return true
 }
 
-// exitIfClosedByServer prints the server's reason and exits 1 when the server
-// ended the stream; a reconnect shows whether access is still there.
-func (tracker *streamCloseTracker) exitIfClosedByServer() {
-	if tracker.closeReason == "" {
-		return
+// exitOnStreamEnd runs after the read loop and always exits 1, since a follow
+// stream has no normal end: with the server's close reason, the scanner's own
+// line limit (a local error), or else a remote end without a close frame
+// (M310 D4). The events read before it are already printed.
+func (tracker *streamCloseTracker) exitOnStreamEnd(scanError error) {
+	switch {
+	case tracker.closeReason != "":
+		fmt.Fprintf(os.Stderr, "stream ended by the server: %s\n", tracker.closeReason)
+	case errors.Is(scanError, bufio.ErrTooLong):
+		fmt.Fprintf(os.Stderr, "stream line longer than %d MiB\n", sseMaxLineBytes/bytesPerMebibyte)
+	default:
+		fmt.Fprintln(os.Stderr, remoteStreamEndWithoutCloseFrame)
 	}
-	fmt.Fprintf(os.Stderr, "stream ended by the server: %s\n", tracker.closeReason)
 	os.Exit(1)
 }

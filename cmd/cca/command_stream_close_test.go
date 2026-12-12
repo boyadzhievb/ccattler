@@ -64,7 +64,8 @@ func TestStreamCommandsReportEndWithoutCloseFrame(t *testing.T) {
 // TestStreamCommandsReportServerClose (M216): when the server ends a stream
 // with its close frame, cca watch, events --follow and audit --follow print
 // the event, then the reason on stderr, and exit 1; a stream that just ends
-// exits 0 as before.
+// also exits 1, with the M310 D4 message (approved by the user 2026-12-11,
+// reversing M216's exit 0).
 func TestStreamCommandsReportServerClose(t *testing.T) {
 	streamCommands := [][]string{
 		{"watch", "desired"},
@@ -88,8 +89,9 @@ func TestStreamCommandsReportServerClose(t *testing.T) {
 
 			plainEndAPI := startClosingStreamAPI(t, false)
 			plainEnvironment := []string{"CCA_API=" + plainEndAPI.URL, "CCA_TOKEN=test-token", "HOME=" + t.TempDir()}
-			if _, plainStderr, plainExit := runCCAWithEnv(t, plainEnvironment, commandArgs...); plainExit != 0 {
-				t.Errorf("stream without a close frame: exit %d stderr %q, want 0", plainExit, plainStderr)
+			if _, plainStderr, plainExit := runCCAWithEnv(t, plainEnvironment, commandArgs...); plainExit != 1 ||
+				!strings.Contains(plainStderr, streamEndedWithoutCloseFrameMessage) {
+				t.Errorf("stream without a close frame: exit %d stderr %q, want 1 and %q", plainExit, plainStderr, streamEndedWithoutCloseFrameMessage)
 			}
 		})
 	}

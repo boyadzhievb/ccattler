@@ -171,7 +171,6 @@ func executeAuditFollow(requestURL string) {
 
 	scanner := newSSELineScanner(httpResponse.Body)
 	var closeTracker streamCloseTracker
-	defer closeTracker.exitIfClosedByServer()
 	for scanner.Scan() {
 		line := scanner.Text()
 		if closeTracker.observe(line) || !strings.HasPrefix(line, "data: ") {
@@ -185,6 +184,7 @@ func executeAuditFollow(requestURL string) {
 		}
 		printAuditEntryRow(entry)
 	}
+	closeTracker.exitOnStreamEnd(scanner.Err())
 }
 
 // printAuditTable prints a formatted table of audit entries with aligned columns.

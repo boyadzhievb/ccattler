@@ -232,13 +232,26 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
     `TestTeamWatchEndsWhenReplayOverflows`, `TestTeamWatchEndsOnIdleStoreAfterMissedEvents`, kept unchanged.
     Mutation: the loop ignores markers (`if open && false`) → all five fail; reverted (`git diff` clean).
   - `go test -race -count=1 ./api/ ./tenant/` → ok, ok. Lint: 0 issues.
-- [ ] 2.5 D4: when the stream ends remotely and no close frame came, `streamCloseTracker` prints "stream ended
+- [x] 2.5 D4: when the stream ends remotely and no close frame came, `streamCloseTracker` prints "stream ended
   unexpectedly without a close frame; reconnect" on stderr after the events received, and exits 1.
   - A scanner error from `bufio.ErrTooLong` is reported as the local error it is, never as a remote end.
   - A close frame keeps its output, "stream ended by the server: <reason>".
   - `TestStreamCommandsReportServerClose`'s exit-0 sub-case changes as the user approved (design.md, 2026-12-11).
   - Verify: 1.10 passes, `cmd/cca/TestStreamCommandsReportServerClose` passes, and so does
     `cmd/cca/TestWatchReportsForcedTeamStreamEnd`.
+  Result (2026-12-12, lead-developer): `cmd/cca/stream_close.go`: `exitIfClosedByServer` became
+  `exitOnStreamEnd(scanError)`, called after the read loop by `cca watch`, `events --follow` and `audit --follow`
+  (no longer deferred; the events loop's own "event stream error" exit is folded in). It always exits 1: the
+  server's reason ("stream ended by the server: <reason>", unchanged), `bufio.ErrTooLong` → "stream line longer
+  than 4 MiB" (local), otherwise "stream ended unexpectedly without a close frame; reconnect"
+  (`remoteStreamEndWithoutCloseFrame`). `TestStreamCommandsReportServerClose`'s plain-end check changed as approved
+  (design.md 2026-12-11): exit 1 with the new message instead of exit 0; its comment says so. New
+  `cmd/cca/TestStreamCommandsReportOverlongLineAsLocalError` (3 sub-cases: a 4 MiB + 1 data line → exit 1, the local
+  message, never the remote-end message); mutation: the ErrTooLong case disabled → it fails ("…without a close
+  frame; reconnect", want "stream line longer than 4 MiB"), reverted. `go test -count=1 -race -run
+  '^(TestStreamCommandsReportEndWithoutCloseFrame|TestStreamCommandsReportServerClose|TestWatchReportsForcedTeamStreamEnd)$'
+  ./cmd/cca/ -v` → 3 PASS (1.10: 3 of 3 sub-cases). `go test -race -count=1 ./cmd/cca/` → ok. The e2e
+  adversarial cases (test/e2e/adversarial/cases.yml) expect exit 1 with a close frame: unchanged. Lint: 0 issues.
 - [ ] 2.6 D6:
   - The inventory's exception for a deferred API stream is removed.
   - The four M310 rows get the tests in design.md D6.
