@@ -192,7 +192,7 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   `watch`/`events` sub-cases now also report "the store watch did not take injected event type 0": the retirement
   cancels the store watch, so the controlled watch's forwarder stops reading and the test's third `inject` blocks
   until the test context ends. Lint: 0 issues.
-- [ ] 2.4 D3: one SSE loop (`streamWatchEventsAsSSE` generalised) for the cluster watch, the team watch,
+- [x] 2.4 D3: one SSE loop (`streamWatchEventsAsSSE` generalised) for the cluster watch, the team watch,
   `/api/events/stream` and `/api/audit?follow`. A marker or a closed channel while the request is open ends with the
   close frame, every stream end is logged at Info, and an entry that does not decode is still skipped.
   - Verify: 1.1–1.6 pass. The existing tests still pass: `api/TestTeamWatch*`, `api/TestStream*`,
@@ -217,6 +217,21 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   never delivered, as with a cancelled store watch); an implementation that does not end on the marker keeps the
   watch open, takes fact 1 and fails the "delivered facts [0 1]" check, so the test keeps its power. Lint: 0
   issues.
+  Result after the harness fix (2026-12-12, lead-developer): harness fix committed alone (d282c65, recorded under
+  1.5). `go test -race -count=1 -run '^TestEventStreamsEndOnStoreMarker$' ./api/ -v` → PASS, 6 of 6 sub-cases (run
+  once). `go test -race -count=1 ./api/ -v` → ok, 299 PASS, 0 FAIL (run once). 1.1–1.9 all pass.
+  Review item (the user, 2026-12-12), `TeamStreamFilter.AdmitEvent`'s marker branch: dead, removed.
+  - Callers: the only production caller is the team writer in `newWatchEventStream` (`api/fact_stream_sse.go`), which
+    the shared loop calls only for an event that is not a marker (D3 puts the marker rule in the loop for every
+    stream, the team watch included). Graph: AUTHZ_GRAPH `streamWatchEventsAsSSE` → `AdmitEvent` was the only path.
+    Tests: no tenant test passes a marker to `AdmitEvent` or names `ErrTeamStreamMissedEvents` (grep).
+  - Removed: the branch and `ErrTeamStreamMissedEvents` (no other user); `AdmitEvent`'s comment says markers never
+    reach it. The same close reason ("events may have been missed; reconnect") now comes from the loop.
+  - The team stream still ends on a marker through the shared loop: `api/TestTeamWatchEndsWhenEventsAreMissed`
+    (sub-cases `dropped by the multiplexer`, `store overflow`, `store compaction`),
+    `TestTeamWatchEndsWhenReplayOverflows`, `TestTeamWatchEndsOnIdleStoreAfterMissedEvents`, kept unchanged.
+    Mutation: the loop ignores markers (`if open && false`) → all five fail; reverted (`git diff` clean).
+  - `go test -race -count=1 ./api/ ./tenant/` → ok, ok. Lint: 0 issues.
 - [ ] 2.5 D4: when the stream ends remotely and no close frame came, `streamCloseTracker` prints "stream ended
   unexpectedly without a close frame; reconnect" on stderr after the events received, and exits 1.
   - A scanner error from `bufio.ErrTooLong` is reported as the local error it is, never as a remote end.

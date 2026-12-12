@@ -5,7 +5,6 @@ package tenant
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/boyadzhievb/ccattler/store"
@@ -16,10 +15,6 @@ import (
 // D4): it reads what decides visibility as a snapshot at known revisions,
 // then watches from the first snapshot revision + 1, so every later event is
 // judged against state that was exact when the stream started.
-
-// ErrTeamStreamMissedEvents is returned for a watch event that says events
-// were dropped or compacted: the stream's view may be stale and it must end.
-var ErrTeamStreamMissedEvents = errors.New("the stream may have missed events")
 
 // TeamStreamFilter decides each event of one team stream. It owns the
 // stream's owner memo and instance attributions; one goroutine uses it.
@@ -35,17 +30,11 @@ func NewTeamStreamFilter(teamNames []string, ownerMemo *ServiceOwnerMemo, instan
 	return &TeamStreamFilter{teamNames: teamNames, ownerMemo: ownerMemo, instanceMemo: instanceMemo}
 }
 
-// AdmitEvent reports whether event may be delivered to the team reader. A
-// missed-event signal returns ErrTeamStreamMissedEvents, a changed instance
-// attribution ErrTeamStreamVisibilityChanged and a failed lookup its error:
-// each ends the stream (D5, D9). Every event updates the owners. A put of an
-// instance fact first re-checks the instance (D9); a delete is judged from
-// the cache, which drops an instance only once its mapping is gone at a
-// revision the stream has fully processed (D13). The job marker never passes.
+// AdmitEvent reports whether a fact event may reach the team reader; a changed
+// attribution (ErrTeamStreamVisibilityChanged) or a failed lookup ends the stream
+// (D5, D9; puts re-check the instance, deletes use the cache, D13; the job marker
+// never passes). Markers never reach it: the shared SSE loop ends on them (M310 D3).
 func (streamFilter *TeamStreamFilter) AdmitEvent(ctx context.Context, event store.Event) (bool, error) {
-	if event.Type == store.EventOverflow || event.Type == store.EventCompacted {
-		return false, ErrTeamStreamMissedEvents
-	}
 	if advanceError := streamFilter.instanceMemo.advanceStreamRevision(ctx, event.Fact.Revision); advanceError != nil {
 		return false, advanceError
 	}
