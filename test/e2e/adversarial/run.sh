@@ -196,15 +196,16 @@ resolve_case_registry() {
 # apply; any failure stops the run.
 stage_case_files() {
   # {{registry}} in a file's content becomes the env's registry (resolve_case_registry).
-  local index="$1" file_count f remote_path local_copy
+  local index="$1" file_count f remote_path local_copy file_content
   file_count=$(yq ".[$index].files // [] | length" "$CASES_FILE")
   for ((f=0; f<file_count; f++)); do
     remote_path=$(yq ".[$index].files[$f].path" "$CASES_FILE")
-    if yq -r ".[$index].files[$f].content" "$CASES_FILE" | grep -qF '{{registry}}'; then
+    file_content=$(yq -r ".[$index].files[$f].content" "$CASES_FILE")
+    if grep -qF '{{registry}}' <<< "$file_content"; then
       resolve_case_registry
     fi
     local_copy=$(mktemp)
-    yq -r ".[$index].files[$f].content" "$CASES_FILE" | sed "s#{{registry}}#${CASE_REGISTRY}#g" > "$local_copy"
+    printf '%s\n' "${file_content//"{{registry}}"/$CASE_REGISTRY}" > "$local_copy"
     vmherd scp "$local_copy" "${CTRL_VM}:${remote_path}" >/dev/null 2>&1 \
       || { rm -f "$local_copy"; fatal "cannot copy $remote_path to $CTRL_VM"; }
     rm -f "$local_copy"
