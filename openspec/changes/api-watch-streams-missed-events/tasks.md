@@ -345,7 +345,17 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
       (watch_multiplexer_retirement_test.go:22, :50).
     - Not counted: OBSERVABILITY_GRAPH rows for `handleStatus`, `handleLogs`, `handleMetric` and `handleDescribe`
       were already stale at a33164f, outside this diff.
-  - Handling: waiting for the user's decision.
+  - Handling: the user decided on 2026-12-12 to fix P-1 to P-4 in one commit by the same subagent.
+    - Only those four, with no opportunistic graph or production changes, and named retirement causes kept
+      test-only.
+    - No new full review round: a focused check of the four fixes is enough.
+    - Codex's unavailability until 2026-12-18 is recorded, not treated as a failed review.
+  - Main-session focused check (2026-12-12, 3aaf4b9):
+    - 7 files changed, all named by the findings. In api/watch_multiplexer.go only comment lines changed.
+    - The moved graph references match the source: `Subscribe` :42, `createSharedWatcher` :139, and its store
+      `Watch` call :142 in the "Watch consumers" row.
+    - `go test -race -run 'TestWatchMultiplexer|TestTeamWatch|TestClusterWatch' ./api/` ok.
+      `TestStreamCommandsReportServerClose` ok. `TestEveryProductionWatchConsumerIsClassified` ok. gofmt clean.
   Round 1 handling (2026-12-12, lead-developer; commit 3aaf4b9; the user approved fixing P-1 to P-4 only):
   - P-1 fixed: `Subscribe`, `fanOutEvents` and `TestStreamCommandsReportServerClose` docs cut to 4 lines, same
     meaning; the CALL_GRAPH multiplexer line references they moved (Subscribe :42 … fanOutEvents :258, the two
