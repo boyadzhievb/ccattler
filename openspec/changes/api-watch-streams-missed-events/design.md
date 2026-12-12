@@ -216,3 +216,22 @@ Rollback is a revert.
     readers and failure to end.
   - **Implementation is not yet approved.** Section 1 runs first. Implementation starts only after its tests are
     shown failing on the base commit at the stop point (task 1.12).
+- **2026-12-12, the user's go for section 2** (task 1.12), after section 1 was shown failing on the base.
+- **2026-12-12, a test-harness race in 1.5, fixed (the user):** `TestEventStreamsEndOnStoreMarker` failed at random
+  on a correct implementation ("the store watch did not take injected event type 0").
+  - Cause: ending on the marker cancels the stream's store watch, so `controlledWatch.forwardEvents` exits and the
+    test's next `inject` waits for the test's timeout. The test was measuring the harness's lifetime, not the
+    product's behaviour.
+  - Fix, with the user's three requirements:
+    1. The forwarder exposes a reliable completion signal on every exit (cancellation, end request, inner channel
+       closed).
+    2. `inject` waits for delivery or for that signal. The signal stops the wait promptly and is never reported as
+       a delivery.
+    3. The assertion "only fact 0 was delivered" stays. The test must still fail on the base, where the watch stays
+       open and the later fact reaches the stream.
+  - No product assertion or expected stream behaviour changes.
+- **2026-12-12, review item (the user):** `TeamStreamFilter.AdmitEvent`'s marker branch is no longer reached from
+  `handleWatch`, because the shared SSE loop handles markers first. Establish whether it is dead code or a required
+  path that was disconnected, and do not leave it unexplained.
+- Section 2 commits are implementation progress, not approval of the milestone. The correctness, patterns and
+  security reviews (3.4) stay.
