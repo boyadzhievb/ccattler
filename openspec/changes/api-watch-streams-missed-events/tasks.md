@@ -373,8 +373,14 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
     `-race -run '^TestTeamWatch' ./api/` → PASS; `-race -run '^TestStreamCommandsReportServerClose$' ./cmd/cca/` →
     PASS; `TestEveryProductionWatchConsumerIsClassified` → ok; `go test -race -count=1 ./api/` → ok. gofmt clean;
     vet and golangci-lint with and without `--build-tags etcd_integration`: 0 issues.
-- [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
+- [x] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run. Record the run ID and result.
+  Deploy Testbed Cluster 48975071754 on 8e96d3b (workflow_dispatch, 2026-12-12): success.
+  - The summary says "This is a **full run** and it passed: it can close a milestone".
+  - run_kind=full; workloads airflow,whoami,whoami-multiport,gate-tls; skipped check groups: none.
+  - The adversarial replay ran with all cases; deploy and replay outcomes both success.
+  - Push runs on 8e96d3b, all success: Test 48971527130, E2E Cluster Test 48971526993, CodeQL 48971527128, Trivy
+    48971527063, Pages 48971527076.
 
 ## Workflow follow-up
 
