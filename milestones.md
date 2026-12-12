@@ -264,7 +264,7 @@ To be proposed as an OpenSpec change after M310.
 
 ### Phase 312 — The Push Run Deploys No Real Application (M312, testbed)
 
-Filed 2026-12-12 (user decision: a testbed milestone after M310). The E2E push run (`e2e.yml`, LAN cluster) deploys
+Filed 2026-12-12 (user decision: a testbed milestone after M311). The E2E push run (`e2e.yml`, LAN cluster) deploys
 only whoami, 3–4 minutes in recent runs. The real applications run only in the manual Deploy Testbed: Airflow by
 default, WordPress as an option.
 - **Already there:** `cluster_test.sh` deploys and checks WordPress (step 5.18, `test/e2e/wordpress_checks.sh`,
@@ -1366,8 +1366,8 @@ stays after the open bugs. **M304 and M305 go next, before bundle 3** (user deci
 exception to bugs first: shared contract suites catch mismatches between implementations before they become more
 bugs). M306–M309 (one contract suite per further component) follow as separate work, scheduled by their dependencies
 and test infrastructure. **M310 goes right after M305, before bundle 3** (user decision 2026-12-11). **M311 goes
-right after M310** (user decision 2026-12-11). **M312 (testbed) goes after M310** (user decision 2026-12-12). M311
-keeps its place right after M310, so M312 follows M311.
+right after M310** (user decision 2026-12-11). **M312 (testbed) goes after M311** (user decision 2026-12-12: "keep
+M311 before M312").
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
