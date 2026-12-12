@@ -203,6 +203,16 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
       later, group captured, no match, two matches, match only on the third attempt, unknown `${NAME}`, registry
       filled into a staged file, missing registry value, missing values file). `shellcheck run.sh run_selftest.sh`:
       clean.
+    - Second base run (2026-12-12, main session, same command): 1 passed, 6 failed. The image now pulls: both
+      instances were `1/1 running` within 5 s. But both came up with ordinal IDs (`adv-td-pay-adv-td-pay-0`,
+      `adv-td-front-adv-td-front-0`), so both captures matched 0 times and every later step failed on the missing
+      capture.
+      - Cause: residue from the first base run. It stored `desired/service/adv-td-{pay,front}/stateful = true`.
+        `cca apply` never removes a field dropped from a configuration (M244, open). The DSL has no `stateful
+        false`, and the CLI has no service delete. The deploy cluster is never torn down, so the stale flag stays,
+        in CI too.
+      - Nothing about M311 was exercised. The case needs service names that never carried `stateful`, which changes
+        the spec scenario's names. That waits for the user.
 - [ ] 1.13 Stop point and implementation gate. Report every result of section 1 to the user, with commands and
   output. Section 2 starts only after the user's go, which is recorded in design.md.
 
