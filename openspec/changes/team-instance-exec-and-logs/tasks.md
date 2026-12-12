@@ -139,7 +139,7 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
     `vmherd` first on PATH (new `TRANSCRIPT_OVERRIDE` keeps the transcript out of the repo).
   - Also in run.sh, needed by 1.12: `capture_token` takes a list of users as well as one name; the two new users
     are in `cleanup_identities`.
-- [ ] 1.12 Add the replay case `team-member-debugs-own-instance` to `cases.yml`, written out in design D5 and the
+- [x] 1.12 Add the replay case `team-member-debugs-own-instance` to `cases.yml`, written out in design D5 and the
   spec scenario "A team member debugs its own instance on a real cluster".
   - Revised by the user's decision of 2026-12-12 (fix A, design.md "Decisions with the user"), after the first base
     run below.
@@ -215,6 +215,27 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
         in CI too.
       - Nothing about M311 was exercised. The case needs service names that never carried `stateful`, which changes
         the spec scenario's names. That waits for the user.
+  - Renamed to `adv-tdx-pay` and `adv-tdx-front` (5d17542, user decision 2026-12-12). Two back-to-back base runs
+    showed both captures working with fresh IDs. But the `adv-teamexec` step passed vacuously: its output was
+    `FATAL: no token for adv-teamexec (would run as admin)` with exit 1. Two runner bugs caused it, both fixed in
+    91f637e (lead-developer):
+    - In the `capture_token` list loop, `vmherd ssh` in `mint_token` swallowed the loop's stdin, so only the first
+      user got a token. The names are now read on fd 3, and every `vmherd ssh` gets `</dev/null`.
+    - `fatal` inside a step's `$(…)` only left the subshell (pre-existing). `require_identity_token` now stops the
+      run in the main shell before any non-admin step runs.
+    - Self-test 35/35: 5 new checks that fail on the old runner, using a fake `vmherd` that reads stdin like ssh.
+      ShellCheck is clean.
+  - **Final base runs** (2026-12-12, main session, two in a row on the persistent deploy cluster, `dev` build of
+    8e96d3b, `run.sh` of 91f637e). Both runs: 5 passed, 2 failed, and every step's output checked:
+    - The admin captures fresh running instances each run: `adv-tdx-pay-1387eefd29` and
+      `adv-tdx-front-df223a4e31`, then `adv-tdx-pay-e4af3347ce` and `adv-tdx-front-46744b0781`.
+    - FAIL as required on the base, adv-teamdebug's own logs: `logs error: {"error":"forbidden: api: principal
+      \"user:adv-teamdebug\" denied capability \"workload.read\" at scope \"cluster\""}`.
+    - FAIL as required on the base, adv-teamdebug's own exec: `API error: forbidden: api: principal
+      "user:adv-teamdebug" denied capability "workload.exec" at scope "cluster"`.
+    - PASS (refused), adv-teamdebug's frontend exec: `instance "<id>" has no placement — is it scheduled?`.
+    - PASS (refused), adv-teamexec with its own token: `API error: forbidden: no workload.read grant at any
+      scope`.
 - [ ] 1.13 Stop point and implementation gate. Report every result of section 1 to the user, with commands and
   output. Section 2 starts only after the user's go, which is recorded in design.md.
 
