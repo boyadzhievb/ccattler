@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/boyadzhievb/ccattler/runtime"
+	"github.com/boyadzhievb/ccattler/types"
 )
 
 // findAvailablePort returns a free TCP port on localhost.
@@ -250,7 +251,7 @@ func TestDebugExecPassesArgsWithoutShell(testContext *testing.T) {
 	baseURL, cancel := startTestDebugServer(testContext, simulatorRuntime)
 	defer cancel()
 
-	requestBody, _ := json.Marshal(DebugExecRequest{InstanceID: "exec-args", Args: []string{"/whoami", "-h", "a b"}})
+	requestBody, _ := json.Marshal(types.DebugExecRequest{InstanceID: "exec-args", Args: []string{"/whoami", "-h", "a b"}})
 	httpResponse, requestError := http.Post(baseURL+"/debug/exec", "application/json", bytes.NewReader(requestBody))
 	if requestError != nil {
 		testContext.Fatalf("exec request: %v", requestError)

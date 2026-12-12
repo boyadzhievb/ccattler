@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/boyadzhievb/ccattler/agent"
+	"github.com/boyadzhievb/ccattler/types"
 )
 
 // executeExecCommand runs a command inside a container instance by discovering
@@ -23,7 +24,7 @@ func executeExecCommand(instanceID string, commandParts []string) {
 
 	placementNodeID := discoverInstancePlacement(instanceID)
 
-	execRequest := agent.DebugExecRequest{
+	execRequest := types.DebugExecRequest{
 		InstanceID: instanceID,
 		Args:       commandParts,
 	}

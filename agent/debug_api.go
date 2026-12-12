@@ -350,12 +350,6 @@ func (debugServer *DebugServer) handleDebugStats(responseWriter http.ResponseWri
 	})
 }
 
-// DebugExecRequest is the JSON body for POST /debug/exec.
-type DebugExecRequest struct {
-	InstanceID string   `json:"instance_id"` // instance to run the command in
-	Args       []string `json:"args"`        // argv executed as given, without a shell (Flow 24)
-}
-
 // DebugExecResponse is the JSON envelope for /debug/exec.
 type DebugExecResponse struct {
 	NodeID     string `json:"node_id"`
@@ -373,7 +367,7 @@ func (debugServer *DebugServer) handleDebugExec(responseWriter http.ResponseWrit
 		return
 	}
 
-	var execRequest DebugExecRequest
+	var execRequest types.DebugExecRequest
 	if decodeError := json.NewDecoder(request.Body).Decode(&execRequest); decodeError != nil {
 		writeDebugJSONError(responseWriter, "invalid request body: "+decodeError.Error(), http.StatusBadRequest)
 		return

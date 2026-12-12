@@ -15,6 +15,7 @@ import (
 
 	"github.com/boyadzhievb/ccattler/agent"
 	"github.com/boyadzhievb/ccattler/runtime"
+	"github.com/boyadzhievb/ccattler/types"
 )
 
 // TestParseExecArgs verifies parsing of exec arguments with -- separator.
@@ -84,7 +85,7 @@ func TestDebugExecEndpoint(testContext *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	execRequest := agent.DebugExecRequest{
+	execRequest := types.DebugExecRequest{
 		InstanceID: "exec-test",
 		Args:       []string{"echo", "hello"},
 	}
@@ -148,7 +149,7 @@ func TestDebugExecEndpointNotFound(testContext *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	execRequest := agent.DebugExecRequest{
+	execRequest := types.DebugExecRequest{
 		InstanceID: "nonexistent",
 		Args:       []string{"echo", "hello"},
 	}
