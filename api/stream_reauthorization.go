@@ -286,7 +286,7 @@ func writeSSECloseFrame(responseWriter io.Writer, flusher http.Flusher, closeRea
 // watchStreamAccess is the access check of /api/watch: the workload
 // visibility (cluster-wide or the sorted team list).
 func watchStreamAccess(apiServer *Server, _ *http.Request, principal security.Principal) (string, error) {
-	visibility := resolveWorkloadVisibility(apiServer.apiAuthorizer, principal)
+	visibility := resolveCapabilityTeams(apiServer.apiAuthorizer, principal, security.CapabilityWorkloadRead)
 	if visibility.isEmpty() {
 		return "", errors.New("no workload.read grant at any scope")
 	}

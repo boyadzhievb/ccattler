@@ -14,9 +14,10 @@ import (
 )
 
 // workloadVisibility is the set of teams whose workloads a principal may read
-// through state, watch and status (Flow 25). It comes only from workload.read
-// grants: a cluster-scope grant sees every team, team/<name> grants see those
-// teams, and team membership or the platform group adds nothing.
+// through state, watch and status (Flow 25), or debug (M311, for its
+// capability). It comes only from the capability's grants: a cluster-scope
+// grant covers every team, team/<name> grants those teams, and team
+// membership or the platform group adds nothing.
 type workloadVisibility struct {
 	allTeams bool     // allTeams is true for a cluster-scope grant
 	teams    []string // teams lists the sorted team names granted at team scope when allTeams is false
@@ -39,15 +40,16 @@ func (visibility workloadVisibility) allowsFactKey(ctx context.Context, factKey 
 	return tenant.IsFactVisibleToTeams(ctx, factKey, visibility.teams, ownerMemo, instanceMemo)
 }
 
-// resolveWorkloadVisibility derives a principal's workload visibility from
-// its workload.read grants. Only exact team/<name> scopes count as team
-// visibility; deeper, node and service scopes are ignored (fail closed).
-func resolveWorkloadVisibility(apiAuthorizer *security.APIAuthorizer, principal security.Principal) workloadVisibility {
+// resolveCapabilityTeams derives the teams a principal holds capability for:
+// all teams for a cluster grant, else the exact team/<name> scopes; deeper,
+// node and service scopes are ignored (fail closed). Visibility passes
+// workload.read, the instance debug check its endpoint's capability (M311 D1).
+func resolveCapabilityTeams(apiAuthorizer *security.APIAuthorizer, principal security.Principal, capability security.Capability) workloadVisibility {
 	if apiAuthorizer == nil {
 		return workloadVisibility{}
 	}
 	teamSet := make(map[string]bool)
-	for _, grantedScope := range apiAuthorizer.GrantedScopes(principal, security.CapabilityWorkloadRead) {
+	for _, grantedScope := range apiAuthorizer.GrantedScopes(principal, capability) {
 		if grantedScope == security.ScopeCluster {
 			return workloadVisibility{allTeams: true}
 		}
@@ -72,7 +74,7 @@ func (apiServer *Server) requireWorkloadVisibility(responseWriter http.ResponseW
 		writeJSONError(responseWriter, "authorization not configured", http.StatusInternalServerError)
 		return workloadVisibility{}, false
 	}
-	visibility := resolveWorkloadVisibility(apiServer.apiAuthorizer, security.PrincipalStructFromContext(request.Context()))
+	visibility := resolveCapabilityTeams(apiServer.apiAuthorizer, security.PrincipalStructFromContext(request.Context()), security.CapabilityWorkloadRead)
 	if visibility.isEmpty() {
 		writeJSONError(responseWriter, "forbidden: no workload.read grant at any scope", http.StatusForbidden)
 		return workloadVisibility{}, false
