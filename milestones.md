@@ -290,6 +290,9 @@ Filed 2026-12-12 (user decision), from M311's replay base run on the deploy clus
 - **Not this milestone:** M311 dropped `stateful` from its replay case to avoid this defect. That does not fix it
   (user decision 2026-12-12).
 - **Order (user decision 2026-12-12):** after M249 and M250, before M306–M309. The agreed bug-bundle order is kept.
+- **Possibly the same defect as M293:** `TestStatefulServiceThreeInstancesOrderedStartup` intermittently never
+  sees `postgres-0` created (seen 2026-12-02, 2026-12-10 and 2026-12-12). Check whether it catches this race before
+  treating M293 as a test bug.
 
 To be proposed as an OpenSpec change.
 
@@ -366,6 +369,12 @@ Found on 2026-12-02 in the "Test" workflow, run 46867919549 on d28e802.
   `TestSchedulerSnapshotReadSizeAtScale` was loading the CPU in the same package. The same code passed in the
   untagged run and in an earlier tagged run. It was recorded, not rerun. Log: the M304 scratchpad
   `m304-3.2-tagged.txt`.
+- **Seen again 2026-12-12 (M311 task 3.2, local):** the tagged `go test -race -short -count=1 -tags
+  etcd_integration ./...` run timed out after 25.06 s waiting for "postgres-0 created". M311 changes no controller,
+  store, runtime or integration code. It was recorded, not rerun. Log: the M311 scratchpad `full-suite.log`.
+- **Possibly the same defect as M313** (a stateful service can get random instance IDs). Both show a stateful
+  service whose `{service}-0` instance never appears. If M313 is confirmed as a product race, this test may be
+  catching it, not timing out because it is wrong. Settle this together when either is proposed.
 
 To be proposed as an OpenSpec change.
 
