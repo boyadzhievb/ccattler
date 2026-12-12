@@ -288,11 +288,17 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
 
 ## 3. Close
 
-- [ ] 3.1 Lint: gofmt; `go vet` and golangci-lint with and without `--build-tags etcd_integration`. Verify: 0
+- [x] 3.1 Lint: gofmt; `go vet` and golangci-lint with and without `--build-tags etcd_integration`. Verify: 0
   issues.
-- [ ] 3.2 Unit tests: `go test -race -short -count=1 -tags etcd_integration ./...` with `ETCD_BIN`. Verify: every
+  Result (2026-12-12, lead-developer; HEAD b03ca60): `gofmt -l` on every tracked and new Go file → none; `go vet
+  ./...` and `go vet -tags etcd_integration ./...` → ok; `golangci-lint run ./...` and `golangci-lint run
+  --build-tags etcd_integration ./...` → 0 issues each. Also run before every section 2 commit.
+- [x] 3.2 Unit tests: `go test -race -short -count=1 -tags etcd_integration ./...` with `ETCD_BIN`. Verify: every
   package ok. A failure of a known flaky test (`TestControlPlaneRestart_NoDataLoss`) is recorded and never rerun
   until green.
+  Result (2026-12-12, lead-developer; HEAD b03ca60): `ETCD_BIN=…/etcd-v3.5.16-linux-amd64/etcd go test -race -short
+  -count=1 -tags etcd_integration ./...` → exit 0, 21 packages ok, 0 FAIL (run once; no flaky failure, so
+  `TestControlPlaneRestart_NoDataLoss` needed no record). Log: scratchpad/m310/t32_full.log.
 - [ ] 3.3 Main-session check: every section 1 test is run on the base (fails) and on HEAD (passes), with the commands
   and results recorded. CI push runs on the last commit are green.
 - [ ] 3.4 Independent review (CLAUDE.md):
