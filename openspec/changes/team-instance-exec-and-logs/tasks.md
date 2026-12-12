@@ -158,6 +158,22 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
   - Written (5b689b9); base run by the main session. One step added beyond the list above: `exec adv-td-front-0 --
     echo ok` as `adv-admin` (retry 120 s, exit 0, `ok`), the positive control that the frontend instance runs.
     `ok` is matched as the line `^ok[[:space:]]*$`, so "token" or "lookup" in an error cannot match.
+  - Base run (2026-12-12, main session, through `ssh bojan@localhost`: `run.sh --env deploy --case
+    team-member-debugs-own-instance` on the deploy cluster's `dev` build of 8e96d3b): 3 passed, 3 failed.
+    - Step `exec adv-td-pay-0` (adv-teamdebug) failed for the expected reason: `API error: forbidden: api:
+      principal "user:adv-teamdebug" denied capability "workload.exec" at scope "cluster"`.
+    - The frontend exec (adv-teamdebug) and the exec-only user's exec failed as required (passed).
+    - **The case itself is broken (test bug, two causes), so two steps failed for other reasons:**
+      - `logs adv-td-pay`: "no running or restarting instances found" for 120 s. `nginx:1.27` never pulls on the
+        deploy cluster (`parse "dummy://nginx:1.27": invalid port`): short names do not pull with containerd (M252,
+        open), and the deploy cluster's images come only from its registry `192.168.124.1:5000`.
+      - The admin's `exec adv-td-front-0` positive control: "has no placement" for 120 s. `adv-td-front` got the
+        random ID `9b02e45499` although `desired/service/adv-td-front/stateful = true` was stored; `adv-td-pay` got
+        `adv-td-pay-0`. The instance controller reads `effective/service/{svc}/stateful`, so ordinal IDs are not
+        reliable on a first apply. That is the open M214 finding "Stateful `ledger` got random instance IDs"
+        (milestones.md), reproduced, and a product bug outside M311.
+    - The case needs a fix before it can prove anything. Spec scenario text (stateful, `adv-td-pay-0`) is
+      involved, so it waits for the user at the stop point (1.13).
 - [ ] 1.13 Stop point and implementation gate. Report every result of section 1 to the user, with commands and
   output. Section 2 starts only after the user's go, which is recorded in design.md.
 
