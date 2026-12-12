@@ -141,16 +141,28 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
     are in `cleanup_identities`.
 - [ ] 1.12 Add the replay case `team-member-debugs-own-instance` to `cases.yml`, written out in design D5 and the
   spec scenario "A team member debugs its own instance on a real cluster".
+  - Revised by the user's decision of 2026-12-12 (fix A, design.md "Decisions with the user"), after the first base
+    run below.
   - Users: `adv-teamdebug`, with `workload.read` and `workload.exec` at `team/payments`, and `adv-teamexec`, with
     only `workload.exec` there.
-  - Stateful services: `adv-td-pay` (owner `payments`) and `adv-td-front` (owner `frontend`), 1 instance each,
-    `nginx:1.27`.
+  - Services: `adv-td-pay` (owner `payments`) and `adv-td-front` (owner `frontend`), 1 instance each, image
+    `"{{registry}}/nginx:1.27"`, no `stateful`.
+  - Runner, in `run.sh` with `run_selftest.sh` cases (design D5):
+    - `{{registry}}` is filled in from the environment's values file, and a missing value fails the run;
+    - the step field `capture: {name, pattern}`: exactly one match, otherwise the step fails; it is used as
+      `${name}` in later commands and patterns.
   - Steps:
-    - `logs adv-td-pay` and `exec adv-td-pay-0 -- echo ok` with `retry_seconds: 120`, which must exit 0 and print
-      `ok`;
-    - `exec adv-td-front-0 -- echo ok` as `adv-teamdebug`, which must exit 1 with no `ok`;
-    - `exec adv-td-pay-0 -- echo ok` as `adv-teamexec`, which must exit 1 with no `ok`.
-  - Cleanup scales both to 0.
+    - The admin only discovers: `get instances`, with `retry_seconds: 180`. It captures `PAY_CONTAINER` with a
+      pattern that matches only an `adv-td-pay-<10 hex>` line that is `1/1` and `running`. A second step captures
+      `FRONT_CONTAINER` the same way.
+    - As `adv-teamdebug`, `logs adv-td-pay` must exit 0 and contain `${PAY_CONTAINER}`, with no `forbidden`.
+    - As `adv-teamdebug`, `exec ${PAY_CONTAINER} -- echo ok` must exit 0 and print `ok`.
+    - As `adv-teamdebug`, `exec ${FRONT_CONTAINER} -- echo ok` must exit 1 with no `ok`.
+    - As `adv-teamexec`, `exec ${PAY_CONTAINER} -- echo ok` must exit 1 with no `ok`.
+    - No admin exec step. Every exec and logs step runs with the named user's own credentials.
+  - Cleanup scales both to 0 and deletes both users.
+  - Verify: `run_selftest.sh` passes and ShellCheck is clean. The main session then re-runs the case on the base,
+    as below.
 
   Verify on the base: the main session runs only this case, through `ssh bojan@localhost`, against the deploy
   cluster as the last full Deploy run left it (base code). The own-instance steps fail with 403 from the debug

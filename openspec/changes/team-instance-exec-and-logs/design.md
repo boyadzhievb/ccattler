@@ -140,11 +140,18 @@ audit entries. It is out of scope by the approved plan.
     403 for frontend and platform ones.
   - The fake agent echoes the instance, so a leak would carry the canary name.
 - **Replay:** `team-member-debugs-own-instance`.
-  - Stateful services give ordinal IDs (`adv-td-pay-0`), which a case can name without capturing output.
   - `run.sh` gets a step field `retry_seconds: N`: the step is re-run every 5 s until its assertions pass or N
     seconds have passed, and every attempt goes into the transcript.
-  - `run_selftest.sh` gets a case for it: a step that passes on the third attempt, and one that never passes and
-    fails at the deadline.
+  - `run.sh` gets a step field `capture: {name, pattern}`. Once the step's assertions pass, it saves the one match
+    of `pattern` in the output under `name`. Zero matches or more than one fail the step. Later steps' commands and
+    `must_contain` / `must_not_contain` patterns use it as `${name}`. (User decision 2026-12-12, fix A; the earlier
+    plan used stateful ordinal IDs, which proved unreliable.)
+  - `{{registry}}` in a case file's content is replaced by the `registry:` value of the environment's values file
+    (`test/e2e/deploy.ccv`, `test/e2e/e2e-lan.ccv`). A missing value fails the run, with no public fallback.
+  - `run_selftest.sh` gets cases for each field:
+    - a step that passes on the third attempt, and one that never passes and fails at the deadline;
+    - a capture with exactly one match used by a later step, one with no match, and one with two matches;
+    - a missing registry value.
 
 ## Flow
 
@@ -231,3 +238,24 @@ Read only. M311 writes no fact, so there is no change budget or transaction limi
     take no stream slot (recorded under Risks).
   - No change was asked for, so D3 option A stands.
   - The go covers section 1 only. Section 2 waits for the stop point (1.13).
+- **2026-12-12, the user approved fix A for the replay case** after its base run (task 1.12) showed the case
+  broken. Short image names don't pull on the deploy cluster (M252). Stateful ordinal IDs are not reliable (the M214
+  finding, reproduced). The changes:
+  1. **Image:** `{{registry}}/nginx:1.27`, filled in by `run.sh` from the environment's values file
+     (`test/e2e/deploy.ccv` for `--env deploy`). A missing registry value fails the run with a clear message. There
+     is no fallback to a public image.
+  2. **Instance selection:** no `stateful` and no hardcoded `adv-td-pay-0`. A new `capture` step field lets the
+     admin discover the running payments and frontend instances. Later steps pass the exact container name, which
+     the CLI accepts, to `cca exec`.
+     - Safeguards set by the user: the admin identity only discovers and captures. Every exec and logs step of the
+       contract runs with the team member's (or exec-only user's) credentials.
+     - The target is selected deterministically: the capture requires exactly one match. The pattern includes the
+       instance being `1/1 running`, so it is verified running before it is captured.
+     - The admin's own exec positive control is replaced by these captures, which already prove both instances
+       run.
+  3. **Spec:** the scenario "A team member debugs its own instance on a real cluster" now refers to services and
+     their running instances instead of stateful services and `adv-td-pay-0`. This is the one change to the frozen
+     spec, recorded here.
+  - Dropping `stateful` here does not fix the stateful random-ID defect. That stays a separate product bug with its
+    own milestone, ordered after M249 and M250 and before M306–M309 (user decision, same date).
+  - The replay must still prove the team authorization boundary, not only that exec works.
