@@ -402,6 +402,53 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
 
   Each finding is recorded as fixed or rejected, with one line of reasoning. Stop after each round for the user; at
   most 2 rounds.
+  Round 1 (2026-12-12, diff f06bf38..c252a5d; reports in the handoff folder `m311/review1_*.md`; Codex unavailable
+  until 2026-12-18, recorded, not treated as a failed review):
+  - **Correctness** (`code-reviewer`, effort high): REQUEST CHANGES, one Medium.
+    - **M-1:** exec output is unbounded in the node agent.
+      - Path: `POST /api/node/debug/{node}/exec` → `agent/debug_api.go:384` → `ContainerdRuntime.execInContainer`.
+        Output is collected in `synchronizedOutputBuffer`, a `bytes.Buffer` with no cap
+        (`runtime/containerd.go:1012`, `:1061-1071`). The nerdctl runtime does the same (`ContainerRuntime.ExecCapture`,
+        a `bytes.Buffer` with `Run()`).
+      - Trigger: a team member runs `cca exec <own instance> -- cat /dev/zero`. The agent (root, no MemoryMax) grows
+        outside the container's cgroup, and the agent or another tenant's container gets OOM-killed.
+      - Attribution: the path existed before for cluster-scope exec holders. M311's D1 opens it to team members,
+        which makes it a cross-tenant availability loss.
+      - Verified by the main session in both runtimes: no cap, no client timeout, no agent memory limit found.
+    - Everything else holds: D1, D2, D3 (the cut is real, no leak), the CLI, and the runner (it cannot turn its own
+      failure into a passing refusal).
+    - Tests on the base f06bf38: 8 api FAIL, 2 guards PASS, the CLI test FAIL. On HEAD all PASS with `-race`, and
+      the self-test passes 35/35.
+  - **Security** (`security-audit`, effort high): PASS, no admitted finding.
+    - Probes in a scratch copy with a real server and tokens:
+      - exec body tricks: trailing JSON value, case-variant keys, NUL, unknown fields;
+      - logs query tricks: semicolons, `inst%61nce`, `%2F`, HEAD;
+      - the wrong node, and refusal under `follow=true`;
+      - follow-parameter tricks: `follow=true&follow=false`, `follow=1`.
+    - Read and checked: the team set, fail-closed behaviour, the stream end and its audit entry, existence oracles
+      (the timing signal already existed through `/api/state`), a rolling upgrade, and the runner identities.
+  - **Patterns** (`code-reviewer`, effort high): APPROVE with 13 Low items, each checked in the code by the main
+    session.
+    - L1: the cluster-or-team test is repeated (`instance_debug_access.go:78-82`, `:118-119`).
+    - L2: with no authorizer, :76 answers 500 but :122 answers 403, and the "authorization not configured"
+      literal is now in 3 places.
+    - L3: `includesTeam` repeats `tenant.isOwnerOneOfTeams`, with the `""` owner rule at the caller.
+    - L4: the `workloadVisibility` name now also holds `workload.exec` teams.
+    - L5: a raw `"follow"` in `isStreamRequest`, next to `logsFollowParameter`.
+    - L6: the graphs name `endReauthorizedStream` as the cut, but on an established follow the reverse proxy
+      aborts the response itself.
+    - L7: the `withStreamReauthorization` doc comment is over 4 lines.
+    - L8: `DebugExecResponse` is still in `agent`.
+    - L9: `run.sh`'s assert and assert_after_teardown loops copy the step runner (`require_identity_token` added in
+      3 places).
+    - L10: the invalid-ID map is defined twice in the tests.
+    - L11: `logStreamAuditCapacity` also sizes the reads channel.
+    - L12: raw `"logs"` and `"exec"` strings in the canary test.
+    - L13: subtests range over maps.
+  - **Both reviewers note a coverage gap (not a finding):** the replay's negative exec steps stop at the CLI's
+    placement lookup. On the real cluster they prove the visibility boundary; the proxy's refusal is proven by the
+    API tests. This was known from the plan (design "Findings").
+  - Handling: waiting for the user.
 - [ ] 3.4 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run (including `team-member-debugs-own-instance`, passed).
   Record the run ID and result.
