@@ -235,7 +235,14 @@ Filed 2026-12-11 (user decision: a bug milestone right after M310). The node deb
     - another team's instance (refused);
     - node-level endpoints at team scope (refused).
 
-To be proposed as an OpenSpec change after M310.
+Change: [`team-instance-exec-and-logs`](openspec/changes/team-instance-exec-and-logs/), proposed 2026-12-12 after a
+discovery plan the user approved that day. The plan's decisions are in the change's design.md:
+- D1: the check;
+- D2: the instance checked is the one forwarded;
+- D3: `cca logs -f` re-authorized while open;
+- D4: no exec audit entry.
+
+Implementation waits for the user's go; tests come first.
 
 ### Phase 312 — The Push Run Deploys No Real Application (M312, testbed)
 

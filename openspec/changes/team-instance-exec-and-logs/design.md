@@ -1,0 +1,228 @@
+# Design: M311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances
+
+## Context
+
+See proposal.md "Why". The current shape (graphs: `CALL_GRAPH.md` "Agent debug API through the API server proxy
+(Flow 24)", `OBSERVABILITY_GRAPH.md` "Container Logs", `AUTHZ_GRAPH.md` "API Route Authorization" and "Instance
+attribution"):
+
+```
+cca exec <id> -- args   → GET /api/state?prefix=placement/instance/{id}   (visibility: workload.read, team-filtered)
+                        → POST /api/node/debug/{node}/exec  {"instance_id":…, "args":[…]}
+cca logs <svc>|--instance → GET /api/state …observed/instance/ and placement/instance/{id}
+                        → GET /api/node/debug/{node}/logs?instance=…&follow=…&previous=…
+handleNodeDebugProxy (api/node_debug_proxy.go:56)
+├── nodeDebugEndpointRules[endpoint] → method, capability
+├── requireCapability(capability, ScopeCluster)          ← the bug: team grants never count
+├── Get(observed/node/{node}/debug_address) → resolveAgentDebugTarget (mTLS pinned to the node)
+└── reverse proxy, body and query forwarded untouched
+agent: handleDebugExec decodes instance_id (no ID pattern); handleDebugLogs reads Query().Get("instance") (pattern)
+route registration (api/server.go:438): no instrumentedHandler, no withStreamReauthorization
+```
+
+What already exists and is reused:
+- Instance → service at one store revision, with job instances and unmapped IDs counted as not service instances:
+  `tenant.InstanceAttributionMemo.ServiceOf` (M296 D2).
+- Service → owner: `tenant.ServiceOwnerMemo.OwnerOf`.
+- Both read `Server.serviceOwnerStore`, the raw store. These lookups write no audit entry; that is M230 group 13's
+  rule for visibility lookups.
+- Team set from grants: `resolveWorkloadVisibility` (api/visibility.go:45), from
+  `GrantedScopes(principal, workload.read)`. A cluster grant gives all teams, an exact `team/<name>` gives that team,
+  and nothing else counts.
+- Stream re-authorization: `withStreamReauthorization` (api/stream_reauthorization.go:76, M216). It re-runs
+  authentication and a route's access check every 30 s ±20 %. A changed fingerprint or a refusal ends the stream,
+  with a `stream.close` audit entry.
+
+## Goals / Non-Goals
+
+**Goals:**
+- One decision function for "may this principal use this capability on this instance", used at the request and at
+  every re-check.
+- The team set comes from the same code as visibility, so the two can never disagree about which grants count.
+- No new store reads on the cluster-scope path.
+
+**Non-Goals:**
+- Changing the agent's authorization. The agent still trusts only the API server's certificate (Flow 24).
+- Stream slots for logs follow. A logs follow takes no slot of the per-principal or total cap today, at any scope;
+  this stays as it is (see Risks).
+- Metrics for the debug route, which has no `instrumentedHandler` today.
+
+## Decisions
+
+### D1: One instance-access decision, with the cluster path unchanged
+
+`authorizeInstanceDebug(principal, capability, instanceID) → (scopeFingerprint, error)`, the one decision function:
+1. If `AuthorizeAPI(principal, capability, ScopeCluster, nil)` passes, return `"cluster"`. No lookup is made, so
+   admins keep reaching platform-owned and unmapped instances, and the path does not depend on the store.
+2. Otherwise take the team set from the capability's grants. `resolveWorkloadVisibility` becomes
+   `resolveCapabilityTeams(authorizer, principal, capability)`. Visibility calls it with `workload.read`; the debug
+   check calls it with the endpoint's capability. An empty set is refused.
+3. `ServiceOf(instanceID)` on a fresh `InstanceAttributionMemo` over `serviceOwnerStore`. Not a service instance
+   (job, no mapping, unknown) is refused.
+4. `OwnerOf(service)` on a fresh `ServiceOwnerMemo`. An owner `""` (platform-owned) or an owner outside the team set
+   is refused.
+5. Otherwise return `"team:<owner>"`.
+
+All refusals use one error and one 403 body: "forbidden: <capability> is not granted for instance <id>". A lookup
+error (steps 3 and 4) is a separate error that the proxy answers with 503 "instance ownership could not be checked".
+The proxy runs the decision before it reads `debug_address`, so a refused request reads nothing else and reaches no
+agent.
+
+Alternatives considered:
+- `AuthorizeAPI(capability, TeamScope(owner), resourceContext)`. It would also let ABAC conditional policies (for
+  example `resource.team in subject.groups`) grant debug access. Visibility deliberately ignores membership and
+  policies. If debug access honoured them, a principal could exec into an instance it cannot list. Rejected.
+- Resolving the owner in the CLI and sending it. Rejected: the scope must come from the store, never from the
+  request.
+
+### D2: The checked instance is the forwarded instance
+
+- **Exec:** `DebugExecRequest` moves from `agent` to `types`; the agent, the proxy and the CLI use the one type.
+  - The proxy reads the body within its existing limit (`maxSmallRequestBodyBytes`) and decodes it once. It checks
+    `instance_id` and `args` (the same "required" rule as the agent), runs D1, and replaces the outgoing body with
+    `json.Marshal` of the decoded struct (`ContentLength` set).
+  - Go's decoder takes the last of duplicate keys and matches keys case-insensitively. Re-encoding means the agent
+    parses exactly one `instance_id`, the one that was checked, whatever the agent's decoder does.
+- **Logs:** `Query()["instance"]` must have exactly one value, otherwise 400. The outgoing `RawQuery` is set to the
+  parsed values re-encoded, so the agent's `Query().Get` sees that one value.
+- **ID pattern:** both endpoints require `runtime.InstanceIDPattern`, before D1 and for every caller. Logs already
+  required it at the agent (M238 D7). Exec now gets it too, closing the path where an exec ID reached
+  `LoadContainer` unchecked.
+
+Alternative considered: forwarding the original bytes after decoding a copy. Rejected, because the agent's parse
+could differ from the proxy's (duplicate keys, a future agent decoder, a version skew during a rolling upgrade).
+
+### D3: A logs follow is a re-authorized stream that is cut, not framed
+
+- **Wrapping:** the debug route is wrapped in `withStreamReauthorization(instanceLogStreamAccess, …)`.
+  - `isStreamRequest` treats a debug request as a stream only for the `logs` endpoint with `follow=true`. Exec, plain
+    logs and the node-level endpoints pass straight through, as today.
+- **Access check:** `instanceLogStreamAccess` parses the node path and the `instance` parameter and returns D1's
+  fingerprint for `workload.read`. Each re-check therefore re-resolves the instance and its owner. These end the
+  stream: a revoked team grant (refused), a moved owner (refused, or a different `team:` fingerprint), and a cluster
+  grant replaced by a team grant (`cluster` → `team:…`).
+- **Answer at open:** for this route the wrapper writes the D1 answer unchanged, the same 403 body or 503. The
+  spec's "refused alike" holds for follow requests too. Other routes keep their "access denied: …" body.
+- **Ending:** the wrapper's `end` cancels the stream context. The reverse proxy's outgoing request is cancelled, its
+  body copy fails, and the response is aborted (`http.ErrAbortHandler`), so the client sees the chunked body cut.
+  - The wrapper must not write an SSE close frame on this route. That is a per-route property passed to the wrapper,
+    not a side effect of the abort: a log stream is plain text, and an `event: closed` line would be printed as a
+    log line.
+- **Lifetime and audit:** unchanged from the other streams. The credential deadline applies, or one hour for a
+  credential without expiry, and every forced end leaves a `stream.close` deny entry naming the request path.
+- **CLI:** `streamContainerLogs` checks the `io.Copy` error. A read error after the 200 prints "log stream ended
+  unexpectedly; reconnect" and makes `cca logs` exit 1. A clean end (EOF) stays exit 0. The CLI cannot tell a
+  re-authorization end from a lost connection, and the message says only what it knows.
+
+Alternatives considered:
+- An SSE close frame for logs. Rejected: it changes the logs wire format for every client.
+- A trailer header with the reason. Rejected: the CLI would need a new parser, and the reason is already logged and
+  audited on the server.
+- Leaving logs follow unchecked and filing it separately: plan option B, not chosen.
+
+### D4: No exec audit entry in M311
+
+Exec writes no audit entry of its own at any scope; the only entry is the store read of `debug_address`. Adding one
+(who, which instance, allow or deny, maybe the argv) is a separate decision about audit coverage and the size of
+audit entries. It is out of scope by the approved plan.
+
+### D5: Tests that prove it on the real paths
+
+- **API tests** use the existing proxy fixture (`api/node_debug_proxy_test.go`) with a fake agent that records the
+  path, query and body it receives. "The agent receives no request" is asserted on that record, not inferred from the
+  status.
+  - The owner and mapping facts are written to the fixture store. The lookup-failure case wraps `serviceOwnerStore`
+    in a store that fails the mapping or owner read.
+- **Canary matrix:** `canaryRouteClassification` keeps the route entry. A new `canaryDebugEndpointClassification`
+  classifies each `nodeDebugEndpointRules` endpoint: logs and exec team-visible, the rest cluster-only. An endpoint
+  added to `nodeDebugEndpointRules` without a class fails the matrix.
+  - For each canary instance, the payments reader gets logs from the fake agent for payments instances only, and
+    403 for frontend and platform ones.
+  - The fake agent echoes the instance, so a leak would carry the canary name.
+- **Replay:** `team-member-debugs-own-instance`.
+  - Stateful services give ordinal IDs (`adv-td-pay-0`), which a case can name without capturing output.
+  - `run.sh` gets a step field `retry_seconds: N`: the step is re-run every 5 s until its assertions pass or N
+    seconds have passed, and every attempt goes into the transcript.
+  - `run_selftest.sh` gets a case for it: a step that passes on the third attempt, and one that never passes and
+    fails at the deadline.
+
+## Flow
+
+Alters Flow 24 (Agent Debug API Access) in `design/runtime-invariant-flows.md`:
+- the endpoint table gets a scope column: exec and logs at the instance's team or cluster; the rest cluster only;
+- "What must hold" gains the D1 rule, the D2 binding and the logs-follow re-authorization.
+
+Flow 25's list of re-authorized streams gains `logs?follow=true`. `AUTHZ_GRAPH.md`'s route table row for
+`/api/node/debug/` changes its capability and scope columns. `CALL_GRAPH.md` Flow 24 and `OBSERVABILITY_GRAPH.md`'s
+logs read path show the new check.
+
+## Failure cases
+
+| Case | What happens |
+|---|---|
+| Caller has the capability at cluster scope | Forwarded as today, with no lookup |
+| Team caller, own service instance | Forwarded with the re-encoded body or query |
+| Another team's, platform-owned, job, unmapped or unknown instance | 403, the same body; no agent request |
+| Grant at `team/x/sub`, a node scope, or team membership only | 403, the same body |
+| Mapping or owner read fails | 503; no agent request |
+| Mapping moves while D2 resolves (job created or deleted) | D2's revision fence: a job is never a service instance (M296) |
+| Invalid instance ID, repeated `instance`, missing `instance_id` or `args` | 400; no lookup, no agent request |
+| Node-level endpoint at team scope | 403 from the cluster check, as today |
+| Follow: grant revoked, owner moved, scope changed | Ended within one interval; cut, no frame; `stream.close` audited; CLI exit 1 |
+| Follow: store read fails at a re-check | Ended (fail closed); the client reconnects and gets 503 or the stream |
+| Follow: credential deadline or 1 h lifetime (no expiry) | Ended, as other streams |
+| Agent unreachable or node without debug address | Unchanged: 502 or 404 after D1 allowed |
+| Instance deleted between check and agent call | The agent answers "not found", as today |
+
+## Store keys
+
+Read only. M311 writes no fact, so there is no change budget or transaction limit to consider.
+
+| Key | Read by | Other writers | Fencing |
+|---|---|---|---|
+| `observed/instance/{id}/service` | D1 step 3 (D2 of M296) | node agent (single writer per instance) | M296 D2: compare at the mapping's ModRevision together with the job marker absent |
+| `derived/instance/{id}/job_owner` | D1 step 3 | job controller (leader) | the same transaction compare |
+| `desired/service/{name}/owner` | D1 step 4 | `cca apply` through `/api/apply` | single read; an owner change during a follow is caught at the next re-check |
+| `observed/node/{node}/debug_address` | proxy, after D1 | node agent | unchanged |
+
+## Risks / Trade-offs
+
+- **Ordinal-ID reuse** (accepted residual, approved plan).
+  - A stateful service's IDs come back (`{service}-0`) when it is deleted and a service with the same name is
+    created again. Service names are unique across the cluster, so this needs an admin to delete the service first.
+  - If the old container still runs on a node while the new service's mapping is published, the new owner's member
+    reaches the old container.
+  - The same residual exists for `/api/state` facts on a reused ID. A later fix would have the agent compare the
+    container's service label with the mapping.
+- **TOCTOU between D1 and the agent call.** The ID is fixed. Only an owner change in that window, of a few
+  milliseconds, would matter: an exec runs once with the old decision, and a follow is caught at the next re-check.
+- **Log follows end after one hour with the local token, at cluster scope too.** `cca watch` already behaves this
+  way. Scripts that tail logs for longer must reconnect, and the CLI's exit 1 says so.
+- **A transient store error ends a team follow.** The cluster path makes no lookup and is not affected. This follows
+  the fail-closed rule of team streams (M296 D5).
+- **No stream slot for log follows** (pre-existing, unchanged). A principal can hold many log follows, each with an
+  agent connection. With M311 this includes team members. If wanted, it can be a separate item: log follows take a
+  slot like the other streams.
+
+## Migration Plan
+
+- No data migration and no API shape change: the CLI already sends exactly `instance_id` and `args`, and one
+  `instance` parameter.
+- Rolling upgrade: an old agent receives a body with the same two fields. An old CLI against a new server works the
+  same. A new CLI against an old server gets today's cluster-only behaviour.
+- Rollback: reverting the change restores the cluster-only check.
+
+## Decisions with the user
+
+- **2026-12-11, filed by the user:** exec and logs at the instance's team scope, the way `/api/state` decides
+  visibility; node-level endpoints cluster-only; deny by default; tests for own instance, another team's instance
+  and node-level endpoints.
+- **2026-12-12, the user approved the discovery plan** (plan mode, then `ExitPlanMode`). It recommended:
+  - D1 as described;
+  - D2 binding with re-encoding;
+  - D3 option A, logs follow re-authorization in M311 (the plan marked it the user's choice; it was approved with the
+    plan and is confirmed by the go on this proposal);
+  - D4: no exec audit entry;
+  - the ordinal-ID reuse accepted as a residual.
+- Implementation starts only after the user's go on this proposal. Section 1's tests are shown failing on the base
+  first (the stop point at task 1.13).

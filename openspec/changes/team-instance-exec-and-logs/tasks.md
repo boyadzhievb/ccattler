@@ -1,0 +1,180 @@
+# Tasks
+
+Milestone M311. Design: [design.md](design.md). Spec delta:
+[specs/service-ownership/spec.md](specs/service-ownership/spec.md).
+
+The user approved the discovery plan on 2026-12-12 (design.md "Decisions with the user"). Implementation is
+approved only after the user's go on this proposal and the stop point (1.13). Base commit: the commit that records
+the go.
+
+The API tests use the proxy fixture of `api/node_debug_proxy_test.go` with a fake agent that records every path,
+query and body it receives. "The agent receives no request" is asserted on that record. A test that only guards
+unchanged behaviour (1.5, 1.6) is recorded as passing on the base, with that reason. Every other test fails there.
+The refusal tests (1.2, 1.3) include the allowed own-instance request as their positive control, and assert the new
+403 body exactly.
+
+## 1. Tests first (record each result on the base commit before section 2)
+
+- [ ] 1.1 Write `api/TestTeamMemberExecsAndReadsLogsOfOwnInstance`: `checkout` (owner `payments`), `checkout-a1`
+  on `worker-1`, and a user with `workload.read` and `workload.exec` at `team/payments`. Sub-cases: exec, logs,
+  logs `follow=true`, logs `previous=true`. Each must reach the fake agent with instance `checkout-a1` and return
+  its answer.
+  Verify on the base: every sub-case fails with 403 from the cluster-scope check.
+- [ ] 1.2 Write `api/TestTeamMemberRefusedForInstancesItsTeamDoesNotOwn`. Sub-cases for exec and logs on:
+  - `web-b2` (owner `frontend`);
+  - a platform-owned service's instance;
+  - a job instance whose job is named `checkout`;
+  - an instance without a mapping;
+  - an unknown ID.
+
+  Each must answer 403 with the body "forbidden: <capability> is not granted for instance <id>", and the agent must
+  receive nothing. The positive control is 1.1's own-instance exec.
+  Verify on the base: it fails on the positive control and on the body.
+- [ ] 1.3 Write `api/TestOnlyAnExactTeamGrantAllowsInstanceDebug`. Exec on `checkout-a1` by users holding
+  `workload.exec` only at `team/payments/sub`, only at `node/worker-1`, or only as members of team `payments`. Each
+  must answer 403 with no agent request. The positive control is a user with exactly `team/payments`, who is
+  allowed.
+  Verify on the base: it fails on the positive control.
+- [ ] 1.4 Write `api/TestInstanceDebugLookupFailureIsRefused`. `serviceOwnerStore` is wrapped in a store that fails
+  the read of `observed/instance/checkout-a1/service` (sub-case `mapping`) or of `desired/service/checkout/owner`
+  (sub-case `owner`). A payments member's exec and logs must answer 503, with no agent request.
+  Verify on the base: it fails with 403.
+- [ ] 1.5 Write `api/TestClusterScopeInstanceDebugIsUnchanged`. A user with both capabilities at cluster scope sends
+  exec and logs for a platform-owned instance and an unmapped instance, while the store fails mapping reads. Each
+  must reach the agent.
+  Verify on the base: it passes. It guards that the cluster path stays free of lookups.
+- [ ] 1.6 Write `api/TestNodeDebugEndpointsRefuseTeamScope`. A user with `node.read`, `node.manage`,
+  `workload.read` and `workload.exec`, all at `team/payments`, calls `containers`, `images`, `stats` and
+  `images/pull`. Each must answer 403, with no agent request.
+  Verify on the base: it passes. It guards that the node-level endpoints stay cluster-only.
+- [ ] 1.7 Write `api/TestProxyForwardsTheInstanceItChecked`, with the sub-cases below.
+  - Exec bodies with `checkout-a1` and `web-b2`, as two `instance_id` keys in both orders, and as `instance_id`
+    with `INSTANCE_ID` in both orders. Each must be refused, or reach the agent with a body holding exactly one
+    `instance_id`, `checkout-a1`. `web-b2` must never reach the agent, and at least the orders that decode to
+    `checkout-a1` must be forwarded.
+  - Logs with `instance=checkout-a1&instance=web-b2` must answer 400.
+  - An empty ID, `../x`, `a/b` and `-x`, for exec and logs, by a payments member and by a cluster-scope user, must
+    answer 400.
+
+  Verify on the base: the forwarded-order and invalid-ID cluster sub-cases fail. The base forwards the original
+  body and an unchecked exec ID.
+- [ ] 1.8 Write `api/TestLogStreamEndsWhenInstanceAccessEnds`, on a real `httptest` server with a short
+  re-authorization interval. A payments member follows `checkout-a1`'s logs while the fake agent streams lines.
+  Sub-cases:
+  - `grant revoked`;
+  - `owner moved` (`checkout`'s owner fact becomes `frontend`);
+  - `unchanged`: several intervals pass, and the stream stays open and keeps delivering lines;
+  - `cluster grant revoked`: a cluster-scope follower.
+
+  For each ended stream, assert:
+  - the client's body read fails within one interval plus margin;
+  - no bytes arrive after the change and no `event: closed` line arrives;
+  - a `stream.close` deny audit entry names the principal.
+
+  Verify on the base: the team sub-cases fail at open with 403, and `cluster grant revoked` fails because the
+  stream never ends.
+- [ ] 1.9 Write `cmd/cca/TestLogsReportsAStreamCutByTheServer`. Against a test server, `cca logs -f` on a stream
+  that the server aborts mid-body must print "log stream ended unexpectedly; reconnect" and exit 1. On a stream that
+  ends cleanly it must exit 0.
+  Verify on the base: the cut stream exits 0 without the message.
+- [ ] 1.10 Extend `api/TestTeamReaderCanaryMatrixOverEveryRoute`.
+  - Add `canaryDebugEndpointClassification` over `nodeDebugEndpointRules`: logs and exec team-visible, the rest
+    cluster-only. An endpoint without a class fails.
+  - The fake agent echoes the instance in its answer.
+  - For every canary instance, the payments reader must get logs and exec for `cnry-pay` instances only, and 403
+    for `cnry-front` and `cnry-plat` ones. No answer may hold a frontend or platform canary.
+
+  Verify on the base: it fails, because the payments instances answer 403.
+- [ ] 1.11 Add the step field `retry_seconds` to `test/e2e/adversarial/run.sh`: the step is re-run every 5 s until
+  its assertions pass or N seconds have passed, and each attempt is written to the transcript. Add self-test cases
+  to `run_selftest.sh`: one that passes on the third attempt, and one that never passes and fails at the deadline.
+  Verify: `test/e2e/adversarial/run_selftest.sh` passes. ShellCheck is clean.
+- [ ] 1.12 Add the replay case `team-member-debugs-own-instance` to `cases.yml`, written out in design D5 and the
+  spec scenario "A team member debugs its own instance on a real cluster".
+  - Users: `adv-teamdebug`, with `workload.read` and `workload.exec` at `team/payments`, and `adv-teamexec`, with
+    only `workload.exec` there.
+  - Stateful services: `adv-td-pay` (owner `payments`) and `adv-td-front` (owner `frontend`), 1 instance each,
+    `nginx:1.27`.
+  - Steps:
+    - `logs adv-td-pay` and `exec adv-td-pay-0 -- echo ok` with `retry_seconds: 120`, which must exit 0 and print
+      `ok`;
+    - `exec adv-td-front-0 -- echo ok` as `adv-teamdebug`, which must exit 1 with no `ok`;
+    - `exec adv-td-pay-0 -- echo ok` as `adv-teamexec`, which must exit 1 with no `ok`.
+  - Cleanup scales both to 0.
+
+  Verify on the base: the main session runs only this case, through `ssh bojan@localhost`, against the deploy
+  cluster as the last full Deploy run left it (base code). The own-instance steps fail with 403 from the debug
+  proxy. Record the transcript lines.
+- [ ] 1.13 Stop point and implementation gate. Report every result of section 1 to the user, with commands and
+  output. Section 2 starts only after the user's go, which is recorded in design.md.
+
+## 2. Implementation (`lead-developer`; each task ends with its tests passing)
+
+- [ ] 2.1 Move `DebugExecRequest` to `types`. `agent/debug_api.go` and `cmd/cca/command_exec.go` use it. No
+  behaviour change.
+  Verify: `go test -race ./agent/ ./cmd/cca/` pass, and so do the existing proxy tests.
+- [ ] 2.2 Generalize `resolveWorkloadVisibility` into `resolveCapabilityTeams(authorizer, principal, capability)`
+  (design D1 step 2). Visibility and `watchStreamAccess` call it with `workload.read`.
+  Verify: `go test -race -run 'Visib|TeamReader|TeamWatch|Canary' ./api/` passes unchanged, before the 1.10
+  extension.
+- [ ] 2.3 Add the D1 decision function and wire it into `handleNodeDebugProxy` for `exec` and `logs`, before
+  `debug_address` is read. This covers: the cluster path with no lookup; fresh attribution and owner memos on
+  `serviceOwnerStore`; one 403 body; 503 on a lookup error. The node-level endpoints keep the cluster check.
+  Verify: 1.1 to 1.6 pass.
+- [ ] 2.4 D2 binding:
+  - exec: decode once, check, forward the re-encoded body with `ContentLength`;
+  - logs: exactly one `instance` value, and the outgoing query re-encoded;
+  - `runtime.InstanceIDPattern` for both endpoints, before D1.
+
+  Verify: 1.7 passes.
+- [ ] 2.5 D3, in this order:
+  1. Wrap the debug route in `withStreamReauthorization` with `instanceLogStreamAccess`.
+  2. `isStreamRequest` treats only `logs` with `follow=true` as a stream on this route.
+  3. A per-route option ends the stream without an SSE frame.
+  4. At open, the D1 answer is written unchanged (403 body or 503).
+
+  Verify: 1.8 passes, and so do the existing re-authorization tests (`go test -race -run 'Reauthori|StreamClose'
+  ./api/`).
+- [ ] 2.6 `streamContainerLogs` reports a read error after the 200 and makes `cca logs` exit 1.
+  Verify: 1.9 passes, and the existing logs tests in `cmd/cca/` pass.
+- [ ] 2.7 Make the canary matrix extension of 1.10 pass. Change no assertion; 1.10 is green only from the
+  implementation.
+  Verify: `go test -race -run '^TestTeamReaderCanaryMatrixOverEveryRoute$' ./api/` passes.
+- [ ] 2.8 Docs and graphs (design "Flow"):
+  - Flow 24: the scope column and the "What must hold" rules. Flow 25: the list of re-authorized streams.
+  - `AUTHZ_GRAPH.md`: the `/api/node/debug/` row, and `resolveCapabilityTeams` in the visibility line.
+  - `CALL_GRAPH.md` Flow 24 and `OBSERVABILITY_GRAPH.md`'s logs read path, with line references.
+  - `design/multi-tenancy.md`: the `--node` sentence, and a paragraph on team exec and logs.
+  - `design/threat-model.md` T12.
+
+  Verify: `go test -run 'TestDocCrossCheck' ./...` passes, and every changed graph line reference matches the
+  source.
+
+## 3. Close
+
+- [ ] 3.1 Lint: `gofmt -l` clean; `go vet` and `golangci-lint run`, with and without `--build-tags
+  etcd_integration`, 0 issues; ShellCheck clean on the changed scripts.
+- [ ] 3.2 Main-session check:
+  - every section 1 test fails on the base (as recorded) and passes on HEAD, with commands and results;
+  - full `go test -race -short -count=1 -timeout=15m -tags etcd_integration ./...` with `ETCD_BIN` (etcd 3.5.16,
+    SHA-256 checked);
+  - `run_selftest.sh`;
+  - the replay case run through `ssh bojan@localhost` against a Deploy run of HEAD passes;
+  - the CI push runs on the last commit are green.
+- [ ] 3.3 Independent review (CLAUDE.md):
+  - `code-reviewer` for correctness against this design: D1's decision and its single body, D2's binding, D3's end
+    with no frame, no change on the cluster path;
+  - a patterns review of the diff against `design/Anti-pattern.md`;
+  - `security-audit`, since this is authorization on a network-facing route: the cross-team boundary, request
+    binding, existence oracles and stream ends.
+
+  Each finding is recorded as fixed or rejected, with one line of reasoning. Stop after each round for the user; at
+  most 2 rounds.
+- [ ] 3.4 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
+  run`, with no check group skipped and every replay case run (including `team-member-debugs-own-instance`, passed).
+  Record the run ID and result.
+
+## Workflow follow-up
+
+- Release with `scripts/release.sh M311 <tag>`. Archive this change, syncing `service-ownership`. Move Phase 311 to
+  `milestones-archive.md`.
