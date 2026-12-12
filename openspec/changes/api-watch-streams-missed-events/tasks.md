@@ -299,8 +299,11 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   Result (2026-12-12, lead-developer; HEAD b03ca60): `ETCD_BIN=…/etcd-v3.5.16-linux-amd64/etcd go test -race -short
   -count=1 -tags etcd_integration ./...` → exit 0, 21 packages ok, 0 FAIL (run once; no flaky failure, so
   `TestControlPlaneRestart_NoDataLoss` needed no record). Log: scratchpad/m310/t32_full.log.
-- [ ] 3.3 Main-session check: every section 1 test is run on the base (fails) and on HEAD (passes), with the commands
+- [x] 3.3 Main-session check: every section 1 test is run on the base (fails) and on HEAD (passes), with the commands
   and results recorded. CI push runs on the last commit are green.
+  Push runs on 634c644 (the user's push, 2026-12-12), all success: Test 48969411764, E2E Cluster Test 48969411753,
+  Authentication Tests 48969411751, Security Tests 48969411735, CodeQL 48969411766, Trivy 48969411759, Pages
+  48969411929.
   Main-session check (2026-12-12, HEAD 06b2761; the push runs follow on the user's push):
   - **On HEAD:** the section 1 script (handoff `m310/verify-section1.sh`, run as a copy writing to this session's
     scratchpad) gives all 12 exit 0 with 0 FAIL lines: the 11 section 1 tests and
