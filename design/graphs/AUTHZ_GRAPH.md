@@ -156,8 +156,9 @@ ScanVisibleToTeams(ctx, factStore, ownerMemo, instanceMemo, prefix, teams) :65
 handleState → single key: allowsFactKey (api/visibility.go) → IsFactVisibleToTeams; hidden or lookup error → 404
             → scan: ScanVisibleToTeams; error → 500
 handleWatch :830 → validateWatchRequest :871 → openWatchStream :893
-├── cluster scope → WatchMultiplexer.Subscribe (or factStore.Watch); streamFilter nil
-└── team → tenant.OpenTeamFactStream(ctx, serviceOwnerStore, prefix, teams) (tenant/team_fact_stream.go:70)
+├── cluster scope → WatchMultiplexer.Subscribe (or factStore.Watch); streamFilter nil (multiplexer: CALL_GRAPH.md
+│   "API Watch Multiplexer": a lagging subscriber gets one EventOverflow, a store gap retires the shared watch)
+└── team → tenant.OpenTeamFactStream(ctx, serviceOwnerStore, prefix, teams) (tenant/team_fact_stream.go:59)
     ├── NewStreamServiceOwnerMemo: followed owners via ScanWithRevision → R0
     ├── prefix overlaps an instance family → loadSnapshotTable → R1
     ├── first snapshot revision (R0, else R1, else Revision())
@@ -165,10 +166,18 @@ handleWatch :830 → validateWatchRequest :871 → openWatchStream :893
         memory store: a replay that does not fit the channel arrives as one EventOverflow, no replay
         event (M298 D4) → the stream ends with the close frame; handleWatch's deferred cancelWatch
         cancels the store watch's context
-streamWatchEventsAsSSE :921 → admitWatchEvent :949
-├── cluster: skip isMissedEventsSignal :907, deliver readable keys
-└── team: TeamStreamFilter.AdmitEvent (team_fact_stream.go:45)
-    ├── overflow / compaction → ErrTeamStreamMissedEvents
+streamWatchEventsAsSSE (api/fact_stream_sse.go:57; M310 D3: the one SSE loop of /api/watch, /api/events/stream and
+/api/audit?follow, called with a factEventStream{kind, writeEvent})
+├── request context done → return, Info "api event stream ended" reason "request ended" (no frame)
+├── isMissedEventsSignal :49 (EventOverflow / EventCompacted) → errStreamMissedEvents
+├── channel closed while the request is open → errStreamWatchChannelClosed
+├── otherwise writeEvent(event); an error ends the stream
+└── end → endEventStream :88 → Info "api event stream ended" (stream kind, reason, detail) → writeSSECloseFrame
+      ErrTeamStreamVisibilityChanged → "visibility changed; reconnect"; anything else → "events may have been missed;
+      reconnect" (streamClosedEventsMayBeMissed)
+newWatchEventStream :100 (handleWatch's writer)
+├── cluster: readable keys → writeWatchEventAsSSE :122 → writeSSEDataLine :141
+└── team: TeamStreamFilter.AdmitEvent (team_fact_stream.go:37; markers never reach it, the loop ends on them)
     ├── InstanceAttributionMemo.advanceStreamRevision(event revision) (D13; error ends the stream) → ownerMemo.ObserveEvent
     ├── put of an instance-keyed fact → InstanceAttributionMemo.recheckInstance(id) (instance_attribution.go:165)
     │   D9: once per instance in the current revision, re-runs D2 (resolveInstanceAtOneRevision); a found answer
@@ -178,10 +187,7 @@ streamWatchEventsAsSSE :921 → admitWatchEvent :949
     ├── the job marker derived/instance/{id}/job_owner is never forwarded
     │   (types.JobMarkerInstanceID, types/keys_job.go:97: the one marker-key parser, with types.JobOwnerField, D14;
     │   also used by the guarded store, classifyScannedInstances and the failure and job controllers)
-    └── error, or the store watch closing while the request is open (errTeamWatchChannelClosed)
-        → endTeamWatchStream :961 → writeSSECloseFrame (api/stream_reauthorization.go)
-          ErrTeamStreamVisibilityChanged → "visibility changed; reconnect" (streamClosedVisibilityChanged)
-          anything else → "events may have been missed; reconnect" (streamClosedEventsMayBeMissed)
+    └── error → the loop's endEventStream
     the stores send their own EventOverflow before any later event (store.deliverWatchEvent, used by
     MemoryStore.broadcastEventLocked and EtcdStore.forwardEtcdWatchEvents: while the marker is owed and cannot be
     sent, the event is dropped too), and also on an idle store, without a later write (M305: the memory retry loop,
@@ -433,7 +439,7 @@ withStreamReauthorization(accessCheck, handler)        [registered for /api/watc
 │   [a write that misses the deadline breaks the connection; net/http cancels the request, the slot is freed]
 └── ended by the re-check → writeCloseFrame → writeSSECloseFrame: "event: closed / data: {json reason}"
 ```
-A team watch's forced end (M296 D5) uses the same `writeSSECloseFrame` with `streamClosedEventsMayBeMissed`.
+A forced end of an API event stream (team watch M296 D5; cluster watch, events and audit follow M310 D3) uses the same `writeSSECloseFrame` with `streamClosedEventsMayBeMissed` (`endEventStream`, api/fact_stream_sse.go:88).
 CLI: `streamCloseTracker` (cmd/cca/stream_close.go) in `cca watch`, `events --follow`, `audit --follow` prints the reason and exits 1. `ErrAuthenticationUnavailable` is returned by `LocalUserRecordAuthenticator` (store read) and the webhook (unreachable, 5xx/other non-200, undecodable); a webhook 4xx is a refusal.
 
 ### Stream slots (api/stream_slots.go, M225)

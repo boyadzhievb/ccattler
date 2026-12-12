@@ -459,6 +459,31 @@ EtcdStore.Watch(ctx, key, opts)                               :312
         └── marker owed → send EventOverflow (a nil channel otherwise) → owed cleared, the gap is closed
 ```
 
+## API Watch Multiplexer (api/watch_multiplexer.go, M310 D1/D2)
+
+One store watch per prefix, shared by the cluster-scope `/api/watch` and `/api/events/stream` subscribers of one API
+replica. Lock order everywhere: `multiplexer.mutex` → `shared.mutex`.
+```
+WatchMultiplexer.Subscribe(ctx, prefix)                       :44   [multiplexer.mutex]
+├── no registered watcher → createSharedWatcher(prefix)       :141  store Watch (Prefix) → go runSharedWatcher :94
+├── channel of store.WatchChannelCapacity (256) → shared.addSubscriber :179 (ID, laggedSignal)
+└── go: awaitSubscriptionEnd(ctx, channel, laggedSignal)      :118
+        ctx done → return; laggedSignal closed → one EventOverflow (blocking send, also on ctx), then wait for ctx
+        → removeSubscription :74 → removeSubscriber; last one → stop + unregisterSharedWatcherLocked :86
+          (deletes the prefix entry only while the map still holds this watcher) → close(channel)
+runSharedWatcher :94 → fanOutEvents :261 → retireSharedWatcher :103
+fanOutEvents: per store event [shared.mutex read]
+├── EventOverflow / EventCompacted, or the store channel closes → return
+└── per subscriber not ended: offerEvent :236 (non-blocking); full → endSubscription :248 (ended, close
+    laggedSignal; never offered another event), Info "watch subscriber fell behind, ending its stream"
+retireSharedWatcher: [multiplexer.mutex] unregisterSharedWatcherLocked → endEverySubscription :204 [shared.mutex]
+    → unlock → stop (cancel the store watch); Info "shared watch ended, ending its subscribers' streams"
+Senders: the fan-out goroutine until laggedSignal closes, the subscriber goroutine after; it closes the channel only
+after its own send returned.
+Consumers: streamWatchEventsAsSSE (api/fact_stream_sse.go:57; AUTHZ_GRAPH.md) ends the stream on the marker.
+Tests: api/TestWatchMultiplexer* (watch_multiplexer_lagging_test.go, watch_multiplexer_retirement_test.go).
+```
+
 ## Watch consumers
 
 Every production point that acquires a store watch, directly or through a helper returning `<-chan store.Event`
@@ -474,7 +499,7 @@ reacts to `EventOverflow`: the `StateStore.Watch` comment (store/store.go) and F
 | `controllers/runner.go:Runner.setupControllerWatches:313` | trigger-only | `forwardWatchEvents` marks the delta buffer overflowed, wakes a full cycle | `controllers/TestRunnerRunsFullCycleOnEveryOverflowMarker` | M305 |
 | `security/envelope_codec.go:KeyringEnvelopeCodec.RunKeyringWatch:173` | trigger-only | refreshes the keyring from the store | `security/TestKeyringWatchRefreshesOnOverflowMarker` | M305 |
 | `controllers/event_projector.go:EventProjector.watchPrefixWithReconnect:99` | incremental | cancels the watch, rescans and rewatches | `controllers/TestEventProjectorResyncsWhenReplayOverflows` | M298 |
-| `tenant/team_fact_stream.go:OpenTeamFactStream:93` | incremental | the team stream ends with the close frame "events may have been missed; reconnect" | `api/TestTeamWatchEndsWhenEventsAreMissed`, `api/TestTeamWatchEndsWhenReplayOverflows`, `api/TestTeamWatchEndsOnIdleStoreAfterMissedEvents` | M296/M298 |
+| `tenant/team_fact_stream.go:OpenTeamFactStream:82` | incremental | the team stream ends with the close frame "events may have been missed; reconnect" | `api/TestTeamWatchEndsWhenEventsAreMissed`, `api/TestTeamWatchEndsWhenReplayOverflows`, `api/TestTeamWatchEndsOnIdleStoreAfterMissedEvents` | M296/M298 |
 | `api/server.go:Server.handleAuditFollow:1371` | API stream | ends the stream with the close frame (`streamWatchEventsAsSSE`, api/fact_stream_sse.go) | `api/TestAuditFollowEndsOnIdleStoreAfterMissedEvents` | M310 |
 | `api/server.go:Server.handleEventStream:1539` | API stream | ends the stream with the close frame (`streamWatchEventsAsSSE`) | `api/TestEventStreamEndsOnIdleStoreAfterMissedEvents` | M310 |
 | `api/server.go:Server.handleWatch:851` | API stream | cluster scope: ends the stream with the close frame (`streamWatchEventsAsSSE`); the team watch is `OpenTeamFactStream`'s row | `api/TestClusterWatchEndsOnIdleStoreAfterMissedEvents` | M310 |

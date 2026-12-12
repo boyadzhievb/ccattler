@@ -264,12 +264,27 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   handleAuditFollow:1371, handleEventStream:1539, handleWatch:851, createSharedWatcher:144, Subscribe:44). `go test
   -race -count=1 -run '^TestEveryProductionWatchConsumerIsClassified$' ./store/ -v` → PASS, 6 of 6 sub-cases,
   `API_stream_without_test_fails` (1.11) included. `go test -race -count=1 ./store/` → ok. Lint: 0 issues.
-- [ ] 2.7 Docs:
+- [x] 2.7 Docs:
   - Flow 39 in `design/runtime-invariant-flows.md`: the API-stream branch replaces "Not covered here: M310".
   - `AUTHZ_GRAPH.md` (`handleWatch`, `streamWatchEventsAsSSE`, `admitWatchEvent`), `AUDIT_GRAPH.md` (follow mode),
     `OBSERVABILITY_GRAPH.md`, and the multiplexer in `CALL_GRAPH.md`, with line references.
   - Verify: `go test -count=1 -run TestDocCrossCheck ./...` passes, and each changed function's graph line matches
     the source.
+
+  Result (2026-12-12, lead-developer): Flow 39 (`design/runtime-invariant-flows.md`): the API-stream branch (D1–D4)
+  in the chain block and an "API streams (M310)" bullet replace "Not covered here: M310". CALL_GRAPH: new section
+  "API Watch Multiplexer" (Subscribe :44, removeSubscription :74, unregisterSharedWatcherLocked :86,
+  runSharedWatcher :94, retireSharedWatcher :103, awaitSubscriptionEnd :118, createSharedWatcher :141,
+  endEverySubscription :204, offerEvent :236, endSubscription :248, fanOutEvents :261; lock order, senders), and the
+  team row's line (OpenTeamFactStream:82). AUTHZ_GRAPH: handleWatch; `streamWatchEventsAsSSE` (fact_stream_sse.go:57),
+  isMissedEventsSignal :49, endEventStream :88, newWatchEventStream :100, writeWatchEventAsSSE :122,
+  writeSSEDataLine :141; `admitWatchEvent` and `endTeamWatchStream` gone; AdmitEvent :37 without the marker branch;
+  OpenTeamFactStream :59; the forced-end note. AUDIT_GRAPH follow mode (handleAuditFollow :1353, Watch :1371, the
+  shared loop, the CLI's exit) and its stale line refs (handleAudit :1277, resolveAuditTenantFilter :1412,
+  matchesAuditFilter :1429, executeAuditCommand :32). OBSERVABILITY_GRAPH: route lines (handleWatch :830,
+  handleEventStream :1508, name fixed), the stream-end and multiplexer Info logs, activeWatches callers. Each
+  line reference checked against `grep -n '^func '` of the source. `go test -count=1 -run TestDocCrossCheck ./...`
+  → no FAIL (api, integration ok); `TestEveryProductionWatchConsumerIsClassified` → ok. Lint: 0 issues.
 
 ## 3. Close
 

@@ -340,14 +340,14 @@ Name: "audit-log-gc"                                           :56
 
 ### Query mode
 ```
-executeAuditCommand(args)                                      :33
+executeAuditCommand(args)                                      :32
 ├── parse flags: --principal, --action, --since, --limit, --follow
 ├── if --follow → follow mode
 └── query mode:
     GET /api/audit?principal=&action=&since=&limit=&denied=true
     │
     ▼
-    handleAudit()                                              api/server.go:1335
+    handleAudit()                                              api/server.go:1277
     ├── Scan "audit/" prefix from store
     ├── json.Unmarshal each → AuditEntry
     ├── apply filters:
@@ -355,9 +355,9 @@ executeAuditCommand(args)                                      :33
     │   ├── action match
     │   ├── since (timestamp)
     │   ├── denied-only flag
-    │   └── tenant scope (non-platform principals)             resolveAuditTenantFilter :1482
+    │   └── tenant scope (non-platform principals)             resolveAuditTenantFilter :1412
     │       └── newAuditTenantFilter(tenant, NewServiceOwnerMemo(serviceOwnerStore))   api/audit_tenant_filter.go:28
-    │           └── matchesAuditFilter :1499 → auditTenantFilter.allowsEntry :39
+    │           └── matchesAuditFilter :1429 → auditTenantFilter.allowsEntry :39
     │               ├── auditPrincipalHasTenantSegment :67  tenant is a whole "/" segment of the name after the kind → shown
     │               ├── auditTargetService(target) :54  only a desired/service/ key or "service/{name}" (types.AuditServiceTarget, written by handleScale and the policy gate's quota and security denials); a bare name never
     │               ├── service target → ServiceOwnerMemo.OwnerOf == tenant (M230 D12; read error → hidden)
@@ -370,14 +370,18 @@ executeAuditCommand(args)                                      :33
 GET /api/audit?follow=true&...
     │
     ▼
-    handleAuditFollow()                                        api/server.go:1411
-    ├── Watch "audit/" prefix via store.Watch
-    ├── for each new entry:
-    │   ├── json.Unmarshal → AuditEntry
-    │   ├── apply filters (tenant filter with a stream memo on serviceOwnerStore: no owner events,
-    │   │   each owner read from the raw store, so it writes no audit entry)
-    │   └── write SSE: "data: {json}\n\n"
-    └── client reads line-by-line → formatted rows
+    handleAuditFollow()                                        api/server.go:1353
+    ├── auditStore.Watch("audit/", Prefix)                     :1371  [own watch, not the multiplexer]
+    └── streamWatchEventsAsSSE (api/fact_stream_sse.go:57, kind "audit follow"; AUTHZ_GRAPH.md)
+        ├── EventOverflow / EventCompacted, or the watch closing while the request is open (M310 D3, D5)
+        │   → close frame "events may have been missed; reconnect"; Info "api event stream ended"
+        └── writeEvent per entry:
+            ├── delete, or json.Unmarshal → AuditEntry fails → skipped
+            ├── matchesAuditFilter (tenant filter with a stream memo on serviceOwnerStore: no owner events,
+            │   each owner read from the raw store, so it writes no audit entry)
+            └── writeSSEDataLine :141: "data: {json}\n\n"
+    client (cca audit --follow): reads line-by-line → formatted rows; close frame → reason, exit 1; a remote end
+    without one → "stream ended unexpectedly without a close frame; reconnect", exit 1 (exitOnStreamEnd, M310 D4)
 ```
 
 ---
@@ -571,6 +575,6 @@ watchPrefixWithReconnect (reconnect path)                      :81
 | cmd/cca/command_audit.go:33 | CLI: cca audit query/follow |
 | cmd/cca/command_server.go:334 | Wiring: audit log + event log + projector + API |
 | cmd/cca/helpers.go:312 | AuditLogGCController registration in coreControllers |
-| api/server.go:1335 | handleAudit — query endpoint |
-| api/server.go:1411 | handleAuditFollow — SSE streaming endpoint |
-| api/server.go:1482 | Tenant scoping for non-platform principals |
+| api/server.go:1277 | handleAudit — query endpoint |
+| api/server.go:1353 | handleAuditFollow — SSE streaming endpoint (ends with the close frame on a gap, M310) |
+| api/server.go:1412 | Tenant scoping for non-platform principals |

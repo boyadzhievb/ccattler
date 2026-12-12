@@ -690,11 +690,17 @@ A lookup outside every loaded prefix panics (`requireCoveredKey`): add the prefi
 | `/metrics` | GET | `handleMetrics` | No | `:391` |
 | `/healthz` | GET | `handleHealthz` | No | `:391` |
 | `/api/status` | GET | `handleStatus` | Yes | `:1123` |
-| `/api/watch` | GET | `handleWatch` | Yes | `:682` |
+| `/api/watch` | GET | `handleWatch` | Yes | `:830` |
 | `/api/logs` | GET | `handleLogs` | Yes | `:1167` |
-| `/api/events/stream` | GET | `handleEventsStream` | Yes | `:1464` |
+| `/api/events/stream` | GET | `handleEventStream` | Yes | `:1508` |
 | `/api/metric` | POST | `handleMetric` | Yes | `:1644` |
 | `/api/describe` | GET | `handleDescribe` | Yes | `:1369` |
+
+The event streams (`/api/watch`, `/api/events/stream`, `/api/audit?follow`) share one SSE loop,
+`streamWatchEventsAsSSE` (api/fact_stream_sse.go:57, M310 D3). Every stream end logs Info "api event stream ended"
+with the stream kind and reason (`endEventStream` :88 sends the close frame "events may have been missed;
+reconnect" on a marker or a closed watch). The watch multiplexer logs Info "watch subscriber fell behind, ending
+its stream" and "shared watch ended, ending its subscribers' streams" (CALL_GRAPH.md "API Watch Multiplexer").
 
 ---
 
@@ -748,7 +754,7 @@ A lookup outside every loaded prefix panics (`requireCoveredKey`): add the prefi
 | `Registry.Handler` | `handleMetrics` (api/server.go:398) |
 | `Counter.Inc` / `Counter.Add` | API middleware, runner reconcile loop |
 | `Histogram.ObserveSince` | runner reconcile loop (reconciliationDuration) |
-| `Gauge.Set` / `.Inc` / `.Dec` | `handleMetrics` (snapshot), `handleWatch` (activeWatches) |
+| `Gauge.Set` / `.Inc` / `.Dec` | `handleMetrics` (snapshot), `handleWatch` and `handleEventStream` (activeWatches) |
 | `RecordReconciliation` | `computeReconciliationChanges` (runner.go:537) |
 | `RecordSchedulingDecision` | Scheduler.Reconcile |
 | `RecordInstanceTransition` | InstanceController state changes |

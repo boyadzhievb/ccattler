@@ -2177,6 +2177,16 @@ write → delivery (memory: writer goroutine under eventMutex; etcd: forwarder g
 consumer: EventOverflow → trigger-only (runner, agent, keyring codec, gate key syncer): discard event-built
           buffers, full cycle from a fresh read, keep reading (D5); incremental (projector): rescan and rewatch;
           team watch: close frame "events may have been missed; reconnect"
+
+API streams (M310):
+multiplexer fan-out: subscriber full → subscriber ended (no later event) → its goroutine: held events, then one
+                     EventOverflow (blocking send, request context) → handler
+                     store EventOverflow / EventCompacted / closed channel → shared watcher retired, every
+                     subscriber ended the same way; next Subscribe opens a fresh store watch
+handler (cluster watch, team watch, events, audit): one SSE loop (streamWatchEventsAsSSE); marker or closed channel
+         → close frame "events may have been missed; reconnect" → CLI prints the reason, exits 1
+CLI: a stream that ends remotely without a close frame → "stream ended unexpectedly without a close frame;
+     reconnect", exit 1 (M310 D4)
 ```
 
 - **What must hold:** a consumer never reads a change committed after a dropped one without first reading
@@ -2185,8 +2195,11 @@ consumer: EventOverflow → trigger-only (runner, agent, keyring codec, gate key
   transaction at the limit reaches a caught-up watcher whole.
 - **What must NOT happen:** a team stream that stays open and silently stale after a drop (the M298 "known limit"),
   or a trigger-only consumer whose marker cycle reuses a cache or a snapshot taken before the missed commit.
-- **Not covered here:** the API watch streams (`/api/watch` at cluster scope, `/api/events?follow`,
-  `/api/audit?follow`) skip or ignore the marker: M310.
-- Behaviour: `openspec/specs/fact-store-contract`, `openspec/specs/fact-store-watches`. Calls:
-  [graphs/CALL_GRAPH.md](graphs/CALL_GRAPH.md) "Memory Store Transactions and Watch Replay", "etcd Store Watch
-  Forwarder" and "Watch consumers".
+- **API streams (M310):** `/api/watch` (cluster and team scope), `/api/events/stream` and `/api/audit?follow` end
+  with the close frame on a marker or when their watch closes while the request is open, after the events held and
+  before any later one. A multiplexer subscriber that falls behind gets one `EventOverflow` and nothing more; other
+  subscribers of the prefix are not affected. A shared store watch with a gap is retired, never reused.
+- Behaviour: `openspec/specs/fact-store-contract`, `openspec/specs/fact-store-watches`, `api-watch-streams` (M310).
+  Calls: [graphs/CALL_GRAPH.md](graphs/CALL_GRAPH.md) "Memory Store Transactions and Watch Replay", "etcd Store
+  Watch Forwarder", "API Watch Multiplexer" and "Watch consumers"; [graphs/AUTHZ_GRAPH.md](graphs/AUTHZ_GRAPH.md)
+  `streamWatchEventsAsSSE`.
