@@ -317,7 +317,7 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
     only fact 0" (api_stream_missed_events_test.go:153, :159). The worktree is removed afterwards.
   - Removed symbols are gone: no `ErrTeamStreamMissedEvents`, `deliverEvent` or `admitWatchEvent` in the Go
     sources.
-- [ ] 3.4 Independent review (CLAUDE.md):
+- [x] 3.4 Independent review (CLAUDE.md):
   - `code-reviewer` for correctness against this design: D1's single-sender rule and lock order, retirement, no
     goroutine leak, every stream's end.
   - A patterns review of the diff against `design/Anti-pattern.md`.
