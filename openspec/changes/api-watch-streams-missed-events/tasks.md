@@ -152,7 +152,7 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   with no close frame"): the multiplexer now delivers the marker, but the cluster handler skips it until 2.4 (D3);
   the reading-stream half passes. The `watch`/`events` sub-cases of 1.4 no longer deliver a fact after the gap; they
   fail only for the missing close frame (2.4).
-- [ ] 2.3 D1, retirement:
+- [x] 2.3 D1, retirement:
   - A store `EventOverflow` or `EventCompacted`, or a closed store channel, retires the shared watcher: it is
     removed from the map only if the map still holds it, every subscriber is ended, and the store watch is
     cancelled.
@@ -160,6 +160,23 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   - Verify: 1.7 passes. A `-race` unit test runs `Subscribe` concurrently with a retirement 1000 times: every
     subscriber is either ended or receives a later event from the fresh watcher, and the fresh watcher stays
     registered after the old one's last subscriber leaves.
+  Result (2026-12-12, lead-developer): `api/watch_multiplexer.go`: `runSharedWatcher` (fan-out, then
+  `retireSharedWatcher`); `fanOutEvents` returns on the store's EventOverflow/EventCompacted or a closed channel;
+  `retireSharedWatcher` takes multiplexer.mutex → shared.mutex (`endEverySubscription`), unregisters only if the
+  map still holds this watcher (`unregisterSharedWatcherLocked`, also used by the new `removeSubscription`), then
+  cancels the store watch. The subscriber goroutine now unregisters before it closes its channel. New
+  `api/watch_multiplexer_retirement_test.go`: `TestWatchMultiplexerSubscribeRacesRetirement` (1000 iterations, the
+  retirement cause rotating closed channel / EventOverflow / EventCompacted). `go test -race -count=1 -run
+  '^TestWatchMultiplexer' ./api/ -v` → 7 PASS; the race test logged "296 of 1000 racing subscribers joined a fresh
+  watcher, the rest were ended with the old one". Mutations: an unconditional delete → "after the old watcher's
+  last subscriber left: 0 registered watchers"; no retirement → "old subscriber: no event within the bound".
+  1.7 `TestClusterWatchesRecoverWhenTheSharedWatchEnds`: the third stream now receives the fact (its "store watches
+  opened for it: 0" error is gone); it still fails, only with "stream 1/2 stayed open 2s after the shared watch
+  ended, with no close frame", which is the cluster handler's job in 2.4 (D3), as with 1.8 after 2.2. `go test
+  -race -count=1 ./api/` → only section 1 tests 1.1–1.8 fail. Found for 2.4 (recorded, not changed here): 1.5's
+  `watch`/`events` sub-cases now also report "the store watch did not take injected event type 0": the retirement
+  cancels the store watch, so the controlled watch's forwarder stops reading and the test's third `inject` blocks
+  until the test context ends. Lint: 0 issues.
 - [ ] 2.4 D3: one SSE loop (`streamWatchEventsAsSSE` generalised) for the cluster watch, the team watch,
   `/api/events/stream` and `/api/audit?follow`. A marker or a closed channel while the request is open ends with the
   close frame, every stream end is logged at Info, and an entry that does not decode is still skipped.

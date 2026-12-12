@@ -6,6 +6,7 @@ package api
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"sync/atomic"
 
@@ -60,18 +61,54 @@ func (multiplexer *WatchMultiplexer) Subscribe(ctx context.Context, prefix strin
 
 	go func() {
 		awaitSubscriptionEnd(ctx, subscriberChannel, laggedSignal)
-		shared.removeSubscriber(subscriptionID)
+		multiplexer.removeSubscription(shared, subscriptionID)
 		close(subscriberChannel)
-
-		multiplexer.mutex.Lock()
-		if shared.subscriberCount() == 0 {
-			shared.stop()
-			delete(multiplexer.sharedWatchers, prefix)
-		}
-		multiplexer.mutex.Unlock()
 	}()
 
 	return subscriberChannel, nil
+}
+
+// removeSubscription removes one subscriber; the last one stops the shared
+// store watch and unregisters it, but only while the prefix map still holds
+// this watcher: after a retirement it may hold a fresh one (M310 D1).
+func (multiplexer *WatchMultiplexer) removeSubscription(shared *sharedPrefixWatcher, subscriptionID int64) {
+	shared.removeSubscriber(subscriptionID)
+	multiplexer.mutex.Lock()
+	defer multiplexer.mutex.Unlock()
+	if shared.subscriberCount() == 0 {
+		shared.stop()
+		multiplexer.unregisterSharedWatcherLocked(shared)
+	}
+}
+
+// unregisterSharedWatcherLocked removes shared from the prefix map only when
+// the map still holds it. Must be called with multiplexer.mutex held.
+func (multiplexer *WatchMultiplexer) unregisterSharedWatcherLocked(shared *sharedPrefixWatcher) {
+	if multiplexer.sharedWatchers[shared.prefix] == shared {
+		delete(multiplexer.sharedWatchers, shared.prefix)
+	}
+}
+
+// runSharedWatcher fans the store watch out until it reports a gap or
+// closes, then retires the shared watcher. One goroutine per shared watcher.
+func (multiplexer *WatchMultiplexer) runSharedWatcher(shared *sharedPrefixWatcher, storeChannel <-chan store.Event) {
+	shared.fanOutEvents(storeChannel)
+	multiplexer.retireSharedWatcher(shared)
+}
+
+// retireSharedWatcher unregisters shared, ends every current subscriber
+// (each gets one EventOverflow) and cancels the store watch, so a watcher
+// with a gap is never reused. Lock order: multiplexer.mutex, then
+// shared.mutex, as in Subscribe (M310 D1).
+func (multiplexer *WatchMultiplexer) retireSharedWatcher(shared *sharedPrefixWatcher) {
+	multiplexer.mutex.Lock()
+	multiplexer.unregisterSharedWatcherLocked(shared)
+	endedSubscribers := shared.endEverySubscription()
+	multiplexer.mutex.Unlock()
+	shared.stop()
+	if endedSubscribers > 0 {
+		logging.Default().Info("shared watch ended, ending its subscribers' streams", "prefix", shared.prefix, "subscribers", strconv.Itoa(endedSubscribers))
+	}
 }
 
 // awaitSubscriptionEnd waits until ctx ends. When the fan-out ends the
@@ -116,14 +153,15 @@ func (multiplexer *WatchMultiplexer) createSharedWatcher(prefix string) (*shared
 		cancelWatch: cancelWatch,
 	}
 
-	go shared.fanOutEvents(storeChannel)
+	go multiplexer.runSharedWatcher(shared, storeChannel)
 
 	return shared, nil
 }
 
 // sharedPrefixWatcher holds a single store watch and fans events to multiple
 // subscriber channels. When the last subscriber disconnects, the underlying
-// store watch is cancelled by the multiplexer.
+// store watch is cancelled by the multiplexer; a gap in the store watch
+// retires it (retireSharedWatcher).
 type sharedPrefixWatcher struct {
 	// prefix is the watched key prefix.
 	prefix string
@@ -159,6 +197,21 @@ func (shared *sharedPrefixWatcher) subscriberCount() int {
 	shared.mutex.RLock()
 	defer shared.mutex.RUnlock()
 	return len(shared.subscribers)
+}
+
+// endEverySubscription ends every current subscriber and returns how many
+// it ended. Only the fan-out goroutine calls it, after fanOutEvents returned.
+func (shared *sharedPrefixWatcher) endEverySubscription() int {
+	shared.mutex.Lock()
+	defer shared.mutex.Unlock()
+	endedSubscribers := 0
+	for _, subscriber := range shared.subscribers {
+		if !subscriber.ended {
+			endedSubscribers++
+		}
+		subscriber.endSubscription()
+	}
+	return endedSubscribers
 }
 
 // stop cancels the underlying store watch.
@@ -203,9 +256,13 @@ func (subscriber *watchSubscriber) endSubscription() {
 // fanOutEvents reads from the store watch channel and offers each event to
 // every subscriber that is not ended. The first event a subscriber's full
 // channel cannot take ends that subscriber (endSubscription); the others are
-// not affected.
+// not affected. Returns on the store's EventOverflow or EventCompacted, or
+// when the store channel closes.
 func (shared *sharedPrefixWatcher) fanOutEvents(storeChannel <-chan store.Event) {
 	for event := range storeChannel {
+		if isMissedEventsSignal(event) {
+			return
+		}
 		shared.mutex.RLock()
 		for _, subscriber := range shared.subscribers {
 			if subscriber.ended || subscriber.offerEvent(event) {
