@@ -3,7 +3,8 @@
 
 // node_debug_proxy.go serves /api/node/debug/{node}/{endpoint}: the only way
 // users reach an agent's debug API (Flow 24). The API server authorizes the
-// caller by capability, then forwards over mTLS with its own certificate.
+// caller by capability (exec and logs at the instance's team, M311), then
+// forwards over mTLS with its own certificate.
 package api
 
 import (
@@ -25,22 +26,39 @@ import (
 // nodeDebugPathPrefix is the route prefix for the agent debug proxy.
 const nodeDebugPathPrefix = "/api/node/debug/"
 
-// nodeDebugEndpointRule is the HTTP method and capability required for one
-// proxied debug endpoint.
+// The debug endpoints that act on one instance (M311).
+const (
+	nodeDebugEndpointLogs = "logs" // nodeDebugEndpointLogs reads (or follows) one instance's logs.
+	nodeDebugEndpointExec = "exec" // nodeDebugEndpointExec runs a command in one instance.
+)
+
+// nodeDebugAuthorization is where an endpoint's capability is checked.
+type nodeDebugAuthorization string
+
+const (
+	// nodeDebugAuthorizedAtCluster checks the capability at cluster scope (node-level endpoints).
+	nodeDebugAuthorizedAtCluster nodeDebugAuthorization = "cluster"
+	// nodeDebugAuthorizedAtInstanceOwner checks it at cluster scope or at the instance's team (M311 D1).
+	nodeDebugAuthorizedAtInstanceOwner nodeDebugAuthorization = "instance-owner"
+)
+
+// nodeDebugEndpointRule is the HTTP method, capability and authorization
+// scope of one proxied debug endpoint.
 type nodeDebugEndpointRule struct {
-	method     string              // method is the only HTTP method the endpoint accepts.
-	capability security.Capability // capability is checked at cluster scope before forwarding.
+	method        string                 // method is the only HTTP method the endpoint accepts.
+	capability    security.Capability    // capability is checked before forwarding.
+	authorization nodeDebugAuthorization // authorization is where the capability is checked.
 }
 
 // nodeDebugEndpointRules lists every endpoint the proxy forwards. Paths not
 // listed here are rejected, never forwarded.
 var nodeDebugEndpointRules = map[string]nodeDebugEndpointRule{
-	"containers":  {method: http.MethodGet, capability: security.CapabilityNodeRead},
-	"images":      {method: http.MethodGet, capability: security.CapabilityNodeRead},
-	"stats":       {method: http.MethodGet, capability: security.CapabilityNodeRead},
-	"logs":        {method: http.MethodGet, capability: security.CapabilityWorkloadRead},
-	"exec":        {method: http.MethodPost, capability: security.CapabilityWorkloadExec},
-	"images/pull": {method: http.MethodPost, capability: security.CapabilityNodeManage},
+	"containers":          {method: http.MethodGet, capability: security.CapabilityNodeRead, authorization: nodeDebugAuthorizedAtCluster},
+	"images":              {method: http.MethodGet, capability: security.CapabilityNodeRead, authorization: nodeDebugAuthorizedAtCluster},
+	"stats":               {method: http.MethodGet, capability: security.CapabilityNodeRead, authorization: nodeDebugAuthorizedAtCluster},
+	nodeDebugEndpointLogs: {method: http.MethodGet, capability: security.CapabilityWorkloadRead, authorization: nodeDebugAuthorizedAtInstanceOwner},
+	nodeDebugEndpointExec: {method: http.MethodPost, capability: security.CapabilityWorkloadExec, authorization: nodeDebugAuthorizedAtInstanceOwner},
+	"images/pull":         {method: http.MethodPost, capability: security.CapabilityNodeManage, authorization: nodeDebugAuthorizedAtCluster},
 }
 
 // SetAgentDebugClientTLS sets the client TLS config (API server certificate
@@ -50,9 +68,10 @@ func (apiServer *Server) SetAgentDebugClientTLS(clientTLSConfig *tls.Config) {
 	apiServer.agentDebugClientTLS = clientTLSConfig
 }
 
-// handleNodeDebugProxy authorizes the caller for the requested debug endpoint,
-// looks up the node's published debug URL, and reverse-proxies the request to
-// the agent. Log streams are flushed as they arrive.
+// handleNodeDebugProxy authorizes the caller for the requested debug endpoint
+// (exec and logs bound to their instance first, M311 D1/D2), looks up the
+// node's published debug URL, and reverse-proxies the request to the agent.
+// Log streams are flushed as they arrive.
 func (apiServer *Server) handleNodeDebugProxy(responseWriter http.ResponseWriter, request *http.Request) {
 	nodeID, endpointName, pathValid := parseNodeDebugPath(request.URL.Path)
 	endpointRule, endpointKnown := nodeDebugEndpointRules[endpointName]
@@ -64,7 +83,7 @@ func (apiServer *Server) handleNodeDebugProxy(responseWriter http.ResponseWriter
 		writeJSONError(responseWriter, endpointRule.method+" only", http.StatusMethodNotAllowed)
 		return
 	}
-	if !apiServer.requireCapability(responseWriter, request, endpointRule.capability, security.ScopeCluster) {
+	if !apiServer.requireNodeDebugEndpointAccess(responseWriter, request, endpointName, endpointRule) {
 		return
 	}
 	if validateError := types.ValidateNodeID(nodeID); validateError != nil {
@@ -88,6 +107,17 @@ func (apiServer *Server) handleNodeDebugProxy(responseWriter http.ResponseWriter
 		request.Body = http.MaxBytesReader(responseWriter, request.Body, maxSmallRequestBodyBytes)
 	}
 	buildNodeDebugReverseProxy(nodeID, agentBaseURL, endpointName, agentTransport).ServeHTTP(responseWriter, request)
+}
+
+// requireNodeDebugEndpointAccess checks the endpoint's capability where its
+// rule says: at cluster scope, or for the request's instance (M311). A
+// refusal is written; returns false when the request must stop.
+func (apiServer *Server) requireNodeDebugEndpointAccess(responseWriter http.ResponseWriter, request *http.Request, endpointName string,
+	endpointRule nodeDebugEndpointRule) bool {
+	if endpointRule.authorization == nodeDebugAuthorizedAtInstanceOwner {
+		return apiServer.requireInstanceDebugAccess(responseWriter, request, endpointName, endpointRule.capability)
+	}
+	return apiServer.requireCapability(responseWriter, request, endpointRule.capability, security.ScopeCluster)
 }
 
 // parseNodeDebugPath splits "/api/node/debug/{node}/{endpoint}" into the node
