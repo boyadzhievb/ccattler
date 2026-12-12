@@ -172,7 +172,7 @@ Priority: right after M210 (user decision 2026-11-12). Unit tests, reviews and t
 | B-F7 | Reader's `cca audit` returned "No audit entries found" while admin sees entries | `resolveAuditTenantFilter` in `handleAudit` | **fixed in M216**: filter leaked (teamless non-admin/non-platform readers got no filter, saw everything; substring match `pay` hit `payments`); now fail-closed 403 for teamless readers, exact-segment tenant match (`resolveAuditTenantFilter`, `auditEntryInTenant`) |
 | A4 / A5 / A7 | Service names with `/` overwrite another service's fields (`checkout/owner` → `desired/service/checkout/owner`, `ledger/instances`); owner taken from the first name segment unchecked; names with uppercase, `:`, `.`, unicode, 254 chars accepted | diff output in transcript; code (M179 round 2/3 SA HIGH-1) | **M179 step 1** (name validation, owner checks) — confirmed live |
 | A6 | A job named like an existing service passes lint/diff with no warning; `describe job` is not a resource type | transcript | **M211** (cross-kind names), **M212** (job visibility) |
-| — | Stateful `ledger` (`stateful` in the config) got random instance IDs, not `ledger-0/1`; `describe` shows no stateful marker | admin `describe service ledger` | investigate first in **M211** (its premise is the `{name}-{n}` collision) |
+| — | Stateful `ledger` (`stateful` in the config) got random instance IDs, not `ledger-0/1`; `describe` shows no stateful marker | admin `describe service ledger` | reproduced 2026-12-12 in M311's replay base run → **M313** (was: investigate first in M211) |
 | A8 / B-F3 | `cca token …`, `root-key-status`, `rotate-root-key`, `generate-root-key` open etcd / local files directly; from a remote client they fail with raw etcd errors (`localhost:2379`) | code (`cmd/cca/command_misc.go:359`) | **rejected as security finding** (needs etcd client certs, i.e. a control-plane host); confusing error → **M218** |
 | A10 / B-F8 | `cca whoami` reads only the legacy credential file, ignores contexts and tokens: "not logged in" while every command works | code (`cmd/cca/command_login.go:235`) | **M218** |
 | B-F9 | `get secrets` → "No secrets found." while `secret list` returns 5 names (also as admin) | admin re-run | **M218** |
@@ -271,6 +271,27 @@ default, WordPress as an option.
 - **Out of scope:** Airflow on push, and the Deploy Testbed workloads.
 
 To be proposed as an OpenSpec change after M311.
+
+### Phase 313 — A Stateful Service Can Get Random Instance IDs (M313, bug)
+
+Filed 2026-12-12 (user decision), from M311's replay base run on the deploy cluster (`dev` build of 8e96d3b).
+- **Seen:** one apply created two services, each declared `stateful` with 1 instance. `adv-td-pay` got
+  `adv-td-pay-0`, but `adv-td-front` got the random ID `9b02e45499`. Both had
+  `desired/service/{name}/stateful = true` stored, and `describe service` showed the stateful defaults for both.
+  The random-ID instance was not replaced in the next 6 minutes.
+- **Seen before:** the M214 adversarial run found the same thing ("Stateful `ledger` … got random instance IDs",
+  findings table above). It was marked "investigate first in M211" and never resolved.
+- **Where to look:** the instance controller decides between ordinal and random IDs from
+  `effective/service/{svc}/stateful` (`parseEffectiveServiceFacts`, INSTANCE_LIFECYCLE_GRAPH "Instance Creation"),
+  not from the desired fact. The suspected cause is a cycle that saw the effective instance count before the
+  effective stateful flag. That is to be established, not assumed.
+- **Wanted:** a stateful service's instances always get ordinal IDs, from its first apply, whatever order its
+  effective facts arrive in. The failing test comes first.
+- **Not this milestone:** M311 dropped `stateful` from its replay case to avoid this defect. That does not fix it
+  (user decision 2026-12-12).
+- **Order (user decision 2026-12-12):** after M249 and M250, before M306–M309. The agreed bug-bundle order is kept.
+
+To be proposed as an OpenSpec change.
 
 ### Phase 289 — Clusters Set Up by Hand Have No Overlay Between Nodes (M289, bug)
 
@@ -1349,7 +1370,8 @@ exception to bugs first: shared contract suites catch mismatches between impleme
 bugs). M306–M309 (one contract suite per further component) follow as separate work, scheduled by their dependencies
 and test infrastructure. **M310 goes right after M305, before bundle 3** (user decision 2026-12-11). **M311 goes
 right after M310** (user decision 2026-12-11). **M312 (testbed) goes after M311** (user decision 2026-12-12: "keep
-M311 before M312").
+M311 before M312"). **M313 goes after M249 and M250, before M306–M309** (user decision 2026-12-12), keeping the
+bug-bundle order.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
@@ -1385,6 +1407,7 @@ After the bundles: M264, M302, M300, then M281.
 | M312 — The Push Run Deploys No Real Application | 312 | Testbed (filed 2026-12-12): the E2E push run deployed only whoami, so no real application ran on push; WordPress (MariaDB, WordPress, nginx through the VIP and the TLS gate) now runs with whoami on the push cluster, and the hourly cluster health check watches that cluster. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
+| M313 — A Stateful Service Can Get Random Instance IDs | 313 | Bug fix (found 2026-12-12 in M311's replay run, first seen in M214): a service declared `stateful` could get random instance IDs instead of `{service}-0`, `{service}-1`, … on its first apply; stateful instances now always get ordinal IDs. |
 | M242 — Names the DSL Accepts Are Refused Elsewhere | 242 | Bug fix (found in the M238 reviews): names the configuration language accepts for services and jobs (dots, colons, underscores, uppercase) produced instance IDs that secret delivery and the container runtime refused; one naming rule is now enforced when a configuration is applied. |
 | M252 — Short Image Names Do Not Pull | 252 | Bug fix (found testing the install docs, 2026-11-19): the containerd runtime passed image names as written, so a Docker Hub short name such as `nginx:1.28` or `redis:7-alpine` failed to pull (`parse "dummy://nginx:1.28": invalid port`). Names are now normalized as Docker and Kubernetes do (`nginx:1.28` → `docker.io/library/nginx:1.28`). |
 | M263 — A Service Without `instances` Gets Zero Silently | 263 | Bug fix (found testing v1.95.0-beta on a single host, 2026-11-23): a service declared without `instances` got 0 instances and never started, with no warning. An omitted `instances` now means 1, as in Kubernetes and Nomad; `instances 0` still means 0. **BREAKING** for configurations that relied on the omission meaning 0. |
