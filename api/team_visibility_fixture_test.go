@@ -197,7 +197,7 @@ func (scripted *scriptedStore) Watch(ctx context.Context, key string, options st
 	scripted.startRevisions = append(scripted.startRevisions, options.StartRevision)
 	scripted.watchContexts = append(scripted.watchContexts, ctx)
 	scripted.mutex.Unlock()
-	relayChannel := make(chan store.Event, 4*defaultWatchSubscriberBuffer)
+	relayChannel := make(chan store.Event, 4*store.WatchChannelCapacity)
 	go relayScriptedWatch(innerChannel, relayChannel, injectChannel)
 	return relayChannel, nil
 }

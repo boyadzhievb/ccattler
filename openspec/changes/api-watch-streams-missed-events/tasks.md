@@ -124,7 +124,7 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   `/memory` PASS, 65 PASS, 0 FAIL. `go test -race -count=1 ./store/` → one failure only, the section 1 test
   `TestEveryProductionWatchConsumerIsClassified/API_stream_without_test_fails` (1.11, still failing for its stated
   cause until 2.6); every other store test passes. Lint (gofmt, vet, golangci-lint untagged and tagged): 0 issues.
-- [ ] 2.2 D1, the lagging subscriber:
+- [x] 2.2 D1, the lagging subscriber:
   - The multiplexer's subscriber buffer becomes `store.WatchChannelCapacity`.
   - The fan-out ends a subscriber at its first missed event (ended flag, `lagged` closed, never offered another
     event). The subscriber's goroutine sends one `EventOverflow` with a blocking send that selects on the context.
@@ -135,6 +135,23 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
       (goroutine count back to the start);
     - another subscriber of the same prefix gets every event.
   - Then 1.8 and 1.9 pass.
+  Result (2026-12-12, lead-developer): `api/watch_multiplexer.go`: subscriber buffer `store.WatchChannelCapacity`;
+  `watchSubscriber{ended, laggedSignal}`, `offerEvent`, `endSubscription`; `awaitSubscriptionEnd` in the Subscribe
+  goroutine (one blocking EventOverflow send that also selects on ctx, then waits for ctx); `deliverEvent`,
+  `missedEventsSignal` and `defaultWatchSubscriberBuffer` removed. Rename, not a weakening: the test harness
+  `multiplexedStreamHeldEvents`, `streamCaptureWriter`, `team_visibility_fixture_test.go` and
+  `TestTeamWatchEndsWhenEventsAreMissed` use `store.WatchChannelCapacity` in place of `defaultWatchSubscriberBuffer`.
+  New `api/watch_multiplexer_lagging_test.go`: `TestWatchMultiplexerEndsLaggingSubscriberAfterHeldEvents` (256 held
+  in order, one EventOverflow on an idle store, nothing under 8 later writes, the reading subscriber gets every event
+  strictly in order) and `TestWatchMultiplexerCancelWhileMarkerWaitsClosesChannel` (channel closes after the held
+  events, goroutine count back to the start). `go test -race -count=1 -run '^TestWatchMultiplexer' ./api/ -v` → 6
+  PASS. Mutation: dropping the `ended` skip in `fanOutEvents` → the first test fails ("received … lagging-264 after
+  its marker"). 1.9 `TestClusterWatchReceivesTransactionAtLimitWhole` passes. `go test -race -count=1 ./api/` → only
+  section 1 tests 1.1–1.8 fail; every other api test (TeamWatch*, Stream*, audit) passes. Deviation from the task
+  text, recorded: 1.8 still fails here, with only its stalled-stream check ("stayed open 2s after its 256 held facts,
+  with no close frame"): the multiplexer now delivers the marker, but the cluster handler skips it until 2.4 (D3);
+  the reading-stream half passes. The `watch`/`events` sub-cases of 1.4 no longer deliver a fact after the gap; they
+  fail only for the missing close frame (2.4).
 - [ ] 2.3 D1, retirement:
   - A store `EventOverflow` or `EventCompacted`, or a closed store channel, retires the shared watcher: it is
     removed from the map only if the map still holds it, every subscriber is ended, and the store watch is

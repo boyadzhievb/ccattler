@@ -13,12 +13,6 @@ import (
 	"github.com/boyadzhievb/ccattler/store"
 )
 
-// defaultWatchSubscriberBuffer is the channel buffer size for each watch
-// subscriber. A subscriber whose buffer is full misses events and is told so
-// with a missed-events signal (watchSubscriber), so this should be
-// large enough to absorb short bursts.
-const defaultWatchSubscriberBuffer = 64
-
 // WatchMultiplexer shares store watch connections across multiple API
 // subscribers watching the same prefix. Instead of each SSE client opening
 // its own store.Watch (which maps 1:1 to an etcd watch), the multiplexer
@@ -43,8 +37,9 @@ func NewWatchMultiplexer(factStore store.StateStore) *WatchMultiplexer {
 // Subscribe returns an event channel for the given prefix. If another
 // subscriber is already watching the same prefix, events are shared from
 // a single underlying store watch. The returned channel is closed when
-// the provided context is cancelled. A subscriber that does not consume
-// the channel misses events and then receives a store.EventOverflow event.
+// the provided context is cancelled. A subscriber that falls behind gets
+// the events it holds, then one store.EventOverflow, then nothing more
+// (M310 D1): its consumer ends its stream on the marker.
 func (multiplexer *WatchMultiplexer) Subscribe(ctx context.Context, prefix string) (<-chan store.Event, error) {
 	multiplexer.mutex.Lock()
 
@@ -59,12 +54,12 @@ func (multiplexer *WatchMultiplexer) Subscribe(ctx context.Context, prefix strin
 		multiplexer.sharedWatchers[prefix] = shared
 	}
 
-	subscriberChannel := make(chan store.Event, defaultWatchSubscriberBuffer)
-	subscriptionID := shared.addSubscriber(subscriberChannel)
+	subscriberChannel := make(chan store.Event, store.WatchChannelCapacity)
+	subscriptionID, laggedSignal := shared.addSubscriber(subscriberChannel)
 	multiplexer.mutex.Unlock()
 
 	go func() {
-		<-ctx.Done()
+		awaitSubscriptionEnd(ctx, subscriberChannel, laggedSignal)
 		shared.removeSubscriber(subscriptionID)
 		close(subscriberChannel)
 
@@ -77,6 +72,24 @@ func (multiplexer *WatchMultiplexer) Subscribe(ctx context.Context, prefix strin
 	}()
 
 	return subscriberChannel, nil
+}
+
+// awaitSubscriptionEnd waits until ctx ends. When the fan-out ends the
+// subscriber first (laggedSignal closed), it sends the one EventOverflow
+// after the held events, blocking but also on ctx; the fan-out never sends
+// after laggedSignal, so this goroutine is then the channel's only sender.
+func awaitSubscriptionEnd(ctx context.Context, subscriberChannel chan<- store.Event, laggedSignal <-chan struct{}) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-laggedSignal:
+	}
+	select {
+	case subscriberChannel <- store.Event{Type: store.EventOverflow}:
+	case <-ctx.Done():
+		return
+	}
+	<-ctx.Done()
 }
 
 // ActiveWatchCount returns the number of unique prefixes with active shared watches.
@@ -123,13 +136,15 @@ type sharedPrefixWatcher struct {
 	mutex       sync.RWMutex
 }
 
-// addSubscriber registers a new subscriber channel and returns its ID.
-func (shared *sharedPrefixWatcher) addSubscriber(eventChannel chan store.Event) int64 {
+// addSubscriber registers a new subscriber channel and returns its ID and
+// the signal the fan-out closes when it ends the subscriber.
+func (shared *sharedPrefixWatcher) addSubscriber(eventChannel chan store.Event) (int64, <-chan struct{}) {
 	subscriberID := shared.nextSubscriberID.Add(1)
+	laggedSignal := make(chan struct{})
 	shared.mutex.Lock()
-	shared.subscribers[subscriberID] = &watchSubscriber{eventChannel: eventChannel}
+	shared.subscribers[subscriberID] = &watchSubscriber{eventChannel: eventChannel, laggedSignal: laggedSignal}
 	shared.mutex.Unlock()
-	return subscriberID
+	return subscriberID, laggedSignal
 }
 
 // removeSubscriber removes a subscriber by ID.
@@ -153,46 +168,51 @@ func (shared *sharedPrefixWatcher) stop() {
 
 // watchSubscriber is one subscriber of a shared prefix watch.
 type watchSubscriber struct {
-	// eventChannel receives the subscriber's events.
+	// eventChannel receives the subscriber's events; the fan-out sends only
+	// until it closes laggedSignal, the subscriber's goroutine only after.
 	eventChannel chan store.Event
-	// missedEvents is set when an event was dropped for a full eventChannel
-	// and cleared once the missed-events signal was sent. Only the fan-out
-	// goroutine reads or writes it.
-	missedEvents bool
+	// laggedSignal is closed by the fan-out when it ends the subscriber.
+	laggedSignal chan struct{}
+	// ended is set when the fan-out ended the subscriber; it is never offered
+	// another event. Only the fan-out goroutine reads or writes it.
+	ended bool
 }
 
-// missedEventsSignal is the event a subscriber receives after it missed
-// events; consumers treat it as the store's own overflow (resync or end).
-var missedEventsSignal = store.Event{Type: store.EventOverflow}
-
-// deliverEvent sends event to the subscriber without blocking. After a
-// dropped event the subscriber first gets missedEventsSignal, so it never
-// receives later events without learning that some were lost (M230).
-func (subscriber *watchSubscriber) deliverEvent(event store.Event, prefix string) {
-	if subscriber.missedEvents {
-		select {
-		case subscriber.eventChannel <- missedEventsSignal:
-			subscriber.missedEvents = false
-		default:
-			return // still full: this event is missed too, the signal is still owed
-		}
-	}
+// offerEvent sends event to the subscriber without blocking and reports
+// whether it went in. Only the fan-out goroutine calls it.
+func (subscriber *watchSubscriber) offerEvent(event store.Event) bool {
 	select {
 	case subscriber.eventChannel <- event:
+		return true
 	default:
-		subscriber.missedEvents = true
-		logging.Default().Warn("watch subscriber channel full, dropping event", "prefix", prefix, "key", event.Fact.Key)
+		return false
 	}
 }
 
-// fanOutEvents reads from the store watch channel and distributes each event
-// to all subscriber channels (deliverEvent: a full channel misses the event
-// and is told so before its next one).
+// endSubscription marks the subscriber ended and closes its laggedSignal, so
+// its goroutine sends the one EventOverflow (M310 D1). Only the fan-out
+// goroutine calls it; a second call does nothing.
+func (subscriber *watchSubscriber) endSubscription() {
+	if subscriber.ended {
+		return
+	}
+	subscriber.ended = true
+	close(subscriber.laggedSignal)
+}
+
+// fanOutEvents reads from the store watch channel and offers each event to
+// every subscriber that is not ended. The first event a subscriber's full
+// channel cannot take ends that subscriber (endSubscription); the others are
+// not affected.
 func (shared *sharedPrefixWatcher) fanOutEvents(storeChannel <-chan store.Event) {
 	for event := range storeChannel {
 		shared.mutex.RLock()
 		for _, subscriber := range shared.subscribers {
-			subscriber.deliverEvent(event, shared.prefix)
+			if subscriber.ended || subscriber.offerEvent(event) {
+				continue
+			}
+			subscriber.endSubscription()
+			logging.Default().Info("watch subscriber fell behind, ending its stream", "prefix", shared.prefix, "key", event.Fact.Key)
 		}
 		shared.mutex.RUnlock()
 	}

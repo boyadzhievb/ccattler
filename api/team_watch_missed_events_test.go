@@ -28,7 +28,7 @@ type streamCaptureWriter struct {
 
 // newStreamCaptureWriter returns a writer whose flush signals never block.
 func newStreamCaptureWriter() *streamCaptureWriter {
-	return &streamCaptureWriter{header: make(http.Header), flushed: make(chan struct{}, 4*defaultWatchSubscriberBuffer)}
+	return &streamCaptureWriter{header: make(http.Header), flushed: make(chan struct{}, 4*store.WatchChannelCapacity)}
 }
 
 // Header returns the response headers.
@@ -125,7 +125,7 @@ func TestTeamWatchEndsWhenEventsAreMissed(t *testing.T) {
 		}
 		// The reader is stalled: checkout's own facts fill its buffer, so the
 		// move to frontend is dropped for it.
-		for factIndex := range defaultWatchSubscriberBuffer + 16 {
+		for factIndex := range store.WatchChannelCapacity + 16 {
 			putAndAwaitFanOut(ctx, t, factStore, fanOutProbe, types.KeyDesiredServiceConfigEnv("checkout", "K"+strconv.Itoa(factIndex)), "v")
 		}
 		putAndAwaitFanOut(ctx, t, factStore, fanOutProbe, types.KeyDesiredServiceOwner("checkout"), "frontend")
@@ -135,11 +135,11 @@ func TestTeamWatchEndsWhenEventsAreMissed(t *testing.T) {
 		putAndAwaitFanOut(ctx, t, factStore, fanOutProbe, types.KeyDesiredServiceImage(fanOutBarrierService), "barrier")
 		writer := newStreamCaptureWriter()
 		streamEnded := runTeamStream(ctx, eventChannel, writer, ownerMemo, factStore)
-		for range defaultWatchSubscriberBuffer { // the buffered events are delivered
+		for range store.WatchChannelCapacity { // the buffered events are delivered
 			select {
 			case <-writer.flushed:
 			case <-ctx.Done():
-				t.Fatalf("the stream delivered fewer than %d buffered events", defaultWatchSubscriberBuffer)
+				t.Fatalf("the stream delivered fewer than %d buffered events", store.WatchChannelCapacity)
 			}
 		}
 		_, _ = factStore.Put(ctx, leakedFact, []byte("frontend-only"))

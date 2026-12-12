@@ -28,7 +28,7 @@ const streamCloseAfterHeldEventsBound = 2 * time.Second
 
 // multiplexedStreamHeldEvents is how many events a stalled stream served by
 // the watch multiplexer holds: one subscriber buffer.
-const multiplexedStreamHeldEvents = defaultWatchSubscriberBuffer
+const multiplexedStreamHeldEvents = store.WatchChannelCapacity
 
 // auditStreamHeldEvents is the small watch channel of the audit store in the
 // audit-follow tests, so a few entries overflow it.
