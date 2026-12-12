@@ -2730,6 +2730,61 @@ Implemented on 2026-12-11 by the `lead-developer` subagent.
   - Install Script Test 48840258860 passed every job: ShellCheck, Debian 12, Ubuntu 24.04, RHEL 9 and macOS.
   - Push runs on fd7d8f8 passed: Test 48840258797, CodeQL, Trivy and Pages.
 
+### Phase 310 — API Watch Streams Hide Missed Events (M310, bug)
+
+Found 2026-12-11 while proposing M305. **Order (user decision 2026-12-11):** right after M305 in the bug queue,
+before bundle 3. This is the API layer's own responsibility to keep the store contract, not another store fix.
+- **The multiplexer** (`api/watch_multiplexer.go`, `watchSubscriber.deliverEvent`) has its own copy of the "marker
+  only with the next event" rule. A subscriber whose 64-slot buffer filled learns of the drop only when another event
+  arrives under the multiplexer's prefix.
+- **Its consumers ignore the signal:**
+  - cluster-scope `/api/watch` skips missed-event signals by design (`admitWatchEvent`, api/server.go:951), so
+    `cca watch` never learns it missed events, idle store or not;
+  - `/api/events?follow` (api/server.go:1638) does not check for them and silently continues.
+- **Wanted (user decision 2026-12-11):**
+  - cluster-scope `/api/watch`: the signal reaches the client, and `cca watch` reports the discontinuity and exits
+    non-zero, or performs a resync defined in the proposal;
+  - `/api/events?follow` must not continue silently after losing events;
+  - idle-store tests: cause a multiplexer overflow, stop all writes, and the consumer still learns it missed events.
+    Also test recovery or the end of the stream under later writes.
+- **Also found (candidate, scope decided at the proposal):** `/api/audit?follow` (api/server.go:1458) reads the store
+  directly; a marker fails to decode as an audit entry and is skipped.
+
+Change: [`api-watch-streams-missed-events`](openspec/changes/archive/2026-12-12-api-watch-streams-missed-events/),
+proposed 2026-12-11. **Approved by the user on 2026-12-11 (option A):** D1–D6 with D4, so a stream that ends without
+a close frame exits 1. The conditions are recorded in the change's design.md. Tests came first; implementation
+started after the section 1 stop point.
+
+Implemented on 2026-12-12 by the `lead-developer` subagent.
+- The multiplexer ends a lagging subscriber after one `EventOverflow` marker instead of resuming it. A shared
+  watcher whose store watch closed, overflowed or was compacted is retired, and its readers are told the stream
+  ended.
+- A subscriber holds `store.WatchChannelCapacity` (256) events, like a store watch.
+- One SSE loop (`api/fact_stream_sse.go`) serves cluster `/api/watch`, the team watch, `/api/events/stream` and
+  `/api/audit?follow`. Each stream ends with the close frame on a marker or a closed channel.
+- `cca watch`, `cca events --follow` and `cca audit --follow` exit 1 with "stream ended unexpectedly without a close
+  frame; reconnect" when the server ends a stream without a close frame.
+- The watch consumer inventory no longer allows a deferred API stream: every API stream is listed with its test.
+- Removed as dead code: `TeamStreamFilter.AdmitEvent`'s marker branch and `ErrTeamStreamMissedEvents`.
+
+**Released as v1.114.0-beta (2026-12-12).**
+- **User decisions during the work:**
+  - The go for section 2 came after section 1 was shown failing on the base.
+  - A test-harness race in `TestEventStreamsEndOnStoreMarker` was fixed in the harness only, under three conditions:
+    a forwarder completion signal, `inject` never reports completion as a delivery, and "only fact 0 delivered"
+    stays.
+  - The team filter's unreached marker branch was established as dead code and removed.
+- **Specs:**
+  - `api-watch-streams`: new, 5 requirements.
+  - `fact-store-watches`: 1 modified (no deferred API stream; new scenario "An API stream listed without a test").
+  - 24 of 24 specs pass strict validation.
+- **Closing run:** Deploy Testbed 48975071754 (full run on 8e96d3b; replay 44 passed, 0 failed, 0 skipped).
+- **Push runs on 8e96d3b:** all 5 workflows passed (Test 48971527130, E2E 48971526993, CodeQL, Trivy and Pages).
+- **Review:** 1 round. Correctness approved and security passed, neither with findings.
+  - Patterns had four Lows, all fixed in 3aaf4b9: P-1 (doc comments over 4 lines), P-2 (embedded fields without a
+    comment), P-3 (two near-duplicate test helpers) and P-4 (a raw int retirement selector in a test).
+  - Codex was unavailable (usage limit until 2026-12-18).
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
@@ -2948,5 +3003,6 @@ Implemented on 2026-12-11 by the `lead-developer` subagent.
 | M303 — Release Several Milestones at Once | 303 | Tooling (2026-12-10): `scripts/release.sh` releases a bundle of milestones under one tag (`scripts/release.sh M266,M298 v1.111.0-beta`), with a changelog line for each milestone from its own row and a status line, commit and tag that name every one; it checks everything before writing anything, and a test runs it on a fixture repository. |
 | M304 — Store Contract Suite | 304 | Tests (user decision 2026-12-10): one contract suite proves that the in-memory store and etcd give the same guarantees: reads and writes, revisions, transactions and compare-and-swap under concurrent writers, watch order, replay, overflow, compaction and recovery, leases, and closing. The in-memory store now reports that it has no leases instead of granting leases it never enforced, and refuses lease IDs it never granted. Fixed along the way: the in-memory store could deliver concurrent writers' watch events out of revision order, and etcd reported an oversized transaction with its own error instead of `ErrTransactionTooLarge`. The suite runs on a real etcd in the required CI test job, and a store backend the server accepts without contract coverage fails CI. Known gaps are listed by milestone and fail the suite once fixed. One etcd test harness replaces three. |
 | M305 — An Idle Store Never Reports Lost Watch Events | 305 | Bug fix (found in M298, 2026-12-10): a watcher whose last event was dropped learned of the drop only when another write arrived under its prefix, so on an idle store it never did; the overflow marker now reaches the watcher within a bounded time on both stores, one marker per gap. etcd watches hold 256 events like the memory store, so one transaction at the 128-operation limit reaches a caught-up watcher whole. The gate key syncer now runs a full key sync on a missed-events marker instead of waiting up to 5 minutes. Every production watch consumer is classified (incremental, trigger-only or API stream) by a test that fails on an unlisted one, and the unused `store.ChangeStream` is removed. |
+| M310 — API Watch Streams Hide Missed Events | 310 | Bug fix (found proposing M305, 2026-12-11): the API watch multiplexer sent its missed-events signal only with the next event, and cluster-scope `/api/watch` and `/api/events?follow` dropped the signal, so `cca watch` and event followers continued silently after losing events; the API streams now report the gap to the client. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.

@@ -215,31 +215,6 @@ Decision (2026-11-16): kube-apiserver, etcd, Consul and Vault all stop at startu
   - noted, pre-existing — `--listen ""` and non-TLS `--listen 0.0.0.0:…` only warn
 - [x] Unit tests, Deploy Testbed (run 43836945179 on 5a0751c green: servers and agents start through the new parsers, workers enrol with `cca join`)
 
-### Phase 310 — API Watch Streams Hide Missed Events (M310, bug)
-
-Found 2026-12-11 while proposing M305. **Order (user decision 2026-12-11):** right after M305 in the bug queue,
-before bundle 3. This is the API layer's own responsibility to keep the store contract, not another store fix.
-- **The multiplexer** (`api/watch_multiplexer.go`, `watchSubscriber.deliverEvent`) has its own copy of the "marker
-  only with the next event" rule. A subscriber whose 64-slot buffer filled learns of the drop only when another event
-  arrives under the multiplexer's prefix.
-- **Its consumers ignore the signal:**
-  - cluster-scope `/api/watch` skips missed-event signals by design (`admitWatchEvent`, api/server.go:951), so
-    `cca watch` never learns it missed events, idle store or not;
-  - `/api/events?follow` (api/server.go:1638) does not check for them and silently continues.
-- **Wanted (user decision 2026-12-11):**
-  - cluster-scope `/api/watch`: the signal reaches the client, and `cca watch` reports the discontinuity and exits
-    non-zero, or performs a resync defined in the proposal;
-  - `/api/events?follow` must not continue silently after losing events;
-  - idle-store tests: cause a multiplexer overflow, stop all writes, and the consumer still learns it missed events.
-    Also test recovery or the end of the stream under later writes.
-- **Also found (candidate, scope decided at the proposal):** `/api/audit?follow` (api/server.go:1458) reads the store
-  directly; a marker fails to decode as an audit entry and is skipped.
-
-Change: [`api-watch-streams-missed-events`](openspec/changes/api-watch-streams-missed-events/), proposed
-2026-12-11. **Approved by the user on 2026-12-11 (option A):** D1–D6 with D4, so a stream that ends without a close
-frame exits 1. The conditions are recorded in the change's design.md. Tests come first; implementation starts after
-the section 1 stop point.
-
 ### Phase 311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances (M311, bug)
 
 Filed 2026-12-11 (user decision: a bug milestone right after M310). The node debug proxy
@@ -1399,7 +1374,6 @@ After the bundles: M264, M302, M300, then M281.
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
-| M310 — API Watch Streams Hide Missed Events | 310 | Bug fix (found proposing M305, 2026-12-11): the API watch multiplexer sent its missed-events signal only with the next event, and cluster-scope `/api/watch` and `/api/events?follow` dropped the signal, so `cca watch` and event followers continued silently after losing events; the API streams now report the gap to the client. |
 | M311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances | 311 | Bug fix (filed 2026-12-11): the node debug proxy checked every capability at cluster scope, so `workload.exec` and `workload.read` granted to a team did nothing for `cca exec` and `cca logs`; exec and logs are now checked at the instance's team scope, and node-level debug endpoints stay cluster-only. |
 | M312 — The Push Run Deploys No Real Application | 312 | Testbed (filed 2026-12-12): the E2E push run deployed only whoami, so no real application ran on push; WordPress (MariaDB, WordPress, nginx through the VIP and the TLS gate) now runs with whoami on the push cluster, and the hourly cluster health check watches that cluster. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
