@@ -346,6 +346,23 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
     - Not counted: OBSERVABILITY_GRAPH rows for `handleStatus`, `handleLogs`, `handleMetric` and `handleDescribe`
       were already stale at a33164f, outside this diff.
   - Handling: waiting for the user's decision.
+  Round 1 handling (2026-12-12, lead-developer; commit 3aaf4b9; the user approved fixing P-1 to P-4 only):
+  - P-1 fixed: `Subscribe`, `fanOutEvents` and `TestStreamCommandsReportServerClose` docs cut to 4 lines, same
+    meaning; the CALL_GRAPH multiplexer line references they moved (Subscribe :42 … fanOutEvents :258, the two
+    "Watch consumers" rows) fixed, nothing else in the graphs.
+  - P-2 fixed: inline comments on the embedded `*streamCaptureWriter` and `store.StateStore` fields.
+  - P-3 fixed: one helper, `putAndAwaitFanOut(…, expectation)` with the typed `fanOutProbeExpectation`
+    (`probeSkipsToKey`, `probeRequiresNextEvent`); `putAndExpectNextEvent` removed. The lagging tests pass
+    `probeRequiresNextEvent` (the very next event must be their put, else Fatal); the other callers pass
+    `probeSkipsToKey`, unchanged.
+  - P-4 fixed: a test-only table `storeWatchRetirements` of named causes (closed channel, EventOverflow,
+    EventCompacted), indexed by `iteration % len(...)`; `retireStoreWatch` and `retirementCauses` removed; a failed
+    iteration logs "retirement cause: <name>".
+  - Verify: `go test -race -count=1 -run '^TestWatchMultiplexer' ./api/ -v` → 7 PASS; `-race -count=3 -run
+    '^TestWatchMultiplexerSubscribeRacesRetirement$'` → 3 PASS (280, 296, 321 of 1000 joined a fresh watcher);
+    `-race -run '^TestTeamWatch' ./api/` → PASS; `-race -run '^TestStreamCommandsReportServerClose$' ./cmd/cca/` →
+    PASS; `TestEveryProductionWatchConsumerIsClassified` → ok; `go test -race -count=1 ./api/` → ok. gofmt clean;
+    vet and golangci-lint with and without `--build-tags etcd_integration`: 0 issues.
 - [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run. Record the run ID and result.
 
