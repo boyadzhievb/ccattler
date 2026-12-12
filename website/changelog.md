@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.113.0-beta <Badge type="tip" text="latest" /> {#v1-113-0-beta}
+## v1.114.0-beta <Badge type="tip" text="latest" /> {#v1-114-0-beta}
+
+**2026-12-12** — API Watch Streams Hide Missed Events.
+
+- **API Watch Streams Hide Missed Events** (M310) — Bug fix (found proposing M305, 2026-12-11): the API watch multiplexer sent its missed-events signal only with the next event, and cluster-scope `/api/watch` and `/api/events?follow` dropped the signal, so `cca watch` and event followers continued silently after losing events; the API streams now report the gap to the client.
+
+---
+
+## v1.113.0-beta {#v1-113-0-beta}
 
 **2026-12-11** — An Idle Store Never Reports Lost Watch Events.
 
