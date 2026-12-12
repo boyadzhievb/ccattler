@@ -45,6 +45,21 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   ./api/ -v` → FAIL in all six sub-cases (`watch|events|audit` × `overflow|compaction`): `stayed open 2s after the
   store's <marker> marker, with no close frame` and `delivered facts [0 1], want only fact 0 (fact 1 came after the
   marker)`. `-race -count=3`: 18 of 18 FAIL.
+  Harness race, fixed (2026-12-12, lead-developer; the user's decision in design.md "Decisions with the user"):
+  - Race: on a correct implementation (b5ed8ab) the sub-cases failed at random with "the store watch did not take
+    injected event type 0" (the inject of fact 1 after the marker; 1 of 6 in one `-race` api run).
+  - Cause: ending on the marker cancels the stream's store watch (multiplexer retirement, or the audit handler's
+    deferred cancel), so `controlledWatch.forwardEvents` returns and the next `inject` waited for the test timeout.
+  - Fix (test-only, `api/api_stream_harness_test.go`): `forwardEvents` closes `forwarderDone` in a defer, so on every
+    exit (context cancelled, end requested, inner channel closed). `injectUnlessEnded` waits for the forwarder to
+    take the event or for `forwarderDone`, and reports `false` on completion, never a delivery; `inject` (fact 0,
+    the marker, 1.6) still requires the event to be taken. Only the post-marker fact 1 uses `injectUnlessEnded`.
+    The assertions ("delivered facts …, want only fact 0", the close frame) are unchanged.
+  - Still fails on the base: worktree of 3172875 (a33164f's production code, no production file differs) with the
+    fixed harness applied: `go test -race -count=1 -run '^TestEventStreamsEndOnStoreMarker$' ./api/ -v` → FAIL in
+    all 6 sub-cases, each with "delivered facts [0 1], want only fact 0 (fact 1 came after the marker)"
+    (api_stream_missed_events_test.go:159) and "stayed open 2s after the store's <marker> marker, with no close
+    frame" (:153). Worktree removed afterwards.
 - [x] 1.6 Write `api/TestEventStreamsEndWhenTheirWatchCloses` (sub-cases `watch`, `events`, `audit`). Verify on the
   base: each ends without a close frame and fails.
   Result (2026-12-11, lead-developer; base a33164f): `go test -race -count=1 -run

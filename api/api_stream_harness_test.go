@@ -402,6 +402,7 @@ func newControlledWatchStore(innerStore store.StateStore) *controlledWatchStore 
 type controlledWatch struct {
 	injectedEvents chan store.Event // injectedEvents are forwarded in order with the inner store's
 	endRequested   chan struct{}    // endRequested is closed by end
+	forwarderDone  chan struct{}    // forwarderDone is closed when forwardEvents returns, on every exit
 	endOnce        sync.Once        // endOnce guards closing endRequested
 }
 
@@ -414,7 +415,7 @@ func (watchStore *controlledWatchStore) Watch(ctx context.Context, key string, o
 		cancelInner()
 		return nil, watchError
 	}
-	watch := &controlledWatch{injectedEvents: make(chan store.Event), endRequested: make(chan struct{})}
+	watch := &controlledWatch{injectedEvents: make(chan store.Event), endRequested: make(chan struct{}), forwarderDone: make(chan struct{})}
 	forwardedChannel := make(chan store.Event)
 	go watch.forwardEvents(ctx, innerChannel, forwardedChannel, cancelInner)
 	select {
@@ -437,10 +438,11 @@ func (watchStore *controlledWatchStore) awaitOpenedWatch(ctx context.Context, t 
 }
 
 // forwardEvents hands the inner store's and the injected events on, and
-// closes forwardedChannel when the watch ends, its context ends or the inner
-// channel closes.
+// closes forwardedChannel and then forwarderDone when the watch ends, its
+// context ends or the inner channel closes.
 func (watch *controlledWatch) forwardEvents(ctx context.Context, innerChannel <-chan store.Event, forwardedChannel chan<- store.Event,
 	cancelInner context.CancelFunc) {
+	defer close(watch.forwarderDone)
 	defer close(forwardedChannel)
 	defer cancelInner()
 	for {
@@ -467,13 +469,28 @@ func (watch *controlledWatch) forwardEvents(ctx context.Context, innerChannel <-
 	}
 }
 
-// inject hands event to the watch's reader after every earlier event.
+// inject hands event to the watch's reader after every earlier event; the
+// watch must still be open.
 func (watch *controlledWatch) inject(ctx context.Context, t *testing.T, event store.Event) {
+	t.Helper()
+	if !watch.injectUnlessEnded(ctx, t, event) {
+		t.Fatalf("the store watch ended before it took injected event type %d", event.Type)
+	}
+}
+
+// injectUnlessEnded hands event to the watch's reader and reports whether
+// the forwarder took it. A watch whose forwarder has returned (the stream
+// cancelled its store watch) takes nothing: false, never a delivery.
+func (watch *controlledWatch) injectUnlessEnded(ctx context.Context, t *testing.T, event store.Event) bool {
 	t.Helper()
 	select {
 	case watch.injectedEvents <- event:
+		return true
+	case <-watch.forwarderDone:
+		return false
 	case <-ctx.Done():
 		t.Fatalf("the store watch did not take injected event type %d", event.Type)
+		return false
 	}
 }
 

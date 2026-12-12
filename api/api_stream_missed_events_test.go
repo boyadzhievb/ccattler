@@ -146,7 +146,9 @@ func TestEventStreamsEndOnStoreMarker(t *testing.T) {
 				storeWatch.inject(ctx, t, store.Event{Type: store.EventPut, Fact: streamKind.numberedFact(0)})
 				stream.requireFlushes(t, 1, "the fact before the marker")
 				storeWatch.inject(ctx, t, store.Event{Type: storeMarker.eventType})
-				storeWatch.inject(ctx, t, store.Event{Type: store.EventPut, Fact: streamKind.numberedFact(1)})
+				// Offered after the marker: a stream that ended on it has cancelled
+				// its store watch, which then takes nothing (M310 harness fix).
+				storeWatch.injectUnlessEnded(ctx, t, store.Event{Type: store.EventPut, Fact: streamKind.numberedFact(1)})
 				if !stream.endsWithin(streamCloseAfterHeldEventsBound) {
 					t.Errorf("%s stayed open %s after the store's %s marker, with no close frame; body tail:\n%s",
 						streamKind.route, streamCloseAfterHeldEventsBound, storeMarker.name, stream.bodyTail())
