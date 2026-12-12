@@ -290,6 +290,36 @@ Read only. M311 writes no fact, so there is no change budget or transaction limi
     lookup." This is the user's sentence in the spec's normative form.
   - Tests must prove both sides (task 2.9): authorized callers get 400 with every lookup failing, so no lookup ran
     before it; callers without the capability get 403, even with malformed IDs.
+- **2026-12-12, the user's decision on review round 1:** fix M-1 and all 13 Low findings except L4, in one rework
+  commit.
+  - **M-1 is a security issue and belongs in M311.** Opening exec to team members without bounding its output lets
+    one team exhaust memory outside the container's limits and disrupt other tenants.
+  - **Approved requirement**, to add to the M311 spec:
+    > The node agent SHALL impose a maximum of 4 MiB on the total output captured from an exec request. When output
+    > exceeds this limit, the agent SHALL terminate the exec process, return the captured output marked as
+    > truncated, and the CLI SHALL report truncation and exit non-zero.
+  - **Implementation details set by the user:**
+    - The 4 MiB is stdout and stderr combined, not per stream.
+    - The limit is enforced while capturing. Truncating after an unbounded buffer has grown does not fix it.
+    - The exec process and its descendants are terminated, not only the immediate wrapper. The process is reaped,
+      and no output-reader goroutine can stay stuck.
+    - The truncation flag goes through `types.DebugExecResponse` and is preserved through the API and the CLI.
+    - The limit applies to every caller, cluster-scope exec included. That also fixes the pre-existing exposure.
+  - **Tests required:**
+    - output below, exactly at and above the limit;
+    - combined stdout and stderr;
+    - termination of a process that keeps writing;
+    - propagation of the truncation flag;
+    - the CLI's non-zero exit and its note;
+    - both runtime implementations (containerd and nerdctl).
+
+    The new tests fail on the base code and pass on the rework.
+  - **Lows:** fix L1–L3 and L5–L13. L4 stays unchanged: the `workloadVisibility` name is kept, because a rename with
+    no behavioural benefit is churn. The commit carries no unrelated graph corrections.
+  - **Verification:** no second full review round is required. The main session's focused check must verify M-1's
+    process termination and memory bound independently, not only the response flag. Then the full Deploy Testbed
+    run follows. The round 1 security PASS stays valid for the authorization checks, but it does not cover the newly
+    fixed output path.
 - **2026-12-12, accepted by the user:** a team logs follow is checked twice at open, by the re-authorization
   wrapper and by the handler, so it makes the instance lookup twice. The cluster path makes none. This is not a
   reason to expand M311 or to weaken either check.

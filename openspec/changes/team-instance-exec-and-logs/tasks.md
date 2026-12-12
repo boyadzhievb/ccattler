@@ -391,7 +391,7 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
   - **`run_selftest.sh`** on b17c368: 35/35 PASS.
   - **Still open:**
     - the CI push runs, after the user's push;
-    - the replay case on HEAD. It runs inside the full Deploy Testbed run of 3.4, the one dispatch of the
+    - the replay case on HEAD. It runs inside the full Deploy Testbed run of 3.5, the one dispatch of the
       milestone ("no staged verification"), so it is checked there, after the review.
 - [ ] 3.3 Independent review (CLAUDE.md):
   - `code-reviewer` for correctness against this design: D1's decision and its single body, D2's binding, D3's end
@@ -448,8 +448,31 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
   - **Both reviewers note a coverage gap (not a finding):** the replay's negative exec steps stop at the CLI's
     placement lookup. On the real cluster they prove the visibility boundary; the proxy's refusal is proven by the
     API tests. This was known from the plan (design "Findings").
-  - Handling: waiting for the user.
-- [ ] 3.4 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
+  - Handling (user decision 2026-12-12, design.md): fix M-1 and L1–L3, L5–L13 in one rework commit (3.4). L4 is
+    kept, with the reason recorded. No second full review round; the main session runs a focused check (3.4).
+- [ ] 3.4 Round 1 rework, one commit by `lead-developer`, then the main session's focused check.
+  - **Spec first (main session):** add the approved M-1 requirement (design.md, user decision on review round 1)
+    to `specs/service-ownership/spec.md` as an ADDED requirement. Its scenarios name the new tests, and `openspec
+    validate --strict` must pass.
+  - **Tests first:** write the M-1 tests, compiling on the base wherever possible so they fail by behaviour, and
+    record them failing on the pre-rework code (d3fb046):
+    - output below, at and above 4 MiB, combined stdout and stderr;
+    - a process that keeps writing is terminated with its descendants and reaped, with no stuck reader goroutine,
+      in both runtimes (containerd and nerdctl);
+    - the truncation flag carried through the agent, the API proxy and the CLI;
+    - the CLI's non-zero exit and its note.
+  - **Fix:**
+    - a capped capture writer (named constant, 4 MiB) shared by both runtimes, that stops the exec at the cap;
+    - `DebugExecResponse` moves to `types` (L8) and gets the flag;
+    - the same limit for every caller.
+  - **Lows:** L1–L3, L5–L13 as listed in 3.3. No unrelated graph corrections.
+  - **Focused check (main session):**
+    - the new tests fail on the base and pass on the rework;
+    - termination and the memory bound are verified independently, not only the flag. For example, on the deploy
+      cluster after the Deploy run of the rework: `cca exec <instance> -- yes` ends truncated, and on the worker no
+      `yes` process remains and the agent's memory stays bounded;
+    - lint, the full suite, and the CI push runs.
+- [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run (including `team-member-debugs-own-instance`, passed).
   Record the run ID and result.
 
