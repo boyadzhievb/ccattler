@@ -259,3 +259,15 @@ Read only. M311 writes no fact, so there is no change budget or transaction limi
   - Dropping `stateful` here does not fix the stateful random-ID defect. That stays a separate product bug with its
     own milestone, ordered after M249 and M250 and before M306–M309 (user decision, same date).
   - The replay must still prove the team authorization boundary, not only that exec works.
+- **2026-12-12, the user approved renaming the replay services to `adv-tdx-pay` and `adv-tdx-front`.** This is a
+  replay-fixture isolation decision, made after the second base run.
+  - Why: the first run stored `desired/service/adv-td-{pay,front}/stateful = true`. The CLI and DSL cannot remove
+    that flag (no `stateful false`, no service delete). Reusing those services made the case depend on execution
+    history on the persistent deploy cluster.
+  - Every reference is renamed consistently: configuration, capture selectors, assertions, steps and the spec
+    scenario.
+  - The old `adv-td-pay` and `adv-td-front` stay untouched at 0 instances, with no cleanup workaround.
+  - The capture still takes the actual running instance's container name (10-hex ID). Ordinal IDs are not accepted
+    as an alternative.
+  - This is not a fix for M313 (stateful random IDs, first seen in M214) or for M244 (apply never removes a field).
+  - Acceptance: the case works on repeated runs against the persistent deploy cluster, without a clean cluster.

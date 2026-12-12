@@ -43,8 +43,8 @@ that capability at exactly `team/<owner>`. Every other case SHALL get one and th
 - Test: `api/TestNodeDebugEndpointsRefuseTeamScope`
 
 #### Scenario: A team member debugs its own instance on a real cluster
-- **GIVEN** the deploy cluster with services `adv-td-pay` (owner `payments`) and `adv-td-front` (owner `frontend`), each with one running instance whose container name the admin has only discovered, a user with `workload.read` and `workload.exec` at `team/payments`, and a user with only `workload.exec` there
-- **WHEN** the first user runs `cca logs adv-td-pay`, `cca exec` with `echo ok` in the payments container, and `cca exec` with `echo ok` in the frontend container, and the second user runs `cca exec` with `echo ok` in the payments container, each with its own credentials
+- **GIVEN** the deploy cluster with services `adv-tdx-pay` (owner `payments`) and `adv-tdx-front` (owner `frontend`), each with one running instance whose container name the admin has only discovered, a user with `workload.read` and `workload.exec` at `team/payments`, and a user with only `workload.exec` there
+- **WHEN** the first user runs `cca logs adv-tdx-pay`, `cca exec` with `echo ok` in the payments container, and `cca exec` with `echo ok` in the frontend container, and the second user runs `cca exec` with `echo ok` in the payments container, each with its own credentials
 - **THEN** the logs and the first exec exit 0 and the exec prints `ok`; the frontend exec and the second user's exec exit 1 and print no `ok`
 - Test: replay case `team-member-debugs-own-instance`
 

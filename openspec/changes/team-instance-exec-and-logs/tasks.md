@@ -145,24 +145,26 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
     run below.
   - Users: `adv-teamdebug`, with `workload.read` and `workload.exec` at `team/payments`, and `adv-teamexec`, with
     only `workload.exec` there.
-  - Services: `adv-td-pay` (owner `payments`) and `adv-td-front` (owner `frontend`), 1 instance each, image
-    `"{{registry}}/nginx:1.27"`, no `stateful`.
+  - Services: `adv-tdx-pay` (owner `payments`) and `adv-tdx-front` (owner `frontend`), 1 instance each, image
+    `"{{registry}}/nginx:1.27"`, no `stateful`. The names are new because the old `adv-td-*` carry a stale
+    `stateful` flag (user decision 2026-12-12, fixture isolation; the old services stay untouched).
   - Runner, in `run.sh` with `run_selftest.sh` cases (design D5):
     - `{{registry}}` is filled in from the environment's values file, and a missing value fails the run;
     - the step field `capture: {name, pattern}`: exactly one match, otherwise the step fails; it is used as
       `${name}` in later commands and patterns.
   - Steps:
     - The admin only discovers: `get instances`, with `retry_seconds: 180`. It captures `PAY_CONTAINER` with a
-      pattern that matches only an `adv-td-pay-<10 hex>` line that is `1/1` and `running`. A second step captures
-      `FRONT_CONTAINER` the same way.
-    - As `adv-teamdebug`, `logs adv-td-pay` must exit 0 and contain `${PAY_CONTAINER}`, with no `forbidden`.
+      pattern that matches only an `adv-tdx-pay-<10 hex>` line that is `1/1` and `running`. A second step captures
+      `FRONT_CONTAINER` the same way. Ordinal IDs are not accepted.
+    - As `adv-teamdebug`, `logs adv-tdx-pay` must exit 0 and contain `${PAY_CONTAINER}`, with no `forbidden`.
     - As `adv-teamdebug`, `exec ${PAY_CONTAINER} -- echo ok` must exit 0 and print `ok`.
     - As `adv-teamdebug`, `exec ${FRONT_CONTAINER} -- echo ok` must exit 1 with no `ok`.
     - As `adv-teamexec`, `exec ${PAY_CONTAINER} -- echo ok` must exit 1 with no `ok`.
     - No admin exec step. Every exec and logs step runs with the named user's own credentials.
   - Cleanup scales both to 0 and deletes both users.
   - Verify: `run_selftest.sh` passes and ShellCheck is clean. The main session then re-runs the case on the base,
-    as below.
+    as below, **twice in a row** on the persistent deploy cluster. Both runs must capture both instances, so the
+    case does not depend on a clean cluster.
 
   Verify on the base: the main session runs only this case, through `ssh bojan@localhost`, against the deploy
   cluster as the last full Deploy run left it (base code). The own-instance steps fail with 403 from the debug
