@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 // stream_reauthorization.go keeps the long-lived streams (/api/watch,
-// /api/events/stream, /api/audit?follow=true) authorized while open
-// (M216, Flow 25, design/plans/plan-stream-reauthorization.md).
+// /api/events/stream, /api/audit?follow=true, the debug proxy's
+// logs?follow=true since M311) authorized while open (M216, Flow 25,
+// design/plans/plan-stream-reauthorization.md).
 package api
 
 import (
@@ -63,6 +64,18 @@ const (
 // certificate NotAfter); other methods set a cache or synthetic value.
 var expiringAuthMethods = map[string]bool{"oidc": true, "mtls": true}
 
+// streamEndStyle is how a stream route tells the client that a re-check
+// ended its stream.
+type streamEndStyle string
+
+const (
+	// streamEndsWithCloseFrame sends the SSE close frame with the reason (event streams).
+	streamEndsWithCloseFrame streamEndStyle = "close-frame"
+	// streamEndsByCut aborts the response without a frame (plain-text log streams,
+	// M311 D3): a frame would be printed as a log line.
+	streamEndsByCut streamEndStyle = "cut"
+)
+
 // streamAccessCheck returns a fingerprint of what principal may see on a
 // stream route (its filter), or an error when it may see nothing. A changed
 // fingerprint ends the stream so the reconnect gets the new filter.
@@ -70,10 +83,10 @@ type streamAccessCheck func(apiServer *Server, request *http.Request, principal 
 
 // withStreamReauthorization wraps a stream handler: it guards the stream with
 // the authentication the middleware admitted it with, re-runs the chain and
-// accessCheck every interval and ends the stream (close frame, audit) on a
+// accessCheck every interval and ends the stream (endStyle, audit) on a
 // refusal or change. A stream without that authentication or access is
 // refused, never run unguarded; only a server without a chain skips this.
-func (apiServer *Server) withStreamReauthorization(accessCheck streamAccessCheck, streamHandler http.HandlerFunc) http.HandlerFunc {
+func (apiServer *Server) withStreamReauthorization(accessCheck streamAccessCheck, endStyle streamEndStyle, streamHandler http.HandlerFunc) http.HandlerFunc {
 	return func(responseWriter http.ResponseWriter, request *http.Request) {
 		if apiServer.authenticatorChain == nil || !isStreamRequest(request) {
 			streamHandler(responseWriter, request)
@@ -86,7 +99,7 @@ func (apiServer *Server) withStreamReauthorization(accessCheck streamAccessCheck
 		}
 		openAccess, accessError := accessCheck(apiServer, request, principalFromAuthenticationResult(openResult))
 		if accessError != nil {
-			writeJSONError(responseWriter, "access denied: "+accessError.Error(), http.StatusForbidden)
+			writeStreamOpenRefusal(responseWriter, accessError)
 			return
 		}
 		streamContext, cancelStream := context.WithCancel(request.Context())
@@ -101,16 +114,49 @@ func (apiServer *Server) withStreamReauthorization(accessCheck streamAccessCheck
 		go reauthorizer.watch(streamContext, cancelStream)
 		trackingWriter := &streamResponseWriter{ResponseWriter: responseWriter, writeTimeout: apiServer.streamWriteTimeout}
 		streamHandler(trackingWriter, request.WithContext(streamContext))
-		if closeReason := reauthorizer.reason(); closeReason != "" && trackingWriter.started {
-			trackingWriter.writeCloseFrame(closeReason)
-		}
+		endReauthorizedStream(trackingWriter, endStyle, reauthorizer.reason())
 	}
 }
 
+// endReauthorizedStream tells the client that a re-check ended the stream:
+// the close frame once the stream started, or for streamEndsByCut an aborted
+// response (no frame, no chunked terminator). No reason: nothing to do.
+func endReauthorizedStream(trackingWriter *streamResponseWriter, endStyle streamEndStyle, closeReason streamCloseReason) {
+	if closeReason == "" {
+		return
+	}
+	if endStyle == streamEndsByCut {
+		panic(http.ErrAbortHandler) // net/http closes the connection without logging
+	}
+	if trackingWriter.started {
+		trackingWriter.writeCloseFrame(closeReason)
+	}
+}
+
+// writeStreamOpenRefusal answers a stream refused at open: an instance debug
+// refusal unchanged (the D1 403 or 503 of a log follow, M311 D3), any other
+// access error as 403 "access denied: …".
+func writeStreamOpenRefusal(responseWriter http.ResponseWriter, accessError error) {
+	var instanceRefusal *instanceDebugRefusal
+	if errors.As(accessError, &instanceRefusal) {
+		instanceRefusal.write(responseWriter)
+		return
+	}
+	writeJSONError(responseWriter, "access denied: "+accessError.Error(), http.StatusForbidden)
+}
+
 // isStreamRequest reports whether request opens a stream: every request on
-// the watch and event routes, and /api/audit only with follow=true.
+// the watch and event routes, /api/audit only with follow=true, and on the
+// debug proxy only a logs request with follow=true (M311 D3).
 func isStreamRequest(request *http.Request) bool {
-	return request.URL.Path != "/api/audit" || request.URL.Query().Get("follow") == "true"
+	switch {
+	case request.URL.Path == "/api/audit":
+		return request.URL.Query().Get("follow") == "true"
+	case strings.HasPrefix(request.URL.Path, nodeDebugPathPrefix):
+		return isLogFollowRequest(request)
+	default:
+		return true
+	}
 }
 
 // streamReauthorizer holds one open stream's credential and access at open.

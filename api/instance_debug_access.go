@@ -26,6 +26,8 @@ import (
 const (
 	// logsInstanceParameter is the logs query parameter naming the instance.
 	logsInstanceParameter = "instance"
+	// logsFollowParameter is the logs query parameter that keeps the stream open.
+	logsFollowParameter = "follow"
 	// instanceDebugClusterFingerprint is D1's answer for a cluster-scope caller.
 	instanceDebugClusterFingerprint = "cluster"
 	// instanceDebugTeamFingerprintPrefix precedes the owner in D1's answer for a team caller.
@@ -195,4 +197,27 @@ func parseLogsInstance(query url.Values) (string, *instanceDebugRefusal) {
 func (visibility workloadVisibility) includesTeam(teamName string) bool {
 	_, isGranted := slices.BinarySearch(visibility.teams, teamName)
 	return visibility.allTeams || isGranted
+}
+
+// isLogFollowRequest reports whether a debug proxy request is a logs GET
+// with follow=true, the one debug request that is a stream (M311 D3). It
+// reads follow as the agent does (first value equal to "true").
+func isLogFollowRequest(request *http.Request) bool {
+	_, endpointName, pathValid := parseNodeDebugPath(request.URL.Path)
+	return pathValid && endpointName == nodeDebugEndpointLogs && request.Method == http.MethodGet &&
+		request.URL.Query().Get(logsFollowParameter) == "true"
+}
+
+// instanceLogStreamAccess is the access check of a log follow: D1 for the
+// logs capability on the request's one instance, re-resolving the mapping
+// and owner at every re-check. A refusal is an instanceDebugRefusal, which
+// the wrapper writes unchanged at open. It does not change the request.
+func instanceLogStreamAccess(apiServer *Server, request *http.Request, principal security.Principal) (string, error) {
+	instanceID, parseRefusal := parseLogsInstance(request.URL.Query())
+	scopeFingerprint, refusal := apiServer.decideInstanceDebugAccess(request.Context(), principal,
+		nodeDebugEndpointRules[nodeDebugEndpointLogs].capability, instanceID, parseRefusal)
+	if refusal != nil {
+		return "", refusal
+	}
+	return scopeFingerprint, nil
 }
