@@ -15,12 +15,16 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
 
 ## 1. Tests first (record each result on the base commit before section 2)
 
-- [ ] 1.1 Write `api/TestTeamMemberExecsAndReadsLogsOfOwnInstance`: `checkout` (owner `payments`), `checkout-a1`
+- [x] 1.1 Write `api/TestTeamMemberExecsAndReadsLogsOfOwnInstance`: `checkout` (owner `payments`), `checkout-a1`
   on `worker-1`, and a user with `workload.read` and `workload.exec` at `team/payments`. Sub-cases: exec, logs,
   logs `follow=true`, logs `previous=true`. Each must reach the fake agent with instance `checkout-a1` and return
   its answer.
   Verify on the base: every sub-case fails with 403 from the cluster-scope check.
-- [ ] 1.2 Write `api/TestTeamMemberRefusedForInstancesItsTeamDoesNotOwn`. Sub-cases for exec and logs on:
+  - Result (tests in ff5e549, on base f06bf38): `go test -race -count=1 -run
+    '^TestTeamMemberExecsAndReadsLogsOfOwnInstance$' ./api/` FAIL, all 4 sub-cases, e.g. `POST
+    /api/node/debug/worker-1/exec: HTTP 403 {"error":"forbidden: api: principal \"user:paydev\" denied capability
+    \"workload.exec\" at scope \"cluster\""}` (logs, follow, previous: the same for `workload.read`).
+- [x] 1.2 Write `api/TestTeamMemberRefusedForInstancesItsTeamDoesNotOwn`. Sub-cases for exec and logs on:
   - `web-b2` (owner `frontend`);
   - a platform-owned service's instance;
   - a job instance whose job is named `checkout`;
@@ -30,24 +34,42 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
   Each must answer 403 with the body "forbidden: <capability> is not granted for instance <id>", and the agent must
   receive nothing. The positive control is 1.1's own-instance exec.
   Verify on the base: it fails on the positive control and on the body.
-- [ ] 1.3 Write `api/TestOnlyAnExactTeamGrantAllowsInstanceDebug`. Exec on `checkout-a1` by users holding
+  - Result: `go test -race -count=1 -run '^TestTeamMemberRefusedForInstancesItsTeamDoesNotOwn$' ./api/` FAIL.
+    Positive control: `HTTP 403 ... denied capability \"workload.exec\" at scope \"cluster\"`. All 10 refusal
+    sub-cases (web-b2, admin-c3, checkout-j1, orphan-o1, ghost-u9 × exec/logs) fail on the body, e.g. `403 message
+    "forbidden: api: principal \"user:paydev\" denied capability \"workload.exec\" at scope \"cluster\"", want
+    "forbidden: workload.exec is not granted for instance web-b2"`. No agent request in any refusal.
+- [x] 1.3 Write `api/TestOnlyAnExactTeamGrantAllowsInstanceDebug`. Exec on `checkout-a1` by users holding
   `workload.exec` only at `team/payments/sub`, only at `node/worker-1`, or only as members of team `payments`. Each
   must answer 403 with no agent request. The positive control is a user with exactly `team/payments`, who is
   allowed.
   Verify on the base: it fails on the positive control.
-- [ ] 1.4 Write `api/TestInstanceDebugLookupFailureIsRefused`. `serviceOwnerStore` is wrapped in a store that fails
+  - Result: `go test -race -count=1 -run '^TestOnlyAnExactTeamGrantAllowsInstanceDebug$' ./api/` FAIL. Positive
+    control (`exact-team`): `HTTP 403 ... denied capability \"workload.exec\" at scope \"cluster\"`. The three
+    refusals (sub-team, node-scope, member-only) also fail, on the exact 403 body only (the refusal note above
+    requires the new body for 1.3); none reached the agent.
+- [x] 1.4 Write `api/TestInstanceDebugLookupFailureIsRefused`. `serviceOwnerStore` is wrapped in a store that fails
   the read of `observed/instance/checkout-a1/service` (sub-case `mapping`) or of `desired/service/checkout/owner`
   (sub-case `owner`). A payments member's exec and logs must answer 503, with no agent request.
   Verify on the base: it fails with 403.
-- [ ] 1.5 Write `api/TestClusterScopeInstanceDebugIsUnchanged`. A user with both capabilities at cluster scope sends
+  - Result: `go test -race -count=1 -run '^TestInstanceDebugLookupFailureIsRefused$' ./api/` FAIL, all 4
+    sub-cases (mapping/owner × exec/logs): `HTTP 403 {"error":"forbidden: api: principal \"user:paydev\" denied
+    capability ... at scope \"cluster\""}, want 503`. The failing store is the existing `scriptedStore`
+    (`failKey`), set with `SetServiceOwnerStore`.
+- [x] 1.5 Write `api/TestClusterScopeInstanceDebugIsUnchanged`. A user with both capabilities at cluster scope sends
   exec and logs for a platform-owned instance and an unmapped instance, while the store fails mapping reads. Each
   must reach the agent.
   Verify on the base: it passes. It guards that the cluster path stays free of lookups.
-- [ ] 1.6 Write `api/TestNodeDebugEndpointsRefuseTeamScope`. A user with `node.read`, `node.manage`,
+  - Result: `go test -race -count=1 -run '^TestClusterScopeInstanceDebugIsUnchanged$' ./api/` PASS (guard): the
+    base checks cluster scope only and reads no mapping, so admin-c3 and orphan-o1 reach the agent while the
+    mapping keys and the `observed/instance/` scan fail.
+- [x] 1.6 Write `api/TestNodeDebugEndpointsRefuseTeamScope`. A user with `node.read`, `node.manage`,
   `workload.read` and `workload.exec`, all at `team/payments`, calls `containers`, `images`, `stats` and
   `images/pull`. Each must answer 403, with no agent request.
   Verify on the base: it passes. It guards that the node-level endpoints stay cluster-only.
-- [ ] 1.7 Write `api/TestProxyForwardsTheInstanceItChecked`, with the sub-cases below.
+  - Result: `go test -race -count=1 -run '^TestNodeDebugEndpointsRefuseTeamScope$' ./api/` PASS (guard): the base
+    checks every endpoint at cluster scope, so all four answer 403 and the agent records no request.
+- [x] 1.7 Write `api/TestProxyForwardsTheInstanceItChecked`, with the sub-cases below.
   - Exec bodies with `checkout-a1` and `web-b2`, as two `instance_id` keys in both orders, and as `instance_id`
     with `INSTANCE_ID` in both orders. Each must be refused, or reach the agent with a body holding exactly one
     `instance_id`, `checkout-a1`. `web-b2` must never reach the agent, and at least the orders that decode to
@@ -58,7 +80,14 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
 
   Verify on the base: the forwarded-order and invalid-ID cluster sub-cases fail. The base forwards the original
   body and an unchecked exec ID.
-- [ ] 1.8 Write `api/TestLogStreamEndsWhenInstanceAccessEnds`, on a real `httptest` server with a short
+  - Result: `go test -race -count=1 -run '^TestProxyForwardsTheInstanceItChecked$' ./api/` FAIL.
+    - Forwarded orders (`web-b2 first`, `INSTANCE_ID then instance_id`): `a body that decodes to checkout-a1 must
+      be forwarded: HTTP 403 ...`. The two orders that decode to web-b2 pass (refused with 403, as allowed).
+    - Invalid-ID cluster sub-cases (8, opsdev): e.g. `agent received [{path:/debug/exec ...
+      body:{"args":["hostname"],"instance_id":"../x"} instance:../x}], want no request` and `HTTP 200`.
+    - Also failing, not listed above: the repeated logs parameter and the 8 invalid-ID payments-member sub-cases
+      answer 403 (cluster check) instead of 400. Same cause: the base's cluster check runs before any validation.
+- [x] 1.8 Write `api/TestLogStreamEndsWhenInstanceAccessEnds`, on a real `httptest` server with a short
   re-authorization interval. A payments member follows `checkout-a1`'s logs while the fake agent streams lines.
   Sub-cases:
   - `grant revoked`;
@@ -73,11 +102,19 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
 
   Verify on the base: the team sub-cases fail at open with 403, and `cluster grant revoked` fails because the
   stream never ends.
-- [ ] 1.9 Write `cmd/cca/TestLogsReportsAStreamCutByTheServer`. Against a test server, `cca logs -f` on a stream
+  - Result: `go test -race -count=1 -v -run '^TestLogStreamEndsWhenInstanceAccessEnds$' ./api/` FAIL. `grant
+    revoked`, `owner moved`, `unchanged`: `open logs follow: HTTP 403 {"error":"forbidden: api: principal
+    \"user:paydev\" denied capability \"workload.read\" at scope \"cluster\""}`. `cluster grant revoked`: lines
+    stream through the proxy, then `log stream still open 2.12s after the change`. Harness: the M216 stream harness
+    (interval 100 ms) plus a loopback recording agent; the agent's lines are paused before the change, so any byte
+    after it would come from the server.
+- [x] 1.9 Write `cmd/cca/TestLogsReportsAStreamCutByTheServer`. Against a test server, `cca logs -f` on a stream
   that the server aborts mid-body must print "log stream ended unexpectedly; reconnect" and exit 1. On a stream that
   ends cleanly it must exit 0.
   Verify on the base: the cut stream exits 0 without the message.
-- [ ] 1.10 Extend `api/TestTeamReaderCanaryMatrixOverEveryRoute`.
+  - Result: `go test -race -count=1 -v -run '^TestLogsReportsAStreamCutByTheServer$' ./cmd/cca/` FAIL: `cut
+    stream`: `stderr "", want "log stream ended unexpectedly; reconnect"` and `exit 0, want 1`; `clean end` PASS.
+- [x] 1.10 Extend `api/TestTeamReaderCanaryMatrixOverEveryRoute`.
   - Add `canaryDebugEndpointClassification` over `nodeDebugEndpointRules`: logs and exec team-visible, the rest
     cluster-only. An endpoint without a class fails.
   - The fake agent echoes the instance in its answer.
@@ -85,10 +122,23 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
     for `cnry-front` and `cnry-plat` ones. No answer may hold a frontend or platform canary.
 
   Verify on the base: it fails, because the payments instances answer 403.
-- [ ] 1.11 Add the step field `retry_seconds` to `test/e2e/adversarial/run.sh`: the step is re-run every 5 s until
+  - Result: `go test -race -count=1 -run '^TestTeamReaderCanaryMatrixOverEveryRoute$' ./api/` FAIL, only on
+    `POST /api/node/debug/node-1/exec` and `GET .../logs?instance=cnry-pay-svc-0`: `the payments reader got 403
+    ... denied capability ... at scope \"cluster\"`. Job instances (`cnry-pay-job-0` too) are expected 403
+    (not attributed, M296). The reader's `workload.exec` at `team/payments` is granted after the route sweep, so
+    the sweep's `probe-node/exec` probe still meets a reader without it.
+  - Stability: all new tests together with `-race -count=3`: each of the 56 api sub-tests and both CLI sub-tests
+    had the same result in all three runs. Full logs: `handoff/m311/section1_results.md`.
+- [x] 1.11 Add the step field `retry_seconds` to `test/e2e/adversarial/run.sh`: the step is re-run every 5 s until
   its assertions pass or N seconds have passed, and each attempt is written to the transcript. Add self-test cases
   to `run_selftest.sh`: one that passes on the third attempt, and one that never passes and fails at the deadline.
   Verify: `test/e2e/adversarial/run_selftest.sh` passes. ShellCheck is clean.
+  - Result (a6272e9): `test/e2e/adversarial/run_selftest.sh` exit 0, 13/13 PASS (the 6 new ones: pass on the third
+    attempt, three attempts, three transcript lines, never-passing step fails, stops after 3 attempts at 7 s, the
+    deadline line). `shellcheck run.sh run_selftest.sh` clean. The retry cases run the real `run.sh` with a fake
+    `vmherd` first on PATH (new `TRANSCRIPT_OVERRIDE` keeps the transcript out of the repo).
+  - Also in run.sh, needed by 1.12: `capture_token` takes a list of users as well as one name; the two new users
+    are in `cleanup_identities`.
 - [ ] 1.12 Add the replay case `team-member-debugs-own-instance` to `cases.yml`, written out in design D5 and the
   spec scenario "A team member debugs its own instance on a real cluster".
   - Users: `adv-teamdebug`, with `workload.read` and `workload.exec` at `team/payments`, and `adv-teamexec`, with
@@ -105,6 +155,9 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
   Verify on the base: the main session runs only this case, through `ssh bojan@localhost`, against the deploy
   cluster as the last full Deploy run left it (base code). The own-instance steps fail with 403 from the debug
   proxy. Record the transcript lines.
+  - Written (5b689b9); base run by the main session. One step added beyond the list above: `exec adv-td-front-0 --
+    echo ok` as `adv-admin` (retry 120 s, exit 0, `ok`), the positive control that the frontend instance runs.
+    `ok` is matched as the line `^ok[[:space:]]*$`, so "token" or "lookup" in an error cannot match.
 - [ ] 1.13 Stop point and implementation gate. Report every result of section 1 to the user, with commands and
   output. Section 2 starts only after the user's go, which is recorded in design.md.
 
