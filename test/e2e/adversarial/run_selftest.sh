@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Self-test for run.sh case selection (M231, spec deploy-test-runs "Replay
-# cases can be selected by name"), and of step retry_seconds (M311). No
-# cluster needed: selection uses --list-cases, retry a fake vmherd on PATH.
+# cases can be selected by name"), and of the step fields retry_seconds and
+# capture and of {{registry}} in case files (M311). No cluster needed:
+# selection uses --list-cases, the rest a fake vmherd on PATH.
 # Needs yq and jq, like run.sh.
 #   ./test/e2e/adversarial/run_selftest.sh
 set -uo pipefail
@@ -43,14 +44,20 @@ CASES_FILE_OVERRIDE="$known_failure_cases" "$RUN_SCRIPT" --case "$first_case_nam
 expect_equal "filter matching only a known_failure case fails" "$?" "1"
 rm -f "$known_failure_cases"
 
-# --- retry_seconds (M311): run.sh steps against a fake vmherd, no cluster ---
+# --- retry_seconds, capture, {{registry}} (M311): run.sh against a fake vmherd, no cluster ---
 retry_dir=$(mktemp -d)
 cat > "$retry_dir/vmherd" <<'FAKE_VMHERD'
 #!/usr/bin/env bash
-# Fake vmherd: answers run.sh's remote cca commands. Token mint → a JWT-shaped
-# token; adv-nongrant's status → forbidden; "selftest-attempt" counts its
-# attempts in SELFTEST_ATTEMPTS_FILE and, for pass-on-third, passes from the
-# third; everything else succeeds silently.
+# Fake vmherd: answers run.sh's remote cca commands. scp copies the staged
+# file into SELFTEST_STAGED_DIR. Token mint → a JWT-shaped token;
+# adv-nongrant's status → forbidden; "selftest-attempt" counts its attempts in
+# SELFTEST_ATTEMPTS_FILE (pass-on-third passes from the third, capture-on-third
+# prints a running row from the third); "selftest-rows" prints instance rows;
+# "selftest-echo" echoes its argument; everything else succeeds silently.
+if [[ "$1" == "scp" ]]; then
+  cp "$2" "$SELFTEST_STAGED_DIR/$(basename "${3#*:}")"
+  exit 0
+fi
 [[ "$1" == "ssh" ]] || exit 0
 remote_command="${*: -1}"
 case "$remote_command" in
@@ -58,17 +65,27 @@ case "$remote_command" in
   *"selftest-attempt"*)
     attempt_count=$(( $(cat "$SELFTEST_ATTEMPTS_FILE" 2>/dev/null || echo 0) + 1 ))
     echo "$attempt_count" > "$SELFTEST_ATTEMPTS_FILE"
+    if [[ "$remote_command" == *"capture-on-third"* ]]; then
+      [[ $attempt_count -ge 3 ]] && echo "adv-y-0123456789  1/1  running  0  1m" || echo "adv-y-0123456789  0/1  pulling  0  1m"
+      exit 0
+    fi
     if [[ "$remote_command" == *"pass-on-third"* && $attempt_count -ge 3 ]]; then
       echo "ready after $attempt_count attempts"
       exit 0
     fi
     echo "not ready (attempt $attempt_count)"
     exit 1 ;;
+  *"selftest-rows two"*) printf 'CONTAINER  READY  STATUS\nadv-x-0123456789  1/1  running\nadv-x-abcdef0123  1/1  running\n' ;;
+  *"selftest-rows"*) printf 'CONTAINER  READY  STATUS\nadv-x-0123456789  1/1  running\nadv-z-0123456789  0/1  pulling\n' ;;
+  *"selftest-echo "*) echo "got ${remote_command##*selftest-echo }" ;;
   *"adv-nongrant"*" status"*) echo "forbidden: no grant"; exit 1 ;;
   *) exit 0 ;;
 esac
 FAKE_VMHERD
 chmod +x "$retry_dir/vmherd"
+mkdir "$retry_dir/staged"
+printf 'registry: selftest.registry:5000\n' > "$retry_dir/values.ccv"
+printf '# no registry here\n' > "$retry_dir/values-without-registry.ccv"
 # Attempts run at 0, 5 and 10 s: 30 s lets the third pass; 7 s ends after the third.
 cat > "$retry_dir/cases.yml" <<'RETRY_CASES'
 - name: selftest-retry-passes-on-third-attempt
@@ -85,29 +102,103 @@ cat > "$retry_dir/cases.yml" <<'RETRY_CASES'
     - command: "selftest-attempt never"
       retry_seconds: 7
       must_contain: ["ready"]
+- name: selftest-capture-used-later
+  description: "one match is captured (its group) and used in a later command and pattern"
+  identity: adv-reader
+  steps:
+    - command: "selftest-rows"
+      capture: {name: X_CONTAINER, pattern: "^(adv-x-[0-9a-f]{10})[[:space:]]+1/1[[:space:]]+running"}
+    - command: "selftest-echo ${X_CONTAINER}"
+      must_contain: ["^got ${X_CONTAINER}$"]
+- name: selftest-capture-no-match
+  description: "a capture without a match fails the step"
+  identity: adv-reader
+  steps:
+    - command: "selftest-rows"
+      capture: {name: Z_CONTAINER, pattern: "^(adv-z-[0-9a-f]{10})[[:space:]]+1/1[[:space:]]+running"}
+- name: selftest-capture-two-matches
+  description: "a capture with two matches fails the step"
+  identity: adv-reader
+  steps:
+    - command: "selftest-rows two"
+      capture: {name: X_CONTAINER, pattern: "^(adv-x-[0-9a-f]{10})[[:space:]]+1/1[[:space:]]+running"}
+- name: selftest-capture-on-a-later-attempt
+  description: "a retried step goes on until its capture matches"
+  identity: adv-reader
+  steps:
+    - command: "selftest-attempt capture-on-third"
+      retry_seconds: 30
+      capture: {name: Y_CONTAINER, pattern: "^(adv-y-[0-9a-f]{10})[[:space:]]+1/1[[:space:]]+running"}
+    - command: "selftest-echo ${Y_CONTAINER}"
+      must_contain: ["^got adv-y-0123456789$"]
+- name: selftest-capture-unknown-name
+  description: "a command naming an unknown capture fails without running"
+  identity: adv-reader
+  steps:
+    - command: "selftest-echo ${NEVER_CAPTURED}"
+- name: selftest-registry-file
+  description: "{{registry}} in a case file becomes the values file's registry"
+  identity: adv-reader
+  files:
+    - path: /tmp/selftest-registry.cca
+      content: |
+        image "{{registry}}/nginx:1.27"
+  steps:
+    - command: "status"
 RETRY_CASES
 
-# run_retry_case runs one case of the retry cases through run.sh with the fake
-# vmherd first on PATH, and prints run.sh's exit code.
-run_retry_case() {
-  local case_name="$1"
-  rm -f "$retry_dir/attempts" "$retry_dir/transcript.md"
+# run_selftest_case runs one case of the self-test cases through run.sh with
+# the fake vmherd first on PATH and values_file as the values file, and prints
+# run.sh's exit code.
+run_selftest_case() {
+  local case_name="$1" values_file="${2:-$retry_dir/values.ccv}"
+  rm -f "$retry_dir/attempts" "$retry_dir/transcript.md" "$retry_dir/run-output" "$retry_dir/staged/"*
   PATH="$retry_dir:$PATH" CASES_FILE_OVERRIDE="$retry_dir/cases.yml" TRANSCRIPT_OVERRIDE="$retry_dir/transcript.md" \
-    SELFTEST_ATTEMPTS_FILE="$retry_dir/attempts" "$RUN_SCRIPT" --env deploy --case "$case_name" >/dev/null 2>&1
+    VALUES_FILE_OVERRIDE="$values_file" SELFTEST_ATTEMPTS_FILE="$retry_dir/attempts" SELFTEST_STAGED_DIR="$retry_dir/staged" \
+    "$RUN_SCRIPT" --env deploy --case "$case_name" > "$retry_dir/run-output" 2>&1
   echo "$?"
 }
 
-expect_equal "retry: a step passing on its third attempt passes" "$(run_retry_case selftest-retry-passes-on-third-attempt)" "0"
+# transcript_count prints how many transcript lines match an extended regex.
+transcript_count() {
+  grep -cE -- "$1" "$retry_dir/transcript.md"
+}
+
+expect_equal "retry: a step passing on its third attempt passes" "$(run_selftest_case selftest-retry-passes-on-third-attempt)" "0"
 expect_equal "retry: it ran three attempts" "$(cat "$retry_dir/attempts")" "3"
-# shellcheck disable=SC2016 # the backticks are literal transcript text
 expect_equal "retry: every attempt is in the transcript" \
-  "$(grep -c '^`cca selftest-attempt pass-on-third` (as adv-reader, attempt [0-9]*) → exit' "$retry_dir/transcript.md")" "3"
-expect_equal "retry: a step that never passes fails" "$(run_retry_case selftest-retry-fails-at-deadline)" "1"
+  "$(transcript_count '^.cca selftest-attempt pass-on-third. \(as adv-reader, attempt [0-9]+\) → exit')" "3"
+expect_equal "retry: a step that never passes fails" "$(run_selftest_case selftest-retry-fails-at-deadline)" "1"
 expect_equal "retry: attempts stop at the deadline" "$(cat "$retry_dir/attempts")" "3"
 expect_equal "retry: the transcript records the deadline" \
-  "$(grep -c '^- Attempt 3 failed (expected exit 0, got 1); 7s passed, no retry$' "$retry_dir/transcript.md")" "1"
-rm -f "$retry_dir/vmherd" "$retry_dir/cases.yml" "$retry_dir/attempts" "$retry_dir/transcript.md"
-rmdir "$retry_dir"
+  "$(transcript_count '^- Attempt 3 failed \(expected exit 0, got 1\); 7s passed, no retry$')" "1"
+
+expect_equal "capture: one match is used by a later step" "$(run_selftest_case selftest-capture-used-later)" "0"
+expect_equal "capture: the group alone is captured and in the transcript" \
+  "$(transcript_count '^- Captured X_CONTAINER=adv-x-0123456789$')" "1"
+expect_equal "capture: the later command got the value" "$(transcript_count '^got adv-x-0123456789$')" "1"
+expect_equal "capture: no match fails" "$(run_selftest_case selftest-capture-no-match)" "1"
+expect_equal "capture: the failure names 0 matches" "$(transcript_count 'capture Z_CONTAINER: .* matched 0 times')" "1"
+expect_equal "capture: two matches fail" "$(run_selftest_case selftest-capture-two-matches)" "1"
+expect_equal "capture: the failure names 2 matches" "$(transcript_count 'capture X_CONTAINER: .* matched 2 times')" "1"
+expect_equal "capture: a retry goes on until the capture matches" "$(run_selftest_case selftest-capture-on-a-later-attempt)" "0"
+expect_equal "capture: matched on the third attempt" "$(cat "$retry_dir/attempts")" "3"
+expect_equal "capture: an unknown name fails the step" "$(run_selftest_case selftest-capture-unknown-name)" "1"
+expect_equal "capture: the failure names the unknown capture" "$(transcript_count 'unknown capture \$\{NEVER_CAPTURED\}')" "1"
+
+expect_equal "registry: {{registry}} is filled into a case file" "$(run_selftest_case selftest-registry-file)" "0"
+expect_equal "registry: the staged file holds the values file's registry" \
+  "$(cat "$retry_dir/staged/selftest-registry.cca")" 'image "selftest.registry:5000/nginx:1.27"'
+expect_equal "registry: a missing registry value fails the run" \
+  "$(run_selftest_case selftest-registry-file "$retry_dir/values-without-registry.ccv")" "1"
+expect_equal "registry: the failure names the values file" \
+  "$(grep -c "no registry: value in $retry_dir/values-without-registry.ccv" "$retry_dir/run-output")" "1"
+expect_equal "registry: a missing values file fails the run" \
+  "$(run_selftest_case selftest-registry-file "$retry_dir/no-such-values.ccv")" "1"
+expect_equal "registry: nothing was staged without a registry" "$(find "$retry_dir/staged" -type f | wc -l | tr -d ' ')" "0"
+rm -f "$retry_dir/vmherd" "$retry_dir/cases.yml" "$retry_dir/attempts" "$retry_dir/transcript.md" "$retry_dir/run-output" \
+  "$retry_dir/values.ccv" "$retry_dir/values-without-registry.ccv"
+rmdir "$retry_dir/staged" "$retry_dir"
 
 if [[ $FAILURES -gt 0 ]]; then
   echo "run.sh self-test: $FAILURES failure(s)"

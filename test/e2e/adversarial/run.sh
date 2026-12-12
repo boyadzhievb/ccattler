@@ -97,11 +97,18 @@ fi
 
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
+# VALUES_FILE is the environment's values file; its registry: value fills
+# {{registry}} in case files (VALUES_FILE_OVERRIDE: the self-test's copy).
 case "$ENV" in
-  deploy) CTRL_VM="cca-deploy-ctrl"; VMHERD_DIR="$REPO_ROOT/test/e2e/vm-deploy" ;;
-  lan)    CTRL_VM="cca-lan-ctrl";    VMHERD_DIR="$REPO_ROOT/test/e2e/vm-lan" ;;
+  deploy) CTRL_VM="cca-deploy-ctrl"; VMHERD_DIR="$REPO_ROOT/test/e2e/vm-deploy"; VALUES_FILE="$REPO_ROOT/test/e2e/deploy.ccv" ;;
+  lan)    CTRL_VM="cca-lan-ctrl";    VMHERD_DIR="$REPO_ROOT/test/e2e/vm-lan"; VALUES_FILE="$REPO_ROOT/test/e2e/e2e-lan.ccv" ;;
   *)      echo "Unknown env: $ENV"; exit 1 ;;
 esac
+VALUES_FILE="${VALUES_FILE_OVERRIDE:-$VALUES_FILE}"
+# CASE_REGISTRY caches the registry: value once a case file needs it.
+CASE_REGISTRY=""
+# CAPTURES holds the values steps captured (capture:), by name, for the current case.
+declare -A CAPTURES
 
 CCA="/usr/local/bin/cca"
 
@@ -165,16 +172,32 @@ read_state_key_as() {
   echo "- Marker read \`$key\` as $identity → HTTP $http_code" >> "$TRANSCRIPT"
 }
 
+# Set CASE_REGISTRY from the registry: value of VALUES_FILE, once. A missing
+# file, a missing value or one that is not a plain host[:port][/path] stops
+# the run: there is no fallback to a public image.
+resolve_case_registry() {
+  [[ -z "$CASE_REGISTRY" ]] || return 0
+  [[ -f "$VALUES_FILE" ]] || fatal "values file $VALUES_FILE not found; {{registry}} in a case file needs its registry: value"
+  CASE_REGISTRY=$(sed -n 's/^registry:[[:space:]]*//p' "$VALUES_FILE" | head -1 | tr -d "\"' \r")
+  [[ -n "$CASE_REGISTRY" ]] || fatal "no registry: value in $VALUES_FILE; {{registry}} in a case file needs it"
+  [[ "$CASE_REGISTRY" =~ ^[A-Za-z0-9._-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*$ ]] \
+    || fatal "registry: value '$CASE_REGISTRY' in $VALUES_FILE is not host[:port][/path]"
+}
+
 # Copy a case's files (files: [{path, content}]) to the control VM before its
 # steps, e.g. a configuration for cca apply. scp, never stdin to a remote
 # apply; any failure stops the run.
 stage_case_files() {
+  # {{registry}} in a file's content becomes the env's registry (resolve_case_registry).
   local index="$1" file_count f remote_path local_copy
   file_count=$(yq ".[$index].files // [] | length" "$CASES_FILE")
   for ((f=0; f<file_count; f++)); do
     remote_path=$(yq ".[$index].files[$f].path" "$CASES_FILE")
+    if yq -r ".[$index].files[$f].content" "$CASES_FILE" | grep -qF '{{registry}}'; then
+      resolve_case_registry
+    fi
     local_copy=$(mktemp)
-    yq -r ".[$index].files[$f].content" "$CASES_FILE" > "$local_copy"
+    yq -r ".[$index].files[$f].content" "$CASES_FILE" | sed "s#{{registry}}#${CASE_REGISTRY}#g" > "$local_copy"
     vmherd scp "$local_copy" "${CTRL_VM}:${remote_path}" >/dev/null 2>&1 \
       || { rm -f "$local_copy"; fatal "cannot copy $remote_path to $CTRL_VM"; }
     rm -f "$local_copy"
@@ -394,6 +417,7 @@ run_case() {
   case_desc=$(yq ".[$index].description" "$CASES_FILE")
   identity=$(yq ".[$index].identity" "$CASES_FILE")
   known_failure=$(yq ".[$index].known_failure // \"\"" "$CASES_FILE")
+  CAPTURES=()
 
   echo "### Case: $case_name" >> "$TRANSCRIPT"
   echo "" >> "$TRANSCRIPT"
@@ -549,12 +573,13 @@ run_step_once() {
   echo "" >> "$TRANSCRIPT"
 }
 
-# Run step st of case index and assert it. With retry_seconds: N the step is
-# re-run every RETRY_INTERVAL_SECONDS until its assertions hold or N seconds
-# have passed, every attempt in the transcript; the last attempt is asserted.
+# Run step st of case index and assert it. ${NAME} in the command is replaced
+# by an earlier capture. With retry_seconds: N the step is re-run every
+# RETRY_INTERVAL_SECONDS until its assertions (capture included) hold or N
+# seconds have passed, every attempt in the transcript; the last one counts.
 run_case_step() {
   local index="$1" st="$2" identity="$3"
-  local step_cmd step_as step_identity retry_seconds attempt=1 started_at="$SECONDS" attempt_label=""
+  local step_cmd step_as step_identity retry_seconds attempt=1 started_at="$SECONDS" attempt_label="" step_result=1
   step_cmd=$(yq ".[$index].steps[$st].command" "$CASES_FILE")
   step_as=$(yq ".[$index].steps[$st].as // \"\"" "$CASES_FILE")
   step_identity="${step_as:-$identity}"
@@ -562,12 +587,18 @@ run_case_step() {
     step_identity="$identity"
   fi
   retry_seconds=$(yq ".[$index].steps[$st].retry_seconds // 0" "$CASES_FILE")
+  if ! substitute_captures "$step_cmd"; then
+    echo "\`cca $step_cmd\` (as $step_identity) not run" >> "$TRANSCRIPT"
+    record_step_result "$index" 1
+    return 0
+  fi
+  step_cmd="$SUBSTITUTED_TEXT"
 
   while true; do
     [[ "$retry_seconds" -gt 0 ]] && attempt_label=", attempt $attempt"
     run_step_once "$index" "$st" "$step_identity" "$step_cmd" "$attempt_label"
+    check_case_step "$index" "$st" && { step_result=0; break; }
     [[ "$retry_seconds" -gt 0 ]] || break
-    check_step_assertions "$index" "$st" "$STEP_EXIT" "$STEP_OUTPUT" "steps" && break
     if (( SECONDS - started_at >= retry_seconds )); then
       echo "- Attempt $attempt failed ($STEP_FAILURE); ${retry_seconds}s passed, no retry" >> "$TRANSCRIPT"
       break
@@ -576,12 +607,66 @@ run_case_step() {
     sleep "$RETRY_INTERVAL_SECONDS"
     attempt=$((attempt + 1))
   done
-  assert_step "$index" "$st" "$STEP_EXIT" "$STEP_OUTPUT" "steps"
+  if [[ $step_result -eq 0 && -n "$STEP_CAPTURE_NAME" ]]; then
+    CAPTURES["$STEP_CAPTURE_NAME"]="$STEP_CAPTURE_VALUE"
+    echo "- Captured $STEP_CAPTURE_NAME=$STEP_CAPTURE_VALUE" >> "$TRANSCRIPT"
+  fi
+  record_step_result "$index" "$step_result"
+}
+
+# Check the last run of step st (STEP_EXIT, STEP_OUTPUT): its assertions,
+# then its capture. Returns 1 with STEP_FAILURE set when either fails.
+check_case_step() {
+  local index="$1" st="$2"
+  check_step_assertions "$index" "$st" "$STEP_EXIT" "$STEP_OUTPUT" "steps" && check_step_capture "$index" "$st" "$STEP_OUTPUT"
+}
+
+# Check a step's capture: {name, pattern}: the pattern (grep -E -o, case-
+# sensitive) must match the output exactly once. Sets STEP_CAPTURE_NAME and
+# STEP_CAPTURE_VALUE: the match, or its first group when the pattern has one,
+# so a pattern can require the rest of a line and keep only a name.
+check_step_capture() {
+  local index="$1" st="$2" output="$3" capture_pattern capture_matches match_count
+  STEP_CAPTURE_VALUE=""
+  STEP_CAPTURE_NAME=$(yq ".[$index].steps[$st].capture.name // \"\"" "$CASES_FILE")
+  [[ -n "$STEP_CAPTURE_NAME" ]] || return 0
+  if [[ ! "$STEP_CAPTURE_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    STEP_FAILURE="capture name '$STEP_CAPTURE_NAME' is not a valid name"
+    return 1
+  fi
+  capture_pattern=$(yq ".[$index].steps[$st].capture.pattern // \"\"" "$CASES_FILE")
+  capture_matches=$(grep -E -o -- "$capture_pattern" <<< "$output")
+  match_count=$(grep -c . <<< "$capture_matches")
+  if [[ -z "$capture_pattern" || "$match_count" -ne 1 ]]; then
+    STEP_FAILURE="capture $STEP_CAPTURE_NAME: pattern '$capture_pattern' matched $match_count times, want exactly 1"
+    return 1
+  fi
+  STEP_CAPTURE_VALUE="$capture_matches"
+  if [[ "$capture_matches" =~ $capture_pattern && -n "${BASH_REMATCH[1]:-}" ]]; then
+    STEP_CAPTURE_VALUE="${BASH_REMATCH[1]}"
+  fi
+}
+
+# Replace every ${NAME} in text with the case's capture NAME into
+# SUBSTITUTED_TEXT. An unknown NAME returns 1 with STEP_FAILURE naming it.
+substitute_captures() {
+  local remaining="$1" capture_name reference_pattern='\$\{([A-Za-z_][A-Za-z0-9_]*)\}'
+  SUBSTITUTED_TEXT=""
+  while [[ "$remaining" =~ $reference_pattern ]]; do
+    capture_name="${BASH_REMATCH[1]}"
+    if [[ -z "${CAPTURES[$capture_name]+set}" ]]; then
+      STEP_FAILURE="unknown capture \${$capture_name}"
+      return 1
+    fi
+    SUBSTITUTED_TEXT+="${remaining%%"${BASH_REMATCH[0]}"*}${CAPTURES[$capture_name]}"
+    remaining="${remaining#*"${BASH_REMATCH[0]}"}"
+  done
+  SUBSTITUTED_TEXT+="$remaining"
 }
 
 # Check a step's exit code and output against expect_exit, must_contain and
-# must_not_contain. Returns 1 on the first mismatch, with STEP_FAILURE
-# naming it; counts nothing.
+# must_not_contain (${NAME} in a pattern: an earlier capture). Returns 1 on
+# the first mismatch, with STEP_FAILURE naming it; counts nothing.
 check_step_assertions() {
   local case_index="$1" step_index="$2" actual_exit="$3" output="$4" section="$5"
   local expected_exit pattern_count m pattern
@@ -596,6 +681,8 @@ check_step_assertions() {
   for ((m=0; m<pattern_count; m++)); do
     pattern=$(yq ".[$case_index].${section}[$step_index].must_contain[$m]" "$CASES_FILE")
     pattern="${pattern//@RUN@/$RUN_ID}"
+    substitute_captures "$pattern" || return 1
+    pattern="$SUBSTITUTED_TEXT"
     # Here-string, not a pipe: with pipefail, grep -q exiting early on a large
     # output kills echo (SIGPIPE) and the pipeline reads as "no match".
     if ! grep -qi -- "$pattern" <<< "$output"; then
@@ -608,6 +695,8 @@ check_step_assertions() {
   for ((m=0; m<pattern_count; m++)); do
     pattern=$(yq ".[$case_index].${section}[$step_index].must_not_contain[$m]" "$CASES_FILE")
     pattern="${pattern//@RUN@/$RUN_ID}"
+    substitute_captures "$pattern" || return 1
+    pattern="$SUBSTITUTED_TEXT"
     if grep -qi -- "$pattern" <<< "$output"; then
       STEP_FAILURE="output contains '$pattern' (must not)"
       return 1
@@ -618,9 +707,16 @@ check_step_assertions() {
 
 # Assert a step (check_step_assertions) and count it as passed or failed.
 assert_step() {
-  local case_index="$1" case_name
+  check_step_assertions "$@"
+  record_step_result "$1" "$?"
+}
+
+# Count a step of case case_index as passed (step_result 0) or failed, with
+# STEP_FAILURE as the reason, on the console and in the transcript.
+record_step_result() {
+  local case_index="$1" step_result="$2" case_name
   case_name=$(yq ".[$case_index].name" "$CASES_FILE")
-  if ! check_step_assertions "$@"; then
+  if [[ "$step_result" -ne 0 ]]; then
     echo "  FAIL  $case_name: $STEP_FAILURE"
     echo "**FAIL**: $STEP_FAILURE" >> "$TRANSCRIPT"
     ((FAIL++))

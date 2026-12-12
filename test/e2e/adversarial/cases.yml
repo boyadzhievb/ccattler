@@ -350,13 +350,15 @@
     - "apply /tmp/adv-team-view-stop.cca"
     - "user delete adv-teamread"
 
-# M311: a team member debugs its own instance through the agent debug proxy.
-# Stateful services give ordinal IDs (adv-td-pay-0), so steps can name them.
-# The own-instance steps retry until the instance runs; the admin's exec of
-# adv-td-front-0 proves that instance runs, so its refusal is not vacuous.
-# adv-teamexec has no workload.read, so cca exec cannot find the placement.
+# M311: a team member debugs its own instance through the agent debug proxy
+# (user decision fix A, 2026-12-12). The image comes from the env's registry
+# ({{registry}}). The admin only discovers: each get instances step retries
+# until exactly one line of its service is 1/1 running, and captures that
+# container name alone (the pattern's group). Every exec and logs step runs
+# with the team member's or the exec-only user's own token. adv-teamexec has
+# no workload.read, so cca exec cannot find the placement.
 - name: team-member-debugs-own-instance
-  description: "M311: a team/payments member reads logs of and execs into its own instance, not frontend's; exec alone is not enough"
+  description: "M311: a team/payments member reads logs of and execs into its own running instance, not frontend's; exec alone is not enough"
   identity: adv-admin
   setup:
     - "user create adv-teamdebug --team payments"
@@ -369,57 +371,56 @@
     - path: /tmp/adv-team-debug.cca
       content: |
         service adv-td-pay {
-            image nginx:1.27
+            image "{{registry}}/nginx:1.27"
             instances 1
             owner payments
-            stateful
         }
         service adv-td-front {
-            image nginx:1.27
+            image "{{registry}}/nginx:1.27"
             instances 1
             owner frontend
-            stateful
         }
     # Applied in cleanup: nothing keeps running after the case.
     - path: /tmp/adv-team-debug-stop.cca
       content: |
         service adv-td-pay {
-            image nginx:1.27
+            image "{{registry}}/nginx:1.27"
             instances 0
             owner payments
-            stateful
         }
         service adv-td-front {
-            image nginx:1.27
+            image "{{registry}}/nginx:1.27"
             instances 0
             owner frontend
-            stateful
         }
   steps:
     - command: "apply /tmp/adv-team-debug.cca"
       as: adv-admin
       expect_exit: 0
+    - command: "get instances"
+      as: adv-admin
+      retry_seconds: 180
+      expect_exit: 0
+      capture: {name: PAY_CONTAINER, pattern: "^[[:space:]]*(adv-td-pay-[0-9a-f]{10})[[:space:]]+1/1[[:space:]]+running([[:space:]]|$)"}
+    - command: "get instances"
+      as: adv-admin
+      retry_seconds: 180
+      expect_exit: 0
+      capture: {name: FRONT_CONTAINER, pattern: "^[[:space:]]*(adv-td-front-[0-9a-f]{10})[[:space:]]+1/1[[:space:]]+running([[:space:]]|$)"}
     - command: "logs adv-td-pay"
       as: adv-teamdebug
-      retry_seconds: 120
       expect_exit: 0
-      must_contain: ["adv-td-pay-0"]
+      must_contain: ["${PAY_CONTAINER}"]
       must_not_contain: ["forbidden"]
-    - command: "exec adv-td-pay-0 -- echo ok"
+    - command: "exec ${PAY_CONTAINER} -- echo ok"
       as: adv-teamdebug
-      retry_seconds: 120
       expect_exit: 0
       must_contain: ["^ok[[:space:]]*$"]
-    - command: "exec adv-td-front-0 -- echo ok"
-      as: adv-admin
-      retry_seconds: 120
-      expect_exit: 0
-      must_contain: ["^ok[[:space:]]*$"]
-    - command: "exec adv-td-front-0 -- echo ok"
+    - command: "exec ${FRONT_CONTAINER} -- echo ok"
       as: adv-teamdebug
       expect_exit: 1
       must_not_contain: ["^ok[[:space:]]*$"]
-    - command: "exec adv-td-pay-0 -- echo ok"
+    - command: "exec ${PAY_CONTAINER} -- echo ok"
       as: adv-teamexec
       expect_exit: 1
       must_not_contain: ["^ok[[:space:]]*$"]
