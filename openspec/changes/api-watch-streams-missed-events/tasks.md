@@ -94,7 +94,7 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   '^TestEveryProductionWatchConsumerIsClassified$' ./store/ -v` → FAIL only in `API_stream_without_test_fails`:
   `violations [], want ["entry sample/direct.go consumeDirectly names no behavioural test"]`; the other five
   sub-cases pass. `-race -count=3`: 3 of 3.
-- [ ] 1.12 Stop point and implementation gate: report every result of section 1, with commands and output, to the
+- [x] 1.12 Stop point and implementation gate: report every result of section 1, with commands and output, to the
   main session. The main session reruns them on the base and shows them to the user. Section 2 starts only on the
   user's go.
   Main-session check (2026-12-11, HEAD 3172875 = base a33164f plus tests only: no production file differs):
@@ -110,6 +110,8 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   - The audit cases use a real memory store with a 4-slot watch channel (`SetWatchChannelBufferSize`), so the
     store's own M305 marker produces the overflow.
   - Waiting for the user's go before section 2.
+  - The user's go: 2026-12-12 ("go"). The user deferred the start of section 2 until the weekly usage limit resets
+    (2026-12-12, "weekly"). It runs in a fresh session, and the subagent commits after each task.
 
 ## 2. Implementation (each task ends with its tests passing)
 
