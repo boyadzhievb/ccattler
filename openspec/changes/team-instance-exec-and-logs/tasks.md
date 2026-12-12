@@ -186,6 +186,23 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
         (milestones.md), reproduced, and a product bug outside M311.
     - The case needs a fix before it can prove anything. Spec scenario text (stateful, `adv-td-pay-0`) is
       involved, so it waits for the user at the stop point (1.13).
+  - Fix A rework (lead-developer, 2026-12-12), base run again by the main session:
+    - `run.sh`: `{{registry}}` in case file content is filled from the env's values file (`deploy.ccv`,
+      `e2e-lan.ccv`); a missing file, missing value or a value that is not `host[:port][/path]` stops the run
+      naming the file. Step field `capture: {name, pattern}`: `grep -E -o` must match exactly once (the count is
+      named otherwise), checked with the assertions so a retry goes on until it holds; the value is the match, or
+      its first group when the pattern has one (so a pattern can require `1/1 running` on the line and keep only
+      the name). `${NAME}` is substituted in later commands and patterns; an unknown one fails the step. Each
+      capture is written to the transcript (`- Captured NAME=value`).
+    - Case rewritten as listed above: no `stateful`, image `"{{registry}}/nginx:1.27"`, the admin's two `get
+      instances` steps (retry 180 s) capture with
+      `^[[:space:]]*(adv-td-pay-[0-9a-f]{10})[[:space:]]+1/1[[:space:]]+running([[:space:]]|$)` (and the same for
+      `adv-td-front`), no admin exec step. Checked against the example output (only the `1/1 running` line matches,
+      value = name) and `cca lint` of the configuration with the deploy registry: ok.
+    - `test/e2e/adversarial/run_selftest.sh`: exit 0, 30/30 PASS (the 13 earlier ones plus 17 new: capture used
+      later, group captured, no match, two matches, match only on the third attempt, unknown `${NAME}`, registry
+      filled into a staged file, missing registry value, missing values file). `shellcheck run.sh run_selftest.sh`:
+      clean.
 - [ ] 1.13 Stop point and implementation gate. Report every result of section 1 to the user, with commands and
   output. Section 2 starts only after the user's go, which is recorded in design.md.
 
