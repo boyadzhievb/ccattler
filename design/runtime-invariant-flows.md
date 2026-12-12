@@ -890,18 +890,18 @@ StorageController (access=shared):
 
 ---
 
-## Flow 24: Agent Debug API Access (M172)
+## Flow 24: Agent Debug API Access (M172, M311)
 
-**Chain:** `cca exec` / `cca logs` / `cca node-inspect` / `cca images` → `GET|POST /api/node/debug/{node}/{endpoint}` on the API server (user token or client cert, capability check) → reads `observed/node/{node}/debug_address` → mTLS request to the agent `/debug/{endpoint}` with the API server's certificate → agent checks the client certificate principal holds a cluster-admin grant → runtime.
+**Chain:** `cca exec` / `cca logs` / `cca node-inspect` / `cca images` → `GET|POST /api/node/debug/{node}/{endpoint}` on the API server (user token or client cert, capability check; exec and logs at the instance's team) → reads `observed/node/{node}/debug_address` → mTLS request to the agent `/debug/{endpoint}` with the API server's certificate → agent checks the client certificate principal holds a cluster-admin grant → runtime.
 
 The debug API can run commands in any container, so users never reach it directly. User authorization stays in the API layer (CLAUDE.md two-layer rule); the agent authenticates only the control plane.
 
-| Endpoint | Method | API capability |
-|----------|--------|----------------|
-| `containers`, `images`, `stats` | GET | `node.read` |
-| `logs` | GET (streams with `follow=true`) | `workload.read` |
-| `exec` | POST | `workload.exec` |
-| `images/pull` | POST | `node.manage` |
+| Endpoint | Method | API capability | Scope |
+|----------|--------|----------------|-------|
+| `containers`, `images`, `stats` | GET | `node.read` | cluster |
+| `logs` | GET (streams with `follow=true`) | `workload.read` | cluster, or the instance's team |
+| `exec` | POST | `workload.exec` | cluster, or the instance's team |
+| `images/pull` | POST | `node.manage` | cluster |
 
 **What must hold:**
 - With `--cert/--key/--ca` (or the auto-discovered `/etc/ccattler/pki` files) the agent serves the debug API over TLS 1.3 and requires a client certificate signed by the cluster CA. It publishes `https://<advertise>:<port>`.
@@ -910,12 +910,17 @@ The debug API can run commands in any container, so users never reach it directl
 - The API server verifies the agent certificate against the cluster CA, requires the ClientAuth usage that node identity certificates carry (gate certificates issued since M280 have ServerAuth only), and requires its CN to equal the target node ID (M282). Hostname verification is not used because the address comes from the store.
 - The API server never forwards the caller's `Authorization` header to the agent.
 - Plain `http://` debug addresses are proxied only to loopback hosts.
+- **Exec and logs follow the instance's owner (M311, [spec](../openspec/specs/service-ownership/spec.md)).** A caller with the capability at cluster scope is served with no lookup. Any other caller is served only when the instance is a service instance (the same-revision rule of Flow 25) of a service owned by a team where it holds the capability at exactly `team/<name>`; membership and ABAC policies add nothing. Another team's, a platform-owned, a job, an unmapped or an unknown instance gets one 403 body, "forbidden: <capability> is not granted for instance <id>"; a failed mapping or owner read gets 503. The decision runs before `debug_address` is read, so a refused request reaches no agent.
+- **The checked instance is the forwarded instance (M311 D2).** The exec body is decoded once (`types.DebugExecRequest`) and re-encoded, so duplicate or case-variant keys cannot make the agent act on another instance; a logs request carries exactly one `instance`, and its query is re-encoded. Both IDs must match `runtime.InstanceIDPattern` (400 otherwise, for a caller holding the capability at some scope).
+- **A log follow stays authorized while open (M311 D3).** `logs?follow=true` is re-checked like the other streams (Flow 25); a revoked grant, a moved owner, a changed scope, a credential deadline or the 1 h lifetime cuts the plain-text stream without a frame, audited as `stream.close`. `cca logs` then prints "log stream ended unexpectedly; reconnect" and exits 1.
 - `exec` takes `args`, a JSON array, and the runtime runs it as given: no implicit shell, so it works in shell-less images and arguments are never re-parsed. `cca exec <id> -- <args...>` sends its arguments unchanged; use `-- sh -c '…'` for shell syntax. Probes, lifecycle hooks and init commands are DSL strings and keep `sh -c`.
 
 **What must NOT happen:**
 - A debug endpoint reachable on a host IP without mTLS
 - The CLI or e2e scripts calling the agent debug port directly
 - An unknown endpoint path forwarded to the agent
+- A team member reaching another team's, a platform-owned or a job instance, or learning from the answer whether it exists
+- A node-level endpoint (`containers`, `images`, `stats`, `images/pull`) answering a team-scope grant
 
 ---
 
@@ -947,7 +952,7 @@ The debug API can run commands in any container, so users never reach it directl
 - An unreachable API server is an error naming its address. `--simulate` is the only way to run without one, and it never leaves the process.
 - The root key commands (`generate-root-key`, `root-key-status`, `rotate-root-key`) are the one exception: they work on local files and etcd while every API replica is stopped (Flow 30). Before connecting, they require etcd endpoints and a key at the path or its `.next`, and otherwise say they run only on a control-plane node.
 - Every route registered in `api/server.go` refuses a principal without grants (401/403/405) unless it is on the reviewed allowlist, and has a row in the `AUTHZ_GRAPH.md` route table (`TestEveryRouteRefusesPrincipalWithoutGrants`, `TestDocCrossCheckAuthzRouteTable`).
-- **Streams stay authorized while open (M216, [plan](plans/plan-stream-reauthorization.md)).** `/api/watch`, `/api/events/stream` and `/api/audit?follow=true` re-run authentication, the route's capability check and the visibility / tenant filter every 30 s (±20 %). A deleted user, an invalid token, a revoked grant or any change of the filter closes the stream within one interval; a real token expiry (JWT `exp`, mTLS `NotAfter`) closes it on time; streams without one end after 1 h. Store or webhook outages close a stream only after 3 failed checks in a row. The client receives a final `event: closed` frame and the CLI exits non-zero; the close is audited. All three routes share the 1000-stream cap.
+- **Streams stay authorized while open (M216, [plan](plans/plan-stream-reauthorization.md)).** `/api/watch`, `/api/events/stream`, `/api/audit?follow=true` and the debug proxy's `logs?follow=true` (M311, Flow 24) re-run authentication, the route's capability check and the visibility / tenant filter every 30 s (±20 %). A deleted user, an invalid token, a revoked grant or any change of the filter closes the stream within one interval; a real token expiry (JWT `exp`, mTLS `NotAfter`) closes it on time; streams without one end after 1 h. Store or webhook outages close a stream only after 3 failed checks in a row. The client receives a final `event: closed` frame and the CLI exits non-zero; the close is audited. A log follow is plain text: it is cut without a frame, and `cca logs` exits 1. The three event routes share the 1000-stream cap; a log follow takes no slot.
 
 **What must NOT happen:**
 - A prefix such as `secret`, `s` or `enroll` returning keys from `secrets/`, `credentials/` or `enrollment/`

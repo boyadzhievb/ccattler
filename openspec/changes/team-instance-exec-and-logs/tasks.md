@@ -250,24 +250,46 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
 
 ## 2. Implementation (`lead-developer`; each task ends with its tests passing)
 
-- [ ] 2.1 Move `DebugExecRequest` to `types`. `agent/debug_api.go` and `cmd/cca/command_exec.go` use it. No
+- [x] 2.1 Move `DebugExecRequest` to `types`. `agent/debug_api.go` and `cmd/cca/command_exec.go` use it. No
   behaviour change.
   Verify: `go test -race ./agent/ ./cmd/cca/` pass, and so do the existing proxy tests.
-- [ ] 2.2 Generalize `resolveWorkloadVisibility` into `resolveCapabilityTeams(authorizer, principal, capability)`
+  - Result (4c45a49): `types/debug_exec.go` holds the type; the agent, `cmd/cca/command_exec.go` and three test
+    files use `types.DebugExecRequest`. `go test -race -count=1 ./agent/ ./cmd/cca/ ./types/`: agent ok, types ok,
+    cmd/cca FAIL only on `TestLogsReportsAStreamCutByTheServer` (1.9, expected until 2.6); `go test -race -run
+    NodeDebugProxy ./api/` ok.
+- [x] 2.2 Generalize `resolveWorkloadVisibility` into `resolveCapabilityTeams(authorizer, principal, capability)`
   (design D1 step 2). Visibility and `watchStreamAccess` call it with `workload.read`.
   Verify: `go test -race -run 'Visib|TeamReader|TeamWatch|Canary' ./api/` passes unchanged, before the 1.10
   extension.
-- [ ] 2.3 Add the D1 decision function and wire it into `handleNodeDebugProxy` for `exec` and `logs`, before
+  - Result (81321e9): `resolveCapabilityTeams` in `api/visibility.go`; `requireWorkloadVisibility` and
+    `watchStreamAccess` pass `workload.read`. `go test -race -count=1 -run 'Visib|TeamReader|TeamWatch|Canary'
+    ./api/`: every test passes except `TestTeamReaderCanaryMatrixOverEveryRoute`, which fails only on the two 1.10
+    lines (payments exec and logs 403), the same as on the base.
+- [x] 2.3 Add the D1 decision function and wire it into `handleNodeDebugProxy` for `exec` and `logs`, before
   `debug_address` is read. This covers: the cluster path with no lookup; fresh attribution and owner memos on
   `serviceOwnerStore`; one 403 body; 503 on a lookup error. The node-level endpoints keep the cluster check.
   Verify: 1.1 to 1.6 pass.
-- [ ] 2.4 D2 binding:
+  - Result (b484ac6, together with 2.4: D1 needs the instance the request names, so the binding lands with it):
+    `authorizeInstanceDebug` in `api/instance_debug_access.go`; the rule's typed `authorization` field sends exec and
+    logs there, the node-level endpoints to `requireCapability(cluster)`. `go test -race -count=1 -run` 1.1 to 1.6:
+    all PASS.
+  - **Deviation to review:** a request that names no valid instance is 400 only for a caller holding the
+    capability at cluster or exact team scope; any other caller gets 403 "forbidden: <capability> is not granted at
+    any scope" (`decideInstanceDebugAccess`). Literal "400 before D1 for every caller" would answer 400 to a
+    principal without grants, which fails `TestEveryRouteRefusesPrincipalWithoutGrants` (spec
+    api-route-authorization) and the fixed 1.10 sweep (`probe-node/exec` by the reader without `workload.exec`).
+    1.7's callers (team member, cluster user) get 400 as written.
+- [x] 2.4 D2 binding:
   - exec: decode once, check, forward the re-encoded body with `ContentLength`;
   - logs: exactly one `instance` value, and the outgoing query re-encoded;
   - `runtime.InstanceIDPattern` for both endpoints, before D1.
 
   Verify: 1.7 passes.
-- [ ] 2.5 D3, in this order:
+  - Result (b484ac6): `bindExecRequestBody` (decode once within 64 KiB, required rule, `runtime.InstanceIDPattern`,
+    re-encoded body with `ContentLength`), `parseLogsInstance` (exactly one `instance`, pattern; `RawQuery`
+    re-encoded). `go test -race -count=1 -run '^TestProxyForwardsTheInstanceItChecked$' ./api/` PASS; full `./api/`
+    then failed only on 1.8 (expected until 2.5).
+- [x] 2.5 D3, in this order:
   1. Wrap the debug route in `withStreamReauthorization` with `instanceLogStreamAccess`.
   2. `isStreamRequest` treats only `logs` with `follow=true` as a stream on this route.
   3. A per-route option ends the stream without an SSE frame.
@@ -275,12 +297,25 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
 
   Verify: 1.8 passes, and so do the existing re-authorization tests (`go test -race -run 'Reauthori|StreamClose'
   ./api/`).
-- [ ] 2.6 `streamContainerLogs` reports a read error after the 200 and makes `cca logs` exit 1.
+  - Result (dc2bb10): route wrapped with `withStreamReauthorization(instanceLogStreamAccess, streamEndsByCut, …)`;
+    `isStreamRequest` → `isLogFollowRequest` (GET logs, `follow` read as the agent does); typed `streamEndStyle`,
+    `endReauthorizedStream` aborts with `http.ErrAbortHandler` for `streamEndsByCut` and never writes a frame;
+    `writeStreamOpenRefusal` writes an `instanceDebugRefusal` unchanged. `go test -race -count=1 -v -run
+    '^TestLogStreamEndsWhenInstanceAccessEnds$' ./api/` PASS (4/4).
+  - The named regex `'Reauthori|StreamClose'` matches no test (`[no tests to run]`); ran `-run 'Stream|AuditFollow'`
+    instead: 35 tests PASS, and the full `./api/` package ok.
+- [x] 2.6 `streamContainerLogs` reports a read error after the 200 and makes `cca logs` exit 1.
   Verify: 1.9 passes, and the existing logs tests in `cmd/cca/` pass.
-- [ ] 2.7 Make the canary matrix extension of 1.10 pass. Change no assertion; 1.10 is green only from the
+  - Result (24dab20): `io.Copy` error after the 200 → stderr "log stream ended unexpectedly; reconnect", false (exit
+    1). `go test -race -count=1 -v -run '^TestLogsReportsAStreamCutByTheServer$' ./cmd/cca/` PASS (cut stream, clean
+    end); `-run Logs` ok; full `./cmd/cca/` ok.
+- [x] 2.7 Make the canary matrix extension of 1.10 pass. Change no assertion; 1.10 is green only from the
   implementation.
   Verify: `go test -race -run '^TestTeamReaderCanaryMatrixOverEveryRoute$' ./api/` passes.
-- [ ] 2.8 Docs and graphs (design "Flow"):
+  - Result: passes from b484ac6 on, no code of its own; the section 1 test files are unchanged since 64f4ef0 (`git
+    diff 64f4ef0 --stat` on them is empty). `go test -race -count=1 -run '^TestTeamReaderCanaryMatrixOverEveryRoute$'
+    ./api/` PASS.
+- [x] 2.8 Docs and graphs (design "Flow"):
   - Flow 24: the scope column and the "What must hold" rules. Flow 25: the list of re-authorized streams.
   - `AUTHZ_GRAPH.md`: the `/api/node/debug/` row, and `resolveCapabilityTeams` in the visibility line.
   - `CALL_GRAPH.md` Flow 24 and `OBSERVABILITY_GRAPH.md`'s logs read path, with line references.
@@ -289,6 +324,16 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
 
   Verify: `go test -run 'TestDocCrossCheck' ./...` passes, and every changed graph line reference matches the
   source.
+  - Result (this commit): `design/runtime-invariant-flows.md` (Flow 24 scope column, three "What must hold" rules,
+    two "must NOT"; Flow 25 stream list), `AUTHZ_GRAPH.md` (visibility line, route row, "Instance debug access"
+    block, stream re-authorization with `endStyle`), `CALL_GRAPH.md` (Flow 24 and `cca logs`),
+    `OBSERVABILITY_GRAPH.md` (logs read path; its stale refs :258/:390/:445/:314/:409 now :254/:386/:441/:310/:404),
+    `CONTROLLER_DATA_FLOW_GRAPH.md` (command_status.go refs moved by 2.6), `design/multi-tenancy.md`,
+    `design/threat-model.md` T12. Every changed line reference checked against `grep -n '^func'`. `go test -count=1
+    -run 'TestDocCrossCheck' ./...`: api ok, integration ok.
+  - Before the last commit: `go test -race -count=1 ./api/ ./cmd/cca/ ./tenant/ ./agent/ ./types/` all ok; section 1
+    tests with `-race -count=3` all PASS every run (log: `handoff/m311/section2_results.md`). `gofmt -l` clean,
+    `golangci-lint run` and `--build-tags etcd_integration`: 0 issues.
 
 ## 3. Close
 

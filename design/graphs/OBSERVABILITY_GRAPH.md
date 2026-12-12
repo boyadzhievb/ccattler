@@ -549,26 +549,30 @@ stops, restarts or removes a container.
 
 ### Read path: `cca logs <service> [--previous] [--instance id] [--tag k=v] [-f]`
 ```
-executeLogsCommand                                 cmd/cca/command_status.go:258
+executeLogsCommand                                 cmd/cca/command_status.go:254
 ├── --instance id → streamContainerLogs(id)        (no state filter)
 ├── resolveServiceNamesForLogs (--tag → services)
 ├── fetchObservedInstanceFacts → GET /api/state?prefix=observed/instance/
-├── findInstanceIDsForService                      :390
+├── findInstanceIDsForService                      :386
 │   └── SELECTS state ∈ {running, crash-loop-backoff}
 │       (crash-loop: exited container and its logs still on the node)
 │       none → "no running or restarting instances found", exit 1
 ├── -f → first instance only
-└── streamContainerLogs(id, config) → bool        :445
+└── streamContainerLogs(id, config) → bool        :441
     ├── discoverInstancePlacement(id) → node
     ├── GET /api/node/debug/{node}/logs?instance=&tail=&since=&timestamps=&follow=&previous=
     │   (nodeDebugProxyURL, cmd/cca/command_node_inspect.go:116)
-    │   └── api handleNodeDebugProxy               api/node_debug_proxy.go:56
-    │       (capability workload.read, cluster scope; forwards the query)
-    │       └── agent handleDebugLogs               agent/debug_api.go:409
+    │   └── api handleNodeDebugProxy               api/node_debug_proxy.go:75
+    │       (workload.read at cluster scope or at the instance's team, M311 D1:
+    │        requireInstanceDebugAccess api/instance_debug_access.go:128; exactly one
+    │        instance, InstanceIDPattern, query re-encoded; follow=true re-checked
+    │        every 30 s and cut without a frame, AUTHZ_GRAPH.md "Stream re-authorization")
+    │       └── agent handleDebugLogs               agent/debug_api.go:404
     │           ├── instance must match runtime.InstanceIDPattern, else 400 (M238 D7)
     │           └── runtime.Logs(ctx, id, LogsOptions{Follow,TailLines,Since,Timestamps,Previous})
     ├── non-200 → "logs error: …" + hint (crash-loop-backoff → describe / --previous), false
-    └── exitUnlessLogsStreamed: any false → exit 1  :314
+    ├── read error after the 200 (cut stream) → "log stream ended unexpectedly; reconnect", false
+    └── exitUnlessLogsStreamed: any false → exit 1  :310
 ```
 
 ### runtime.Logs per runtime

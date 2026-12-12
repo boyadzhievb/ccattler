@@ -75,7 +75,7 @@ CombinedAuthorizer.Authorize(principal, operation, key)        [:138]
 #### AuthorizedStore wraps every StateStore operation
 Principal: `authorizingPrincipal(ctx)` — the service principal when `SetServicePrincipal` was called (the API server uses `service:api-server`, Flow 25), otherwise `PrincipalFromContext(ctx)`. Audit entries then carry the context principal in `on_behalf_of`.
 
-Workload visibility (state, watch, status): `requireWorkloadVisibility` → `resolveWorkloadVisibility` → `APIAuthorizer.GrantedScopes(principal, workload.read)`: `cluster` → all teams; exact `team/<name>` → that team; then `tenant.ScanVisibleToTeams` / `tenant.IsFactVisibleToTeams` / `tenant.FilterServiceNamesByTeams` (api/visibility.go, tenant/scoped_query.go).
+Workload visibility (state, watch, status): `requireWorkloadVisibility` → `resolveCapabilityTeams(authorizer, principal, workload.read)` (api/visibility.go:47; the instance debug check calls it with its endpoint's capability, M311) → `APIAuthorizer.GrantedScopes(principal, capability)`: `cluster` → all teams; exact `team/<name>` → that team; then `tenant.ScanVisibleToTeams` / `tenant.IsFactVisibleToTeams` / `tenant.FilterServiceNamesByTeams` (api/visibility.go, tenant/scoped_query.go).
 
 Service ownership (M230 D11, D12): a service's tenant comes only from `desired/service/{name}/owner`; no owner → platform-owned (visible only to cluster scope, no quota or fair share, never cleaned up by tenant deletion).
 ```
@@ -146,6 +146,14 @@ Instance attribution (M296 D2/D3, tenant/instance_attribution.go; every read on 
                                                                is judged: the next event of the ID goes through D2
             residual (accepted 2026-12-08): a prefix holding none of the instance's keys at GC (e.g.
             network/allocation/ after release) keeps the entry until the stream ends
+
+Instance debug access (M311 D1, api/instance_debug_access.go; exec and logs of the debug proxy, CALL_GRAPH.md Flow 24)
+authorizeInstanceDebug(ctx, principal, capability, instanceID) :73 → ("cluster" | "team:<owner>", refusal)
+├── AuthorizeAPI(capability, cluster) → "cluster" (no lookup)
+├── resolveCapabilityTeams(capability): only exact team/<name> grants; membership and ABAC policies add nothing
+├── NewInstanceAttributionMemo(serviceOwnerStore).ServiceOf: not a service instance → 403
+├── NewServiceOwnerMemo(serviceOwnerStore).OwnerOf: "" or outside the teams → 403
+└── a lookup error → 503; every 403 has the one body "forbidden: <capability> is not granted for instance <id>"
 
 IsFactVisibleToTeams(ctx, key, teams, ownerMemo, instanceMemo) (tenant/scoped_query.go:98) → (bool, error)
     classifyFactKey → service-keyed: OwnerOf; instance-keyed: ServiceOf (job or no mapping → hidden) → OwnerOf
@@ -401,7 +409,7 @@ allowlist of `api/TestEveryRouteRefusesPrincipalWithoutGrants`. Built from the h
 | `/api/node/gate-keys` | POST | mTLS `node:` principal reporting `gate_proxy = enabled` (Flow 28) | node | agent `gate_key_syncer` |
 | `/api/gate-key` | PUT | `secret.write` | cluster | `cca apply` inline gate key (`gate_key_writer`) |
 | `/api/node/join-token` | POST, GET, DELETE | `cluster.admin`; audited `join-token.{create,list,revoke}` with the 8-char id, never the value | cluster | `cca token create/list/revoke` |
-| `/api/node/debug/` | per endpoint | `node.read` (containers, images, stats), `workload.read` (logs), `workload.exec` (exec), `node.manage` (images/pull) | cluster | `cca node-inspect`, `cca logs`, `cca exec`, `cca images` |
+| `/api/node/debug/` | per endpoint | `node.read` (containers, images, stats), `node.manage` (images/pull): cluster; `workload.read` (logs), `workload.exec` (exec): per instance (D1 below); `logs?follow=true` re-checked while open, cut without a frame | cluster; logs and exec cluster or the instance's team | `cca node-inspect`, `cca logs`, `cca exec`, `cca images` |
 | `/api/user` | GET, POST, DELETE | `cluster.admin` | cluster | `cca user list/create/delete` |
 | `/api/user/token` | POST | `cluster.admin` | cluster | `cca user token` |
 | `/api/role` | GET, POST, DELETE | `cluster.admin` | cluster | `cca role list/grant/revoke` |
@@ -420,10 +428,14 @@ except `--simulate`, which never leaves the process.
 
 ### Stream re-authorization (api/stream_reauthorization.go, M216)
 ```
-withStreamReauthorization(accessCheck, handler)        [registered for /api/watch, /api/events/stream, /api/audit]
-├── no chain (never in production: demo mode installs one), or /api/audit without follow=true → handler
+withStreamReauthorization(accessCheck, endStyle, handler)   [/api/watch, /api/events/stream, /api/audit: streamEndsWithCloseFrame;
+                                                 /api/node/debug/: streamEndsByCut (M311 D3)]
+├── no chain (never in production: demo mode installs one), or not isStreamRequest :151 → handler
+│   (/api/audit without follow=true; a debug request other than GET logs?follow=true)
 ├── authenticationResultFromContext(ctx)        [the middleware's result, no second Authenticate; nil → 401]
-├── accessCheck(principal)                      [error → 403 "access denied: …"; never runs the handler unguarded]
+├── accessCheck(principal)                      [error → writeStreamOpenRefusal :139: an instanceDebugRefusal
+│                                                unchanged (D1 403 or 503), else 403 "access denied: …";
+│                                                never runs the handler unguarded]
 ├── go streamReauthorizer.watch(streamContext)
 │   ├── deadline: ExpiresAt for oidc/mtls, else now + Server.streamMaximumLifetime (1 h)
 │   └── every streamReauthorizationInterval (30 s ±20 %): recheck()
@@ -431,13 +443,17 @@ withStreamReauthorization(accessCheck, handler)        [registered for /api/watc
 │       │                                         ErrAuthenticationUnavailable: tolerated 2×, closes on the 3rd]
 │       ├── principal unchanged
 │       └── accessCheck(principal) unchanged
-│           ├── watchStreamAccess    → resolveWorkloadVisibility (teams:* or teams:a,b)
+│           ├── watchStreamAccess    → resolveCapabilityTeams(workload.read) (teams:* or teams:a,b)
 │           ├── eventStreamAccess    → AuthorizeAPI(workload.read, cluster)
-│           └── auditFollowAccess    → eventStreamAccess + resolveAuditTenantFilter
+│           ├── auditFollowAccess    → eventStreamAccess + resolveAuditTenantFilter
+│           └── instanceLogStreamAccess (api/instance_debug_access.go:215) → decideInstanceDebugAccess
+│                                      (workload.read): "cluster" or "team:<owner>", re-resolved each time
 │       on refusal/change → end(): log, audit stream.close (deny), cancel streamContext
 ├── handler(streamResponseWriter{write deadline Server.streamWriteTimeout 30 s}, request.WithContext(streamContext))
 │   [a write that misses the deadline breaks the connection; net/http cancels the request, the slot is freed]
-└── ended by the re-check → writeCloseFrame → writeSSECloseFrame: "event: closed / data: {json reason}"
+└── ended by the re-check → endReauthorizedStream :124
+    ├── streamEndsWithCloseFrame → writeCloseFrame → writeSSECloseFrame: "event: closed / data: {json reason}"
+    └── streamEndsByCut → panic(http.ErrAbortHandler): the response is aborted, no frame (plain-text log stream)
 ```
 A forced end of an API event stream (team watch M296 D5; cluster watch, events and audit follow M310 D3) uses the same `writeSSECloseFrame` with `streamClosedEventsMayBeMissed` (`endEventStream`, api/fact_stream_sse.go:88).
 CLI: `streamCloseTracker` (cmd/cca/stream_close.go) in `cca watch`, `events --follow`, `audit --follow` prints the reason and exits 1. `ErrAuthenticationUnavailable` is returned by `LocalUserRecordAuthenticator` (store read) and the webhook (unreachable, 5xx/other non-200, undecodable); a webhook 4xx is a refusal.

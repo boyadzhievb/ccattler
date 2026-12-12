@@ -170,5 +170,15 @@ in [Flow 25](runtime-invariant-flows.md) and [AUTHZ_GRAPH](graphs/AUTHZ_GRAPH.md
 In `/api/status` a team reader gets the owned services, their service instances, their networking and endpoint
 entries, and node entries with aggregate health only (the instance count holds its own instances). Volumes and cloud
 identities are empty. `cca images` finds its nodes through `observed/node/`, which is hidden from a team reader, so it
-shows a team reader no images ("no nodes with debug API found"); with `--node` the debug proxy still needs
-`cluster.admin` (Flow 24).
+shows a team reader no images ("no nodes with debug API found"); with `--node` the debug proxy's `images` endpoint
+still needs `node.read` at cluster scope, like the other node-level endpoints (`containers`, `stats`, `images/pull`,
+Flow 24).
+
+**Exec and logs of the team's own instances (M311).** `cca exec` (`workload.exec`) and `cca logs` (`workload.read`,
+with `-f` and `--previous` too) work for a team member on an instance of a service its team owns, when it holds the
+capability at exactly `team/<name>`: the same grants that decide visibility, so membership adds nothing. The API's
+debug proxy resolves the instance's service and owner from the store at request time, never from the request.
+Another team's, a platform-owned, a job, an unmapped or an unknown instance gets one 403 that does not say whether it
+exists. An open `cca logs -f` is re-checked every 30 s and cut when the grant is revoked or the owner moves; the CLI
+then exits 1. Behaviour and tests: [service-ownership spec](../openspec/specs/service-ownership/spec.md); flow:
+[Flow 24](runtime-invariant-flows.md).

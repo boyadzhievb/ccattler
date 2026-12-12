@@ -1014,7 +1014,8 @@ streamContainerLogs(serviceName, instanceID, config)
 ├── IF 404 (workload not found):
 │   ├── lookupInstanceState(instanceID) → check if in init/pulling
 │   └── print hint with current instance state
-└── stream response body to stdout
+└── stream response body to stdout; a read error after the 200 (cut stream, M311 D3)
+    → "log stream ended unexpectedly; reconnect", false (exit 1)
 ```
 
 ### Agent debug API through the API server proxy (Flow 24)
@@ -1024,10 +1025,34 @@ CLI: executeNodeInspectCommand / executeExecCommand / executeImages{List,Pull}Co
 ├── postNodeDebugEndpoint(nodeID, endpoint, body)     [POST]
 └── → {GET|POST} /api/node/debug/{nodeID}/{endpoint}  [user token or client cert]
 
-Server.handleNodeDebugProxy(w, r)                     [api/node_debug_proxy.go]
+route: withStreamReauthorization(instanceLogStreamAccess, streamEndsByCut, handleNodeDebugProxy)   [api/server.go:437]
+├── isStreamRequest → isLogFollowRequest (api/instance_debug_access.go:205; GET logs with follow=true only; everything else straight to the handler)
+├── at open: instanceLogStreamAccess (api/instance_debug_access.go:215) → parseLogsInstance + decideInstanceDebugAccess (workload.read)
+│   refusal → writeStreamOpenRefusal (api/stream_reauthorization.go:139): the D1 403 body or 503 unchanged
+├── every 30 s ±20 %: re-authenticate + instanceLogStreamAccess; refused or fingerprint changed
+│   ("cluster" ↔ "team:<owner>") → end(): stream.close audit (deny), cancel the stream context
+└── endReauthorizedStream (api/stream_reauthorization.go:124) → streamEndsByCut: panic(http.ErrAbortHandler), the body is cut, no SSE frame
+
+Server.handleNodeDebugProxy(w, r)                     [api/node_debug_proxy.go:75]
 ├── parseNodeDebugPath → nodeID, endpoint
-├── nodeDebugEndpointRules[endpoint] → method, capability   [unknown → 404]
-├── requireCapability(capability, cluster)
+├── nodeDebugEndpointRules[endpoint] → method, capability, authorization   [unknown → 404]
+├── requireNodeDebugEndpointAccess :115
+│   ├── containers, images, stats, images/pull → requireCapability(capability, cluster)
+│   └── exec, logs → requireInstanceDebugAccess (api/instance_debug_access.go:128)   [M311]
+│       ├── bindInstanceDebugRequest :142 (D2)
+│       │   ├── exec → bindExecRequestBody :158: decode types.DebugExecRequest once (64 KiB limit),
+│       │   │         instance_id + args required, runtime.InstanceIDPattern, body re-encoded (ContentLength)
+│       │   └── logs → parseLogsInstance :184: exactly one instance, InstanceIDPattern; RawQuery re-encoded
+│       └── decideInstanceDebugAccess :113
+│           ├── bind refused → 400 if the capability is held at cluster or a team, else 403
+│           └── authorizeInstanceDebug :73 (D1)
+│               ├── AuthorizeAPI(capability, cluster) → "cluster", no lookup
+│               ├── resolveCapabilityTeams(capability) (api/visibility.go:47); empty → 403
+│               ├── InstanceAttributionMemo.ServiceOf on serviceOwnerStore; job/unmapped/unknown → 403
+│               ├── ServiceOwnerMemo.OwnerOf; "" or not a granted team → 403
+│               │   403 body: "forbidden: <capability> is not granted for instance <id>"
+│               ├── lookup error → 503 "instance ownership could not be checked"
+│               └── → "team:<owner>"
 ├── types.ValidateNodeID(nodeID)
 ├── factStore.Get("observed/node/{nodeID}/debug_address")
 ├── resolveAgentDebugTarget(nodeID, address)

@@ -321,7 +321,7 @@ api buildServiceDescribe → buildServiceUpdateStrategy        [api/describe.go:
 ├── readOptionalIntegerFact                                  [api/describe.go:545]  update/{max_unavailable,max_extra}
 └── types.ResolveRolloutPacing(…).CappedByDisruptionBudget  → effective values, …IsDefault, …Forced, …Ignored
 api buildServiceRollout                                      [api/describe.go:555]  rollout/{state,previous_image,failures,reason,rollback_reason}
-cca describe service → describeMaxUnavailableNote / describeMaxExtraNote  [cmd/cca/command_status.go:2305, :2321]
+cca describe service → describeMaxUnavailableNote / describeMaxExtraNote  [cmd/cca/command_status.go:2310, :2326]
 cca status RUNTIME HEALTH ← collectServiceStatusEntries      [cmd/cca/command_server.go:1223]  ReadValueOrEmpty(rollout/*)
 apply (applyInstanceLimitCheck.inspect, api/handler_scale.go:180)
 ├── collectRolledBackImageWarnings                           [api/apply_rollback_warning.go:22]  (D9)
