@@ -252,11 +252,18 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   '^(TestStreamCommandsReportEndWithoutCloseFrame|TestStreamCommandsReportServerClose|TestWatchReportsForcedTeamStreamEnd)$'
   ./cmd/cca/ -v` → 3 PASS (1.10: 3 of 3 sub-cases). `go test -race -count=1 ./cmd/cca/` → ok. The e2e
   adversarial cases (test/e2e/adversarial/cases.yml) expect exit 1 with a close frame: unchanged. Lint: 0 issues.
-- [ ] 2.6 D6:
+- [x] 2.6 D6:
   - The inventory's exception for a deferred API stream is removed.
   - The four M310 rows get the tests in design.md D6.
   - The "Watch consumers" table in `CALL_GRAPH.md` is updated in the same commit.
   - Verify: `store/TestEveryProductionWatchConsumerIsClassified` passes, including 1.11.
+  Result (2026-12-12, lead-developer): `store/watch_consumer_inventory_test.go`: the `API stream` exception in
+  `validateWatchConsumerEntry` is removed (no kind may be listed without a test); the four M310 rows name the
+  design.md D6 tests. CALL_GRAPH "Watch consumers" table updated in the same commit (tests, overflow response "ends
+  the stream with the close frame" / "ends the lagging subscriber; retires on a store gap", line references:
+  handleAuditFollow:1371, handleEventStream:1539, handleWatch:851, createSharedWatcher:144, Subscribe:44). `go test
+  -race -count=1 -run '^TestEveryProductionWatchConsumerIsClassified$' ./store/ -v` → PASS, 6 of 6 sub-cases,
+  `API_stream_without_test_fails` (1.11) included. `go test -race -count=1 ./store/` → ok. Lint: 0 issues.
 - [ ] 2.7 Docs:
   - Flow 39 in `design/runtime-invariant-flows.md`: the API-stream branch replaces "Not covered here: M310".
   - `AUTHZ_GRAPH.md` (`handleWatch`, `streamWatchEventsAsSSE`, `admitWatchEvent`), `AUDIT_GRAPH.md` (follow mode),

@@ -61,7 +61,7 @@ type watchConsumerEntry struct {
 	key              watchConsumerKey  // key is the acquisition point
 	kind             watchConsumerKind // kind is its classification
 	owner            string            // owner is the owning milestone(s); empty for pass-through
-	behaviouralTests []string          // behaviouralTests are "package-directory/TestName"; none for pass-through and deferred API streams
+	behaviouralTests []string          // behaviouralTests are "package-directory/TestName"; none for pass-through
 }
 
 // watchConsumerInventory lists every production watch acquisition point. It
@@ -82,11 +82,15 @@ var watchConsumerInventory = []watchConsumerEntry{
 	{key: watchConsumerKey{"tenant/team_fact_stream.go", "OpenTeamFactStream"}, kind: watchConsumerIncremental, owner: "M296/M298",
 		behaviouralTests: []string{"api/TestTeamWatchEndsWhenEventsAreMissed", "api/TestTeamWatchEndsWhenReplayOverflows",
 			"api/TestTeamWatchEndsOnIdleStoreAfterMissedEvents"}},
-	{key: watchConsumerKey{"api/server.go", "Server.handleAuditFollow"}, kind: watchConsumerAPIStream, owner: "M310"},
-	{key: watchConsumerKey{"api/server.go", "Server.handleEventStream"}, kind: watchConsumerAPIStream, owner: "M310"},
+	{key: watchConsumerKey{"api/server.go", "Server.handleAuditFollow"}, kind: watchConsumerAPIStream, owner: "M310",
+		behaviouralTests: []string{"api/TestAuditFollowEndsOnIdleStoreAfterMissedEvents"}},
+	{key: watchConsumerKey{"api/server.go", "Server.handleEventStream"}, kind: watchConsumerAPIStream, owner: "M310",
+		behaviouralTests: []string{"api/TestEventStreamEndsOnIdleStoreAfterMissedEvents"}},
 	// handleWatch serves the cluster-scope /api/watch; its team watch is OpenTeamFactStream's entry.
-	{key: watchConsumerKey{"api/server.go", "Server.handleWatch"}, kind: watchConsumerAPIStream, owner: "M310"},
-	{key: watchConsumerKey{"api/watch_multiplexer.go", "WatchMultiplexer.createSharedWatcher"}, kind: watchConsumerAPIStream, owner: "M310"},
+	{key: watchConsumerKey{"api/server.go", "Server.handleWatch"}, kind: watchConsumerAPIStream, owner: "M310",
+		behaviouralTests: []string{"api/TestClusterWatchEndsOnIdleStoreAfterMissedEvents"}},
+	{key: watchConsumerKey{"api/watch_multiplexer.go", "WatchMultiplexer.createSharedWatcher"}, kind: watchConsumerAPIStream, owner: "M310",
+		behaviouralTests: []string{"api/TestClusterWatchLaggingReaderDoesNotAffectOthers", "api/TestClusterWatchesRecoverWhenTheSharedWatchEnds"}},
 	{key: watchConsumerKey{"api/server.go", "Server.openWatchStream"}, kind: watchPassThrough},
 	{key: watchConsumerKey{"api/watch_multiplexer.go", "WatchMultiplexer.Subscribe"}, kind: watchPassThrough},
 	{key: watchConsumerKey{"security/envelope_codec.go", "KeyringEnvelopeCodec.subscribeKeyringWatch"}, kind: watchPassThrough},
@@ -391,7 +395,7 @@ func behaviouralTestExists(moduleRoot string, behaviouralTest string) (bool, err
 
 // validateWatchConsumerEntry returns what is wrong with one entry's fields:
 // a pass-through has no owner or test; a classified entry has an owner and
-// tests that exist, unless it is an API stream whose owner defers it.
+// tests that exist; no kind may be listed without a test (M310 D6).
 func validateWatchConsumerEntry(moduleRoot string, entry watchConsumerEntry) []string {
 	entryName := entry.key.describe()
 	switch entry.kind {
@@ -408,9 +412,6 @@ func validateWatchConsumerEntry(moduleRoot string, entry watchConsumerEntry) []s
 		return []string{"entry " + entryName + " names no owning milestone"}
 	}
 	if len(entry.behaviouralTests) == 0 {
-		if entry.kind == watchConsumerAPIStream {
-			return nil
-		}
 		return []string{"entry " + entryName + " names no behavioural test"}
 	}
 	var problems []string
