@@ -431,7 +431,7 @@ retryOwedOverflowMarkers                                      :681   [goroutine,
     ├── per watcher owing a marker: sendOwedOverflowMarker (store/watch_delivery.go:35) → sent clears it
     └── nothing owed → overflowMarkerRetryRunning = false, loop exits (the next drop starts a new one)
 MemoryStore.Watch(ctx, key, opts)                             :365   [under eventMutex]
-├── channel of watchChannelBufferSize (defaultWatchChannelCapacity = 256, store/watch_delivery.go:10)
+├── channel of watchChannelBufferSize (WatchChannelCapacity = 256, store/watch_delivery.go:10)
 ├── StartRevision older than eventHistory → EventCompacted, channel closed
 ├── queueWatchReplay(eventChannel, history, key, prefix)      :406
 │   ├── matching events ≤ cap(eventChannel) → all of them, in order
@@ -447,7 +447,7 @@ SetWatchChannelBufferSize(n)                                  :170   n < 1 → 1
 
 ```
 EtcdStore.Watch(ctx, key, opts)                               :312
-├── channel of defaultWatchChannelCapacity (256, store/watch_delivery.go:10; M305 D2)
+├── channel of WatchChannelCapacity (256, store/watch_delivery.go:10; M305 D2)
 ├── clientv3 Watch(prefixed key, WithPrefix?, WithPrevKV, WithRev(StartRevision)?)
 └── go forwardEtcdWatchEvents                                 :339   [one goroutine per watch, the only sender]
     └── loop: select (M305 D1)

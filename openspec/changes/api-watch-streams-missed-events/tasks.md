@@ -115,9 +115,15 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
 
 ## 2. Implementation (each task ends with its tests passing)
 
-- [ ] 2.1 D2: export `store.WatchChannelCapacity` (256) in place of `defaultWatchChannelCapacity`; the memory and etcd
+- [x] 2.1 D2: export `store.WatchChannelCapacity` (256) in place of `defaultWatchChannelCapacity`; the memory and etcd
   stores use it unchanged. Verify: `go test -race -count=1 ./store/`, and the tagged `TestStoreContract` on both
   backends, pass.
+  Result (2026-12-12, lead-developer): renamed in `store/watch_delivery.go`, `memory.go`, `etcd.go` and the graph
+  constant tables (BACKUP, HA, EXTENSIBILITY, CALL) and Flow 39; value unchanged. `ETCD_BIN=… go test -race -count=1
+  -tags etcd_integration -run '^TestStoreContract$' ./store/ -v` → ok (63.5 s), `TestStoreContract/etcd` and
+  `/memory` PASS, 65 PASS, 0 FAIL. `go test -race -count=1 ./store/` → one failure only, the section 1 test
+  `TestEveryProductionWatchConsumerIsClassified/API_stream_without_test_fails` (1.11, still failing for its stated
+  cause until 2.6); every other store test passes. Lint (gofmt, vet, golangci-lint untagged and tagged): 0 issues.
 - [ ] 2.2 D1, the lagging subscriber:
   - The multiplexer's subscriber buffer becomes `store.WatchChannelCapacity`.
   - The fan-out ends a subscriber at its first missed event (ended flag, `lagged` closed, never offered another

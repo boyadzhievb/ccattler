@@ -399,7 +399,7 @@ Agent stops heartbeating
 | Constant | Value | Location | Purpose |
 |---|---|---|---|
 | `defaultEtcdDialTimeout` | 5s | store/etcd.go:23 | etcd connection establishment |
-| `defaultWatchChannelCapacity` | 256 | store/watch_delivery.go:10 | Watch event channel buffer, both stores (M305) |
+| `WatchChannelCapacity` | 256 | store/watch_delivery.go:10 | Watch event channel buffer, both stores (M305) |
 | `defaultWriteRatePerSecond` | 500 | store/write_rate_limiter.go:17 | Sustained etcd write rate |
 | `defaultNodeFailureLeaseTimeout` | 30s | controllers/nodefailure.go:22 | Heartbeat expiry threshold |
 | `defaultControllerResyncInterval` | 30s | controllers/runner.go:31 | Full reconciliation period |

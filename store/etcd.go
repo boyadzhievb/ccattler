@@ -314,7 +314,7 @@ func (etcdStore *EtcdStore) Watch(ctx context.Context, key string, opts WatchOpt
 		return nil, closedError
 	}
 
-	eventChannel := make(chan Event, defaultWatchChannelCapacity)
+	eventChannel := make(chan Event, WatchChannelCapacity)
 
 	var watchOptions []clientv3.OpOption
 	if opts.Prefix {

@@ -2181,7 +2181,7 @@ consumer: EventOverflow → trigger-only (runner, agent, keyring codec, gate key
 
 - **What must hold:** a consumer never reads a change committed after a dropped one without first reading
   `EventOverflow`, and it reads that marker without a further write: one marker per gap, after the events its channel
-  held. Both stores' watch channels hold `defaultWatchChannelCapacity` (256, twice `TransactionOperationLimit`), so one
+  held. Both stores' watch channels hold `WatchChannelCapacity` (256, twice `TransactionOperationLimit`), so one
   transaction at the limit reaches a caught-up watcher whole.
 - **What must NOT happen:** a team stream that stays open and silently stale after a drop (the M298 "known limit"),
   or a trigger-only consumer whose marker cycle reuses a cache or a snapshot taken before the missed commit.

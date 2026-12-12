@@ -3,11 +3,11 @@
 
 package store
 
-// defaultWatchChannelCapacity, 256, is every store's watch channel capacity
-// (M305 D2). At least twice TransactionOperationLimit, so one transaction at
-// the limit reaches a caught-up watcher whole. It does not keep concurrent
-// writes or a slow consumer from overflowing a watch; EventOverflow reports that.
-const defaultWatchChannelCapacity = 2 * TransactionOperationLimit
+// WatchChannelCapacity, 256, is every store's watch channel capacity (M305 D2)
+// and the API watch multiplexer's subscriber buffer (M310 D2). At least twice
+// TransactionOperationLimit, so one transaction at the limit reaches a caught-up
+// watcher whole; EventOverflow reports a consumer that still falls behind.
+const WatchChannelCapacity = 2 * TransactionOperationLimit
 
 // watchEventSender sends one event to a watch consumer without blocking.
 type watchEventSender interface {

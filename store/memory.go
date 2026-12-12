@@ -156,7 +156,7 @@ func NewMemoryStore() *MemoryStore {
 		facts:                  make(map[string]*Fact),
 		keyIndex:               newPrefixTrie(),
 		eventHistory:           newEventHistoryBuffer(defaultEventHistoryCapacity),
-		watchChannelBufferSize: defaultWatchChannelCapacity,
+		watchChannelBufferSize: WatchChannelCapacity,
 	}
 }
 

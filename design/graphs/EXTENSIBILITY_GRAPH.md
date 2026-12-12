@@ -431,7 +431,7 @@ for a listed backend without a case).
 | Constant | Value | File:Line |
 |---|---|---|
 | `defaultEventHistoryCapacity` | `4096` | `store/memory.go:48` |
-| `defaultWatchChannelCapacity` | `256` (both stores' watch channels, `2 × TransactionOperationLimit`, M305) | `store/watch_delivery.go:10` |
+| `WatchChannelCapacity` | `256` (both stores' watch channels, `2 × TransactionOperationLimit`, M305) | `store/watch_delivery.go:10` |
 | `overflowMarkerRetryInterval` | `100ms` (memory store's owed-marker retry, M305) | `store/memory.go:665` |
 | `TransactionOperationLimit` | `128` (compares + operations; both stores refuse more with `ErrTransactionTooLarge` (`:200`) via `checkTransactionOperationCount`, `store/store.go:210`) | `store/store.go:205` |
 
