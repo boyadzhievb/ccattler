@@ -271,3 +271,11 @@ Read only. M311 writes no fact, so there is no change budget or transaction limi
     as an alternative.
   - This is not a fix for M313 (stateful random IDs, first seen in M214) or for M244 (apply never removes a field).
   - Acceptance: the case works on repeated runs against the persistent deploy cluster, without a clean cluster.
+- **2026-12-12, the user's go for section 2** ("go"). It came at the stop point (1.13), after all section 1 results
+  were reported:
+  - 8 Go tests fail on the base for the stated reasons, and the 2 guards pass;
+  - the replay runner self-test passes 35/35;
+  - two back-to-back base replay runs fail only on the team member's own logs and exec.
+
+  Section 2 commits are implementation progress, not approval of the milestone. Section 3 (checks, reviews, closing
+  run) stays.

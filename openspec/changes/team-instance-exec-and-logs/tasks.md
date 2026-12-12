@@ -236,8 +236,17 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
     - PASS (refused), adv-teamdebug's frontend exec: `instance "<id>" has no placement — is it scheduled?`.
     - PASS (refused), adv-teamexec with its own token: `API error: forbidden: no workload.read grant at any
       scope`.
-- [ ] 1.13 Stop point and implementation gate. Report every result of section 1 to the user, with commands and
+- [x] 1.13 Stop point and implementation gate. Report every result of section 1 to the user, with commands and
   output. Section 2 starts only after the user's go, which is recorded in design.md.
+  - Reported 2026-12-12. Main-session check of every section 1 result (`scratchpad/m311/verify-section1.sh` on HEAD,
+    production code = base f06bf38):
+    - FAIL: 1.1, 1.2, 1.3, 1.4, 1.7, 1.8, 1.9 and 1.10;
+    - PASS (guards): 1.5 and 1.6;
+    - `go test -race -skip <new tests> ./api/` ok;
+    - `run_selftest.sh` 35/35, ShellCheck clean;
+    - two base replay runs as recorded under 1.12.
+  - The user's go for section 2 came the same day ("go"), recorded in design.md. Base for section 2: the commit
+    that records it.
 
 ## 2. Implementation (`lead-developer`; each task ends with its tests passing)
 
