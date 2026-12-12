@@ -182,6 +182,26 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   close frame, every stream end is logged at Info, and an entry that does not decode is still skipped.
   - Verify: 1.1–1.6 pass. The existing tests still pass: `api/TestTeamWatch*`, `api/TestStream*`,
     `api/TestForcedTeamWatchEndSendsCloseFrame`, the audit tests and `api/TestWatchMultiplexer*`.
+  Result (2026-12-12, lead-developer; NOT ticked, stopped): new `api/fact_stream_sse.go`: `streamWatchEventsAsSSE`
+  is the one loop (marker → `errStreamMissedEvents`, closed channel while the request is open →
+  `errStreamWatchChannelClosed`, both → `endEventStream` → close frame; Info "api event stream ended" with stream
+  kind and reason at every end, "request ended" included); `factEventStream{kind, writeEvent}`,
+  `newWatchEventStream` (cluster / team writer), `writeSSEDataLine`. `handleEventStream` and `handleAuditFollow`
+  pass their own writer (a delete or an undecodable entry is still skipped). Removed from `api/server.go`:
+  `admitWatchEvent`, `endTeamWatchStream`, `errTeamWatchChannelClosed` (moved/renamed into the new file). The two
+  team-stream test call sites pass `newWatchEventStream(writer, writer, streamFilter)` (signature change only).
+  `go test -race -count=1 -v -run '^(1.1|1.2|1.3|1.4|1.6|1.7|1.8|1.9 names)$' ./api/` → 8 PASS. `go test -race
+  -count=1 ./api/` → every test passes except 1.5 `TestEventStreamsEndOnStoreMarker/events_compaction` (5.00 s):
+  "the store watch did not take injected event type 0" (api_stream_missed_events_test.go:149, the inject of fact 1
+  after the marker). Stop condition: a test-harness conflict, not changed. The stream now ends on the marker as
+  designed, so its store watch is cancelled (multiplexer retirement, D1, or the audit handler's deferred
+  cancelWatch), and `controlledWatch.forwardEvents` returns on its context; the test's next `inject` then blocks
+  until the test context ends. Whether it fails depends on whether the forwarder takes fact 1 before it sees the
+  cancel, so on a correct implementation the sub-cases fail at random (here 1 of 6). Proposed test fix for the main
+  session to decide: `inject` also returns when the forwarder has exited (an event offered to an ended watch is
+  never delivered, as with a cancelled store watch); an implementation that does not end on the marker keeps the
+  watch open, takes fact 1 and fails the "delivered facts [0 1]" check, so the test keeps its power. Lint: 0
+  issues.
 - [ ] 2.5 D4: when the stream ends remotely and no close frame came, `streamCloseTracker` prints "stream ended
   unexpectedly without a close frame; reconnect" on stderr after the events received, and exits 1.
   - A scanner error from `bufio.ErrTooLong` is reported as the local error it is, never as a remote end.

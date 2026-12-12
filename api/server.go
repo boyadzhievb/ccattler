@@ -862,7 +862,7 @@ func (apiServer *Server) handleWatch(responseWriter http.ResponseWriter, request
 	responseWriter.Header().Set("Connection", "keep-alive")
 	flusher.Flush()
 
-	streamWatchEventsAsSSE(watchContext, eventChannel, responseWriter, flusher, streamFilter)
+	streamWatchEventsAsSSE(watchContext, eventChannel, responseWriter, flusher, newWatchEventStream(responseWriter, flusher, streamFilter))
 }
 
 // validateWatchRequest checks the watch prefix and that the writer can
@@ -900,93 +900,6 @@ func (apiServer *Server) openWatchStream(watchContext context.Context, prefix st
 	}
 	eventChannel, watchError := apiServer.factStore.Watch(watchContext, prefix, store.WatchOption{Prefix: true})
 	return eventChannel, nil, watchError
-}
-
-// isMissedEventsSignal reports whether event says the watch lost events: the
-// store's overflow or compaction, or the multiplexer's missedEventsSignal.
-func isMissedEventsSignal(event store.Event) bool {
-	return event.Type == store.EventOverflow || event.Type == store.EventCompacted
-}
-
-// errTeamWatchChannelClosed ends a team stream whose store watch closed
-// while the request was still open: later events would be lost.
-var errTeamWatchChannelClosed = errors.New("the store watch closed")
-
-// streamWatchEventsAsSSE reads events from the watch channel and writes them
-// as Server-Sent Events until the channel closes or the request context ends.
-// A nil streamFilter is a cluster-scope stream: it skips missed-event
-// signals. A team stream asks its filter for every event (owner changes move
-// visibility from the next event on, D12) and ends with the close frame when
-// events may have been missed or a lookup failed (M296 D5).
-func streamWatchEventsAsSSE(requestContext context.Context, eventChannel <-chan store.Event, responseWriter http.ResponseWriter, flusher http.Flusher,
-	streamFilter *tenant.TeamStreamFilter) {
-	for {
-		select {
-		case <-requestContext.Done():
-			return
-		case event, open := <-eventChannel:
-			if !open {
-				if streamFilter != nil && requestContext.Err() == nil {
-					endTeamWatchStream(responseWriter, flusher, errTeamWatchChannelClosed)
-				}
-				return
-			}
-			deliver, admitError := admitWatchEvent(requestContext, event, streamFilter)
-			if admitError != nil {
-				endTeamWatchStream(responseWriter, flusher, admitError)
-				return
-			}
-			if deliver {
-				writeWatchEventAsSSE(responseWriter, flusher, event)
-			}
-		}
-	}
-}
-
-// admitWatchEvent decides whether event is delivered: a cluster stream
-// delivers every readable fact event; a team stream also needs its filter's
-// yes, and returns the filter's error when the stream must end.
-func admitWatchEvent(requestContext context.Context, event store.Event, streamFilter *tenant.TeamStreamFilter) (bool, error) {
-	if streamFilter == nil {
-		return !isMissedEventsSignal(event) && isReadableFactKey(event.Fact.Key), nil
-	}
-	visible, admitError := streamFilter.AdmitEvent(requestContext, event)
-	return visible && isReadableFactKey(event.Fact.Key), admitError
-}
-
-// endTeamWatchStream logs why a team stream ends and sends the close frame,
-// so the client sees a forced end, never a normal end of stream: "visibility
-// changed" for a changed instance attribution (M296 D9), otherwise "events
-// may have been missed" (D5).
-func endTeamWatchStream(responseWriter http.ResponseWriter, flusher http.Flusher, endCause error) {
-	closeReason := streamClosedEventsMayBeMissed
-	if errors.Is(endCause, tenant.ErrTeamStreamVisibilityChanged) {
-		closeReason = streamClosedVisibilityChanged
-	}
-	logging.Default().Info("team watch stream ended", "reason", string(closeReason), "detail", endCause.Error())
-	writeSSECloseFrame(responseWriter, flusher, closeReason)
-}
-
-// writeWatchEventAsSSE writes one fact event as an SSE data line.
-func writeWatchEventAsSSE(responseWriter http.ResponseWriter, flusher http.Flusher, event store.Event) {
-	eventType := "put"
-	if event.Type == store.EventDelete {
-		eventType = "delete"
-	}
-	watchEvent := struct {
-		Type     string `json:"type"`
-		Key      string `json:"key"`
-		Value    string `json:"value"`
-		Revision int64  `json:"revision"`
-	}{
-		Type:     eventType,
-		Key:      event.Fact.Key,
-		Value:    string(event.Fact.Value),
-		Revision: event.Fact.Revision,
-	}
-	eventBytes, _ := json.Marshal(watchEvent)
-	_, _ = fmt.Fprintf(responseWriter, "data: %s\n\n", eventBytes)
-	flusher.Flush()
 }
 
 // restartInstanceRequest is the JSON body for POST /api/restart.
@@ -1480,29 +1393,17 @@ func (apiServer *Server) handleAuditFollow(responseWriter http.ResponseWriter, r
 	responseWriter.Header().Set("Connection", "keep-alive")
 	flusher.Flush()
 
-	for {
-		select {
-		case <-request.Context().Done():
-			return
-		case event, open := <-eventChannel:
-			if !open {
-				return
-			}
-			if event.Type == store.EventDelete {
-				continue
-			}
+	streamWatchEventsAsSSE(watchContext, eventChannel, responseWriter, flusher, factEventStream{kind: factStreamAuditFollow,
+		writeEvent: func(requestContext context.Context, event store.Event) error {
 			var entry security.AuditEntry
-			if unmarshalErr := json.Unmarshal(event.Fact.Value, &entry); unmarshalErr != nil {
-				continue
+			if event.Type == store.EventDelete || json.Unmarshal(event.Fact.Value, &entry) != nil {
+				return nil // a delete or an entry that does not decode is skipped
 			}
-			if !matchesAuditFilter(request.Context(), entry, filterPrincipal, filterAction, sinceTime, filterDenied, tenantFilter) {
-				continue
+			if matchesAuditFilter(requestContext, entry, filterPrincipal, filterAction, sinceTime, filterDenied, tenantFilter) {
+				writeSSEDataLine(responseWriter, flusher, entry)
 			}
-			entryBytes, _ := json.Marshal(entry)
-			_, _ = fmt.Fprintf(responseWriter, "data: %s\n\n", entryBytes)
-			flusher.Flush()
-		}
-	}
+			return nil
+		}})
 }
 
 // resolveAuditTenantFilter returns the tenant the requesting principal may
@@ -1652,29 +1553,17 @@ func (apiServer *Server) handleEventStream(responseWriter http.ResponseWriter, r
 	responseWriter.Header().Set("Connection", "keep-alive")
 	flusher.Flush()
 
-	for {
-		select {
-		case <-request.Context().Done():
-			return
-		case storeEvent, open := <-eventChannel:
-			if !open {
-				return
-			}
-			if storeEvent.Type == store.EventDelete {
-				continue
-			}
+	streamWatchEventsAsSSE(watchContext, eventChannel, responseWriter, flusher, factEventStream{kind: factStreamEvents,
+		writeEvent: func(_ context.Context, storeEvent store.Event) error {
 			var systemEvent types.SystemEvent
-			if err := json.Unmarshal(storeEvent.Fact.Value, &systemEvent); err != nil {
-				continue
+			if storeEvent.Type == store.EventDelete || json.Unmarshal(storeEvent.Fact.Value, &systemEvent) != nil {
+				return nil // a delete or an event that does not decode is skipped
 			}
-			if serviceFilter != "" && !strings.Contains(systemEvent.Target, serviceFilter) {
-				continue
+			if serviceFilter == "" || strings.Contains(systemEvent.Target, serviceFilter) {
+				writeSSEDataLine(responseWriter, flusher, systemEvent)
 			}
-			eventBytes, _ := json.Marshal(systemEvent)
-			_, _ = fmt.Fprintf(responseWriter, "data: %s\n\n", eventBytes)
-			flusher.Flush()
-		}
-	}
+			return nil
+		}})
 }
 
 // handleDiff serves POST /api/diff, accepting DSL configuration and returning

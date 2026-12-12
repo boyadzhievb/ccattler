@@ -56,7 +56,7 @@ func TestTeamWatchEndsOnIdleStoreAfterMissedEvents(t *testing.T) {
 	streamEnded := make(chan struct{})
 	go func() {
 		defer close(streamEnded)
-		streamWatchEventsAsSSE(ctx, eventChannel, writer, writer, streamFilter)
+		streamWatchEventsAsSSE(ctx, eventChannel, writer, writer, newWatchEventStream(writer, writer, streamFilter))
 	}()
 	for heldIndex := range idleTeamWatchChannelCapacity {
 		select {

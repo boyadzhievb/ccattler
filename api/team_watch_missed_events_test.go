@@ -62,7 +62,7 @@ func runTeamStream(ctx context.Context, eventChannel <-chan store.Event, writer 
 	streamFilter := tenant.NewTeamStreamFilter([]string{"payments"}, ownerMemo, tenant.NewInstanceAttributionMemo(factStore))
 	go func() {
 		defer close(streamEnded)
-		streamWatchEventsAsSSE(ctx, eventChannel, writer, writer, streamFilter)
+		streamWatchEventsAsSSE(ctx, eventChannel, writer, writer, newWatchEventStream(writer, writer, streamFilter))
 	}()
 	return streamEnded
 }
