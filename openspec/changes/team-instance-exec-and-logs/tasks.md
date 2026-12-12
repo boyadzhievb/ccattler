@@ -360,8 +360,13 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
 
 ## 3. Close
 
-- [ ] 3.1 Lint: `gofmt -l` clean; `go vet` and `golangci-lint run`, with and without `--build-tags
+- [x] 3.1 Lint: `gofmt -l` clean; `go vet` and `golangci-lint run`, with and without `--build-tags
   etcd_integration`, 0 issues; ShellCheck clean on the changed scripts.
+  - Result (main session, 2026-12-12, on b33dc04; run.sh again on b17c368):
+    - `gofmt -l` over every Go directory: 0 files.
+    - `go vet ./...`: exit 0.
+    - `golangci-lint run` and `golangci-lint run --build-tags etcd_integration`: 0 issues each.
+    - `shellcheck run.sh run_selftest.sh`: clean.
 - [ ] 3.2 Main-session check:
   - every section 1 test fails on the base (as recorded) and passes on HEAD, with commands and results;
   - full `go test -race -short -count=1 -timeout=15m -tags etcd_integration ./...` with `ETCD_BIN` (etcd 3.5.16,
@@ -369,6 +374,25 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
   - `run_selftest.sh`;
   - the replay case run through `ssh bojan@localhost` against a Deploy run of HEAD passes;
   - the CI push runs on the last commit are green.
+  Main-session results so far (2026-12-12):
+  - **Section 1 tests on HEAD** (`scratchpad/m311/verify-section1.sh` on 56456d9): all 10 PASS. The base failures
+    are recorded under 1.1–1.10. Also `go test -race -skip <new tests> ./api/` ok, and the existing proxy tests ok.
+    The 2.9 test passes on HEAD (b33dc04) and fails on the base for its 16 authorized sub-cases, as recorded under
+    2.9.
+  - **Full suite** on b33dc04 with `ETCD_BIN` (etcd 3.5.16, SHA-256 b414b27a…ccc checked): exit 1. Every package
+    ok except `integration`, with two failures:
+    - `TestE2EScriptsHaveNoPipedGrepQuiet` is an M311 defect: `run.sh:203` piped `yq` into `grep -qF '{{registry}}'`.
+      Fixed in b17c368 (lead-developer, here-string plus bash string replacement). `go test -count=1 -run
+      '^TestE2EScriptsHaveNoPipedGrepQuiet$' ./integration/`: ok.
+    - `TestStatefulServiceThreeInstancesOrderedStartup` ("timed out waiting for: postgres-0 created", 25.06 s) is
+      the known test bug M293, which fails without a code change. M311 touches no controller, store, runtime or
+      integration code (`git diff --stat f06bf38..HEAD` on those paths: empty). Recorded in milestones.md (d2428b1,
+      with a possible link to M313), not rerun.
+  - **`run_selftest.sh`** on b17c368: 35/35 PASS.
+  - **Still open:**
+    - the CI push runs, after the user's push;
+    - the replay case on HEAD. It runs inside the full Deploy Testbed run of 3.4, the one dispatch of the
+      milestone ("no staged verification"), so it is checked there, after the review.
 - [ ] 3.3 Independent review (CLAUDE.md):
   - `code-reviewer` for correctness against this design: D1's decision and its single body, D2's binding, D3's end
     with no frame, no change on the cluster path;
