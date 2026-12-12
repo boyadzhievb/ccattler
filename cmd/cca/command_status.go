@@ -483,9 +483,18 @@ func streamContainerLogs(instanceID string, logsConfig logsCommandConfig) bool {
 		return false
 	}
 
-	_, _ = io.Copy(os.Stdout, httpResponse.Body)
+	// A read error after the 200 is a cut stream (re-authorization end or a lost
+	// connection, M311 D3); only a clean end (EOF) counts as streamed.
+	if _, copyError := io.Copy(os.Stdout, httpResponse.Body); copyError != nil {
+		fmt.Fprintln(os.Stderr, logStreamEndedUnexpectedlyMessage)
+		return false
+	}
 	return true
 }
+
+// logStreamEndedUnexpectedlyMessage is printed when the server cuts a log
+// stream after the 200; it says only what the CLI knows.
+const logStreamEndedUnexpectedlyMessage = "log stream ended unexpectedly; reconnect"
 
 // executeStatusCommand queries GET /api/status?all=true of a running ccattler
 // server and prints the cluster status as text. The server applies the caller's
