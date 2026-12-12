@@ -301,6 +301,19 @@ in CI). Stream tests stall an HTTP reader the way `api/TestTeamWatchEndsOnIdleSt
   `TestControlPlaneRestart_NoDataLoss` needed no record). Log: scratchpad/m310/t32_full.log.
 - [ ] 3.3 Main-session check: every section 1 test is run on the base (fails) and on HEAD (passes), with the commands
   and results recorded. CI push runs on the last commit are green.
+  Main-session check (2026-12-12, HEAD 06b2761; the push runs follow on the user's push):
+  - **On HEAD:** the section 1 script (handoff `m310/verify-section1.sh`, run as a copy writing to this session's
+    scratchpad) gives all 12 exit 0 with 0 FAIL lines: the 11 section 1 tests and
+    `TestStreamCommandsReportServerClose`.
+  - **Full suite:** `go test -race -short -count=1 -timeout=15m -tags etcd_integration ./...` with ETCD_BIN (etcd
+    3.5.16, SHA-256 checked) gives exit 0, 21 packages ok, no FAIL.
+  - **On the base:** the 11 tests' failures were checked at 1.12. Only 1.5 changed since, by the harness fix d282c65.
+    Script `scratchpad/m310/check-1.5-base.sh` makes a temporary worktree at 3172875 (0 production files differing
+    from a33164f), applies only d282c65's api diff, and runs `TestEventStreamsEndOnStoreMarker -race`. Every sub-case
+    shown fails with "stayed open 2s after the store's … marker, with no close frame" and "delivered facts [0 1], want
+    only fact 0" (api_stream_missed_events_test.go:153, :159). The worktree is removed afterwards.
+  - Removed symbols are gone: no `ErrTeamStreamMissedEvents`, `deliverEvent` or `admitWatchEvent` in the Go
+    sources.
 - [ ] 3.4 Independent review (CLAUDE.md):
   - `code-reviewer` for correctness against this design: D1's single-sender rule and lock order, retirement, no
     goroutine leak, every stream's end.
