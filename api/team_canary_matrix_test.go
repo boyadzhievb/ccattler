@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strings"
 	"testing"
@@ -52,6 +53,19 @@ var canaryRouteClassification = map[string]canaryRouteClass{
 	"/api/enroll": canaryPublic, "/.well-known/openid-configuration": canaryPublic, "/oidc/jwks": canaryPublic,
 	"/metrics": canaryPublic,
 }
+
+// canaryDebugEndpointClassification classifies every endpoint of the agent
+// debug proxy (nodeDebugEndpointRules) for the team reader (M311 D5): exec
+// and logs follow the instance's owner, the node-level endpoints stay
+// cluster-only. An endpoint missing here fails the matrix until classified.
+var canaryDebugEndpointClassification = map[string]canaryRouteClass{
+	"logs": canaryTeamVisible, "exec": canaryTeamVisible,
+	"containers": canaryClusterOnly, "images": canaryClusterOnly, "stats": canaryClusterOnly, "images/pull": canaryClusterOnly,
+}
+
+// canaryDebugNodeID is the node the canary instances are placed on, where
+// the matrix's recording agent answers.
+const canaryDebugNodeID = "node-1"
 
 // Canary name stems: each tenant's (and the platform's) objects carry one,
 // so a leak is recognisable in any body.
@@ -219,6 +233,7 @@ func TestTeamReaderCanaryMatrixOverEveryRoute(t *testing.T) {
 			}
 		}
 	}
+	assertTeamDebugEndpoints(t, apiServer, rawStore, testServer.URL)
 	assertTeamVisibleReads(t, testServer.URL)
 	assertClusterReaderSeesPaymentsEvent(t, clusterReaderServer.URL)
 	assertTeamStreams(t, testServer.URL, clusterReaderServer.URL, rawStore)
@@ -245,6 +260,103 @@ func assertEveryClassifiedRouteIsRegistered(t *testing.T, registeredRoutes []str
 	}
 }
 
+// assertTeamDebugEndpoints checks every debug proxy endpoint against its
+// class, through a recording agent on canaryDebugNodeID that echoes the
+// instance it receives, so a leak would carry the canary name.
+func assertTeamDebugEndpoints(t *testing.T, apiServer *Server, rawStore store.StateStore, serverURL string) {
+	t.Helper()
+	debugAgent := &recordingDebugAgent{}
+	startLoopbackDebugAgent(t, rawStore, canaryDebugNodeID, debugAgent)
+	// Granted only here, after the route sweep, so the sweep's exec probe still meets a reader without it.
+	apiServer.apiAuthorizer.Grant("user:"+canaryReader, security.CapabilityWorkloadExec, security.TeamScope("payments"))
+	endpointNames := make([]string, 0, len(nodeDebugEndpointRules))
+	for endpointName := range nodeDebugEndpointRules {
+		endpointNames = append(endpointNames, endpointName)
+	}
+	sort.Strings(endpointNames)
+	for classifiedEndpoint := range canaryDebugEndpointClassification {
+		if _, isRule := nodeDebugEndpointRules[classifiedEndpoint]; !isRule {
+			t.Errorf("debug endpoint %s is classified in canaryDebugEndpointClassification but not in nodeDebugEndpointRules", classifiedEndpoint)
+		}
+	}
+	for _, endpointName := range endpointNames {
+		endpointClass, classified := canaryDebugEndpointClassification[endpointName]
+		switch {
+		case !classified:
+			t.Errorf("debug endpoint %s is not classified in canaryDebugEndpointClassification", endpointName)
+		case endpointClass == canaryClusterOnly:
+			assertClusterOnlyDebugEndpoint(t, serverURL, endpointName, debugAgent)
+		default:
+			assertTeamVisibleDebugEndpoint(t, serverURL, endpointName, debugAgent)
+		}
+	}
+}
+
+// assertClusterOnlyDebugEndpoint: the team reader gets 401 or 403, no
+// canary, and the agent receives nothing.
+func assertClusterOnlyDebugEndpoint(t *testing.T, serverURL string, endpointName string, debugAgent *recordingDebugAgent) {
+	t.Helper()
+	method := nodeDebugEndpointRules[endpointName].method
+	requestsBefore := len(debugAgent.recordedRequests())
+	code, body := canaryRequestWithBody(t, serverURL, method, nodeDebugPathPrefix+canaryDebugNodeID+"/"+endpointName, `{"image":"nginx:1.27"}`)
+	if code != http.StatusUnauthorized && code != http.StatusForbidden {
+		t.Errorf("%s debug endpoint %s (cluster-only) answered the team reader %d, want 401 or 403", method, endpointName, code)
+	}
+	if agentRequests := debugAgent.recordedRequests()[requestsBefore:]; len(agentRequests) != 0 {
+		t.Errorf("debug endpoint %s (cluster-only) reached the agent: %+v", endpointName, agentRequests)
+	}
+	if leaked := leakedCanaries(body); len(leaked) > 0 {
+		t.Errorf("debug endpoint %s answered with canaries %v", endpointName, leaked)
+	}
+}
+
+// canaryDebugInstances lists every canary instance: each stem's service
+// instance and job instance.
+func canaryDebugInstances() []string {
+	var instanceIDs []string
+	for _, stem := range []string{canaryPayments, canaryFrontend, canaryPlatform} {
+		instanceIDs = append(instanceIDs, stem+"-svc-0", stem+"-job-0")
+	}
+	return instanceIDs
+}
+
+// canaryDebugRequest returns the path and body of an exec or logs request
+// for instanceID on canaryDebugNodeID, as the CLI sends them.
+func canaryDebugRequest(endpointName string, instanceID string) (string, string) {
+	endpointPath := nodeDebugPathPrefix + canaryDebugNodeID + "/" + endpointName
+	if endpointName == "exec" {
+		execBody, _ := json.Marshal(map[string]any{"instance_id": instanceID, "args": []string{"hostname"}})
+		return endpointPath, string(execBody)
+	}
+	return endpointPath + "?" + url.Values{"instance": {instanceID}}.Encode(), ""
+}
+
+// assertTeamVisibleDebugEndpoint: for every canary instance, the payments
+// service instance is answered by the agent; every other instance (job
+// instances are not attributed, M296) gets 403 and reaches no agent; no
+// answer holds a frontend or platform canary.
+func assertTeamVisibleDebugEndpoint(t *testing.T, serverURL string, endpointName string, debugAgent *recordingDebugAgent) {
+	t.Helper()
+	method := nodeDebugEndpointRules[endpointName].method
+	for _, instanceID := range canaryDebugInstances() {
+		requestPath, requestBody := canaryDebugRequest(endpointName, instanceID)
+		requestsBefore := len(debugAgent.recordedRequests())
+		code, body := canaryRequestWithBody(t, serverURL, method, requestPath, requestBody)
+		agentRequests := debugAgent.recordedRequests()[requestsBefore:]
+		if instanceID == canaryPayments+"-svc-0" {
+			if code != http.StatusOK || !strings.Contains(body, `"instance":"`+instanceID+`"`) {
+				t.Errorf("%s %s: the payments reader got %d %s, want the agent's answer for %s", method, requestPath, code, body, instanceID)
+			}
+		} else if code != http.StatusForbidden || len(agentRequests) != 0 {
+			t.Errorf("%s %s: answered %d (agent requests %+v), want 403 and no agent request", method, requestPath, code, agentRequests)
+		}
+		// A refused instance is echoed in the 403 message: the reader's own input is no leak.
+		if leaked := leakedCanaries(strings.ReplaceAll(body, instanceID, "")); len(leaked) > 0 {
+			t.Errorf("%s %s answered with canaries %v: %s", method, requestPath, leaked, body)
+		}
+	}
+}
+
 // assertClusterReaderSeesPaymentsEvent is the event/ positive control for
 // plain reads: the cluster reader gets the payments event from the same
 // state read that shows the team reader nothing.
@@ -261,9 +373,15 @@ func assertClusterReaderSeesPaymentsEvent(t *testing.T, clusterReaderURL string)
 // deadline, and returns the status and the body read so far.
 func canaryRequest(t *testing.T, serverURL string, method string, requestPath string) (int, string) {
 	t.Helper()
+	return canaryRequestWithBody(t, serverURL, method, requestPath, `{"service":"probe","name":"probe"}`)
+}
+
+// canaryRequestWithBody is canaryRequest with the given request body.
+func canaryRequestWithBody(t *testing.T, serverURL string, method string, requestPath string, requestBody string) (int, string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), canaryStreamDeadline)
 	defer cancel()
-	request, _ := http.NewRequestWithContext(ctx, method, serverURL+requestPath, strings.NewReader(`{"service":"probe","name":"probe"}`))
+	request, _ := http.NewRequestWithContext(ctx, method, serverURL+requestPath, strings.NewReader(requestBody))
 	response, requestError := http.DefaultClient.Do(request)
 	if requestError != nil {
 		t.Errorf("%s %s: %v", method, requestPath, requestError)

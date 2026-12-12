@@ -41,7 +41,8 @@ type debugProxyFixture struct {
 	observedMutex  sync.Mutex           // observedMutex guards lastObserved.
 	lastObserved   observedAgentRequest // lastObserved is the most recent request at the stub agent.
 	apiAuthorizer  *security.APIAuthorizer
-	agentCallCount int // agentCallCount counts requests that reached the stub agent.
+	agentCallCount int                  // agentCallCount counts requests that reached the stub agent.
+	debugAgent     *recordingDebugAgent // debugAgent records every request (body included) and answers it (M311).
 }
 
 // agentKeyPairIssuer issues the stub agent's serving key pair from the
@@ -89,7 +90,7 @@ func newDebugProxyFixtureWithAgentKeyPair(t *testing.T, agentKeyPair agentKeyPai
 	clusterRoots := x509.NewCertPool()
 	clusterRoots.AppendCertsFromPEM(certificateAuthority.CACertificatePEM())
 
-	fixture := &debugProxyFixture{}
+	fixture := &debugProxyFixture{debugAgent: &recordingDebugAgent{}}
 	stubAgent := httptest.NewUnstartedServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
 		fixture.observedMutex.Lock()
 		fixture.agentCallCount++
@@ -100,8 +101,7 @@ func newDebugProxyFixtureWithAgentKeyPair(t *testing.T, agentKeyPair agentKeyPai
 			clientCN:      request.TLS.PeerCertificates[0].Subject.CommonName,
 		}
 		fixture.observedMutex.Unlock()
-		responseWriter.Header().Set("Content-Type", "application/json")
-		_, _ = responseWriter.Write([]byte(`{"node_id":"worker-1"}`))
+		fixture.debugAgent.ServeHTTP(responseWriter, request)
 	}))
 	stubAgent.TLS = &tls.Config{
 		Certificates: []tls.Certificate{agentKeyPair(certificateAuthority)},
@@ -139,16 +139,21 @@ func (fixture *debugProxyFixture) publishDebugAddress(t *testing.T, nodeID strin
 // serveAs sends a request through the API handler as user principalName with
 // a bearer token, and returns the recorded response.
 func (fixture *debugProxyFixture) serveAs(principalName string, method string, requestPath string) *httptest.ResponseRecorder {
-	var requestBody *strings.Reader
+	requestBody := ""
 	if method == http.MethodPost {
-		requestBody = strings.NewReader(`{"instance_id":"inst-1","args":["hostname"]}`)
-	} else {
-		requestBody = strings.NewReader("")
+		requestBody = `{"instance_id":"inst-1","args":["hostname"]}`
 	}
-	request := httptest.NewRequest(method, requestPath, requestBody)
+	return fixture.serveAsPrincipal(security.Principal{Kind: security.PrincipalKindUser, Name: principalName}, method, requestPath, requestBody)
+}
+
+// serveAsPrincipal sends a request with requestBody through the API handler
+// as principal (its attributes included), with a bearer token, and returns
+// the recorded response.
+func (fixture *debugProxyFixture) serveAsPrincipal(principal security.Principal, method string, requestPath string, requestBody string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, requestPath, strings.NewReader(requestBody))
 	request.Header.Set("Authorization", "Bearer user-secret-token")
-	principalContext := security.WithPrincipalStruct(request.Context(), security.Principal{Kind: security.PrincipalKindUser, Name: principalName})
-	principalContext = security.WithPrincipal(principalContext, "user:"+principalName)
+	principalContext := security.WithPrincipalStruct(request.Context(), principal)
+	principalContext = security.WithPrincipal(principalContext, string(principal.Kind)+":"+principal.Name)
 	recorder := httptest.NewRecorder()
 	fixture.apiServer.Handler().ServeHTTP(recorder, request.WithContext(principalContext))
 	return recorder
