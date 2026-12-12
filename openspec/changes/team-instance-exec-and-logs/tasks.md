@@ -334,7 +334,7 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
   - Before the last commit: `go test -race -count=1 ./api/ ./cmd/cca/ ./tenant/ ./agent/ ./types/` all ok; section 1
     tests with `-race -count=3` all PASS every run (log: `handoff/m311/section2_results.md`). `gofmt -l` clean,
     `golangci-lint run` and `--build-tags etcd_integration`: 0 issues.
-- [ ] 2.9 Write `api/TestInvalidInstanceIDIsCheckedAfterAuthorizationAndBeforeLookup`. This was added by the
+- [x] 2.9 Write `api/TestInvalidInstanceIDIsCheckedAfterAuthorizationAndBeforeLookup`. This was added by the
   user's decision of 2026-12-12 (authorization before input validation, design.md), and covers the two new spec
   scenarios for an invalid instance ID.
   - Authorized callers, a payments member and a cluster-scope user: every instance mapping and service owner read
@@ -345,6 +345,18 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
   Verify on the base production code: a temporary worktree at 64f4ef0 with only this test file added. It must fail
   on the authorized-caller sub-cases; the no-grant sub-cases may pass there, which is recorded. Remove the worktree
   with `git worktree remove`. On HEAD it must pass, with `-race -count=3`.
+  - Written in `api/node_debug_invalid_instance_test.go` (32 sub-cases: 4 callers × exec/logs × 4 IDs). The lookup
+    store fails the mapping key of every invalid and seeded instance, the owner key of checkout, web and admin, and
+    scans of `observed/instance/` and `desired/service/`.
+  - Base (worktree at 64f4ef0 with only this file, `go test -race -count=1 -v -run
+    '^TestInvalidInstanceIDIsCheckedAfterAuthorizationAndBeforeLookup$' ./api/`): FAIL, 16 failed, 16 passed.
+    - All 16 authorized sub-cases fail: paydev (8) `HTTP 403 ... denied capability "workload.exec" at scope
+      "cluster"`; opsdev (8) reach the agent with the invalid ID, e.g. `agent received [{path:/debug/exec ...
+      body:{"args":["hostname"],"instance_id":""} ...}], want no request`, and answer 200.
+    - All 16 no-grant and node.read-only sub-cases pass there (403, nothing forwarded), as allowed.
+    - The worktree was removed with `git worktree remove --force` (forced because of the untracked test file).
+  - HEAD (56456d9 production code): `-race -count=3` PASS on all three runs. `gofmt -l` clean; `golangci-lint run`,
+    with and without `--build-tags etcd_integration`: 0 issues. No production code changed.
 
 ## 3. Close
 
