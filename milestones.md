@@ -280,6 +280,12 @@ default, WordPress as an option.
     `design/graphs/CI_GRAPH.md` and `design/TESTING.md`.
 - **Estimate, not measured:** 2–4 more minutes per push run. The checks give the three services 5 minutes to
   answer, and the job timeout is 45 minutes.
+- **The hourly health check follows** (user idea, 2026-12-12: "point test cluster check CI to y510p testbed"). My
+  reading: `health-check.yml` (hourly, runner `deploy`, the m4800 deploy cluster) moves to `y510p`, the push
+  cluster that will run WordPress. To settle at the proposal:
+  - y510p runs the LAN cluster or the HA set, never both. During HA runs the check must skip, not fail.
+  - The check shares the single y510p runner with push runs, so it queues behind them.
+  - Whether the m4800 deploy cluster still needs its own check between manual runs.
 - **Out of scope:** Airflow on push, and the Deploy Testbed workloads.
 
 To be proposed as an OpenSpec change after M311.
@@ -1395,6 +1401,7 @@ After the bundles: M264, M302, M300, then M281.
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
 | M310 — API Watch Streams Hide Missed Events | 310 | Bug fix (found proposing M305, 2026-12-11): the API watch multiplexer sent its missed-events signal only with the next event, and cluster-scope `/api/watch` and `/api/events?follow` dropped the signal, so `cca watch` and event followers continued silently after losing events; the API streams now report the gap to the client. |
 | M311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances | 311 | Bug fix (filed 2026-12-11): the node debug proxy checked every capability at cluster scope, so `workload.exec` and `workload.read` granted to a team did nothing for `cca exec` and `cca logs`; exec and logs are now checked at the instance's team scope, and node-level debug endpoints stay cluster-only. |
+| M312 — The Push Run Deploys No Real Application | 312 | Testbed (filed 2026-12-12): the E2E push run deployed only whoami, so no real application ran on push; WordPress (MariaDB, WordPress, nginx through the VIP and the TLS gate) now runs with whoami on the push cluster, and the hourly cluster health check watches that cluster. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
 | M242 — Names the DSL Accepts Are Refused Elsewhere | 242 | Bug fix (found in the M238 reviews): names the configuration language accepts for services and jobs (dots, colons, underscores, uppercase) produced instance IDs that secret delivery and the container runtime refused; one naming rule is now enforced when a configuration is applied. |
