@@ -368,46 +368,46 @@
     - "role grant user:adv-teamexec --capability workload.exec --scope team/payments"
   capture_token: [adv-teamdebug, adv-teamexec]
   files:
-    - path: /tmp/adv-team-debug.cca
+    - path: /tmp/adv-teamx-debug.cca
       content: |
-        service adv-td-pay {
+        service adv-tdx-pay {
             image "{{registry}}/nginx:1.27"
             instances 1
             owner payments
         }
-        service adv-td-front {
+        service adv-tdx-front {
             image "{{registry}}/nginx:1.27"
             instances 1
             owner frontend
         }
     # Applied in cleanup: nothing keeps running after the case.
-    - path: /tmp/adv-team-debug-stop.cca
+    - path: /tmp/adv-teamx-debug-stop.cca
       content: |
-        service adv-td-pay {
+        service adv-tdx-pay {
             image "{{registry}}/nginx:1.27"
             instances 0
             owner payments
         }
-        service adv-td-front {
+        service adv-tdx-front {
             image "{{registry}}/nginx:1.27"
             instances 0
             owner frontend
         }
   steps:
-    - command: "apply /tmp/adv-team-debug.cca"
+    - command: "apply /tmp/adv-teamx-debug.cca"
       as: adv-admin
       expect_exit: 0
     - command: "get instances"
       as: adv-admin
       retry_seconds: 180
       expect_exit: 0
-      capture: {name: PAY_CONTAINER, pattern: "^[[:space:]]*(adv-td-pay-[0-9a-f]{10})[[:space:]]+1/1[[:space:]]+running([[:space:]]|$)"}
+      capture: {name: PAY_CONTAINER, pattern: "^[[:space:]]*(adv-tdx-pay-[0-9a-f]{10})[[:space:]]+1/1[[:space:]]+running([[:space:]]|$)"}
     - command: "get instances"
       as: adv-admin
       retry_seconds: 180
       expect_exit: 0
-      capture: {name: FRONT_CONTAINER, pattern: "^[[:space:]]*(adv-td-front-[0-9a-f]{10})[[:space:]]+1/1[[:space:]]+running([[:space:]]|$)"}
-    - command: "logs adv-td-pay"
+      capture: {name: FRONT_CONTAINER, pattern: "^[[:space:]]*(adv-tdx-front-[0-9a-f]{10})[[:space:]]+1/1[[:space:]]+running([[:space:]]|$)"}
+    - command: "logs adv-tdx-pay"
       as: adv-teamdebug
       expect_exit: 0
       must_contain: ["${PAY_CONTAINER}"]
@@ -425,7 +425,7 @@
       expect_exit: 1
       must_not_contain: ["^ok[[:space:]]*$"]
   cleanup:
-    - "apply /tmp/adv-team-debug-stop.cca"
+    - "apply /tmp/adv-teamx-debug-stop.cca"
     - "user delete adv-teamdebug"
     - "user delete adv-teamexec"
 
