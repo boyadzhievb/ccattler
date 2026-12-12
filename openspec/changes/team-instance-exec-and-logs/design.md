@@ -226,3 +226,8 @@ Read only. M311 writes no fact, so there is no change budget or transaction limi
   - the ordinal-ID reuse accepted as a residual.
 - Implementation starts only after the user's go on this proposal. Section 1's tests are shown failing on the base
   first (the stop point at task 1.13).
+- **2026-12-12, the user's go on this proposal for section 1** ("yes").
+  - Before the go, the user was told two things: D3 option A had been taken from the plan approval, and log follows
+    take no stream slot (recorded under Risks).
+  - No change was asked for, so D3 option A stands.
+  - The go covers section 1 only. Section 2 waits for the stop point (1.13).
