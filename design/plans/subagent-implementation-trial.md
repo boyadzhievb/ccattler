@@ -82,3 +82,14 @@ Findings:
 - Cost per token differs between models (Opus costs more than Sonnet); the token counts above are not costs.
 
 Preliminary recommendation (before the third arm): implement well-specified OpenSpec changes (tasks with failing tests named) with the `lead-developer` subagent on Sonnet at high effort; keep proposals, decisions, testbed work, diagnosis, review handling and releases in the main session; send rework back to the same subagent (SendMessage keeps its context). Debugging and investigations stay in the main session. Pending the user's decision.
+
+### Decision (user, 2026-12-13): `lead-developer` moves to Sonnet
+
+M311 task 3.4 (round 1 rework) was implemented twice, side by side, by `lead-developer` on Opus 5.5 and on Sonnet
+5.5, both effort medium, each in its own worktree from the same commit. At API list prices: Sonnet $2.62 / 12.7 min /
+67 model calls, Opus $9.05 / 18.6 min / 127 calls. Both passed the main session's rerun of gofmt, vet, golangci-lint
+(both tag sets) and `go test -race`; both fixed the 12 Lows; both missed the same two cases (a child that detaches
+from the exec escapes the containerd process-tree kill; on nerdctl only the host client is killed). The quality
+difference was small. The user chose Sonnet's branch (d7f5169) for M311 and Sonnet for `lead-developer` from now
+on; `code-reviewer` and `security-audit` stay on Opus, effort high. One run each: the cost gap is reliable, the
+quality ranking is not.
