@@ -826,6 +826,10 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
       - `m311-rework3-mutations.sh ac4ecbd`: all four mutations now FAIL. `abandoned-signals` fails with "the
         abandoned sweep sent 1 signals after the stop returned: [{processID:330 … signal:19}]". No worktree
         is left behind.
+    - Round 3, an exception to the limit of two review rounds (the user's go 2026-12-13, option A): `code-reviewer`
+      and `security-audit`, scoped to 8f26357 and ac4ecbd. Rework 3 changed how processes are found (link
+      filter) and how they are killed (the pidfd held from SIGSTOP to SIGKILL), and both fall under the required
+      focused security review. Reports go to `handoff/m311/review3_{correctness,security}.md`.
   - **Lint and suite:** `gofmt -l`, `go vet ./...`, `golangci-lint run` (also `--build-tags etcd_integration`), the
     full suite with `ETCD_BIN`. Record commands and results.
 - [ ] 3.6 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
