@@ -184,7 +184,7 @@ func makeFIFO(t *testing.T, name string) string {
 
 // addControlProcess adds the newer process that holds the exec's real FIFO for writing next to the first
 // process, so a routine that signals nothing fails every descriptor case. It returns the FIFO's path.
-func addControlProcess(t *testing.T, builder *procTreeBuilder) {
+func addControlProcess(t *testing.T, builder *procTreeBuilder) string {
 	t.Helper()
 	execPipe := makeFIFO(t, "exec-pipe")
 	builder.hold(descriptorShimProcessID, 10, execPipe, descriptorReadOnlyFlags)
@@ -192,6 +192,7 @@ func addControlProcess(t *testing.T, builder *procTreeBuilder) {
 	builder.addProcess(descriptorControlProcess, "yes", descriptorInitProcessID, descriptorControlProcess, descriptorTestNewerTicks+100,
 		"ns-container", "")
 	builder.hold(descriptorControlProcess, 1, execPipe, descriptorWriteOnlyFlags)
+	return execPipe
 }
 
 // requireSignalledSet fails unless exactly the wanted processes were signalled and the incompleteness matches.

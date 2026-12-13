@@ -6,6 +6,7 @@ package runtime
 import (
 	"context"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -101,20 +102,28 @@ func TestContainerdStopNeverWaitsForABlockedSweep(t *testing.T) {
 	const stopDeadline = 300 * time.Millisecond
 	const returnSlack = 3 * time.Second
 	builder := newProcTreeBuilder(t)
-	addControlProcess(t, builder)
+	execPipe := addControlProcess(t, builder)
 	originalStat := descriptorStat
 	var sweep *execProcessSweep
 	releaseStat := make(chan struct{})
 	var releaseOnce sync.Once
 	wakeSweep := func() { releaseOnce.Do(func() { close(releaseStat) }) }
 	var blockStat atomic.Bool
+	blockedStat := make(chan struct{}) // closed when the sweep is blocked inside its second pass
+	var blockedOnce sync.Once
+	var lateProcessStats atomic.Int32 // lateProcessStats counts descriptor stats of the process added while the sweep is blocked
+	lateProcessPrefix := "/" + strconv.Itoa(descriptorSecondProcessID) + "/fd/"
 	t.Cleanup(func() {
 		wakeSweep() // wake the abandoned sweep, then wait until it ended before the stub goes away
 		<-sweep.exited
 		descriptorStat = originalStat
 	})
 	descriptorStat = func(path string, statBuffer *syscall.Stat_t) error {
+		if strings.Contains(path, lateProcessPrefix) {
+			lateProcessStats.Add(1)
+		}
 		if blockStat.Load() {
+			blockedOnce.Do(func() { close(blockedStat) })
 			<-releaseStat
 		}
 		return originalStat(path, statBuffer)
@@ -133,6 +142,7 @@ func TestContainerdStopNeverWaitsForABlockedSweep(t *testing.T) {
 
 	startTime := time.Now()
 	sweep.start()
+	<-blockedStat // the first stat of pass 2 is the shim's, so no process is listed yet and a later one will be
 	terminator.completeStop(startTime.Add(stopDeadline), sweep, true)
 	if elapsed := time.Since(startTime); elapsed > stopDeadline+returnSlack {
 		t.Errorf("the stop took %v with a blocked sweep, want about %v", elapsed, stopDeadline)
@@ -154,10 +164,18 @@ func TestContainerdStopNeverWaitsForABlockedSweep(t *testing.T) {
 			t.Errorf("process %d was stopped before the sweep blocked and never received SIGKILL (killed: %v)", stoppedID, killed)
 		}
 	}
+	// While the sweep is blocked, a newer process joins the exec's pipe. It is a member the woken sweep would
+	// stop if it were not abandoned.
+	builder.addProcess(descriptorSecondProcessID, "yes", descriptorInitProcessID, descriptorSecondProcessID, descriptorTestNewerTicks,
+		"ns-container", "")
+	builder.hold(descriptorSecondProcessID, 1, execPipe, descriptorWriteOnlyFlags)
 	signalsAtReturn := len(signaller.signalled())
 	wakeSweep()
 	<-sweep.exited
-	if signalsAfterWake := len(signaller.signalled()); signalsAfterWake != signalsAtReturn {
-		t.Errorf("the abandoned sweep sent %d more signals after it woke up", signalsAfterWake-signalsAtReturn)
+	if lateProcessStats.Load() == 0 {
+		t.Errorf("the woken sweep never read the late process: the check below would pass vacuously")
+	}
+	if signalsAfterWake := signaller.signalled()[signalsAtReturn:]; len(signalsAfterWake) != 0 {
+		t.Errorf("the abandoned sweep sent %d signals after the stop returned: %+v", len(signalsAfterWake), signalsAfterWake)
 	}
 }
