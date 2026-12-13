@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	// execRuntimeRequestTimeout bounds one request to the runtime (status, kill, delete) during a stop.
-	execRuntimeRequestTimeout = 5 * time.Second
+	// execDeleteTimeout bounds the runtime's delete of a stopped exec, which blocks while a writer holds the pipe.
+	// Worst case of the stop path: execCleanupDeadline 5 s + one poll overshoot 20 ms + execOutputReleaseTimeout
+	// 1 s + this 2 s = 8.02 s, under the 10 s return bound.
+	execDeleteTimeout = 2 * time.Second
 	// execOutputReleaseTimeout bounds the wait for the copy goroutines after the agent closed its stream ends.
 	execOutputReleaseTimeout = time.Second
 )
@@ -49,6 +51,13 @@ func (stopSequence *execStopSequence) start(run func()) {
 		defer close(stopSequence.finished)
 		run()
 	}()
+}
+
+// hasStarted reports whether a sequence was launched.
+func (stopSequence *execStopSequence) hasStarted() bool {
+	stopSequence.mutex.Lock()
+	defer stopSequence.mutex.Unlock()
+	return stopSequence.started
 }
 
 // await waits for the launched sequence to return; it returns at once when none was launched.

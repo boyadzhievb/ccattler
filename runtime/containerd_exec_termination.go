@@ -10,6 +10,7 @@ package runtime
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -22,7 +23,8 @@ import (
 // execOutputWatcher reports when containerd's copy of an exec's streams ended and can close the agent's ends.
 type execOutputWatcher struct {
 	processIO cio.IO        // processIO is the exec's stream copy
-	copyDone  chan struct{} // copyDone is closed when both streams reached EOF
+	copyDone  chan struct{} // copyDone is closed when the copy ended: by EOF on both streams, or by release
+	released  atomic.Bool   // released is true when the agent closed its stream ends first; that end is not an EOF
 }
 
 // startExecOutputWatcher waits for the stream copy in a goroutine that ends with the copy.
@@ -38,6 +40,12 @@ func startExecOutputWatcher(processIO cio.IO) *execOutputWatcher {
 // release closes the agent's stream ends, so no reader waits for an EOF that never comes, and waits a
 // bounded time for the copy goroutines to end.
 func (outputWatcher *execOutputWatcher) release() {
+	select {
+	case <-outputWatcher.copyDone:
+		return // the copy already ended by itself
+	default:
+	}
+	outputWatcher.released.Store(true)
 	outputWatcher.processIO.Cancel()
 	releaseTimer := time.NewTimer(execOutputReleaseTimeout)
 	defer releaseTimer.Stop()
@@ -47,19 +55,31 @@ func (outputWatcher *execOutputWatcher) release() {
 	}
 }
 
+// reachedEOF reports whether the copy ended by EOF on both streams; a copy that ended because the agent
+// released its stream ends is never an EOF.
+func (outputWatcher *execOutputWatcher) reachedEOF() bool {
+	select {
+	case <-outputWatcher.copyDone:
+		return !outputWatcher.released.Load()
+	default:
+		return false
+	}
+}
+
 // containerdExecTerminator stops one containerd exec: on both the output limit and the caller's cancellation.
 type containerdExecTerminator struct {
-	task           containerd.Task    // task is the container's running task; its PID is the init
-	execProcess    containerd.Process // execProcess is the exec being stopped
-	outputWatcher  *execOutputWatcher // outputWatcher watches and releases the exec's streams
-	outputCapture  *execOutputCapture // outputCapture receives the cleanup state
-	stopContext    context.Context    // stopContext carries the containerd namespace and outlives the caller's cancellation
-	marker         string             // marker is the exec's CCA_EXEC_ID value
-	execStartTicks uint64             // execStartTicks is the boot-clock time before the exec started
-	stopSequence   *execStopSequence  // stopSequence runs the stop once and lets the exec wait for it
-	processMutex   sync.Mutex         // processMutex guards the two recorded fields below
-	processID      int                // processID is the exec's first process as the runtime reported it after the start
-	processTicks   uint64             // processTicks is that process's start time, read right after the start
+	task            containerd.Task    // task is the container's running task; its PID is the init
+	execProcess     containerd.Process // execProcess is the exec being stopped
+	outputWatcher   *execOutputWatcher // outputWatcher watches and releases the exec's streams
+	outputCapture   *execOutputCapture // outputCapture receives the cleanup state
+	stopContext     context.Context    // stopContext carries the containerd namespace and outlives the caller's cancellation
+	marker          string             // marker is the exec's CCA_EXEC_ID value
+	execStartTicks  uint64             // execStartTicks is the boot-clock time before the exec started
+	cleanupDeadline time.Duration      // cleanupDeadline bounds the cleanup; execCleanupDeadline in production
+	stopSequence    *execStopSequence  // stopSequence runs the stop once and lets the exec wait for it
+	processMutex    sync.Mutex         // processMutex guards the two recorded fields below
+	processID       int                // processID is the exec's first process as the runtime reported it after the start
+	processTicks    uint64             // processTicks is that process's start time, read right after the start
 }
 
 // requestStop starts the stop sequence once without blocking the caller (the output copy or a cancelled context).
@@ -92,18 +112,20 @@ func (terminator *containerdExecTerminator) runningRuntimeProcess(requestContext
 	return processID, processTicks
 }
 
-// awaitOutputEnd waits until the exec's streams ended, its stop sequence finished, or the cleanup deadline
-// passed without EOF. In the last case the stream ends are released and, with no stop sequence running, the
-// cleanup is recorded incomplete: an end without EOF is never reported as success.
+// awaitOutputEnd waits until the exec's streams ended or its stop sequence finished. While a sequence runs
+// it neither releases the streams nor records a state: the bounded sequence owns both. With no sequence, an
+// end without EOF after the cleanup deadline releases the streams and is recorded incomplete, never success.
 func (terminator *containerdExecTerminator) awaitOutputEnd() {
-	deadlineTimer := time.NewTimer(execCleanupDeadline)
+	deadlineTimer := time.NewTimer(terminator.cleanupDeadline)
 	defer deadlineTimer.Stop()
 	select {
 	case <-terminator.outputWatcher.copyDone:
 	case <-terminator.stopSequence.finished:
 	case <-deadlineTimer.C:
-		terminator.outputCapture.setCleanup(types.ExecCleanupIncomplete)
-		terminator.outputWatcher.release()
+		if !terminator.stopSequence.hasStarted() {
+			terminator.outputCapture.setCleanup(types.ExecCleanupIncomplete)
+			terminator.outputWatcher.release()
+		}
 	}
 	terminator.stopSequence.await()
 }
@@ -111,7 +133,7 @@ func (terminator *containerdExecTerminator) awaitOutputEnd() {
 // run is the stop sequence: signal the termination set, ask the runtime to kill the exec, wait for EOF and
 // for the set to be gone until the deadline, release the streams when EOF did not come, and record the state.
 func (terminator *containerdExecTerminator) run() {
-	deadline := time.Now().Add(execCleanupDeadline)
+	deadline := time.Now().Add(terminator.cleanupDeadline)
 	cleanupContext, cancelCleanup := context.WithDeadline(terminator.stopContext, deadline)
 	defer cancelCleanup()
 	processesRemain, knownIncomplete := func() bool { return false }, false
@@ -119,10 +141,15 @@ func (terminator *containerdExecTerminator) run() {
 		processesRemain, knownIncomplete = terminator.terminateProcessSet(cleanupContext)
 	}
 	_ = terminator.execProcess.Kill(cleanupContext, syscall.SIGKILL)
-	streamsDone, processesGone := awaitExecCleanup(deadline, terminator.outputWatcher.copyDone, processesRemain)
-	if !streamsDone {
-		terminator.outputWatcher.release()
-	}
+	terminator.finishCleanup(deadline, processesRemain, knownIncomplete)
+}
+
+// finishCleanup waits for EOF and for the set to be gone until deadline, releases the streams when EOF did
+// not come, and records the state. Only a real EOF counts: a copy ended by a release does not.
+func (terminator *containerdExecTerminator) finishCleanup(deadline time.Time, processesRemain func() bool, knownIncomplete bool) {
+	_, processesGone := awaitExecCleanup(deadline, terminator.outputWatcher.copyDone, processesRemain)
+	terminator.outputWatcher.release()
+	streamsDone := terminator.outputWatcher.reachedEOF()
 	terminator.outputCapture.setCleanup(classifyExecCleanup(execProcessInspectionSupported, knownIncomplete, streamsDone, processesGone))
 }
 

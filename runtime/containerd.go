@@ -1012,7 +1012,7 @@ func (containerdRuntime *ContainerdRuntime) execInContainer(ctx context.Context,
 	}
 	defer func() {
 		// The stream ends are closed before this runs when the cleanup needed it; the delete itself is bounded.
-		deleteContext, cancelDelete := context.WithTimeout(context.WithoutCancel(namespacedCtx), execRuntimeRequestTimeout)
+		deleteContext, cancelDelete := context.WithTimeout(context.WithoutCancel(namespacedCtx), execDeleteTimeout)
 		defer cancelDelete()
 		_, _ = execProcess.Delete(deleteContext)
 	}()
@@ -1026,7 +1026,7 @@ func (containerdRuntime *ContainerdRuntime) execInContainer(ctx context.Context,
 	if outputCapture != nil {
 		terminator = &containerdExecTerminator{task: task, execProcess: execProcess, outputWatcher: startExecOutputWatcher(execProcess.IO()),
 			outputCapture: outputCapture, stopContext: context.WithoutCancel(namespacedCtx), marker: marker,
-			execStartTicks: execStartTicks, stopSequence: newExecStopSequence()}
+			execStartTicks: execStartTicks, cleanupDeadline: execCleanupDeadline, stopSequence: newExecStopSequence()}
 		outputCapture.setStopFunction(terminator.requestStop)
 		stopCancellationWatch := context.AfterFunc(ctx, terminator.requestStop)
 		defer func() {
