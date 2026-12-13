@@ -731,6 +731,49 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
     container isolation, what a tenant command can make the agent signal, no selection without an association);
     `code-reviewer` on correctness and the patterns review against design/Anti-pattern.md. Each finding recorded as
     fixed or rejected with its reason.
+    - Round 2, 2026-12-13, on 6911a6c..6c9eee4 (Opus, high; Codex unavailable until 2026-12-18). Reports are in
+      `handoff/m311/review2_{security,correctness,patterns}.md`.
+      - `security-audit`: PASS, no finding.
+        - It reported one precondition, not as a finding: the rule "drop a pipe an older process or the init
+          writes" needs every writer's descriptors to be readable. I checked this in the code:
+          `selectExecTerminationSet` (exec_termination.go:373) never reads `snapshot.uncertain`. If inspection of
+          an older writer or the init fails, that writer is missing from `pipeWriters`, and a newer writer of its
+          pipe is signalled. The auditor's scratch test shows it: signalled [300 310], want [300].
+        - The new test breaks only a newer process's fdinfo (exec_termination_descriptor_test.go:275), so this
+          case is not covered.
+        - Not reachable today: the agent runs as root with CAP_SYS_PTRACE, so only a vanished process or
+          descriptor fails, and that case is handled correctly. It becomes reachable if M276's capability limits
+          remove CAP_SYS_PTRACE.
+        - Decision pending with the user.
+      - `code-reviewer`, correctness: REQUEST CHANGES, one Medium. Confirmed by code path; not reproduced (no NFS
+        or FUSE here).
+        - The stop sweep stats every descriptor of every container process (`listDescriptorKeys` →
+          `readFIFOKey`, exec_termination.go:240 and :219). The stat follows the fd link to the open file. On a
+          hard-mounted NFS volume (`--storage-backend nfs`) with the server unreachable, it blocks without limit.
+        - Path: `context.AfterFunc(ctx, requestStop)` (containerd.go:1031), which every containerd capture has,
+          probes included → `run` → `terminateProcessSet` → sweep. `awaitOutputEnd` then waits in
+          `stopSequence.await()` (containerd_exec_termination.go:130) without limit, and `execProcess.Kill` is
+          never reached.
+        - Impact:
+          - The exec call never returns, which breaks the 10 s return bound.
+          - A timed-out exec probe blocks `ExecuteProbePass`, which loops over the node's instances in order
+            (agent/probes.go:124), so every probe on the node stops.
+          - If the block comes after the first SIGSTOP pass, the processes stopped there stay frozen.
+        - Attribution: the base sweep read only `/proc/<pid>/stat`. d60fc20 added the descriptor stats and the
+          environ read (`processHasMarker`). Reading environ needs the target's mmap lock, so it carries the same
+          class of risk.
+      - `code-reviewer`, patterns: APPROVE, eight Lows (recorded, not fixed unless asked).
+        1. The sweep setup is repeated in the two terminators, and `func() bool { return false }` appears 3 times.
+        2. `readFIFOKey` duplicates `readFileKey` apart from the mode check.
+        3. A literal `2` for the /proc/uptime decimals (exec_termination.go:126).
+        4. `execProcessSweep` is a middleman, acceptable as written.
+        5. `TestContainerdCleanupNeverCompleteWithoutEOF` orders its steps with `time.Sleep`. If the goroutine is
+           more than about 60 ms late, the test passes without reaching the path it guards (checked in the code).
+        6. Two /proc fixture builders encode the same stat line format.
+        7. The graphs leave out `recordRuntimeProcess`/`runningRuntimeProcess`, `finishCleanup`, containerd's
+           `Kill` step, and `awaitOutputEnd`'s no-sequence branch.
+        8. Style: test struct fields without comments, abbreviated receivers, capitalized fields in
+           `execTerminationIdentity`.
   - **Lint and suite:** `gofmt -l`, `go vet ./...`, `golangci-lint run` (also `--build-tags etcd_integration`), the
     full suite with `ETCD_BIN`. Record commands and results.
 - [ ] 3.6 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
