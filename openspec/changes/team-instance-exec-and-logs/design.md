@@ -468,3 +468,34 @@ Read only. M311 writes no fact, so there is no change budget or transaction limi
     add to the output the agent retains." and "The agent SHALL NOT signal such a process, and SHALL report the
     cleanup state it observes." Both restate D6.
   - D6 records the design.
+- **2026-12-13, the user's decision on the unattributable writer (option A).** On base containerd the unmarked
+  writer of `UnattributableProcessesUntouched` ended although nothing selected it, so the scenario's "still running"
+  could not hold. The user, verbatim in substance: the unattributable writer may terminate through SIGPIPE when the
+  exec output pipe is closed, but the agent must never signal it. Allowed: the agent releases its readers and
+  deletes the exec, the runtime closes the pipe, and the writer receives SIGPIPE because no reader remains. Not
+  allowed: the agent sends SIGTERM, SIGKILL or another termination signal to a process it cannot reliably attribute
+  to the exec. Keeping the writer alive would make the agent retain the exec and its resources until the container
+  stops, an avoidable leak that conflicts with the cleanup design.
+  - The limitation stays explicit: the agent does not guarantee termination of unattributable processes; it
+    guarantees that it does not deliberately kill them.
+  - The test records the writer's exit status inside the container (a wrapping shell writes `$?` to a file) and
+    passes only on 141 (SIGPIPE). It fails on any other signal, on a missing status, and on a writer still running
+    when the bound ends, which means a pipe that was never released. Option B (keep the writer alive by not
+    deleting the exec) was rejected.
+  - **Bound, main session's measurement (VM, 2026-12-13):** through nerdctl, after the client is killed, the writer
+    was still blocked in `anon_pipe_write` at 3 s and had ended with 141 about 10 s after the kill, in three of three
+    runs; the runtime closes the pipe, the agent sends nothing. The scenario's 30 s bound is three times that.
+    Through containerd the agent closes the FIFOs and deletes the exec itself, so the pipe closes at the return.
+- **2026-12-13, the user's decision on the still-running unattributable exec on nerdctl (option A; B2 stays
+  rejected).** The rerun on base showed case 2 (`env -i sh -c 'yes; …'`) blocked in `anon_pipe_write` after 30 s on
+  nerdctl. The exec's first process still runs, so the runtime keeps the exec and its pipe; nerdctl cannot identify
+  it once the marker is removed and cannot delete the exec through its CLI. The writer can therefore stay blocked
+  until the container stops, which the approved attribution limitation already covers.
+  - Case 1 (the first process has exited) keeps the strict rule on both runtimes: status 141 within 30 s.
+  - Case 2 on nerdctl: the agent does not signal the writer; it stays blocked or exits with 141 if the runtime
+    closes the pipe on its own; the test records it as the documented attribution limitation, not as cleanup;
+    stopping the container removes the writer and leaves no process or container behind.
+  - Cleanup states stay honest: this case never reports complete while the writer is alive. The 4 MiB bound and the
+    termination of processes that can be attributed are unchanged.
+  - Two test corrections approved: removing the status file must succeed before each case, so case 1's status can
+    never satisfy case 2; the 30 s window starts the instant the capture returns.

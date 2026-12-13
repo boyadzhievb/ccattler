@@ -122,17 +122,23 @@ agent retains.
 A process that can no longer be attributed to the exec through the available runtime PID, marker, session or
 output-pipe identities is outside the termination guarantee. M311 does not guarantee termination of such processes.
 They remain subject to the container's configured resource controls and lifetime. The agent SHALL NOT signal such a
-process, and SHALL report the cleanup state it observes.
+process, and SHALL report the cleanup state it observes. It MAY end by SIGPIPE when its output pipe closes.
 
 #### Scenario: A process that can no longer be attributed is not guessed at
 - **GIVEN** a running test container on each real runtime, and a `yes` started in it outside any exec
-- **WHEN** debug exec runs `sh -c 'setsid env -i yes & exit 0'` (the first process is gone and the writer has no
-  marker), and in a second case `env -i yes` (the first process clears its own marker)
-- **THEN** in the first case, on both runtimes, the unmarked writer is still running, cleanup is reported incomplete
-  within 10 seconds, the output stays at 4 MiB marked truncated, and no capture goroutine is left. In the second
-  case containerd stops the command through its runtime PID with cleanup complete; nerdctl, which reports no PID,
-  leaves it running and reports cleanup incomplete. The `yes` outside the exec is running in every case. The test
-  records each survivor as the documented limitation and removes it itself
+- **WHEN** debug exec runs `sh -c 'setsid env -i sh -c "yes; echo \$? >/tmp/writer-status" & exit 0'` (the first
+  process is gone and the writer has no marker), and in a second case `env -i sh -c 'yes; echo $? >/tmp/writer-status'`
+  (the first process clears its own marker); the wrapping shell records the writer's exit status in the container
+- **THEN** in the first case, on both runtimes, cleanup is reported incomplete within 10 seconds, the output stays at
+  4 MiB marked truncated, and no capture goroutine is left. The agent sends the unmarked writer no signal: it is never
+  stopped, and within 30 seconds of the return it has ended with status 141 (SIGPIPE) because its output pipe has no
+  reader left. The test fails if the writer is still running then (stuck on a pipe that was never released), if it
+  ended by any other signal, or if no status was recorded. In the second case containerd stops the command through its
+  runtime PID with cleanup complete. nerdctl, which reports no PID, reports cleanup incomplete; its first process
+  still runs, so the runtime keeps the pipe and nerdctl cannot delete the exec. For 30 seconds from the return that
+  writer is never stopped or signalled, and it either stays blocked writing to the pipe or ends with status 141. The
+  `yes` outside the exec is running in every case. The test records each survivor as the documented limitation, not
+  as cleanup. At the end it stops the container and checks that no process of the container and no container remain
 - Test: `runtime/TestContainerdRuntimeConformance` and `runtime/TestContainerRuntimeConformanceWithNerdctl`
   (sub-case `ExecTermination/UnattributableProcessesUntouched`; Linux test VM)
 

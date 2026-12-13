@@ -558,6 +558,85 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
     each sub-case: FAIL with its cause, or PASS with why it is a guard. `NewSessionRedirectEscapes` and
     `UnattributableProcessesUntouched` record each survivor as the documented limitation, never as a termination.
     **Stop here for the user's review before any product code.**
+    - **Recorded 2026-12-13 (main session).**
+      - Spec, design and proposal: commit a35f8fc; `openspec validate --strict` valid.
+      - Test code was written by lead-developer, uncommitted in the main tree. It was built on base 68ee17b with a
+        test-only shim (types and empty stubs, no behaviour) in a scratch worktree; `cmp` shows the main tree's and
+        the shim's test files identical.
+    - **Main-session verification of the tests.** Three gaps were found and fixed in a lead-developer rework:
+      - V1: where cleanup is reported complete, the processes are now checked once right after the return. Before,
+        the test polled for up to 5 s, which the replaced containerd check did not.
+      - V2: the capture-goroutine check in `UnattributableProcessesUntouched` now runs while the survivor still
+        runs. Before, it ran after the test killed the survivor, which hid a blocked reader.
+      - V3: `reused pid` and `unanchored session` each gained an associated process that must be killed. Before,
+        they passed on a routine that signals nothing.
+    - **VM run on base.** Setup:
+      - binary built with `CGO_ENABLED=0 GOOS=linux go test -c ./runtime/` from the shim;
+      - run as root on cca-containerd-test (containerd 2.2.2, runc 1.4.0, nerdctl 2.0.3), with no cca process
+        on the VM;
+      - `-test.run 'TestContainerdRuntimeConformance/ExecTermination|TestContainerRuntimeConformanceWithNerdctl'`;
+      - result: both tests FAIL (containerd 53.5 s, nerdctl 81.2 s); every sub-case FAILs.
+    - **containerd** (cleanup is "" in every sub-case):
+      - `SameSessionWriters`: FAIL on the cleanup state only; base's tree kill stops a live root's processes.
+      - `NewSessionPipeHolders`: FAIL. `setsid yes & exit 0` also took 12.0 s: the root is gone, so nothing is
+        stopped at the limit, and the call ends at the caller's 10 s deadline plus the 2 s copy grace.
+      - `ConcurrentExecIsolation`: FAIL. Exec A took 12.2 s. Afterwards A's processes were gone, B kept writing and
+        the main process kept logging.
+      - `NewSessionRedirectEscapes`: FAIL on the cleanup state only. The foreground `yes` is gone; `yes escaped`
+        runs and is not stopped (the documented limitation).
+      - `UnattributableProcessesUntouched`, case 1: FAIL. It took 12.1 s, and the unmarked `yes` was gone, which
+        contradicts the scenario's "still running". Base has no code that selects it. It most likely died when the
+        exec's pipe lost its reader (the copy grace closes the FIFOs, then `execProcess.Delete` runs); this is
+        inferred, the exit cause was not recorded. Decided by the user the same day, option A (design.md, last
+        decision): the writer may end by SIGPIPE, never by an agent signal; the scenario and the test were amended.
+        Rerun of the amended sub-case on base, 2026-12-13 (same shim and VM; log `m311-3.5-base-unattributable`):
+        - containerd: case 1 FAILs on the cleanup state and 12.1 s. The writer's recorded status was 141, so it did
+          end by SIGPIPE, which confirms the inference above. Case 2 FAILs on the cleanup state only.
+        - nerdctl: case 1 FAILs on the cleanup state only; status 141 within the bound. Case 2 FAILs on the cleanup
+          state and on "still running after 30s: stuck on a pipe that was never released" (`yes` in state S, wchan
+          `anon_pipe_write`). The exec's first process still runs, so the runtime keeps the exec and its pipe, and
+          nerdctl gives the agent no way to delete it. The amended scenario cannot pass here after the change;
+          that goes to the user before the test is changed again.
+        - Main-session verification of the rework: the commands and the 141-only check match the scenario. Two
+          gaps are left for the next rework: the `rm -f` of the status file ignores its error (a 141 left over from
+          case 1 would pass case 2), and the 30 s bound starts after the first checks rather than at the return.
+        - Decided by the user the same day, option A for nerdctl case 2 (design.md, last decision; B2 stays
+          rejected); the spec scenario was amended and the two gaps were approved as corrections. Rework 2
+          (lead-developer, test code only): the status file's removal must succeed and leave no status; the 30 s
+          window starts when the capture returns; on nerdctl, case 2 allows a writer that is never stopped and, at
+          the window's end, has either ended with 141 or still waits in `pipe_write`, logged as the documented
+          limitation; at the end of case 2 the test records the container's host processes by PID namespace, stops
+          the container, and requires that none of them remains and that `Status` returns `ErrNotFound`.
+        - Main-session verification of rework 2: matches the amended scenario; the safety-net `removeProcesses`
+          after the stop uses the tolerant listing and cannot fail. One gap: the stop check passed vacuously when
+          the host scan recorded nothing. Rework 3: fatal on an empty set, the recorded PIDs logged.
+        - Rerun on base after rework 3 (log `m311-3.5-base-unattributable-3`; no cca process on the VM): containerd
+          case 1 FAILs on the cleanup state and 12.1 s, status 141 in time; case 2 FAILs on the cleanup state. nerdctl
+          case 1 FAILs on the cleanup state, status 141 in time; case 2 FAILs on the cleanup state and logs the
+          limitation (`yes` in state S, wchan `anon_pipe_write`). The stop check passed on both runtimes with 4 and 5
+          recorded host PIDs, none left after the stop. `gofmt`, `go vet` and `golangci-lint` (shim) clean;
+          `TestExecTerminationSetGuards` still FAILs.
+      - `UnattributableProcessesUntouched`, case 2: FAIL on the cleanup state only; `env -i yes` is stopped as the
+        live root.
+      - `IncompleteCleanupReported`: FAIL. It took 12.2 s.
+    - **nerdctl** (cleanup is "" in every sub-case; base stops only the client):
+      - `SameSessionWriters` and `NewSessionPipeHolders`: FAIL. Every `yes` and `sleep 600` remains at the return.
+      - `ConcurrentExecIsolation`: FAIL. A's `yes`, `yes A` and the `/proc/1/fd/1` writer remain; B and the main
+        process are fine.
+      - `NewSessionRedirectEscapes`: FAIL. The foreground `yes` remains.
+      - `UnattributableProcessesUntouched` (both cases) and `IncompleteCleanupReported`: FAIL on the cleanup state
+        only. The survivors and the bystander run.
+    - **Local** (the shim for runtime and agent; the main tree for api and cmd/cca, which compile on base):
+      - `go vet`: clean.
+      - `TestExecTerminationSetGuards`: all 5 FAIL, because the stub signals nothing.
+      - `TestContainerRuntimeDebugExecStopsAtOutputLimit`: `nerdctl` FAILs (no marker); `lima` FAILs (cleanup "",
+        no marker).
+      - `TestExecCaptureStopAtLimitPolicy`: PASS. It is unchanged and acts as a guard.
+      - `agent/TestDebugExecReportsTruncatedOutput`: the 3 truncated cases FAIL (cleanup not carried); `not
+        truncated` PASSes as a guard.
+      - `api/TestNodeDebugExecKeepsTruncatedFlag`: PASS as a guard (the proxy relays the body).
+      - `cmd/cca/TestExecReportsTruncatedOutput`: `incomplete` and `unsupported` FAIL (no state note); `complete`
+        (the existing note) and `not truncated` PASS as guards.
   - **Implementation (lead-developer, after the user's go):** D6 on both runtimes; `ExecCaptureResult` and
     `types.DebugExecResponse` carry the cleanup state; the CLI note per state; the 2 s copy grace removed.
   - **Main-session verification** (CLAUDE.md): the tests above on the change, on the VM and locally; read the code
