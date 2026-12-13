@@ -1,7 +1,8 @@
 # Tasks
 
-Milestone M311. Design: [design.md](design.md). Spec delta:
-[specs/service-ownership/spec.md](specs/service-ownership/spec.md).
+Milestone M311. Design: [design.md](design.md). Spec deltas:
+[specs/service-ownership/spec.md](specs/service-ownership/spec.md) and, from task 3.4,
+[specs/exec-output-capture/spec.md](specs/exec-output-capture/spec.md).
 
 The user approved the discovery plan on 2026-12-12 (design.md "Decisions with the user"). Implementation is
 approved only after the user's go on this proposal and the stop point (1.13). Base commit: the commit that records
