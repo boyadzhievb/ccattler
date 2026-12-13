@@ -505,6 +505,20 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
       cluster after the Deploy run of the rework: `cca exec <instance> -- yes` ends truncated, and on the worker no
       `yes` process remains and the agent's memory stays bounded;
     - lint, the full suite, and the CI push runs.
+  - **Detached-process measurement (main session, 2026-12-13, measurement only, user-approved):** containerd 2.2.2
+    on the throwaway VM (kernel 7.0.0-38), master 798f490, a scratchpad-only test (`go test -c -overlay`), debug
+    exec `StopAtLimitPolicy(4 MiB)` on a busybox container whose PID 1 is `sleep`. Three cases, clean run:
+    - `sh -c '(yes &); yes'`: 4194304 bytes, truncated, 12.15 s. The main `yes` is gone within 0.5 s. The detached
+      `yes` (reparented to PID 1) blocks in `anon_pipe_write` from 2.5 s, then dies by SIGPIPE (signal 13) when the
+      shim closes the exec pipe; it stays a zombie because PID 1 does not reap, until the container stops.
+    - `sh -c '(sleep 3600 &); yes'`: 12.14 s; the detached `sleep` survives (S, no CPU), sole holder of its pipe.
+    - `sh -c '((trap "" PIPE; while :; do echo y; done) &); yes'`: 12.18 s; the SIGPIPE-ignoring loop survives
+      after the pipe closes and runs at its full CPU limit (about 50 ticks/s for 60 s) until the container stops.
+    - Every case: `ExecCapture` waits the 2 s copy grace, then 10 s in the deferred `process.Delete`; containerd
+      logs `failed to drain exec process … io: context deadline exceeded` (the shim's 10 s drain). When a detached
+      writer filled the pipe, the shim keeps four fds on the deleted exec FIFO until the container stops.
+    - Agent memory stayed bounded (output exactly 4 MiB, no capture goroutine left). nerdctl not measured (not on
+      the VM); its stop kills only the host `nerdctl exec` process group (runtime/container.go:82-86).
 - [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run (including `team-member-debugs-own-instance`, passed).
   Record the run ID and result.
