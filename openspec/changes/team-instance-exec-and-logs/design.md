@@ -184,7 +184,12 @@ not reachable through either runtime.
     the shim's side and on the process's side (user decision 2026-12-13, V3): anonymous descriptors (epoll, eventfd,
     inotify) share one device and inode, and regular files and devices are never pipes. A descriptor whose type or
     access cannot be read never widens the set; if that leaves the selection uncertain, the cleanup is incomplete
-    (or unsupported where inspection is not available).
+    (or unsupported where inspection is not available). A descriptor is stat-ed only when its link names an
+    anonymous pipe (`pipe:[…]`), so the sweep never touches a file on a filesystem that can block; named FIFOs are
+    not candidates (user decision 2026-12-13, rework 3).
+  - **Bounded sweep:** the stop sequence never waits for the sweep past the cleanup deadline. A sweep still
+    running then is left behind, the runtime kills the exec, the streams are released and the cleanup is
+    `incomplete`; processes the sweep already stopped receive SIGKILL (user decision 2026-12-13, rework 3).
   - **Set:** the members of those sessions, every process holding one of those pipes for writing, and their
     descendants through parent links that still exist (today's containerd tree kill, kept so a probe timeout on
     containerd stops no fewer processes).
@@ -523,3 +528,20 @@ Read only. M311 writes no fact, so there is no change budget or transaction limi
      cleanup is reported incomplete or unsupported.
   - The PID-reuse, namespace and concurrent-exec protections stay mandatory. Rework 2 is separate from rework 1
     (fbbf076): its own commit and tests.
+- **2026-12-13, the user's go for rework 3: the stop sweep never blocks the exec.** Found in review round 2
+  (`code-reviewer`, Medium, confirmed by code path).
+  - The problem: the sweep stats every descriptor of every container process, and that stat reaches the open
+    file. On a hard-mounted NFS volume whose server is unreachable, it blocks without limit. The exec never
+    returns, and a timed-out exec probe stops every probe on the node. Reading a process's environ needs its
+    mmap lock and can stall the same way.
+  - The user approved my proposal ("Yes"):
+    1. A descriptor is stat-ed only when its link text names an anonymous pipe (`pipe:[…]`); reading the link
+       never touches the file. For those, requirement 1 of V3 still holds: `S_IFIFO`, matching device and inode.
+       Named FIFOs are no longer candidates; the containerd shim gives exec processes anonymous pipes.
+    2. The stop sequence never waits for the sweep past the cleanup deadline. A sweep still running then is left
+       behind: the runtime kills the exec, the streams are released, and the cleanup is reported `incomplete`. A
+       thread blocked in the kernel stays until the filesystem recovers; that cannot be cancelled. Processes the
+       sweep already stopped with SIGSTOP receive SIGKILL.
+    3. A test with a descriptor whose inspection blocks forever. It must fail on 6c9eee4 and pass on the fix.
+  - Rework 3 is separate from rework 2 (6c9eee4): its own commit and tests. The precondition from the security
+    audit (an unreadable older or init writer widens the set) is not part of it; it waits for its own decision.
