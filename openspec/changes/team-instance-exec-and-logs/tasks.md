@@ -830,6 +830,22 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
       and `security-audit`, scoped to 8f26357 and ac4ecbd. Rework 3 changed how processes are found (link
       filter) and how they are killed (the pidfd held from SIGSTOP to SIGKILL), and both fall under the required
       focused security review. Reports go to `handoff/m311/review3_{correctness,security}.md`.
+      - `security-audit`: PASS, no finding.
+        - The link filter only removes descriptors. On the real kernel, the reviewer read the link text of a
+          path containing `pipe:[`, a deleted file, a named FIFO, a memfd and a file in another mount namespace.
+          Every one starts with `/`. Only anonymous pipes read as a bare `pipe:[N]`.
+        - A held pidfd reaches only the process verified at SIGSTOP. Abandonment kills only what the sweep
+          stopped. A sweep that wakes after abandonment sends nothing, and every pidfd is closed.
+        - I checked in the code that the only callers of `signalProcess` are `execSweepControl.signal` and
+          `killStoppedLocked`, both under the control mutex that `abandon` takes.
+      - `code-reviewer`: APPROVE, no finding, Codex skipped (unavailable until 2026-12-18).
+        - Locks are always taken in the same order. No pidfd leaks. `incomplete` is read only after `terminated`
+          is closed. The abandon branch never reports `complete`. The 8.52 s bound is right.
+        - The link filter drops no candidate the old code found: the shim gives exec processes anonymous pipes.
+        - Noted, not a finding: the nerdctl path has no blocked-sweep test. In the reviewer's throwaway worktree,
+          an unbounded wait on that path still passed `./runtime/`. A comment there is also stale:
+          container_exec_termination.go:60 says "before the runtime kill below", but that path has no runtime
+          kill. I checked both in the code. Decision pending with the user.
   - **Lint and suite:** `gofmt -l`, `go vet ./...`, `golangci-lint run` (also `--build-tags etcd_integration`), the
     full suite with `ETCD_BIN`. Record commands and results.
 - [ ] 3.6 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
