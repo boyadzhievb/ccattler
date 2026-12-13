@@ -774,6 +774,45 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
            `Kill` step, and `awaitOutputEnd`'s no-sequence branch.
         8. Style: test struct fields without comments, abbreviated receivers, capitalized fields in
            `execTerminationIdentity`.
+    - Rework 3 (the user's go 2026-12-13, design.md decision entry) by `lead-developer`: 8f26357.
+      - `listDescriptorKeys` reads the link first (`descriptorReadLink`). Only `pipe:[…]` links reach
+        `descriptorStat`, so a file on a hung filesystem is never touched. Type and identity still come from the
+        stat, access from fdinfo. Both functions are package variables the tests replace.
+      - New `runtime/exec_sweep.go`: the sweep runs in its own goroutine. Every signal goes through
+        `execSweepControl` under its mutex.
+        - Both terminators wait for it with `awaitTerminated(deadline)`. If it is still running at the
+          deadline, `abandon()` sends SIGKILL to what it stopped, then the runtime kill
+          (`execRuntimeKillTimeout` 500 ms) and the release, and the cleanup is `incomplete`.
+        - The Linux signaller keeps the pidfd it verified for a SIGSTOP and uses it for the SIGKILL.
+        - `processesRemain` reads an atomic that the sweep's poll sets.
+        - Worst case 8.52 s.
+      - New tests in `runtime/exec_sweep_test.go`: `TestExecTerminationStatsOnlyAnonymousPipeLinks` and
+        `TestContainerdStopNeverWaitsForABlockedSweep`. Existing tests: assertions unchanged. A setup helper
+        `useFixtureDescriptorLinks` makes FIFO links in the recorded trees read as `pipe:[ino]`.
+    - Verification of 8f26357, 2026-12-13:
+      - Local:
+        - `gofmt -l runtime/` is empty, and `go vet ./runtime/` is clean.
+        - `golangci-lint run ./runtime/...` reports 0 issues, with and without `--build-tags etcd_integration`.
+        - The termination, cleanup and sweep tests pass with `-race -count=3`.
+        - `go test -race -count=1 ./runtime/ ./agent/ ./api/ ./cmd/cca/`: all ok.
+        - `GOOS=darwin go build ./runtime/ ./cmd/cca/`: ok.
+      - Base: the new tests need the new types, so they cannot run on 6c9eee4 itself. Instead, my script
+        `m311-rework3-mutations.sh` undoes one part of the fix at a time in a throwaway worktree:
+        - no link filter: FAIL, "8 descriptors that are not anonymous pipes were stat-ed";
+        - unbounded wait for the sweep: the test hangs (timeout 30 s);
+        - abandon kills nothing: FAIL, "process 300 … never received SIGKILL" (also 320);
+        - **an abandoned sweep still signals** (abandon check in `execSweepControl.signal` removed): **PASS**.
+          The test's "no signal after the sweep wakes" check cannot see this case. When the sweep wakes, the
+          fixture holds no new member, so there is nothing new to signal. Test gap; decision pending with the
+          user. The product code has the check (exec_sweep.go, `signal`).
+      - VM, log `m311-3.5-change4`, every ExecTermination sub-case passes on both runtimes:
+        - on containerd, `first process gone` took 7.81 s and `IncompleteCleanupReported` 7.52 s;
+        - the nerdctl case 2 limitation was logged (`yes` blocked in `anon_pipe_write`);
+        - afterwards the VM has no cca process and no container.
+      - Noted, not findings:
+        - The abandon block (about 10 lines) is repeated in `completeStop` and the nerdctl `run`.
+        - The nerdctl terminator has no blocked-sweep test.
+        - `execProcessSweep.exited` is closed in production but read only by the test.
   - **Lint and suite:** `gofmt -l`, `go vet ./...`, `golangci-lint run` (also `--build-tags etcd_integration`), the
     full suite with `ETCD_BIN`. Record commands and results.
 - [ ] 3.6 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
