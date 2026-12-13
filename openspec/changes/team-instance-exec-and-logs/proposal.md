@@ -56,6 +56,14 @@ visibility. The node-level endpoints stay cluster-only. The user approved the di
     cluster-only.
   - A new replay case runs `cca logs` and `cca exec` as a team member on the deploy cluster. It needs a
     `retry_seconds` step field in the replay runner, so a step can wait until the instance runs.
+- **Exec output is bounded in the agent** (review round 1 finding M-1; design.md, 2026-12-12 and 2026-12-13; D6).
+  Opening exec to team members must not let one team exhaust the agent's memory.
+  - Debug exec keeps at most 4 MiB of stdout and stderr, marks the response truncated, and the CLI exits 1.
+  - At the limit, on Linux runtime hosts, the agent stops the exec's original session and every process holding a
+    write end of the exec's output pipes, drains the streams within a bounded deadline, and reports whether cleanup
+    completed. A process the agent can no longer associate with the exec is outside that guarantee (spec,
+    "Known limitations").
+  - Exec probes keep a 512-byte tail and drain the rest; the exit status still decides the probe.
 
 Out of scope:
 - **Job instances at team scope.** They stay refused, as in visibility: jobs are not attributed to a tenant (M296).
@@ -101,7 +109,8 @@ How it is proven done:
 
 ### New Capabilities
 
-None.
+- `exec-output-capture`: how the agent bounds the output of debug exec and exec probes, and what debug exec stops at
+  the limit.
 
 ### Modified Capabilities
 - `service-ownership`:
@@ -118,14 +127,21 @@ None.
   function.
 - `api/stream_reauthorization.go`: a log stream is a stream request, and is ended without an SSE frame.
 - `types`: `DebugExecRequest` moves here. `agent/debug_api.go` and `cmd/cca/command_exec.go` use it.
+  `DebugExecResponse` moves here too and gains `truncated` and `cleanup`.
+- `runtime/`: `exec_capture.go` (the two capture policies), `containerd.go` and `container.go` (exec at the
+  limit), a termination routine replacing `exec_process_tree.go`, and a termination suite run against both
+  runtimes.
+- `agent/`: debug exec and exec probes name their capture policy.
 - `cmd/cca/command_status.go`: `cca logs` exits 1 on a cut stream.
 - `test/e2e/adversarial/`: the new case, and `retry_seconds` in `run.sh` with a self-test.
 - Tests in `api/` and `cmd/cca/`; `api/team_canary_matrix_test.go`.
 - Docs:
   - Flow 24 and Flow 25 in `design/runtime-invariant-flows.md`;
   - `AUTHZ_GRAPH.md` (route table row);
-  - `CALL_GRAPH.md` (Flow 24);
+  - `CALL_GRAPH.md` (Flow 24, including the exec termination routine);
+  - `EXTENSIBILITY_GRAPH.md` (capture policies);
   - `OBSERVABILITY_GRAPH.md` (logs read path);
   - `design/multi-tenancy.md`;
   - `design/threat-model.md` (T12).
-- No API shape change. The CLI sends the same exec body and logs query as before.
+- The CLI sends the same exec body and logs query as before. The exec response gains two optional fields,
+  `truncated` and `cleanup`; an older CLI ignores them.

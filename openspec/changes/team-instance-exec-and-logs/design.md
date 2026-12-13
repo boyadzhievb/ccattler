@@ -153,6 +153,69 @@ audit entries. It is out of scope by the approved plan.
     - a capture with exactly one match used by a later step, one with no match, and one with two matches;
     - a missing registry value.
 
+### D6: Terminating a debug exec at its output limit (user decision 2026-12-13, option A)
+
+Measured on containerd 2.2.2, runc 1.4.0 and nerdctl 2.0.3 (tasks 3.4): runc makes every exec's first process a
+session leader; the shim holds the read end of each exec's stdout and stderr pipe and copies them to FIFOs; orphans
+are reparented to the container's init. The containerd shim passes no cgroup to `runc exec`, so a per-exec cgroup is
+not reachable through either runtime.
+
+- **Identity.**
+  - Each exec gets a random 128-bit marker, `CCA_EXEC_ID=<hex>`, in its environment (containerd: the process spec's
+    `Env`; nerdctl: `exec -e`). The marker associates sessions and pipes with the exec; being marked alone does not
+    put a process in the termination set, so a process that leaves both the session and the pipes survives, as the
+    first limitation says. Only a match is checked; the agent never logs or keeps another variable of a tenant
+    process.
+  - The first process: containerd reports its PID (`process.Pid()`); it counts as alive only after a pidfd is opened
+    and the runtime still reports the exec running. On nerdctl it is the marked process whose parent is the shim; a
+    command that clears its own environment (`env -i yes`) is therefore not identified on nerdctl.
+  - The container: its init PID (containerd task PID, `nerdctl inspect` `.State.Pid`), the shim (the init's parent)
+    and the PID namespace (`stat` of `/proc/<init>/ns/pid`). The exec's start is recorded as boot-clock ticks
+    before the exec starts.
+- **Termination set** (inside the container's PID namespace only):
+  - **Sessions:** the first process's session while it is alive, and the session of every marked process that is
+    not its own session leader. A session ID is never reused while the session has a member, so a live member
+    anchors it against PID reuse. This can add a session a descendant created; its members are the exec's own.
+  - **Pipes:** pipes whose read end the shim holds and that an associated process (first process, marked process,
+    session member) holds for writing, on any fd. A pipe that a process older than the exec also writes is dropped,
+    so `>/proc/1/fd/1` never makes the container's log pipe the exec's. Pipes are compared by `stat` of
+    `/proc/<pid>/fd/<n>` (device and inode), never by link text; write access comes from `fdinfo` flags. A pipe inode
+    is not reused while the shim holds its read end.
+  - **Set:** the members of those sessions, every process holding one of those pipes for writing, and their
+    descendants through parent links that still exist (today's containerd tree kill, kept so a probe timeout on
+    containerd stops no fewer processes).
+  - **Never:** a process chosen by command name, by ancestry that can no longer be established, or only because it
+    runs in the container; the container's init (if it holds the pipe, cleanup is incomplete; stopping the container
+    is the agent's lifecycle decision, not exec's); processes outside the namespace (the shim, the host).
+  - **No association left:** when the limit is reached and no process associated through the runtime PID, the
+    marker, a session or an output pipe remains, the set is empty. The remaining processes are the second
+    limitation; the agent does not guess, and cleanup ends complete or incomplete by whether the streams reach EOF.
+- **Signals.** Every signal goes through `pidfd_open`; start time (stat field 22, parsed after the last `)`) and
+  namespace are checked again after the pidfd is open, then `pidfd_send_signal`. SIGSTOP is repeated until the set is
+  stable (at most `processTreeFreezePasses`), then SIGKILL.
+- **Cleanup** (`execCleanupDeadline`, a named constant, about 5 s):
+  - The agent keeps reading and discarding until both streams reach EOF. **Complete:** the set is gone and EOF
+    arrived. **Incomplete:** the deadline passed first, `/proc` could not be read, or the init holds the pipe. The
+    agent closes its ends of the streams (containerd: the FIFOs before `Delete`, which runs under a bounded
+    context; nerdctl: kills the client's process group), so no reader or goroutine waits for an EOF that never comes.
+    **Unsupported:** the runtime host is not Linux (Lima on macOS): the client is stopped as today.
+  - The 2 s grace that today ends the copy silently is removed: an end without EOF is incomplete, never success.
+  - The state is a typed value on `ExecCaptureResult` and `types.DebugExecResponse.Cleanup` (`complete`,
+    `incomplete`, `unsupported`; only with `truncated`). The CLI prints one note per state and exits 1.
+- **Per runtime.** containerd: one routine replaces `terminateExecProcessTree` on both stop paths (limit and
+  cancellation). nerdctl: the sweep runs in the container while the client keeps draining; the client then ends by
+  itself and is killed only after the deadline. nerdctl's cancellation path (probe timeout, a closed client) keeps
+  stopping only the client; that existing gap is outside M311 (see Risks).
+- **Isolation.** Another exec's processes enter the set only if a process of this exec holds that exec's pipe for
+  writing: it must have opened `/proc/<pid>/fd/<n>` of the other exec (ptrace-read access, which needs the same
+  rights that would let it kill that process) or received the fd over a socket. Forging another exec's marker only
+  makes the forger's own processes associated.
+- **Tests:** one termination suite (`runtime/exec_termination_contract_test.go`) runs against both runtimes that
+  production can select on Linux (`cmd/cca/command_agent.go`: `containerd`, `container`), as the contract-suite rule
+  requires; the simulator has no processes. The containerd sub-case `DebugExecStopsAtOutputLimit` moves into the
+  suite as `ExecTermination/SameSessionWriters`, keeping its `sh -c 'yes & yes'` command. The fixture test covers
+  what a live run cannot force (PID reuse).
+
 ## Flow
 
 Alters Flow 24 (Agent Debug API Access) in `design/runtime-invariant-flows.md`:
@@ -162,6 +225,10 @@ Alters Flow 24 (Agent Debug API Access) in `design/runtime-invariant-flows.md`:
 Flow 25's list of re-authorized streams gains `logs?follow=true`. `AUTHZ_GRAPH.md`'s route table row for
 `/api/node/debug/` changes its capability and scope columns. `CALL_GRAPH.md` Flow 24 and `OBSERVABILITY_GRAPH.md`'s
 logs read path show the new check.
+
+Flow 24 also states the exec output bound (D6): the termination set, the three cleanup states and both
+limitations. `EXTENSIBILITY_GRAPH.md` (capture policies paragraph) and `CALL_GRAPH.md` (Flow 24) show the new
+termination routine.
 
 ## Failure cases
 
@@ -180,6 +247,17 @@ logs read path show the new check.
 | Follow: credential deadline or 1 h lifetime (no expiry) | Ended, as other streams |
 | Agent unreachable or node without debug address | Unchanged: 502 or 404 after D1 allowed |
 | Instance deleted between check and agent call | The agent answers "not found", as today |
+| Debug exec passes 4 MiB, writers in the exec's session | Truncated; session and pipe holders stopped; cleanup complete |
+| A writer moved to a new session but holds the pipe | Stopped as a pipe holder; complete |
+| First process gone, a marked writer remains | Its session and pipes associated through the marker; complete |
+| A process left the session and the pipes (setsid + redirect) | Survives (first limitation); cleanup can still be complete |
+| First process gone, the writer cleared its marker (`setsid env -i yes & exit 0`) | Not associated: untouched (second limitation); the pipe stays held, so incomplete at the deadline |
+| The command clears its own marker (`env -i yes`) | containerd: stopped through its runtime PID, complete. nerdctl: no PID, untouched (second limitation), incomplete |
+| A process outside the container or the init holds the pipe | No EOF; incomplete at the deadline; readers released |
+| `/proc` unreadable on a Linux host | Client or IO stopped; incomplete |
+| Lima on macOS | Client stopped; unsupported |
+| Another exec running in the same container | Untouched unless it holds this exec's pipe |
+| A writer redirected to `/proc/1/fd/1` | The log pipe is not associated; the container's processes keep running |
 
 ## Store keys
 
@@ -210,11 +288,19 @@ Read only. M311 writes no fact, so there is no change budget or transaction limi
 - **No stream slot for log follows** (pre-existing, unchanged). A principal can hold many log follows, each with an
   agent connection. With M311 this includes team members. If wanted, it can be a separate item: log follows take a
   slot like the other streams.
+- **Processes the agent cannot associate survive** (both approved limitations). They stay inside the container's
+  resource limits and lifetime and cannot grow the agent's memory.
+- **The marker is visible to the command** (`env` shows `CCA_EXEC_ID`). It is random per exec and grants nothing.
+- **Incomplete cleanup leaves shim state:** the shim's copy goroutine and the exec FIFO stay until the last writer
+  ends or the container stops.
+- **nerdctl cancellation stops only the client** (pre-existing: probe timeout, closed `cca exec`). Proposed as its
+  own bug milestone; M311's probe decision is unchanged.
 
 ## Migration Plan
 
-- No data migration and no API shape change: the CLI already sends exactly `instance_id` and `args`, and one
-  `instance` parameter.
+- No data migration. The CLI already sends exactly `instance_id` and `args`, and one `instance` parameter.
+- The exec response gains `truncated` and `cleanup`, both optional and both new in M311, so no released agent sends
+  one without the other; an older CLI ignores them.
 - Rolling upgrade: an old agent receives a body with the same two fields. An old CLI against a new server works the
   same. A new CLI against an old server gets today's cluster-only behaviour.
 - Rollback: reverting the change restores the cluster-only check.
@@ -350,3 +436,35 @@ Read only. M311 writes no fact, so there is no change budget or transaction limi
   - **The containerd tests** run only as root with a containerd daemon, so CI skips them. The main session runs the
     compiled conformance tests as root on a deploy worker VM, on the base (must fail) and on the rework (must pass).
     The live check after the Deploy run comes on top.
+- **2026-12-13, the user's decision on exec termination (option A, with refinements).** The real-runtime
+  measurements (tasks 3.4) showed the earlier requirement unmet: nerdctl stops nothing in the container, containerd
+  only a live first process's tree. Every descendant cannot be stopped through containerd or nerdctl, so the
+  requirement now names an enforceable set: the exec's original session and every write holder of its output pipes,
+  on Linux hosts, with stated limitations. It replaces the 2026-12-12 requirement and its "the exec process and its
+  descendants are terminated" detail, the earlier text in `specs/exec-output-capture/spec.md`, and "stop the process
+  and its descendants" in the table above.
+  - **Four conditions:** isolation between concurrent execs, with PID-reuse guards; both kinds of pipe holder
+    stopped; incomplete cleanup reported distinctly, with memory and goroutines bounded; the setsid-with-redirect
+    escape tested as the limitation.
+  - The probe decision is unchanged. Tests fail on the base (68ee17b) and pass on the change, on both real runtimes;
+    the fake-nerdctl test stays for command construction. A focused security review covers discovery and kill. No
+    production code before the amended requirement, design and failing tests are reviewed.
+  - **Attribution gap (option A):** the termination mechanism acts only on processes associated with the exec
+    through a verified runtime PID or session, its unique marker, or its identifiable output pipes. Once those are
+    gone, the agent does not guess by command name, by ancestry that can no longer be established, or by the
+    container. The user's limitation, verbatim: "A process that can no longer be attributed to the exec through the
+    available runtime PID, marker, session or output-pipe identities is outside the termination guarantee. M311 does
+    not guarantee termination of such processes. They remain subject to the container's configured resource
+    controls and lifetime."
+  - **Rejected:** B1, a containerd `binary://` IO relay (a containerd-specific workaround); B2, nerdctl exec through
+    the containerd API (a substantial runtime change that does not remove every gap); C, holding M311 for per-exec
+    cgroup support that is not available.
+  - **Main session's reading, recorded for review:** descendants reached through a parent link that still exists
+    (today's containerd tree kill) count as established ancestry, so the spec lists them among the associations.
+  - **Spec layout (main session, for review):** strict validation allows at most 500 characters of text per
+    requirement and needs SHALL or MUST in each. The approved text is therefore split across six requirements in
+    its own order, with its wording unchanged. Two sentences were added only to meet the SHALL rule, one per
+    limitation requirement: "Such a process SHALL NOT delay the debug exec response beyond the cleanup deadline or
+    add to the output the agent retains." and "The agent SHALL NOT signal such a process, and SHALL report the
+    cleanup state it observes." Both restate D6.
+  - D6 records the design.

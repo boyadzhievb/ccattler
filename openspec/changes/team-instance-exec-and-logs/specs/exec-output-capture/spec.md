@@ -6,9 +6,11 @@ that no output volume can grow the agent's memory without bound, and what each c
 ## ADDED Requirements
 
 ### Requirement: Debug exec output is capped at 4 MiB
-The node agent SHALL impose a maximum of 4 MiB on the total output captured from an exec request. When output
-exceeds this limit, the agent SHALL terminate the exec process, return the captured output marked as truncated, and
-the CLI SHALL report truncation and exit non-zero.
+When combined stdout and stderr captured by debug exec exceed 4 MiB, the agent SHALL retain no more than 4 MiB of
+output, continue consuming and discarding excess output, and initiate termination of:
+- The exec command and its descendants remaining in the exec's original process session.
+- Any process holding a write end of that exec's stdout or stderr pipe, including processes that have moved into
+  another session.
 
 #### Scenario: Output below, at and above the limit
 - **GIVEN** the debug exec capture policy
@@ -19,31 +21,120 @@ the CLI SHALL report truncation and exit non-zero.
 - Test: `runtime/TestExecCaptureStopAtLimitPolicy` (sub-cases `below`, `at`, `above`, `combined streams`,
   `memory bound`)
 
-#### Scenario: The nerdctl runtime stops a process that keeps writing
-- **GIVEN** the container runtime with a test `nerdctl` command whose exec starts a background child, and both
-  write without end
+#### Scenario: The command and its same-session writers stop, on each runtime
+- **GIVEN** a running test container on each real runtime (containerd; nerdctl over the same containerd)
+- **WHEN** debug exec runs `sh -c 'yes & yes'`, `sh -c 'sleep 600 & yes'` and `sh -c 'yes & exec yes'`
+- **THEN** each returns within 10 seconds with 4 MiB marked truncated and cleanup complete; no process of the exec
+  remains in the container, and no capture goroutine is left in the test process
+- Test: `runtime/TestContainerdRuntimeConformance` and `runtime/TestContainerRuntimeConformanceWithNerdctl`
+  (sub-case `ExecTermination/SameSessionWriters`; need root, containerd and nerdctl, run on the Linux test VM)
+
+#### Scenario: Pipe holders in a new session stop, also after the first process exits
+- **GIVEN** a running test container on each real runtime
+- **WHEN** debug exec runs `sh -c 'setsid yes & exec yes'` (first process alive), and `sh -c 'setsid yes & exit 0'`
+  (first process gone before the limit)
+- **THEN** in both cases it returns within 10 seconds, truncated, cleanup complete, and no `yes` of the exec remains
+- Test: the same two tests, sub-case `ExecTermination/NewSessionPipeHolders`
+
+### Requirement: Debug exec cleanup is bounded, with process termination guaranteed on Linux hosts
+The agent SHALL drain the output streams to EOF, complete cleanup within a bounded deadline, return the captured
+output marked as truncated, and cause the CLI to report truncation and exit non-zero.
+
+The process-termination guarantee applies to Linux runtime hosts. Platforms where the agent cannot inspect the
+container's process namespace retain the bounded-output guarantee, but do not claim the same process-termination
+guarantee.
+
+#### Scenario: Cleanup that cannot finish is reported, bounded
+- **GIVEN** a running test container on each real runtime, and a process outside the container holding a write end
+  of the exec's stdout pipe
+- **WHEN** debug exec passes the limit
+- **THEN** it returns within 10 seconds with 4 MiB marked truncated and cleanup incomplete; no capture goroutine is
+  left and the capture never held more than 4 MiB
+- Test: `runtime/TestContainerdRuntimeConformance` and `runtime/TestContainerRuntimeConformanceWithNerdctl`
+  (sub-case `ExecTermination/IncompleteCleanupReported`; need root, containerd and nerdctl, run on the Linux test
+  VM)
+
+#### Scenario: The nerdctl command line and a host without process inspection
+- **GIVEN** the container runtime with a test `nerdctl` command whose exec starts a background child, both writing
+  without end, and in a second case a test `lima` command
 - **WHEN** debug exec captures its output
-- **THEN** it returns within 10 seconds with 4 MiB of output marked truncated; neither process remains, both are
-  reaped, and no capture goroutine is left
-- Test: `runtime/TestContainerRuntimeDebugExecStopsAtOutputLimit`
+- **THEN** it returns within 10 seconds with 4 MiB marked truncated; neither process remains, both are reaped, and
+  no capture goroutine is left; the exec command line carries the exec's marker variable; through `lima` the
+  cleanup is reported unsupported
+- Test: `runtime/TestContainerRuntimeDebugExecStopsAtOutputLimit` (sub-cases `nerdctl`, `lima`)
 
-#### Scenario: The containerd runtime stops a process that keeps writing
-- **GIVEN** a running test container on containerd
-- **WHEN** debug exec captures `sh -c 'yes & yes'`
-- **THEN** it returns within 10 seconds with 4 MiB of output marked truncated, no `yes` process remains in the
-  container, and the exec process is deleted
-- Test: `runtime/TestContainerdRuntimeConformance` (sub-case `DebugExecStopsAtOutputLimit`; needs root and
-  containerd, run on a deploy worker VM)
+### Requirement: Debug exec reports how its cleanup ended
+The agent SHALL report how cleanup ended: complete (the associated processes are gone and both streams reached
+EOF), incomplete (the deadline passed first; the agent then releases its readers and keeps the memory bound), or
+unsupported (a platform without process inspection). The CLI SHALL name an incomplete or unsupported cleanup
+distinctly.
 
-#### Scenario: The truncation reaches the client
+#### Scenario: The truncation and the cleanup reach the client
 - **GIVEN** a team member and a cluster-scope caller running `cca exec` against an agent whose runtime truncated the
   output
 - **WHEN** the response passes the agent, the API proxy and the CLI
-- **THEN** the agent's `types.DebugExecResponse` has `truncated: true`, the proxy delivers it unchanged, and the CLI
-  prints the output, then on stderr a note that the output was truncated at 4 MiB and the command stopped, and exits
-  1; output that was not truncated exits as before
+- **THEN** the agent's `types.DebugExecResponse` has `truncated: true` and the cleanup state, the proxy delivers both
+  unchanged, and the CLI prints the output, then on stderr a note per cleanup state, and exits 1; output that was
+  not truncated exits as before
 - Test: `agent/TestDebugExecReportsTruncatedOutput`; `api/TestNodeDebugExecKeepsTruncatedFlag`;
-  `cmd/cca/TestExecReportsTruncatedOutput` (sub-cases `truncated`, `not truncated`)
+  `cmd/cca/TestExecReportsTruncatedOutput` (sub-cases `complete`, `incomplete`, `unsupported`, `not truncated`)
+
+### Requirement: Debug exec acts only on processes associated with the exec
+The agent SHALL act only on processes it associates with the exec through a verified runtime PID or session, the
+exec's unique marker, the exec's identifiable output pipes, or a live parent link to such a process. It SHALL NOT
+select a process by its command name, by ancestry that can no longer be established, or because it runs in the same
+container. Terminating one exec SHALL NOT stop a process of another exec, or of the container itself, that was
+never associated with it.
+
+#### Scenario: Another exec and the container are not touched
+- **GIVEN** a test container whose main process writes to the container log, and a second debug exec B in it that
+  writes a line every 100 ms
+- **WHEN** debug exec A runs `sh -c '(setsid yes A &); yes >/proc/1/fd/1 & exec yes'` and passes the limit
+- **THEN** A's processes are gone; B's processes are alive and B's capture still receives new lines; the container's
+  main process and its log writers are alive
+- Test: `runtime/TestContainerdRuntimeConformance` and `runtime/TestContainerRuntimeConformanceWithNerdctl`
+  (sub-case `ExecTermination/ConcurrentExecIsolation`; Linux test VM)
+
+#### Scenario: Attribution survives PID reuse
+- **GIVEN** a recorded `/proc` tree (fixture) and a signal recorder
+- **WHEN** the termination set is built where a recorded PID now names a different process (other start time), a
+  process sits in another PID namespace, a session has no live anchor, a pipe is also written by a process older
+  than the exec, and the container's init holds the exec's pipe
+- **THEN** none of those processes is signalled; the init case reports cleanup incomplete
+- Test: `runtime/TestExecTerminationSetGuards` (sub-cases `reused pid`, `other namespace`, `unanchored session`,
+  `older pipe writer`, `container init`)
+
+### Requirement: A process that leaves the exec's session and output pipes is outside the termination guarantee
+A process that creates a new session and closes or redirects the exec output pipes is outside this termination
+guarantee. Per-exec cgroup containment would be needed to guarantee termination of every process descended from an
+exec. Such a process SHALL NOT delay the debug exec response beyond the cleanup deadline or add to the output the
+agent retains.
+
+#### Scenario: A process that leaves the session and the pipes is outside the guarantee
+- **GIVEN** a running test container on each real runtime
+- **WHEN** debug exec runs `sh -c '(setsid sh -c "exec yes escaped >/dev/null 2>&1" &); exec yes'`
+- **THEN** it returns truncated with cleanup complete; the foreground `yes` is gone; `yes escaped` is still running.
+  The test records the survivor as the documented limitation, not as a termination, and removes it itself
+- Test: `runtime/TestContainerdRuntimeConformance` and `runtime/TestContainerRuntimeConformanceWithNerdctl`
+  (sub-case `ExecTermination/NewSessionRedirectEscapes`; Linux test VM)
+
+### Requirement: A process that can no longer be attributed is outside the termination guarantee
+A process that can no longer be attributed to the exec through the available runtime PID, marker, session or
+output-pipe identities is outside the termination guarantee. M311 does not guarantee termination of such processes.
+They remain subject to the container's configured resource controls and lifetime. The agent SHALL NOT signal such a
+process, and SHALL report the cleanup state it observes.
+
+#### Scenario: A process that can no longer be attributed is not guessed at
+- **GIVEN** a running test container on each real runtime, and a `yes` started in it outside any exec
+- **WHEN** debug exec runs `sh -c 'setsid env -i yes & exit 0'` (the first process is gone and the writer has no
+  marker), and in a second case `env -i yes` (the first process clears its own marker)
+- **THEN** in the first case, on both runtimes, the unmarked writer is still running, cleanup is reported incomplete
+  within 10 seconds, the output stays at 4 MiB marked truncated, and no capture goroutine is left. In the second
+  case containerd stops the command through its runtime PID with cleanup complete; nerdctl, which reports no PID,
+  leaves it running and reports cleanup incomplete. The `yes` outside the exec is running in every case. The test
+  records each survivor as the documented limitation and removes it itself
+- Test: `runtime/TestContainerdRuntimeConformance` and `runtime/TestContainerRuntimeConformanceWithNerdctl`
+  (sub-case `ExecTermination/UnattributableProcessesUntouched`; Linux test VM)
 
 ### Requirement: Exec probe output is bounded without changing the probe result
 An exec probe SHALL keep only the last 512 bytes of its output for diagnostics and SHALL drain the rest, so the

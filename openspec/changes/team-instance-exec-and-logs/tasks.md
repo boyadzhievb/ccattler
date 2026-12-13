@@ -392,7 +392,7 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
   - **`run_selftest.sh`** on b17c368: 35/35 PASS.
   - **Still open:**
     - the CI push runs, after the user's push;
-    - the replay case on HEAD. It runs inside the full Deploy Testbed run of 3.5, the one dispatch of the
+    - the replay case on HEAD. It runs inside the full Deploy Testbed run of 3.6, the one dispatch of the
       milestone ("no staged verification"), so it is checked there, after the review.
 - [ ] 3.3 Independent review (CLAUDE.md):
   - `code-reviewer` for correctness against this design: D1's decision and its single body, D2's binding, D3's end
@@ -533,7 +533,45 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
       client is left. After the run: no container and no task, and the cleanup unit reported success.
     - So on nerdctl the approved termination does not hold even for the foreground command. The unit test passes
       because its fake nerdctl runs the command on the host (runtime/container_exec_capture_test.go).
-- [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
+- [ ] 3.5 Exec termination at the output limit (user decision 2026-12-13, option A with the attribution
+  limitation; design D6).
+  - **Spec, design and proposal (main session):** the amended requirement and both limitations are in
+    `specs/exec-output-capture/spec.md`, D6 and the decision entry in design.md, the capability in proposal.md.
+    `openspec validate team-instance-exec-and-logs --strict` passes. Record the commit.
+  - **Tests first (lead-developer, test code only, no product code):**
+    - the termination suite `runtime/exec_termination_contract_test.go`, run from
+      `TestContainerdRuntimeConformance` and a new `TestContainerRuntimeConformanceWithNerdctl` (skips without root,
+      containerd and nerdctl), sub-cases `ExecTermination/` `SameSessionWriters`, `NewSessionPipeHolders`,
+      `ConcurrentExecIsolation`, `NewSessionRedirectEscapes`, `UnattributableProcessesUntouched`,
+      `IncompleteCleanupReported`. Each sub-case creates and removes its own container, checks processes through the
+      container's `/proc`, and fails on a leftover capture goroutine. The containerd sub-case
+      `DebugExecStopsAtOutputLimit` moves into `SameSessionWriters` with its `sh -c 'yes & yes'` command kept
+      (design D6), so no recorded check is dropped;
+    - `runtime/TestExecTerminationSetGuards` on a recorded `/proc` fixture;
+    - the updated `runtime/TestContainerRuntimeDebugExecStopsAtOutputLimit` (`nerdctl`, `lima`) and
+      `cmd/cca/TestExecReportsTruncatedOutput` (`complete`, `incomplete`, `unsupported`, `not truncated`);
+      `agent/TestDebugExecReportsTruncatedOutput` and `api/TestNodeDebugExecKeepsTruncatedFlag` carry `cleanup`.
+    - Tests that need a new type (the cleanup state) compile on the base through a test-only shim in a scratch
+      worktree, as in 3.4; the report names each test that cannot and the behaviour it hides.
+  - **Tests-first results (main session):** on base 68ee17b, the termination suite on both real runtimes on the
+    Linux VM (`go test -c`, run as root; containerd 2.2.2, runc 1.4.0, nerdctl 2.0.3), the others locally. Record
+    each sub-case: FAIL with its cause, or PASS with why it is a guard. `NewSessionRedirectEscapes` and
+    `UnattributableProcessesUntouched` record each survivor as the documented limitation, never as a termination.
+    **Stop here for the user's review before any product code.**
+  - **Implementation (lead-developer, after the user's go):** D6 on both runtimes; `ExecCaptureResult` and
+    `types.DebugExecResponse` carry the cleanup state; the CLI note per state; the 2 s copy grace removed.
+  - **Main-session verification** (CLAUDE.md): the tests above on the change, on the VM and locally; read the code
+    against every requirement, both limitations and the four conditions; look for reachable cases the tests miss;
+    record findings here.
+  - **Docs:** Flow 24 in `design/runtime-invariant-flows.md`; `EXTENSIBILITY_GRAPH.md` (capture policies
+    paragraph); `CALL_GRAPH.md` (Flow 24).
+  - **Reviews:** `security-audit` focused on discovery and signalling (PID reuse, namespace checks, cross-exec and
+    container isolation, what a tenant command can make the agent signal, no selection without an association);
+    `code-reviewer` on correctness and the patterns review against design/Anti-pattern.md. Each finding recorded as
+    fixed or rejected with its reason.
+  - **Lint and suite:** `gofmt -l`, `go vet ./...`, `golangci-lint run` (also `--build-tags etcd_integration`), the
+    full suite with `ETCD_BIN`. Record commands and results.
+- [ ] 3.6 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run (including `team-member-debugs-own-instance`, passed).
   Record the run ID and result.
 
