@@ -108,7 +108,7 @@ func TestExecTerminationSetGuards(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			recordingSignaller := &recordingExecSignaller{}
-			outcome, terminateError := terminateExecProcessSet(guardProcFixtureRoot, testCase.identity, recordingSignaller)
+			outcome, terminateError := terminateExecProcessSet(buildGuardProcFixture(t), testCase.identity, recordingSignaller)
 			if terminateError != nil {
 				t.Fatalf("terminateExecProcessSet: %v", terminateError)
 			}

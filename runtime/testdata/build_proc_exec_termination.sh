@@ -7,12 +7,13 @@
 #   <pid>/ns/pid     symlink to a stand-in file; the same file means the same PID namespace
 #   <pid>/fd/<n>     symlink to a stand-in file for the pipe; the same file means the same pipe
 #   <pid>/fdinfo/<n> "flags:" line in octal (0100000 read end, 0100001 write end)
-# Stand-in files live in .fixture/; they are what `stat` of a symlink reaches, as for real pipes.
+# Stand-in files live in .fixture/; they are what `stat` of a symlink reaches. Pipes are FIFOs the test creates at run time.
 set -euo pipefail
 root="proc_exec_termination"
 rm -rf "$root"
 mkdir -p "$root/.fixture"
-for standin in ns-container ns-host pipe-P1 pipe-P2 pipe-P4 pipe-P5 pipe-P6 pipe-P7 pipe-PO pipe-PI; do : > "$root/.fixture/$standin"; done
+# The pipe stand-ins (.fixture/pipe-*) are not stored: git cannot hold FIFOs, so the test makes them with mkfifo.
+for standin in ns-container ns-host; do : > "$root/.fixture/$standin"; done
 
 # Markers (CCA_EXEC_ID values) of the exec identities the test builds.
 M1=11111111111111111111111111111111   # main exec, first process 300

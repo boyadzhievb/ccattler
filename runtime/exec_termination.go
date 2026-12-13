@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sort"
 	"strconv"
@@ -96,6 +97,7 @@ type execProcessSnapshot struct {
 	processes   map[int]*execProcess // processes holds every live process in the container's namespace
 	pipeWriters map[fileKey][]int    // pipeWriters maps a shim-read pipe to its writers in the namespace, ascending
 	childrenOf  map[int][]int        // childrenOf maps a process to its children in the namespace, ascending
+	uncertain   bool                 // uncertain is true when a process or descriptor could not be read; the cleanup is then incomplete
 }
 
 // newExecMarker returns a fresh random marker for one exec.
@@ -189,40 +191,70 @@ func processHasMarker(procRoot string, processID int, marker string) bool {
 	return false
 }
 
-// readDescriptorAccess returns the flags of /proc/<pid>/fdinfo/<fd>; found is false when unreadable.
-func readDescriptorAccess(procRoot string, processID int, descriptor string) (flags uint64, found bool) {
-	infoContent, readError := os.ReadFile(processPath(procRoot, processID, "fdinfo/"+descriptor)) //nolint:gosec // the host's /proc
-	if readError != nil {
-		return 0, false
+// processVanished reports whether err means the process or descriptor ended while it was being read.
+func processVanished(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
+
+// readDescriptorAccess returns the flags of /proc/<pid>/fdinfo/<fd>. A descriptor that vanished reports
+// vanished; an unreadable or malformed file reports an error, so the access cannot be established.
+func readDescriptorAccess(procRoot string, processID int, descriptor string) (flags uint64, readError error) {
+	infoContent, infoError := os.ReadFile(processPath(procRoot, processID, "fdinfo/"+descriptor)) //nolint:gosec // the host's /proc
+	if infoError != nil {
+		return 0, infoError
 	}
 	for _, infoLine := range bytes.Split(infoContent, []byte{'\n'}) {
 		if valueText, isFlags := bytes.CutPrefix(infoLine, []byte(fdinfoFlagsPrefix)); isFlags {
-			parsedFlags, parseError := strconv.ParseUint(string(bytes.TrimSpace(valueText)), 8, 64)
-			return parsedFlags, parseError == nil
+			return strconv.ParseUint(string(bytes.TrimSpace(valueText)), 8, 64)
 		}
 	}
-	return 0, false
+	return 0, errExecProcessInspectionFailed
 }
 
-// listDescriptorKeys returns the file key of every descriptor of processID that matches wantWrite: a write
-// access mode when true, read-only when false. Pipes are compared by device and inode, never by link text.
-func listDescriptorKeys(procRoot string, processID int, wantWrite bool) ([]fileKey, error) {
+// readFIFOKey returns the device and inode a descriptor path leads to and whether it is a FIFO, as stat of the
+// /proc link reports it. Only a FIFO can be an exec pipe: anonymous descriptors (epoll, eventfd, inotify)
+// share one device and inode, and regular files and devices are never pipes.
+func readFIFOKey(path string) (key fileKey, isFIFO bool, statError error) {
+	var statBuffer syscall.Stat_t
+	if statError = syscall.Stat(path, &statBuffer); statError != nil {
+		return fileKey{}, false, statError
+	}
+	return fileKey{device: uint64(statBuffer.Dev), inode: uint64(statBuffer.Ino)}, //nolint:unconvert // Dev is int32 on darwin
+		statBuffer.Mode&syscall.S_IFMT == syscall.S_IFIFO, nil
+}
+
+// listDescriptorKeys returns the file key of every FIFO descriptor of processID that matches wantWrite: a
+// write access mode when true, read-only when false. Pipes are compared by device and inode, never by link
+// text. A process or descriptor that vanished holds nothing. A descriptor whose type or access cannot be
+// established is never returned and sets uncertain, so the caller reports the cleanup incomplete.
+func listDescriptorKeys(procRoot string, processID int, wantWrite bool) (keys []fileKey, uncertain bool, listError error) {
 	descriptorEntries, readError := os.ReadDir(processPath(procRoot, processID, "fd"))
 	if readError != nil {
-		return nil, readError
+		if processVanished(readError) {
+			return nil, false, nil
+		}
+		return nil, false, readError
 	}
-	var keys []fileKey
 	for _, descriptorEntry := range descriptorEntries {
-		flags, found := readDescriptorAccess(procRoot, processID, descriptorEntry.Name())
-		if !found || (flags&fdAccessModeMask != 0) != wantWrite {
+		descriptor := descriptorEntry.Name()
+		key, isFIFO, keyError := readFIFOKey(processPath(procRoot, processID, "fd/"+descriptor))
+		if keyError != nil {
+			uncertain = uncertain || !processVanished(keyError)
 			continue
 		}
-		key, keyError := readFileKey(processPath(procRoot, processID, "fd/"+descriptorEntry.Name()))
-		if keyError == nil {
+		if !isFIFO {
+			continue
+		}
+		flags, flagsError := readDescriptorAccess(procRoot, processID, descriptor)
+		if flagsError != nil {
+			uncertain = uncertain || !processVanished(flagsError)
+			continue
+		}
+		if (flags&fdAccessModeMask != 0) == wantWrite {
 			keys = append(keys, key)
 		}
 	}
-	return keys, nil
+	return keys, uncertain, nil
 }
 
 // listProcessIDs returns the numeric entries of procRoot in ascending order.
@@ -251,7 +283,7 @@ func readExecProcessSnapshot(procRoot string, identity execTerminationIdentity) 
 	if namespaceError != nil {
 		return nil, fmt.Errorf("container namespace: %w", namespaceError)
 	}
-	shimPipeKeys, shimError := listDescriptorKeys(procRoot, identity.ShimProcessID, false)
+	shimPipeKeys, shimUncertain, shimError := listDescriptorKeys(procRoot, identity.ShimProcessID, false)
 	if shimError != nil {
 		return nil, fmt.Errorf("shim pipes: %w", shimError)
 	}
@@ -263,19 +295,29 @@ func readExecProcessSnapshot(procRoot string, identity execTerminationIdentity) 
 	if listError != nil {
 		return nil, fmt.Errorf("process list: %w", listError)
 	}
-	snapshot := &execProcessSnapshot{processes: map[int]*execProcess{}, pipeWriters: map[fileKey][]int{}, childrenOf: map[int][]int{}}
+	snapshot := &execProcessSnapshot{processes: map[int]*execProcess{}, pipeWriters: map[fileKey][]int{}, childrenOf: map[int][]int{},
+		uncertain: shimUncertain}
 	for _, processID := range processIDs {
 		processNamespace, processNamespaceError := readFileKey(processPath(procRoot, processID, "ns/pid"))
-		if processNamespaceError != nil || processNamespace != containerNamespace {
+		if processNamespaceError != nil {
+			snapshot.uncertain = snapshot.uncertain || !processVanished(processNamespaceError)
+			continue
+		}
+		if processNamespace != containerNamespace {
 			continue
 		}
 		statFields, statError := readProcessStat(procRoot, processID)
-		if statError != nil || statFields.state == processStateZombie || statFields.state == processStateDead {
+		if statError != nil {
+			snapshot.uncertain = snapshot.uncertain || !processVanished(statError)
+			continue
+		}
+		if statFields.state == processStateZombie || statFields.state == processStateDead {
 			continue
 		}
 		process := &execProcess{processID: processID, parentID: statFields.parentID, sessionID: statFields.sessionID,
 			startTicks: statFields.startTicks, marked: processHasMarker(procRoot, processID, identity.Marker)}
-		writtenKeys, _ := listDescriptorKeys(procRoot, processID, true)
+		writtenKeys, writtenUncertain, writtenError := listDescriptorKeys(procRoot, processID, true)
+		snapshot.uncertain = snapshot.uncertain || writtenUncertain || writtenError != nil
 		for _, writtenKey := range writtenKeys {
 			if shimPipes[writtenKey] {
 				process.writtenPipes = append(process.writtenPipes, writtenKey)
@@ -411,7 +453,7 @@ func terminateExecProcessSet(procRoot string, identity execTerminationIdentity, 
 			break
 		}
 		memberIDs, initHoldsPipe := selectExecTerminationSet(snapshot, identity)
-		outcome.CleanupIncomplete = outcome.CleanupIncomplete || initHoldsPipe
+		outcome.CleanupIncomplete = outcome.CleanupIncomplete || initHoldsPipe || snapshot.uncertain
 		grew := false
 		for _, memberID := range memberIDs {
 			if _, alreadyStopped := stoppedTicks[memberID]; !alreadyStopped {

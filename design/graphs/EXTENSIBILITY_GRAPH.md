@@ -38,7 +38,7 @@ serves `ContainerdRuntime.ExecCapture` (:958), `ContainerRuntime.ExecCapture` (r
 - `Write` at the limit calls the stop function, which only starts the stop sequence (`execStopSequence.start`, runtime/exec_cleanup.go) so the copy keeps draining.
 - containerd: `execInContainer` (:983; `execProcessSpec` :969 adds `CCA_EXEC_ID`) → `containerdExecTerminator.requestStop` on the limit and on a
   cancelled context (`context.AfterFunc`) → `run` (runtime/containerd_exec_termination.go): `terminateProcessSet` → `execProcessSweep.terminate` →
-  `terminateExecProcessSet` (runtime/exec_termination.go: `readExecProcessSnapshot` → `selectExecTerminationSet`, SIGSTOP passes, SIGKILL through
+  `terminateExecProcessSet` (runtime/exec_termination.go: `readExecProcessSnapshot` → `listDescriptorKeys` (FIFO descriptors only, `readFIFOKey`; an unreadable one sets `uncertain` → cleanup incomplete) → `selectExecTerminationSet`, SIGSTOP passes, SIGKILL through
   `pidfdExecSignaller.signalProcess`, runtime/exec_termination_linux.go), containerd Kill, `awaitExecCleanup` (EOF and `execProcessesRemain`, at most
   `execCleanupDeadline`), `execOutputWatcher.release` when EOF did not come, `classifyExecCleanup` → `setCleanup`. `awaitExecExit` (:1049) →
   `awaitOutputEnd` replaces the 2 s copy grace; the exec is deleted afterwards under a bounded context.
