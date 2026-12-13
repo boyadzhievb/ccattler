@@ -813,6 +813,19 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
         - The abandon block (about 10 lines) is repeated in `completeStop` and the nerdctl `run`.
         - The nerdctl terminator has no blocked-sweep test.
         - `execProcessSweep.exited` is closed in production but read only by the test.
+    - Test fix for the gap above (the user's go 2026-12-13, option A, test only) by `lead-developer`: ac4ecbd.
+      - In `TestContainerdStopNeverWaitsForABlockedSweep`, the test waits until the sweep blocks in its second
+        pass. It blocks at the shim's stat, before any container process is listed.
+      - While the sweep is blocked, the test adds process 330, a newer writer of the exec's pipe.
+      - After the wake it asserts two things: the woken sweep read 330's descriptors (so the check is not
+        vacuous), and no signal at all was sent after the stop returned.
+      - `addControlProcess` now returns the pipe path. No other assertion changed, and no product code changed.
+    - Verification of ac4ecbd, 2026-12-13:
+      - gofmt and vet are clean, and lint reports 0 issues.
+      - The sweep, termination and cleanup tests pass with `-race -count=10`; `go test -race ./runtime/` is ok.
+      - `m311-rework3-mutations.sh ac4ecbd`: all four mutations now FAIL. `abandoned-signals` fails with "the
+        abandoned sweep sent 1 signals after the stop returned: [{processID:330 … signal:19}]". No worktree
+        is left behind.
   - **Lint and suite:** `gofmt -l`, `go vet ./...`, `golangci-lint run` (also `--build-tags etcd_integration`), the
     full suite with `ETCD_BIN`. Record commands and results.
 - [ ] 3.6 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
