@@ -323,3 +323,30 @@ Read only. M311 writes no fact, so there is no change budget or transaction limi
 - **2026-12-12, accepted by the user:** a team logs follow is checked twice at open, by the re-authorization
   wrapper and by the handler, so it makes the instance lookup twice. The cluster path makes none. This is not a
   reason to expand M311 or to weaken either check.
+- **2026-12-13, the user's decision on exec probes (option C).** Exec probes (`agent/probes.go:403`, `runExecProbe`)
+  capture output through the same `ExecCapture` as debug exec.
+  - **The invariant:** every path that captures exec output keeps the agent's memory bounded. Whether the process
+    is stopped depends on the caller's contract.
+
+    | Caller | Output handling | On reaching the limit |
+    |---|---|---|
+    | Debug exec | up to 4 MiB, stdout and stderr combined | stop the process and its descendants; truncated response; the CLI exits non-zero |
+    | Exec probe | only the diagnostic tail (`maxProbeOutputLogBytes`, 512 bytes), the rest drained | keep running; the exit status decides the result |
+
+  - A probe's existing timeout still ends a command that does not finish. A probe is never failed only for its
+    output volume, so no instance is replaced or drained for it.
+  - **The two policies are explicit in the runtime API.** Every `ExecCapture` call names its capture policy
+    (stop-at-limit or keep-tail) as a typed value, and a missing policy is refused, never defaulted. Truncation is a
+    field of the returned result, not only an error string, so it cannot be dropped silently. No caller wraps its
+    own buffer.
+  - **Tests required, for both runtimes (containerd and nerdctl):**
+    - a successful probe that writes more than 4 MiB still passes;
+    - a failed probe that writes more than 4 MiB still fails and keeps its diagnostic tail;
+    - captured memory stays bounded whatever the output volume;
+    - debug exec still stops at 4 MiB and reports truncation.
+  - **Where the rules live** (main session, 2026-12-13): both rules go in a new capability `exec-output-capture`,
+    inside this change, because the invariant spans both callers. The debug exec rule is the user's approved
+    requirement, verbatim.
+  - **The containerd tests** run only as root with a containerd daemon, so CI skips them. The main session runs the
+    compiled conformance tests as root on a deploy worker VM, on the base (must fail) and on the rework (must pass).
+    The live check after the Deploy run comes on top.

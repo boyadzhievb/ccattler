@@ -451,20 +451,34 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
   - Handling (user decision 2026-12-12, design.md): fix M-1 and L1–L3, L5–L13 in one rework commit (3.4). L4 is
     kept, with the reason recorded. No second full review round; the main session runs a focused check (3.4).
 - [ ] 3.4 Round 1 rework, one commit by `lead-developer`, then the main session's focused check.
-  - **Spec first (main session):** add the approved M-1 requirement (design.md, user decision on review round 1)
-    to `specs/service-ownership/spec.md` as an ADDED requirement. Its scenarios name the new tests, and `openspec
-    validate --strict` must pass.
-  - **Tests first:** write the M-1 tests, compiling on the base wherever possible so they fail by behaviour, and
-    record them failing on the pre-rework code (d3fb046):
-    - output below, at and above 4 MiB, combined stdout and stderr;
-    - a process that keeps writing is terminated with its descendants and reaped, with no stuck reader goroutine,
-      in both runtimes (containerd and nerdctl);
-    - the truncation flag carried through the agent, the API proxy and the CLI;
-    - the CLI's non-zero exit and its note.
+  - **Spec first (main session), done 2026-12-13:** the approved M-1 requirement (verbatim) and the probe rule of
+    the user's option C (design.md, 2026-12-13) are in a new capability, `specs/exec-output-capture/spec.md`. Its
+    three requirements name the tests below. `openspec validate --strict` passes.
+  - **Tests first:** write every test that spec names, compiling on the base wherever possible so they fail by
+    behaviour, and record each result on the pre-rework code (d3fb046). Where the new runtime API makes a test fail
+    to compile on the base, record that and the behavioural part it could not show.
+    - the two capture policies: `runtime/TestExecCaptureStopAtLimitPolicy`, `runtime/TestExecCaptureKeepTailPolicy`
+      and `runtime/TestExecCaptureRequiresPolicy`;
+    - nerdctl: `runtime/TestContainerRuntimeDebugExecStopsAtOutputLimit` and
+      `runtime/TestContainerRuntimeProbeCaptureFollowsExitStatus`;
+    - containerd: the `TestContainerdRuntimeConformance` sub-cases `DebugExecStopsAtOutputLimit` and
+      `ProbeCaptureFollowsExitStatus`. These need root and containerd. The main session runs them on a deploy worker
+      VM, on the base and on the rework, from binaries built with `go test -c`;
+    - agent, API and CLI: `agent/TestDebugExecReportsTruncatedOutput`,
+      `agent/TestExecProbeWithLargeOutputFollowsExitStatus`, `api/TestNodeDebugExecKeepsTruncatedFlag` and
+      `cmd/cca/TestExecReportsTruncatedOutput`.
   - **Fix:**
-    - a capped capture writer (named constant, 4 MiB) shared by both runtimes, that stops the exec at the cap;
-    - `DebugExecResponse` moves to `types` (L8) and gets the flag;
-    - the same limit for every caller.
+    - **Two explicit capture policies in the runtime API** (design.md, 2026-12-13):
+      - stop-at-limit (debug exec): 4 MiB combined as a named constant, stopping the exec process and its
+        descendants at the cap;
+      - keep-tail (probes): the last `maxProbeOutputLogBytes` bytes, the rest drained, never stopped.
+      - Every `ExecCapture` call names its policy as a typed value, and a missing one is refused. Truncation is a
+        field of the returned result.
+      - One implementation of each policy, shared by containerd, nerdctl and the simulator.
+    - `DebugExecResponse` moves to `types` (L8) and gets the truncation flag. The agent, the API proxy and the CLI
+      keep it.
+    - Debug exec uses the same limit for every caller, cluster scope included. Probes use keep-tail, and their
+      timeout still ends a command that does not finish.
   - **Lows:** L1–L3, L5–L13 as listed in 3.3. No unrelated graph corrections.
   - **Focused check (main session):**
     - the new tests fail on the base and pass on the rework;
@@ -478,5 +492,5 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
 
 ## Workflow follow-up
 
-- Release with `scripts/release.sh M311 <tag>`. Archive this change, syncing `service-ownership`. Move Phase 311 to
-  `milestones-archive.md`.
+- Release with `scripts/release.sh M311 <tag>`. Archive this change, syncing `service-ownership` and the new
+  `exec-output-capture`. Move Phase 311 to `milestones-archive.md`.
