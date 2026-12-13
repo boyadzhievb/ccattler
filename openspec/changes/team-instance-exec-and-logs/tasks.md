@@ -517,8 +517,22 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
     - Every case: `ExecCapture` waits the 2 s copy grace, then 10 s in the deferred `process.Delete`; containerd
       logs `failed to drain exec process … io: context deadline exceeded` (the shim's 10 s drain). When a detached
       writer filled the pipe, the shim keeps four fds on the deleted exec FIFO until the container stops.
-    - Agent memory stayed bounded (output exactly 4 MiB, no capture goroutine left). nerdctl not measured (not on
-      the VM); its stop kills only the host `nerdctl exec` process group (runtime/container.go:82-86).
+    - Agent memory stayed bounded (output exactly 4 MiB, no capture goroutine left).
+  - **Same measurement through the nerdctl runtime (main session, 2026-12-13, measurement only, user-approved):**
+    nerdctl 2.0.3, containerd 2.2.2, runc 1.4.0, CNI 1.9.1, same VM and kernel, `NewContainerRuntime()` with the
+    same three cases. The run was a transient systemd unit with `RuntimeMaxSec=900` and an `ExecStopPost` cleanup, and
+    the SIGPIPE-ignoring loop ran under busybox `timeout -s KILL 180`.
+    - Every case: 4194304 bytes, truncated, error nil, in 0.13 s, 0.14 s and 0.47 s. The host `nerdctl exec` client
+      is gone, and no capture goroutine is left in the agent process.
+    - Nothing in the container is terminated. The foreground `yes` (the exec process, child of the shim) and every
+      detached writer, including the SIGPIPE-ignoring loop, stay in `anon_pipe_write` with constant CPU ticks for the
+      60 s observed. The shim still reads their pipe but cannot write to the exec FIFO, because no reader is left
+      outside the shim. The detached `sleep` survives as well.
+    - The shim keeps its fds on the exec FIFO (fd15 r, fd17 w, fd18 r, fd19 r and more) until the container stops.
+    - After the container stops, no process is left in its PID namespace, the FIFO has no holders, and no nerdctl
+      client is left. After the run: no container and no task, and the cleanup unit reported success.
+    - So on nerdctl the approved termination does not hold even for the foreground command. The unit test passes
+      because its fake nerdctl runs the command on the host (runtime/container_exec_capture_test.go).
 - [ ] 3.5 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run (including `team-member-debugs-own-instance`, passed).
   Record the run ID and result.
