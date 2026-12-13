@@ -16,6 +16,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -51,6 +52,17 @@ const (
 	processStateZombie = 'Z'
 	processStateDead   = 'X'
 )
+
+// anonymousPipeLinkPrefix starts the link text of an anonymous pipe in /proc/<pid>/fd; only such a descriptor is stat-ed.
+const anonymousPipeLinkPrefix = "pipe:["
+
+// descriptorReadLink reads the link text of a /proc descriptor. Reading the link never touches the open file,
+// so a file on a hung filesystem cannot block it. Tests replace it.
+var descriptorReadLink = os.Readlink
+
+// descriptorStat stats a /proc descriptor path, which follows the link to the open file. It is called only for
+// descriptors whose link names an anonymous pipe. Tests replace it.
+var descriptorStat = syscall.Stat
 
 // errExecProcessInspectionFailed means the host's /proc could not give the facts a termination needs.
 var errExecProcessInspectionFailed = errors.New("exec process inspection failed")
@@ -213,20 +225,21 @@ func readDescriptorAccess(procRoot string, processID int, descriptor string) (fl
 
 // readFIFOKey returns the device and inode a descriptor path leads to and whether it is a FIFO, as stat of the
 // /proc link reports it. Only a FIFO can be an exec pipe: anonymous descriptors (epoll, eventfd, inotify)
-// share one device and inode, and regular files and devices are never pipes.
+// share one device and inode, and regular files and devices are never pipes. The link text only filters which
+// descriptors are stat-ed; the identity always comes from this stat.
 func readFIFOKey(path string) (key fileKey, isFIFO bool, statError error) {
 	var statBuffer syscall.Stat_t
-	if statError = syscall.Stat(path, &statBuffer); statError != nil {
+	if statError = descriptorStat(path, &statBuffer); statError != nil {
 		return fileKey{}, false, statError
 	}
 	return fileKey{device: uint64(statBuffer.Dev), inode: uint64(statBuffer.Ino)}, //nolint:unconvert // Dev is int32 on darwin
 		statBuffer.Mode&syscall.S_IFMT == syscall.S_IFIFO, nil
 }
 
-// listDescriptorKeys returns the file key of every FIFO descriptor of processID that matches wantWrite: a
-// write access mode when true, read-only when false. Pipes are compared by device and inode, never by link
-// text. A process or descriptor that vanished holds nothing. A descriptor whose type or access cannot be
-// established is never returned and sets uncertain, so the caller reports the cleanup incomplete.
+// listDescriptorKeys returns the keys of the anonymous-pipe descriptors of processID with the wanted access
+// (write when wantWrite). Only a `pipe:[...]` link is stat-ed, so a hung filesystem is never touched; the stat
+// then decides FIFO type and identity, fdinfo the access. A vanished process or descriptor holds nothing; one
+// that cannot be read is never returned and sets uncertain, so the cleanup is incomplete.
 func listDescriptorKeys(procRoot string, processID int, wantWrite bool) (keys []fileKey, uncertain bool, listError error) {
 	descriptorEntries, readError := os.ReadDir(processPath(procRoot, processID, "fd"))
 	if readError != nil {
@@ -237,7 +250,16 @@ func listDescriptorKeys(procRoot string, processID int, wantWrite bool) (keys []
 	}
 	for _, descriptorEntry := range descriptorEntries {
 		descriptor := descriptorEntry.Name()
-		key, isFIFO, keyError := readFIFOKey(processPath(procRoot, processID, "fd/"+descriptor))
+		descriptorPath := processPath(procRoot, processID, "fd/"+descriptor)
+		linkText, linkError := descriptorReadLink(descriptorPath)
+		if linkError != nil {
+			uncertain = uncertain || !processVanished(linkError)
+			continue
+		}
+		if !strings.HasPrefix(linkText, anonymousPipeLinkPrefix) {
+			continue
+		}
+		key, isFIFO, keyError := readFIFOKey(descriptorPath)
 		if keyError != nil {
 			uncertain = uncertain || !processVanished(keyError)
 			continue
@@ -443,10 +465,16 @@ func (snapshot *execProcessSnapshot) addDescendants(members map[int]bool) {
 // growing (at most processTreeFreezePasses), then SIGKILL. A process is signalled only with the start
 // time this read saw, so a reused PID is left alone.
 func terminateExecProcessSet(procRoot string, identity execTerminationIdentity, signaller execProcessSignaller) (execTerminationOutcome, error) {
+	return runExecProcessSweep(procRoot, identity, signaller, newExecSweepControl())
+}
+
+// runExecProcessSweep is terminateExecProcessSet under a control the stop sequence can abandon it with: once
+// abandoned the sweep sends no further signal and records nothing.
+func runExecProcessSweep(procRoot string, identity execTerminationIdentity, signaller execProcessSignaller,
+	control *execSweepControl) (execTerminationOutcome, error) {
 	var outcome execTerminationOutcome
-	stoppedTicks := map[int]uint64{}
 	var readError error
-	for pass := 0; pass < processTreeFreezePasses; pass++ {
+	for pass := 0; pass < processTreeFreezePasses && !control.isAbandoned(); pass++ {
 		snapshot, snapshotError := readExecProcessSnapshot(procRoot, identity)
 		if snapshotError != nil {
 			readError = snapshotError
@@ -456,30 +484,18 @@ func terminateExecProcessSet(procRoot string, identity execTerminationIdentity, 
 		outcome.CleanupIncomplete = outcome.CleanupIncomplete || initHoldsPipe || snapshot.uncertain
 		grew := false
 		for _, memberID := range memberIDs {
-			if _, alreadyStopped := stoppedTicks[memberID]; !alreadyStopped {
-				stoppedTicks[memberID] = snapshot.processes[memberID].startTicks
+			if !control.hasStopped(memberID) {
 				grew = true
-				outcome.CleanupIncomplete = signalExecProcess(signaller, memberID, stoppedTicks[memberID], syscall.SIGSTOP) || outcome.CleanupIncomplete
+				outcome.CleanupIncomplete = control.signal(signaller, memberID, snapshot.processes[memberID].startTicks, syscall.SIGSTOP) ||
+					outcome.CleanupIncomplete
 			}
 		}
 		if !grew {
 			break
 		}
 	}
-	stoppedIDs := make([]int, 0, len(stoppedTicks))
-	for stoppedID := range stoppedTicks {
-		stoppedIDs = append(stoppedIDs, stoppedID)
-	}
-	sort.Ints(stoppedIDs)
-	for _, stoppedID := range stoppedIDs {
-		outcome.CleanupIncomplete = signalExecProcess(signaller, stoppedID, stoppedTicks[stoppedID], syscall.SIGKILL) || outcome.CleanupIncomplete
-	}
+	outcome.CleanupIncomplete = control.killStopped(signaller) || outcome.CleanupIncomplete
 	return outcome, readError
-}
-
-// signalExecProcess sends one signal and reports whether the signal failed.
-func signalExecProcess(signaller execProcessSignaller, processID int, startTicks uint64, signal syscall.Signal) bool {
-	return signaller.signalProcess(processID, startTicks, signal) != nil
 }
 
 // execProcessesRemain reports whether any process of the termination set still runs; /proc that cannot

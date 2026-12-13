@@ -1028,8 +1028,9 @@ exec answer: agent handleDebugExec (agent/debug_api.go:355) → ExecCapture(Stop
   (Cleanup copied only when Truncated); the proxy relays it unchanged; executeExecCommand (cmd/cca/command_exec.go:37) prints the output, then on
   Truncated the stderr note of the cleanup state (execOutputTruncatedNote :26: complete / incomplete / unsupported) and exits 1
 stop at the limit (M311 D6, EXTENSIBILITY_GRAPH.md "Capture policies"): execOutputCapture.Write → containerdExecTerminator / containerExecTerminator
-  .requestStop → run: terminateExecProcessSet (SIGSTOP the set until stable, SIGKILL through pidfd) → awaitExecCleanup (EOF, set gone, execCleanupDeadline)
-  → release the stream ends if EOF did not come → setCleanup(complete | incomplete | unsupported)
+  .requestStop → run: startProcessSweep → execProcessSweep.start (own goroutine: runExecProcessSweep SIGSTOP the set until stable, SIGKILL through pidfd,
+  then poll) → awaitTerminated(execCleanupDeadline), abandon if not finished → runtime kill → awaitExecCleanup (EOF, set gone) → release the stream ends
+  if EOF did not come → setCleanup(complete | incomplete | unsupported)
 
 route: withStreamReauthorization(instanceLogStreamAccess, streamEndsByCut, handleNodeDebugProxy)   [api/server.go:437]
 ├── isStreamRequest → isLogFollowRequest (api/instance_debug_access.go:214; GET logs with follow=true only; everything else straight to the handler)

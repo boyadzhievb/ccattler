@@ -130,17 +130,40 @@ func (terminator *containerdExecTerminator) awaitOutputEnd() {
 	terminator.stopSequence.await()
 }
 
-// run is the stop sequence: signal the termination set, ask the runtime to kill the exec, wait for EOF and
-// for the set to be gone until the deadline, release the streams when EOF did not come, and record the state.
+// run is the stop sequence: start the sweep of the exec's termination set and wait for it until the
+// deadline, ask the runtime to kill the exec, wait for EOF and for the set to be gone until the deadline,
+// release the streams when EOF did not come, and record the state. A sweep that did not finish by the
+// deadline is abandoned, so the sequence never waits for it.
 func (terminator *containerdExecTerminator) run() {
 	deadline := time.Now().Add(terminator.cleanupDeadline)
 	cleanupContext, cancelCleanup := context.WithDeadline(terminator.stopContext, deadline)
 	defer cancelCleanup()
-	processesRemain, knownIncomplete := func() bool { return false }, false
+	var sweep *execProcessSweep
+	sweepStarted := true
 	if execProcessInspectionSupported {
-		processesRemain, knownIncomplete = terminator.terminateProcessSet(cleanupContext)
+		sweep, sweepStarted = terminator.startProcessSweep(cleanupContext)
 	}
-	_ = terminator.execProcess.Kill(cleanupContext, syscall.SIGKILL)
+	terminator.completeStop(deadline, sweep, sweepStarted)
+}
+
+// completeStop is the rest of the stop sequence once the sweep started (sweep is nil without one): wait for
+// the sweep until the deadline and abandon it if it did not finish, ask the runtime to kill the exec, wait
+// for EOF and for the set to be gone, release the streams when EOF did not come, and record the state.
+func (terminator *containerdExecTerminator) completeStop(deadline time.Time, sweep *execProcessSweep, sweepStarted bool) {
+	processesRemain, knownIncomplete := func() bool { return false }, !sweepStarted
+	if sweep != nil {
+		defer sweep.abandon()
+		processesRemain = sweep.processesRemain
+		if sweep.awaitTerminated(deadline) {
+			knownIncomplete = sweep.incomplete
+		} else {
+			knownIncomplete = true
+			sweep.abandon() // kills what it stopped before the runtime kill below
+		}
+	}
+	killContext, cancelKill := context.WithTimeout(terminator.stopContext, execRuntimeKillTimeout)
+	_ = terminator.execProcess.Kill(killContext, syscall.SIGKILL)
+	cancelKill()
 	terminator.finishCleanup(deadline, processesRemain, knownIncomplete)
 }
 
@@ -153,20 +176,20 @@ func (terminator *containerdExecTerminator) finishCleanup(deadline time.Time, pr
 	terminator.outputCapture.setCleanup(classifyExecCleanup(execProcessInspectionSupported, knownIncomplete, streamsDone, processesGone))
 }
 
-// terminateProcessSet signals the exec's termination set. It returns how to check that the set is gone and
-// whether the cleanup is already known incomplete; when the set cannot be built, only the streams are awaited.
-func (terminator *containerdExecTerminator) terminateProcessSet(requestContext context.Context) (func() bool, bool) {
-	noProcessesToWatch := func() bool { return false }
+// startProcessSweep builds the exec's identity and starts its sweep. sweepStarted is false when the set cannot
+// be built, in which case only the streams are awaited and the cleanup is incomplete.
+func (terminator *containerdExecTerminator) startProcessSweep(requestContext context.Context) (sweep *execProcessSweep, sweepStarted bool) {
 	initProcessID := int(terminator.task.Pid())
 	runtimeProcessID, runtimeProcessTicks := terminator.runningRuntimeProcess(requestContext)
 	identity, identityError := buildExecTerminationIdentity(terminator.marker, terminator.execStartTicks,
 		runtimeProcessID, runtimeProcessTicks, initProcessID)
 	if identityError != nil {
-		return noProcessesToWatch, true
+		return nil, false
 	}
 	sweep, sweepError := newExecProcessSweep(identity)
 	if sweepError != nil {
-		return noProcessesToWatch, true
+		return nil, false
 	}
-	return sweep.processesRemain, sweep.terminate()
+	sweep.start()
+	return sweep, true
 }

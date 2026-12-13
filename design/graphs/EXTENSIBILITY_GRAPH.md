@@ -37,13 +37,17 @@ refused (`ErrExecCapturePolicyMissing`). One writer, `execOutputCapture` (`newEx
 serves `ContainerdRuntime.ExecCapture` (:958), `ContainerRuntime.ExecCapture` (runtime/container.go:548) and `SimulatorRuntime.ExecCapture`. Stop (M311 D6):
 - `Write` at the limit calls the stop function, which only starts the stop sequence (`execStopSequence.start`, runtime/exec_cleanup.go) so the copy keeps draining.
 - containerd: `execInContainer` (:983; `execProcessSpec` :969 adds `CCA_EXEC_ID`) → `containerdExecTerminator.requestStop` on the limit and on a
-  cancelled context (`context.AfterFunc`) → `run` (runtime/containerd_exec_termination.go): `terminateProcessSet` → `execProcessSweep.terminate` →
-  `terminateExecProcessSet` (runtime/exec_termination.go: `readExecProcessSnapshot` → `listDescriptorKeys` (FIFO descriptors only, `readFIFOKey`; an unreadable one sets `uncertain` → cleanup incomplete) → `selectExecTerminationSet`, SIGSTOP passes, SIGKILL through
-  `pidfdExecSignaller.signalProcess`, runtime/exec_termination_linux.go), containerd Kill, `awaitExecCleanup` (EOF and `execProcessesRemain`, at most
-  `execCleanupDeadline`), `execOutputWatcher.release` when EOF did not come, `classifyExecCleanup` → `setCleanup`. `awaitExecExit` (:1049) →
-  `awaitOutputEnd` replaces the 2 s copy grace; the exec is deleted afterwards under a bounded context.
+  cancelled context (`context.AfterFunc`) → `run` (runtime/containerd_exec_termination.go): `startProcessSweep` (identity, `newExecProcessSweep`,
+  `execProcessSweep.start`, runtime/exec_sweep.go) → `completeStop`: `awaitTerminated(deadline)`, `abandon` when the sweep did not finish (SIGKILL to what it
+  stopped), containerd Kill (`execRuntimeKillTimeout`), `finishCleanup` → `awaitExecCleanup` (EOF and `processesRemain`, an atomic the sweep's poll sets;
+  at most `execCleanupDeadline`) → `execOutputWatcher.release` when EOF did not come → `classifyExecCleanup` → `setCleanup`. The sweep goroutine runs
+  `runExecProcessSweep` (runtime/exec_termination.go: `readExecProcessSnapshot` → `listDescriptorKeys` (stats only `pipe:[…]` links, `descriptorReadLink` /
+  `descriptorStat`, FIFO type; an unreadable one sets `uncertain` → cleanup incomplete) → `selectExecTerminationSet`, SIGSTOP passes through
+  `execSweepControl.signal`, `killStopped`), signals through `pidfdExecSignaller` (runtime/exec_termination_linux.go; the pidfd verified for a SIGSTOP is
+  kept for the SIGKILL), then polls `execProcessesRemain`. `awaitExecExit` (:1049) → `awaitOutputEnd` replaces the 2 s copy grace and, while a sequence
+  runs, neither releases nor records; the exec is deleted afterwards under `execDeleteTimeout`.
 - nerdctl: `ExecCapture` adds `-e CCA_EXEC_ID=<marker>` → `containerExecTerminator.requestStop` on the limit only → `run` (runtime/container_exec_termination.go):
-  `readInitProcessID` (`nerdctl inspect`), the same sweep and `awaitExecCleanup` while the client drains, `stopClient` (kills the client's process group)
+  `readInitProcessID` (`nerdctl inspect`), `startProcessSweep` (the same sweep, abandoned at the deadline) and `awaitExecCleanup` while the client drains, `stopClient` (kills the client's process group)
   only when the client did not end by the deadline; under `lima` (`limaContainerCommand`) or off Linux `stopClient` at once, cleanup `unsupported`.
   A cancelled context stops only the client, as before.
 

@@ -16,9 +16,12 @@ import (
 
 const (
 	// execDeleteTimeout bounds the runtime's delete of a stopped exec, which blocks while a writer holds the pipe.
-	// Worst case of the stop path: execCleanupDeadline 5 s + one poll overshoot 20 ms + execOutputReleaseTimeout
-	// 1 s + this 2 s = 8.02 s, under the 10 s return bound.
 	execDeleteTimeout = 2 * time.Second
+	// execRuntimeKillTimeout bounds the runtime's kill request, which runs after a sweep that did not finish.
+	execRuntimeKillTimeout = 500 * time.Millisecond
+	// Worst case of the stop path: execCleanupDeadline 5 s (the sweep, or the wait for EOF) + one poll
+	// overshoot 20 ms + execRuntimeKillTimeout 0.5 s + execOutputReleaseTimeout 1 s + execDeleteTimeout 2 s
+	// = 8.52 s, under the 10 s return bound.
 	// execOutputReleaseTimeout bounds the wait for the copy goroutines after the agent closed its stream ends.
 	execOutputReleaseTimeout = time.Second
 )
@@ -68,32 +71,6 @@ func (stopSequence *execStopSequence) await() {
 	if started {
 		<-stopSequence.finished
 	}
-}
-
-// execProcessSweep terminates the processes of one exec and says whether they are gone.
-type execProcessSweep struct {
-	identity  execTerminationIdentity // identity names the exec and its container
-	signaller execProcessSignaller    // signaller sends the signals through pidfds
-}
-
-// newExecProcessSweep prepares a sweep for the exec of identity.
-func newExecProcessSweep(identity execTerminationIdentity) (*execProcessSweep, error) {
-	signaller, signallerError := newExecProcessSignaller(procDirectory, identity.ContainerInitProcessID)
-	if signallerError != nil {
-		return nil, signallerError
-	}
-	return &execProcessSweep{identity: identity, signaller: signaller}, nil
-}
-
-// terminate stops the exec's termination set and reports whether the cleanup is already known incomplete.
-func (sweep *execProcessSweep) terminate() bool {
-	outcome, terminateError := terminateExecProcessSet(procDirectory, sweep.identity, sweep.signaller)
-	return outcome.CleanupIncomplete || terminateError != nil
-}
-
-// processesRemain reports whether any process of the exec's set still runs.
-func (sweep *execProcessSweep) processesRemain() bool {
-	return execProcessesRemain(procDirectory, sweep.identity)
 }
 
 // buildExecTerminationIdentity completes an exec's identity with the container's shim, the init's parent.

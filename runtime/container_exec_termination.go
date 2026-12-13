@@ -48,7 +48,19 @@ func (terminator *containerExecTerminator) run() {
 		return
 	}
 	deadline := time.Now().Add(execCleanupDeadline)
-	processesRemain, knownIncomplete := terminator.terminateProcessSet(deadline)
+	processesRemain, knownIncomplete := func() bool { return false }, false
+	sweep, sweepStarted := terminator.startProcessSweep(deadline)
+	if sweep != nil {
+		defer sweep.abandon()
+		processesRemain = sweep.processesRemain
+		if sweep.awaitTerminated(deadline) {
+			knownIncomplete = sweep.incomplete
+		} else {
+			knownIncomplete = true
+			sweep.abandon() // kills what it stopped before the runtime kill below
+		}
+	}
+	knownIncomplete = knownIncomplete || !sweepStarted
 	streamsDone, processesGone := awaitExecCleanup(deadline, terminator.clientEnded, processesRemain)
 	if !streamsDone {
 		terminator.stopClient()
@@ -56,23 +68,23 @@ func (terminator *containerExecTerminator) run() {
 	terminator.outputCapture.setCleanup(classifyExecCleanup(true, knownIncomplete, streamsDone, processesGone))
 }
 
-// terminateProcessSet finds the container's init through nerdctl, then signals the exec's termination set. It
-// returns how to check that the set is gone and whether the cleanup is already known incomplete.
-func (terminator *containerExecTerminator) terminateProcessSet(deadline time.Time) (func() bool, bool) {
-	noProcessesToWatch := func() bool { return false }
+// startProcessSweep finds the container's init through nerdctl, then starts the sweep of the exec's termination
+// set. sweepStarted is false when the set cannot be built; only the client's end is awaited then.
+func (terminator *containerExecTerminator) startProcessSweep(deadline time.Time) (sweep *execProcessSweep, sweepStarted bool) {
 	initProcessID, inspectError := terminator.readInitProcessID(deadline)
 	if inspectError != nil {
-		return noProcessesToWatch, true
+		return nil, false
 	}
 	identity, identityError := buildExecTerminationIdentity(terminator.marker, terminator.execStartTicks, 0, 0, initProcessID)
 	if identityError != nil {
-		return noProcessesToWatch, true
+		return nil, false
 	}
 	sweep, sweepError := newExecProcessSweep(identity)
 	if sweepError != nil {
-		return noProcessesToWatch, true
+		return nil, false
 	}
-	return sweep.processesRemain, sweep.terminate()
+	sweep.start()
+	return sweep, true
 }
 
 // readInitProcessID asks nerdctl for the container's init PID, within the cleanup deadline.

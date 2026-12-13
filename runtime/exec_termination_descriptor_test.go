@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -19,10 +20,31 @@ import (
 // git cannot store a FIFO.
 var guardPipeStandIns = []string{"P1", "P2", "P4", "P5", "P6", "P7", "PO", "PI"}
 
+// useFixtureDescriptorLinks makes the descriptor reader report a link that leads to a FIFO as an anonymous
+// pipe (`pipe:[<inode>]`), as the kernel shows a live pipe, because the recorded trees can only hold links to
+// named FIFOs. Every other link keeps its text. The reader is restored when the test ends.
+func useFixtureDescriptorLinks(t *testing.T) {
+	t.Helper()
+	originalReadLink := descriptorReadLink
+	t.Cleanup(func() { descriptorReadLink = originalReadLink })
+	descriptorReadLink = func(path string) (string, error) {
+		linkText, linkError := os.Readlink(path)
+		if linkError != nil {
+			return "", linkError
+		}
+		var statBuffer syscall.Stat_t
+		if syscall.Stat(path, &statBuffer) == nil && statBuffer.Mode&syscall.S_IFMT == syscall.S_IFIFO {
+			return fmt.Sprintf("%s%d]", anonymousPipeLinkPrefix, statBuffer.Ino), nil
+		}
+		return linkText, nil
+	}
+}
+
 // buildGuardProcFixture copies the recorded /proc tree into a temporary directory and makes its pipe
 // stand-ins real FIFOs, so the same links lead to files of the same type a live pipe has.
 func buildGuardProcFixture(t *testing.T) string {
 	t.Helper()
+	useFixtureDescriptorLinks(t)
 	copyRoot := filepath.Join(t.TempDir(), "proc")
 	walkError := filepath.WalkDir(guardProcFixtureRoot, func(sourcePath string, entry fs.DirEntry, walkError error) error {
 		if walkError != nil {
@@ -91,6 +113,7 @@ type procTreeBuilder struct {
 // newProcTreeBuilder returns a tree with the shim (host namespace), the init and the exec's first process.
 func newProcTreeBuilder(t *testing.T) *procTreeBuilder {
 	t.Helper()
+	useFixtureDescriptorLinks(t)
 	builder := &procTreeBuilder{t: t, root: filepath.Join(t.TempDir(), "proc")}
 	for _, namespaceName := range []string{"ns-container", "ns-host"} {
 		builder.write(filepath.Join(".fixture", namespaceName), "")
