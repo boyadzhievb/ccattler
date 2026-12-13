@@ -12,9 +12,23 @@ import (
 	"github.com/boyadzhievb/ccattler/types"
 )
 
-// execOutputTruncatedNote is the stderr note of an exec whose output passed
-// the agent's capture limit; its argument is the limit in MiB.
-const execOutputTruncatedNote = "exec output truncated at %d MiB: the command was stopped\n"
+// execOutputTruncatedNotes is the stderr note of an exec whose output passed the agent's capture limit, by
+// how its cleanup ended; its argument is the limit in MiB. A state the CLI does not know prints the complete note.
+var execOutputTruncatedNotes = map[types.ExecCleanupState]string{
+	types.ExecCleanupComplete: "exec output truncated at %d MiB: the command was stopped\n",
+	types.ExecCleanupIncomplete: "exec output truncated at %d MiB: the command was stopped, but cleanup incomplete: " +
+		"processes of the command may still run in the container\n",
+	types.ExecCleanupUnsupported: "exec output truncated at %d MiB: the command was stopped, but cleanup unsupported on this host: " +
+		"its processes were not checked\n",
+}
+
+// execOutputTruncatedNote returns the stderr note for a truncated exec whose cleanup ended in state.
+func execOutputTruncatedNote(state types.ExecCleanupState) string {
+	if note, known := execOutputTruncatedNotes[state]; known {
+		return note
+	}
+	return execOutputTruncatedNotes[types.ExecCleanupComplete]
+}
 
 // executeExecCommand runs a command inside a container instance by discovering
 // which node hosts the instance, then sending the exec request through the API
@@ -57,7 +71,7 @@ func executeExecCommand(instanceID string, commandParts []string) {
 	}
 
 	if execResponse.Truncated {
-		fmt.Fprintf(os.Stderr, execOutputTruncatedNote, runtime.MaxDebugExecOutputBytes>>20)
+		fmt.Fprintf(os.Stderr, execOutputTruncatedNote(execResponse.Cleanup), runtime.MaxDebugExecOutputBytes>>20)
 		os.Exit(1)
 	}
 

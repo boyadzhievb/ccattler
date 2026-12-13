@@ -1024,8 +1024,12 @@ CLI: executeNodeInspectCommand / executeExecCommand / executeImages{List,Pull}Co
 ├── queryNodeDebugEndpoint(nodeID, endpoint)          [GET, cmd/cca/command_node_inspect.go]
 ├── postNodeDebugEndpoint(nodeID, endpoint, body)     [POST]
 └── → {GET|POST} /api/node/debug/{nodeID}/{endpoint}  [user token or client cert]
-exec answer: agent handleDebugExec → ExecCapture(StopAtLimitPolicy(MaxDebugExecOutputBytes)) → types.DebugExecResponse{Truncated}; the proxy relays it
-  unchanged; executeExecCommand prints the output, then on Truncated the stderr note (execOutputTruncatedNote) and exits 1
+exec answer: agent handleDebugExec (agent/debug_api.go:355) → ExecCapture(StopAtLimitPolicy(MaxDebugExecOutputBytes)) → types.DebugExecResponse{Truncated, Cleanup}
+  (Cleanup copied only when Truncated); the proxy relays it unchanged; executeExecCommand (cmd/cca/command_exec.go:37) prints the output, then on
+  Truncated the stderr note of the cleanup state (execOutputTruncatedNote :26: complete / incomplete / unsupported) and exits 1
+stop at the limit (M311 D6, EXTENSIBILITY_GRAPH.md "Capture policies"): execOutputCapture.Write → containerdExecTerminator / containerExecTerminator
+  .requestStop → run: terminateExecProcessSet (SIGSTOP the set until stable, SIGKILL through pidfd) → awaitExecCleanup (EOF, set gone, execCleanupDeadline)
+  → release the stream ends if EOF did not come → setCleanup(complete | incomplete | unsupported)
 
 route: withStreamReauthorization(instanceLogStreamAccess, streamEndsByCut, handleNodeDebugProxy)   [api/server.go:437]
 ├── isStreamRequest → isLogFollowRequest (api/instance_debug_access.go:214; GET logs with follow=true only; everything else straight to the handler)

@@ -964,29 +964,22 @@ func (containerdRuntime *ContainerdRuntime) ExecCapture(ctx context.Context, ins
 	return outputCapture.result(), execError
 }
 
-// execOutputCopyGracePeriod bounds how long an exec waits for containerd to
-// finish copying output after the process exited. A background child that
-// keeps stdout open would otherwise block the caller past its timeout.
-const execOutputCopyGracePeriod = 2 * time.Second
-
-// waitForExecOutputCopy waits for the exec output copy to finish, cancelling
-// it after execOutputCopyGracePeriod so the caller always returns.
-func waitForExecOutputCopy(processIO cio.IO) {
-	copyDone := make(chan struct{})
-	go func() {
-		processIO.Wait()
-		close(copyDone)
-	}()
-	select {
-	case <-copyDone:
-	case <-time.After(execOutputCopyGracePeriod):
-		processIO.Cancel()
+// execProcessSpec builds the exec's process spec: the container's environment, the caller's variables and,
+// for a captured exec, its marker (M311 D6).
+func execProcessSpec(namespacedCtx context.Context, container containerd.Container, execSpec ExecSpec, marker string) *specs.Process {
+	containerEnvVars := extractContainerEnvVars(namespacedCtx, container)
+	for envKey, envValue := range execSpec.Env {
+		containerEnvVars = append(containerEnvVars, envKey+"="+envValue)
 	}
+	if marker != "" {
+		containerEnvVars = append(containerEnvVars, execMarkerVariable+"="+marker)
+	}
+	return &specs.Process{Args: execProcessArgs(execSpec), Env: containerEnvVars, Cwd: "/"}
 }
 
 // execInContainer is the shared implementation for Exec and ExecCapture. A
-// non-nil outputCapture receives stdout and stderr and is stopped, with the
-// exec process tree, when its policy says so or the context ends.
+// non-nil outputCapture receives stdout and stderr and is stopped by the exec's
+// terminator when its policy says so or the context ends.
 func (containerdRuntime *ContainerdRuntime) execInContainer(ctx context.Context, instanceID string, execSpec ExecSpec, outputCapture *execOutputCapture) error {
 	namespacedCtx := containerdRuntime.containerdContext(ctx)
 	containerName := containerdRuntime.resolveContainerName(instanceID)
@@ -1002,56 +995,64 @@ func (containerdRuntime *ContainerdRuntime) execInContainer(ctx context.Context,
 	}
 
 	execID := fmt.Sprintf("cca-exec-%s-%d", instanceID[:minInt(8, len(instanceID))], time.Now().UnixNano())
-
-	containerEnvVars := extractContainerEnvVars(namespacedCtx, container)
-	for envKey, envValue := range execSpec.Env {
-		containerEnvVars = append(containerEnvVars, envKey+"="+envValue)
-	}
-
-	processSpec := &specs.Process{
-		Args: execProcessArgs(execSpec),
-		Env:  containerEnvVars,
-		Cwd:  "/",
-	}
-
+	marker := ""
 	ioCreator := cio.NullIO
 	if outputCapture != nil {
+		var markerError error
+		if marker, markerError = newExecMarker(); markerError != nil {
+			return markerError
+		}
 		ioCreator = cio.NewCreator(cio.WithStreams(nil, outputCapture, outputCapture))
 	}
+	execStartTicks := readBootClockTicks(procDirectory)
 
-	execProcess, execError := task.Exec(namespacedCtx, execID, processSpec, ioCreator)
+	execProcess, execError := task.Exec(namespacedCtx, execID, execProcessSpec(namespacedCtx, container, execSpec, marker), ioCreator)
 	if execError != nil {
 		return fmt.Errorf("exec in container %s: %w", instanceID, execError)
 	}
-	defer func() { _, _ = execProcess.Delete(context.WithoutCancel(namespacedCtx)) }()
+	defer func() {
+		// The stream ends are closed before this runs when the cleanup needed it; the delete itself is bounded.
+		deleteContext, cancelDelete := context.WithTimeout(context.WithoutCancel(namespacedCtx), execRuntimeRequestTimeout)
+		defer cancelDelete()
+		_, _ = execProcess.Delete(deleteContext)
+	}()
 
 	exitStatusChannel, waitError := execProcess.Wait(namespacedCtx)
 	if waitError != nil {
 		return fmt.Errorf("exec wait setup in %s: %w", instanceID, waitError)
 	}
 
+	var terminator *containerdExecTerminator
 	if outputCapture != nil {
-		stopExec := func() { terminateExecProcessTree(context.WithoutCancel(namespacedCtx), execProcess) }
-		outputCapture.setStopFunction(stopExec)
-		defer context.AfterFunc(ctx, stopExec)()
+		terminator = &containerdExecTerminator{task: task, execProcess: execProcess, outputWatcher: startExecOutputWatcher(execProcess.IO()),
+			outputCapture: outputCapture, stopContext: context.WithoutCancel(namespacedCtx), marker: marker,
+			execStartTicks: execStartTicks, stopSequence: newExecStopSequence()}
+		outputCapture.setStopFunction(terminator.requestStop)
+		stopCancellationWatch := context.AfterFunc(ctx, terminator.requestStop)
+		defer func() {
+			if !stopCancellationWatch() {
+				terminator.stopSequence.await()
+			}
+		}()
 	}
 	if startError := execProcess.Start(namespacedCtx); startError != nil {
 		return fmt.Errorf("exec start in %s: %w", instanceID, startError)
 	}
-	return containerdRuntime.awaitExecExit(namespacedCtx, task, execProcess, exitStatusChannel, instanceID, outputCapture)
+	if terminator != nil {
+		terminator.recordRuntimeProcess()
+	}
+	return containerdRuntime.awaitExecExit(namespacedCtx, task, exitStatusChannel, instanceID, outputCapture, terminator)
 }
 
-// awaitExecExit waits for the exec process to exit and its output copy to
-// finish, then turns the exit status into the caller's error. A stop-at-limit
-// kill is not an error.
-func (containerdRuntime *ContainerdRuntime) awaitExecExit(namespacedCtx context.Context, task containerd.Task, execProcess containerd.Process,
-	exitStatusChannel <-chan containerd.ExitStatus, instanceID string, outputCapture *execOutputCapture) error {
+// awaitExecExit waits for the exec process to exit and its output to end, then turns the exit status into
+// the caller's error. A stop-at-limit kill is not an error.
+func (containerdRuntime *ContainerdRuntime) awaitExecExit(namespacedCtx context.Context, task containerd.Task,
+	exitStatusChannel <-chan containerd.ExitStatus, instanceID string, outputCapture *execOutputCapture, terminator *containerdExecTerminator) error {
 	exitStatus := <-exitStatusChannel
-	// The exit status can arrive before containerd has finished copying the
-	// process output into outputCapture; wait for the copy so the output is
-	// complete before it is returned.
-	if outputCapture != nil {
-		waitForExecOutputCopy(execProcess.IO())
+	// The exit status can arrive before containerd has finished copying the process output into
+	// outputCapture; wait for the copy so the output is complete before it is returned.
+	if terminator != nil {
+		terminator.awaitOutputEnd()
 		if outputCapture.stoppedByLimit() {
 			return nil
 		}

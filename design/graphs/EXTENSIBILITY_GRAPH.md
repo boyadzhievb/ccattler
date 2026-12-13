@@ -32,11 +32,20 @@ reading source.
 | `ExecCapturer` | `ExecCapture(ctx, id, ExecSpec, ExecCapturePolicy) (ExecCaptureResult, error)` | `:166` | Containerd, Container, Simulator |
 
 Capture policies (runtime/exec_capture.go, M311): every `ExecCapture` call names `StopAtLimitPolicy(n)` (debug exec: keep the first n bytes, stop the
-exec process and its descendants, `Truncated`) or `KeepTailPolicy(n)` (probes: keep the last n, drain the rest, never stop for output); a zero policy is
-refused (`ErrExecCapturePolicyMissing`). One writer, `execOutputCapture` (`newExecOutputCapture`, `Write`, `result`, `stoppedByLimit`), serves
-`ContainerdRuntime.ExecCapture` (`execInContainer` → `awaitExecExit`; stop = `terminateExecProcessTree`, runtime/exec_process_tree.go: SIGSTOP the
-`/proc` tree until stable, SIGKILL, then containerd Kill), `ContainerRuntime.ExecCapture` (stop = cancel the command's context; `buildExecCommand` kills
-the process group) and `SimulatorRuntime.ExecCapture`.
+exec, `Truncated` and `Cleanup`) or `KeepTailPolicy(n)` (probes: keep the last n, drain the rest, never stop for output); a zero policy is
+refused (`ErrExecCapturePolicyMissing`). One writer, `execOutputCapture` (`newExecOutputCapture`, `Write`, `setCleanup`, `result`, `stoppedByLimit`),
+serves `ContainerdRuntime.ExecCapture` (:958), `ContainerRuntime.ExecCapture` (runtime/container.go:548) and `SimulatorRuntime.ExecCapture`. Stop (M311 D6):
+- `Write` at the limit calls the stop function, which only starts the stop sequence (`execStopSequence.start`, runtime/exec_cleanup.go) so the copy keeps draining.
+- containerd: `execInContainer` (:983; `execProcessSpec` :969 adds `CCA_EXEC_ID`) → `containerdExecTerminator.requestStop` on the limit and on a
+  cancelled context (`context.AfterFunc`) → `run` (runtime/containerd_exec_termination.go): `terminateProcessSet` → `execProcessSweep.terminate` →
+  `terminateExecProcessSet` (runtime/exec_termination.go: `readExecProcessSnapshot` → `selectExecTerminationSet`, SIGSTOP passes, SIGKILL through
+  `pidfdExecSignaller.signalProcess`, runtime/exec_termination_linux.go), containerd Kill, `awaitExecCleanup` (EOF and `execProcessesRemain`, at most
+  `execCleanupDeadline`), `execOutputWatcher.release` when EOF did not come, `classifyExecCleanup` → `setCleanup`. `awaitExecExit` (:1049) →
+  `awaitOutputEnd` replaces the 2 s copy grace; the exec is deleted afterwards under a bounded context.
+- nerdctl: `ExecCapture` adds `-e CCA_EXEC_ID=<marker>` → `containerExecTerminator.requestStop` on the limit only → `run` (runtime/container_exec_termination.go):
+  `readInitProcessID` (`nerdctl inspect`), the same sweep and `awaitExecCleanup` while the client drains, `stopClient` (kills the client's process group)
+  only when the client did not end by the deadline; under `lima` (`limaContainerCommand`) or off Linux `stopClient` at once, cleanup `unsupported`.
+  A cancelled context stops only the client, as before.
 
 ### Implementations
 

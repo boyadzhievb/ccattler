@@ -63,19 +63,22 @@ func detectContainerCommand() string {
 	if _, lookupError := exec.LookPath("nerdctl"); lookupError == nil {
 		return "nerdctl"
 	}
-	if _, lookupError := exec.LookPath("lima"); lookupError == nil {
-		return "lima"
+	if _, lookupError := exec.LookPath(limaContainerCommand); lookupError == nil {
+		return limaContainerCommand
 	}
 	return "nerdctl"
 }
+
+// limaContainerCommand is the container command of a macOS host, which runs nerdctl inside a Lima VM.
+const limaContainerCommand = "lima"
 
 // buildExecCommand creates an exec.Cmd for the detected container CLI. When
 // the container command is "lima", it wraps the call as "lima nerdctl <args>".
 func (containerRuntime *ContainerRuntime) buildExecCommand(ctx context.Context, args ...string) *exec.Cmd {
 	var command *exec.Cmd
-	if containerRuntime.containerCommand == "lima" {
+	if containerRuntime.containerCommand == limaContainerCommand {
 		limaArgs := append([]string{"nerdctl"}, args...)
-		command = exec.CommandContext(ctx, "lima", limaArgs...) //nolint:gosec // container runtime executes nerdctl commands
+		command = exec.CommandContext(ctx, limaContainerCommand, limaArgs...) //nolint:gosec // container runtime executes nerdctl commands
 	} else {
 		command = exec.CommandContext(ctx, containerRuntime.containerCommand, args...) //nolint:gosec // container runtime executes nerdctl commands
 	}
@@ -539,9 +542,9 @@ func (containerRuntime *ContainerRuntime) Exec(ctx context.Context, id string, e
 	return nil
 }
 
-// ExecCapture runs a command inside a running container and captures the
-// combined stdout and stderr under policy. Stop-at-limit cancels the command's
-// context, which kills its process group; Run reaps it and closes its pipes.
+// ExecCapture runs a command in a running container and captures its output under policy. Stop-at-limit
+// sweeps the exec's processes while the client drains and kills the client only after the cleanup deadline
+// (M311 D6); a cancelled context kills the client's process group at once.
 func (containerRuntime *ContainerRuntime) ExecCapture(ctx context.Context, instanceID string, execSpec ExecSpec, policy ExecCapturePolicy) (ExecCaptureResult, error) {
 	outputCapture, policyError := newExecOutputCapture(policy)
 	if policyError != nil {
@@ -555,17 +558,26 @@ func (containerRuntime *ContainerRuntime) ExecCapture(ctx context.Context, insta
 	if !tracked {
 		return ExecCaptureResult{}, ErrNotFound
 	}
+	execMarker, markerError := newExecMarker()
+	if markerError != nil {
+		return ExecCaptureResult{}, markerError
+	}
 
-	captureContext, stopCapture := context.WithCancel(ctx)
-	defer stopCapture()
-	outputCapture.setStopFunction(stopCapture)
-	args := append([]string{"exec", containerName}, execProcessArgs(execSpec)...)
+	captureContext, stopClient := context.WithCancel(ctx)
+	defer stopClient()
+	terminator := &containerExecTerminator{containerRuntime: containerRuntime, containerName: containerName, outputCapture: outputCapture,
+		marker: execMarker, execStartTicks: readBootClockTicks(procDirectory), clientEnded: make(chan struct{}), stopClient: stopClient,
+		stopSequence: newExecStopSequence()}
+	outputCapture.setStopFunction(terminator.requestStop)
+	args := append([]string{"exec", "-e", execMarkerVariable + "=" + execMarker, containerName}, execProcessArgs(execSpec)...)
 	execCommand := containerRuntime.buildExecCommand(captureContext, args...)
 	execCommand.Stdout = outputCapture
 	execCommand.Stderr = outputCapture
 	execError := execCommand.Run()
+	close(terminator.clientEnded)
+	terminator.stopSequence.await()
 	if outputCapture.stoppedByLimit() {
-		execError = nil // the kill is the policy at work, not a failure of the command
+		execError = nil // the stop is the policy at work, not a failure of the command
 	}
 	return outputCapture.result(), execError
 }

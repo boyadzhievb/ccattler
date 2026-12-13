@@ -386,6 +386,9 @@ func (debugServer *DebugServer) handleDebugExec(responseWriter http.ResponseWrit
 	if execError != nil {
 		response.Error = execError.Error()
 	}
+	if captured.Truncated {
+		response.Cleanup = captured.Cleanup // how stopping the command ended; only an answer that was stopped carries it
+	}
 	if execError != nil || captured.Truncated {
 		response.ExitCode = 1
 	}

@@ -121,10 +121,21 @@ func TestContainerdRuntimeConformance(t *testing.T) {
 	t.Run("StartAfterStopRestarts", testContainerdStartAfterStopRestarts)
 	t.Run("ExecRunsCommand", testContainerdExecRunsCommand)
 	t.Run("ExecCaptureReturnsOutput", testContainerdExecCaptureOutput)
-	t.Run("DebugExecStopsAtOutputLimit", testContainerdDebugExecStopsAtOutputLimit)
+	runExecTerminationSuite(t, newContainerdTerminationSubject(t))
 	t.Run("ProbeCaptureFollowsExitStatus", testContainerdProbeCaptureFollowsExitStatus)
 	t.Run("PullAndIsImageCached", testContainerdPullAndCache)
 	t.Run("StopCleansResources", testContainerdStopCleansResources)
+}
+
+// newContainerdTerminationSubject returns the containerd runtime as the exec termination suite's subject;
+// the runtime is closed when the test ends.
+func newContainerdTerminationSubject(t *testing.T) execTerminationSubject {
+	t.Helper()
+	containerdRuntime := newTestContainerdRuntime(t)
+	t.Cleanup(func() { _ = containerdRuntime.Close() })
+	return execTerminationSubject{
+		name: "containerd", containerRuntime: containerdRuntime, execCapturer: containerdRuntime, reportsRuntimeProcessID: true,
+	}
 }
 
 func newTestContainerdRuntime(t *testing.T) *ContainerdRuntime {
@@ -500,53 +511,6 @@ const (
 	// containerdProbeTimeout is the probe timeout of the endless-output case.
 	containerdProbeTimeout = 2 * time.Second
 )
-
-// runningProcessNames lists the command of every process in the test
-// container, read with `ps`, so a test can tell that a command is gone.
-func runningProcessNames(t *testing.T, containerdRuntime *ContainerdRuntime, instanceID string) []string {
-	t.Helper()
-	captured, captureError := containerdRuntime.ExecCapture(context.Background(), instanceID, ExecSpec{Args: []string{"ps"}},
-		StopAtLimitPolicy(MaxDebugExecOutputBytes))
-	if captureError != nil {
-		t.Fatalf("ps failed: %v", captureError)
-	}
-	var processNames []string
-	for _, psLine := range strings.Split(string(captured.Output), "\n") {
-		if fields := strings.Fields(psLine); len(fields) >= 4 {
-			processNames = append(processNames, strings.Join(fields[3:], " "))
-		}
-	}
-	return processNames
-}
-
-// testContainerdDebugExecStopsAtOutputLimit: spec exec-output-capture, "The
-// containerd runtime stops a process that keeps writing". `sh -c 'yes & yes'`
-// returns within 10 seconds with 4 MiB marked truncated and no `yes` is left.
-func testContainerdDebugExecStopsAtOutputLimit(t *testing.T) {
-	skipIfNoContainerd(t)
-	containerdRuntime := newTestContainerdRuntime(t)
-	defer containerdRuntime.Close()
-	testCtx := context.Background()
-	containerdRuntime.Start(testCtx, containerdTestSpec("ctest-execlimit-1"))
-	defer containerdRuntime.Stop(testCtx, "ctest-execlimit-1")
-	time.Sleep(200 * time.Millisecond)
-
-	limitContext, cancelLimit := context.WithTimeout(testCtx, containerdExecReturnDeadline)
-	defer cancelLimit()
-	captured, captureError := containerdRuntime.ExecCapture(limitContext, "ctest-execlimit-1",
-		ExecSpec{Args: []string{"sh", "-c", "yes & yes"}}, StopAtLimitPolicy(MaxDebugExecOutputBytes))
-	if captureError != nil {
-		t.Fatalf("a stop at the limit is not an error, got %v", captureError)
-	}
-	if len(captured.Output) != MaxDebugExecOutputBytes || !captured.Truncated {
-		t.Errorf("kept %d bytes truncated=%v, want 4 MiB truncated", len(captured.Output), captured.Truncated)
-	}
-	for _, processName := range runningProcessNames(t, containerdRuntime, "ctest-execlimit-1") {
-		if processName == "yes" || strings.Contains(processName, "yes &") {
-			t.Errorf("process %q remains in the container", processName)
-		}
-	}
-}
 
 // testContainerdProbeCaptureFollowsExitStatus: spec exec-output-capture, "A
 // probe with large output follows its exit status, on each runtime". Output

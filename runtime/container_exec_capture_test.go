@@ -8,19 +8,24 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	goruntime "runtime"
 	"runtime/pprof"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/boyadzhievb/ccattler/types"
 )
 
-// fakeNerdctlScript stands in for nerdctl: `exec <name> <mode>` runs a test
-// command. Output is capped at 256 MiB per writer so a runtime that fails to
+// fakeNerdctlScript stands in for nerdctl, and for `lima` (which is called as
+// `lima nerdctl ...`): the last argument is the mode of the test command.
+// Every call's arguments are appended to $FAKE_NERDCTL_DIR/calls.log. Output is capped at 256 MiB per writer so a runtime that fails to
 // stop it ends the test instead of filling the machine. The process IDs of
 // the command and of its background child go to $FAKE_NERDCTL_DIR.
 const fakeNerdctlScript = `#!/bin/sh
-mode="$3"
+for argument in "$@"; do mode="$argument"; done
+echo "$@" >> "$FAKE_NERDCTL_DIR/calls.log"
 case "$mode" in
 endless)
   echo $$ > "$FAKE_NERDCTL_DIR/parent.pid"
@@ -60,14 +65,27 @@ const (
 // script, tracking instance "exec-1", and the directory for the PID files.
 func newFakeNerdctlRuntime(t *testing.T) (*ContainerRuntime, string) {
 	t.Helper()
+	return newFakeContainerCommandRuntime(t, "nerdctl")
+}
+
+// newFakeContainerCommandRuntime returns a container runtime whose container
+// command is the fake script under commandName, tracking instance "exec-1",
+// and the directory for the PID files. "nerdctl" is called by its path;
+// "lima" is found on the PATH, as buildExecCommand calls it by name.
+func newFakeContainerCommandRuntime(t *testing.T, commandName string) (*ContainerRuntime, string) {
+	t.Helper()
 	fakeDirectory := t.TempDir()
-	scriptPath := filepath.Join(fakeDirectory, "nerdctl")
+	scriptPath := filepath.Join(fakeDirectory, commandName)
 	if writeError := os.WriteFile(scriptPath, []byte(fakeNerdctlScript), 0o700); writeError != nil { //nolint:gosec // test script must be executable
 		t.Fatal(writeError)
 	}
 	t.Setenv("FAKE_NERDCTL_DIR", fakeDirectory)
 	containerRuntime := NewContainerRuntime()
 	containerRuntime.containerCommand = scriptPath
+	if commandName == "lima" {
+		t.Setenv("PATH", fakeDirectory+string(os.PathListSeparator)+os.Getenv("PATH"))
+		containerRuntime.containerCommand = commandName
+	}
 	containerRuntime.trackedContainers["exec-1"] = true
 	return containerRuntime, fakeDirectory
 }
@@ -111,38 +129,70 @@ func execCopyGoroutineCount() int {
 	return strings.Count(goroutineDump.String(), "os/exec.(*Cmd).Start.func")
 }
 
+// execMarkerArgumentPattern is the exec's marker as it appears on the nerdctl
+// command line: `-e CCA_EXEC_ID=<128 random bits as 32 hex digits>`.
+var execMarkerArgumentPattern = regexp.MustCompile(`(^| )-e CCA_EXEC_ID=[0-9a-f]{32}( |$)`)
+
 // TestContainerRuntimeDebugExecStopsAtOutputLimit: spec exec-output-capture,
-// "The nerdctl runtime stops a process that keeps writing". The command and
-// its background child write without end; the capture returns within 10
-// seconds with 4 MiB marked truncated, both processes are gone and reaped,
-// and no capture goroutine is left.
+// "The nerdctl command line and a host without process inspection". The
+// command and its background child write without end; the capture returns
+// within 10 seconds with 4 MiB marked truncated, both processes are gone and
+// reaped, and no capture goroutine is left. The exec command line carries the
+// exec's marker variable; through `lima` the cleanup is reported unsupported.
 func TestContainerRuntimeDebugExecStopsAtOutputLimit(t *testing.T) {
 	if goruntime.GOOS != "linux" {
 		t.Skip("reads process state from /proc")
 	}
-	containerRuntime, fakeDirectory := newFakeNerdctlRuntime(t)
-	captureContext, cancelCapture := context.WithTimeout(context.Background(), nerdctlTestReturnDeadline)
-	defer cancelCapture()
+	for _, commandName := range []string{"nerdctl", "lima"} {
+		t.Run(commandName, func(t *testing.T) {
+			containerRuntime, fakeDirectory := newFakeContainerCommandRuntime(t, commandName)
+			captureContext, cancelCapture := context.WithTimeout(context.Background(), nerdctlTestReturnDeadline)
+			defer cancelCapture()
 
-	startTime := time.Now()
-	captured, captureError := containerRuntime.ExecCapture(captureContext, "exec-1", ExecSpec{Args: []string{"endless"}},
-		StopAtLimitPolicy(MaxDebugExecOutputBytes))
-	if captureError != nil {
-		t.Fatalf("a stop at the limit is not an error, got %v after %v", captureError, time.Since(startTime))
+			startTime := time.Now()
+			captured, captureError := containerRuntime.ExecCapture(captureContext, "exec-1", ExecSpec{Args: []string{"endless"}},
+				StopAtLimitPolicy(MaxDebugExecOutputBytes))
+			if captureError != nil {
+				t.Fatalf("a stop at the limit is not an error, got %v after %v", captureError, time.Since(startTime))
+			}
+			if len(captured.Output) != MaxDebugExecOutputBytes || !captured.Truncated {
+				t.Errorf("kept %d bytes truncated=%v, want 4 MiB truncated", len(captured.Output), captured.Truncated)
+			}
+			if commandName == "lima" && captured.Cleanup != types.ExecCleanupUnsupported {
+				t.Errorf("cleanup %q through lima, want %q: the host's process namespace is not inspectable", captured.Cleanup, types.ExecCleanupUnsupported)
+			}
+			for _, pidName := range []string{"parent.pid", "child.pid"} {
+				pidFile := filepath.Join(fakeDirectory, pidName)
+				if !waitUntil(nerdctlTestSettleDeadline, func() bool { return processIsGone(pidFile) }) {
+					pidText, _ := os.ReadFile(pidFile) //nolint:gosec // test reads a PID file it created
+					t.Errorf("%s: process %s is still running", pidName, strings.TrimSpace(string(pidText)))
+				}
+			}
+			if !waitUntil(nerdctlTestSettleDeadline, func() bool { return execCopyGoroutineCount() == 0 }) {
+				t.Errorf("%d capture goroutines are left", execCopyGoroutineCount())
+			}
+			execCall := fakeExecCallLine(t, fakeDirectory)
+			if !execMarkerArgumentPattern.MatchString(execCall) {
+				t.Errorf("exec command line %q carries no `-e CCA_EXEC_ID=<32 hex digits>` marker", execCall)
+			}
+		})
 	}
-	if len(captured.Output) != MaxDebugExecOutputBytes || !captured.Truncated {
-		t.Errorf("kept %d bytes truncated=%v, want 4 MiB truncated", len(captured.Output), captured.Truncated)
+}
+
+// fakeExecCallLine returns the logged arguments of the fake command's exec call.
+func fakeExecCallLine(t *testing.T, fakeDirectory string) string {
+	t.Helper()
+	callsLog, readError := os.ReadFile(filepath.Join(fakeDirectory, "calls.log")) //nolint:gosec // test reads a log it created
+	if readError != nil {
+		t.Fatalf("the fake command logged no call: %v", readError)
 	}
-	for _, pidName := range []string{"parent.pid", "child.pid"} {
-		pidFile := filepath.Join(fakeDirectory, pidName)
-		if !waitUntil(nerdctlTestSettleDeadline, func() bool { return processIsGone(pidFile) }) {
-			pidText, _ := os.ReadFile(pidFile) //nolint:gosec // test reads a PID file it created
-			t.Errorf("%s: process %s is still running", pidName, strings.TrimSpace(string(pidText)))
+	for _, callLine := range strings.Split(string(callsLog), "\n") {
+		if strings.Contains(callLine, " exec ") || strings.HasPrefix(callLine, "exec ") {
+			return callLine
 		}
 	}
-	if !waitUntil(nerdctlTestSettleDeadline, func() bool { return execCopyGoroutineCount() == 0 }) {
-		t.Errorf("%d capture goroutines are left", execCopyGoroutineCount())
-	}
+	t.Fatalf("the fake command was never called with exec: %q", callsLog)
+	return ""
 }
 
 // TestContainerRuntimeProbeCaptureFollowsExitStatus: spec exec-output-capture,

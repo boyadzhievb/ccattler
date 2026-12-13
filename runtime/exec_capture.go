@@ -9,6 +9,8 @@ package runtime
 import (
 	"errors"
 	"sync"
+
+	"github.com/boyadzhievb/ccattler/types"
 )
 
 // MaxDebugExecOutputBytes is the most stdout and stderr together a debug exec
@@ -58,20 +60,22 @@ func (policy ExecCapturePolicy) validate() error {
 
 // ExecCaptureResult is what ExecCapture returns besides its error.
 type ExecCaptureResult struct {
-	Output    []byte // Output is the held output, in write order
-	Truncated bool   // Truncated is true when output was dropped; under stop-at-limit the command was stopped
+	Output    []byte                 // Output is the held output, in write order
+	Truncated bool                   // Truncated is true when output was dropped; under stop-at-limit the command was stopped
+	Cleanup   types.ExecCleanupState // Cleanup is how stopping the exec ended; empty when the runtime never stopped it
 }
 
 // execOutputCapture is the one writer behind both policies for containerd,
 // nerdctl and the simulator. It is safe for the concurrent stdout and stderr
 // copies and never holds more than the policy's limit.
 type execOutputCapture struct {
-	policy       ExecCapturePolicy // policy bounds the held output
-	mutex        sync.Mutex        // mutex serializes writes from the stdout and stderr copies
-	held         []byte            // held is the output kept so far, never longer than policy.LimitBytes
-	truncated    bool              // truncated is true once any output was dropped
-	stopFunction func()            // stopFunction ends the command and its descendants; set before output flows
-	stopOnce     sync.Once         // stopOnce makes the stop request happen once
+	policy       ExecCapturePolicy      // policy bounds the held output
+	mutex        sync.Mutex             // mutex serializes writes from the stdout and stderr copies
+	held         []byte                 // held is the output kept so far, never longer than policy.LimitBytes
+	truncated    bool                   // truncated is true once any output was dropped
+	cleanup      types.ExecCleanupState // cleanup is how stopping the exec ended; set by the runtime's stop sequence
+	stopFunction func()                 // stopFunction starts ending the exec without blocking the copy; set before output flows
+	stopOnce     sync.Once              // stopOnce makes the stop request happen once
 }
 
 // newExecOutputCapture validates policy and returns an empty capture.
@@ -129,7 +133,15 @@ func (outputCapture *execOutputCapture) appendLocked(chunk []byte) bool {
 func (outputCapture *execOutputCapture) result() ExecCaptureResult {
 	outputCapture.mutex.Lock()
 	defer outputCapture.mutex.Unlock()
-	return ExecCaptureResult{Output: append([]byte(nil), outputCapture.held...), Truncated: outputCapture.truncated}
+	return ExecCaptureResult{Output: append([]byte(nil), outputCapture.held...), Truncated: outputCapture.truncated,
+		Cleanup: outputCapture.cleanup}
+}
+
+// setCleanup records how stopping the exec ended, for the result.
+func (outputCapture *execOutputCapture) setCleanup(cleanupState types.ExecCleanupState) {
+	outputCapture.mutex.Lock()
+	defer outputCapture.mutex.Unlock()
+	outputCapture.cleanup = cleanupState
 }
 
 // stoppedByLimit reports whether a stop-at-limit capture dropped output, so

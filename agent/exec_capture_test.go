@@ -30,6 +30,7 @@ type policyRecordingRuntime struct {
 	*runtime.SimulatorRuntime
 	fakeOutput   []byte                      // fakeOutput is what the command writes.
 	truncated    bool                        // truncated is returned as ExecCaptureResult.Truncated for a stop-at-limit call.
+	cleanup      types.ExecCleanupState      // cleanup is returned as ExecCaptureResult.Cleanup for a stop-at-limit call.
 	commandError error                       // commandError is the command's exit error.
 	policiesSeen []runtime.ExecCapturePolicy // policiesSeen lists the policy of each ExecCapture call.
 }
@@ -42,22 +43,31 @@ func (fakeRuntime *policyRecordingRuntime) ExecCapture(_ context.Context, _ stri
 		return runtime.ExecCaptureResult{Output: fakeRuntime.fakeOutput[len(fakeRuntime.fakeOutput)-policy.LimitBytes:], Truncated: true},
 			fakeRuntime.commandError
 	}
-	return runtime.ExecCaptureResult{Output: fakeRuntime.fakeOutput, Truncated: fakeRuntime.truncated}, fakeRuntime.commandError
+	return runtime.ExecCaptureResult{Output: fakeRuntime.fakeOutput, Truncated: fakeRuntime.truncated, Cleanup: fakeRuntime.cleanup},
+		fakeRuntime.commandError
 }
 
 // TestDebugExecReportsTruncatedOutput: spec exec-output-capture, "The
-// truncation reaches the client". The agent asks for the stop-at-limit policy
-// with the 4 MiB limit and puts the runtime's flag in types.DebugExecResponse,
-// with exit code 1; output that was not truncated keeps exit code 0.
+// truncation and the cleanup reach the client". The agent asks for the
+// stop-at-limit policy with the 4 MiB limit and puts the runtime's flag and
+// cleanup state in types.DebugExecResponse, with exit code 1; output that was
+// not truncated keeps exit code 0 and carries no cleanup state.
 func TestDebugExecReportsTruncatedOutput(t *testing.T) {
-	for _, truncated := range []bool{true, false} {
-		name := "not truncated"
-		if truncated {
-			name = "truncated"
-		}
-		t.Run(name, func(t *testing.T) {
+	testCases := []struct {
+		name        string
+		truncated   bool
+		cleanup     types.ExecCleanupState
+		wantCleanup types.ExecCleanupState
+	}{
+		{"truncated, cleanup complete", true, types.ExecCleanupComplete, types.ExecCleanupComplete},
+		{"truncated, cleanup incomplete", true, types.ExecCleanupIncomplete, types.ExecCleanupIncomplete},
+		{"truncated, cleanup unsupported", true, types.ExecCleanupUnsupported, types.ExecCleanupUnsupported},
+		{"not truncated", false, "", ""},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
 			fakeRuntime := &policyRecordingRuntime{SimulatorRuntime: runtime.NewSimulatorRuntime(),
-				fakeOutput: []byte("kept output"), truncated: truncated}
+				fakeOutput: []byte("kept output"), truncated: testCase.truncated, cleanup: testCase.cleanup}
 			baseURL, cancel := startTestDebugServer(t, fakeRuntime)
 			defer cancel()
 			requestBody, _ := json.Marshal(types.DebugExecRequest{InstanceID: "exec-trunc", Args: []string{"yes"}})
@@ -71,11 +81,13 @@ func TestDebugExecReportsTruncatedOutput(t *testing.T) {
 				t.Fatalf("decode: %v", decodeError)
 			}
 			wantExitCode := 0
-			if truncated {
+			if testCase.truncated {
 				wantExitCode = 1
 			}
-			if execResponse.Truncated != truncated || execResponse.ExitCode != wantExitCode || execResponse.Output != "kept output" {
-				t.Errorf("response %+v, want truncated=%v exit_code=%d and the kept output", execResponse, truncated, wantExitCode)
+			if execResponse.Truncated != testCase.truncated || execResponse.ExitCode != wantExitCode ||
+				execResponse.Output != "kept output" || execResponse.Cleanup != testCase.wantCleanup {
+				t.Errorf("response %+v, want truncated=%v exit_code=%d cleanup=%q and the kept output",
+					execResponse, testCase.truncated, wantExitCode, testCase.wantCleanup)
 			}
 			wantPolicy := runtime.StopAtLimitPolicy(runtime.MaxDebugExecOutputBytes)
 			if len(fakeRuntime.policiesSeen) != 1 || fakeRuntime.policiesSeen[0] != wantPolicy {
