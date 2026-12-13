@@ -148,11 +148,11 @@ Instance attribution (M296 D2/D3, tenant/instance_attribution.go; every read on 
             network/allocation/ after release) keeps the entry until the stream ends
 
 Instance debug access (M311 D1, api/instance_debug_access.go; exec and logs of the debug proxy, CALL_GRAPH.md Flow 24)
-authorizeInstanceDebug(ctx, principal, capability, instanceID) :73 → ("cluster" | "team:<owner>", refusal)
-├── AuthorizeAPI(capability, cluster) → "cluster" (no lookup)
-├── resolveCapabilityTeams(capability): only exact team/<name> grants; membership and ABAC policies add nothing
+authorizeInstanceDebug(ctx, principal, capability, instanceID) :87 → ("cluster" | "team:<owner>", refusal); no authorizer → 500 (newAuthorizationNotConfigured, also for decideInstanceDebugAccess)
+├── resolveInstanceDebugGrants :78 (shared with decideInstanceDebugAccess): AuthorizeAPI(capability, cluster) → "cluster" (no lookup)
+│   and resolveCapabilityTeams(capability): only exact team/<name> grants; membership and ABAC policies add nothing
 ├── NewInstanceAttributionMemo(serviceOwnerStore).ServiceOf: not a service instance → 403
-├── NewServiceOwnerMemo(serviceOwnerStore).OwnerOf: "" or outside the teams → 403
+├── NewServiceOwnerMemo(serviceOwnerStore).OwnerOf; workloadVisibility.allowsOwner (api/visibility.go:34, tenant.IsOwnerOneOfTeams): "" or outside the teams → 403
 └── a lookup error → 503; every 403 has the one body "forbidden: <capability> is not granted for instance <id>"
 
 IsFactVisibleToTeams(ctx, key, teams, ownerMemo, instanceMemo) (tenant/scoped_query.go:98) → (bool, error)
@@ -446,14 +446,15 @@ withStreamReauthorization(accessCheck, endStyle, handler)   [/api/watch, /api/ev
 │           ├── watchStreamAccess    → resolveCapabilityTeams(workload.read) (teams:* or teams:a,b)
 │           ├── eventStreamAccess    → AuthorizeAPI(workload.read, cluster)
 │           ├── auditFollowAccess    → eventStreamAccess + resolveAuditTenantFilter
-│           └── instanceLogStreamAccess (api/instance_debug_access.go:215) → decideInstanceDebugAccess
+│           └── instanceLogStreamAccess (api/instance_debug_access.go:224) → decideInstanceDebugAccess
 │                                      (workload.read): "cluster" or "team:<owner>", re-resolved each time
 │       on refusal/change → end(): log, audit stream.close (deny), cancel streamContext
 ├── handler(streamResponseWriter{write deadline Server.streamWriteTimeout 30 s}, request.WithContext(streamContext))
 │   [a write that misses the deadline breaks the connection; net/http cancels the request, the slot is freed]
-└── ended by the re-check → endReauthorizedStream :124
+└── ended by the re-check → endReauthorizedStream :126
     ├── streamEndsWithCloseFrame → writeCloseFrame → writeSSECloseFrame: "event: closed / data: {json reason}"
-    └── streamEndsByCut → panic(http.ErrAbortHandler): the response is aborted, no frame (plain-text log stream)
+    └── streamEndsByCut → panic(http.ErrAbortHandler): the response is aborted, no frame (plain-text log stream);
+        on an established log follow the reverse proxy's own copy panics the same way first
 ```
 A forced end of an API event stream (team watch M296 D5; cluster watch, events and audit follow M310 D3) uses the same `writeSSECloseFrame` with `streamClosedEventsMayBeMissed` (`endEventStream`, api/fact_stream_sse.go:88).
 CLI: `streamCloseTracker` (cmd/cca/stream_close.go) in `cca watch`, `events --follow`, `audit --follow` prints the reason and exits 1. `ErrAuthenticationUnavailable` is returned by `LocalUserRecordAuthenticator` (store read) and the webhook (unreachable, 5xx/other non-200, undecodable); a webhook 4xx is a refusal.

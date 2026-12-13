@@ -582,8 +582,8 @@ type captureRuntime struct {
 }
 
 // ExecCapture returns the configured output and error.
-func (fakeRuntime *captureRuntime) ExecCapture(_ context.Context, _ string, _ runtime.ExecSpec) ([]byte, error) {
-	return fakeRuntime.capturedOutput, fakeRuntime.captureError
+func (fakeRuntime *captureRuntime) ExecCapture(_ context.Context, _ string, _ runtime.ExecSpec, _ runtime.ExecCapturePolicy) (runtime.ExecCaptureResult, error) {
+	return runtime.ExecCaptureResult{Output: fakeRuntime.capturedOutput}, fakeRuntime.captureError
 }
 
 // TestExecProbeFailureReasonExcludesOutput checks that a failing exec probe's

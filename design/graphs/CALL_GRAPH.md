@@ -1024,21 +1024,24 @@ CLI: executeNodeInspectCommand / executeExecCommand / executeImages{List,Pull}Co
 ├── queryNodeDebugEndpoint(nodeID, endpoint)          [GET, cmd/cca/command_node_inspect.go]
 ├── postNodeDebugEndpoint(nodeID, endpoint, body)     [POST]
 └── → {GET|POST} /api/node/debug/{nodeID}/{endpoint}  [user token or client cert]
+exec answer: agent handleDebugExec → ExecCapture(StopAtLimitPolicy(MaxDebugExecOutputBytes)) → types.DebugExecResponse{Truncated}; the proxy relays it
+  unchanged; executeExecCommand prints the output, then on Truncated the stderr note (execOutputTruncatedNote) and exits 1
 
 route: withStreamReauthorization(instanceLogStreamAccess, streamEndsByCut, handleNodeDebugProxy)   [api/server.go:437]
-├── isStreamRequest → isLogFollowRequest (api/instance_debug_access.go:205; GET logs with follow=true only; everything else straight to the handler)
-├── at open: instanceLogStreamAccess (api/instance_debug_access.go:215) → parseLogsInstance + decideInstanceDebugAccess (workload.read)
-│   refusal → writeStreamOpenRefusal (api/stream_reauthorization.go:139): the D1 403 body or 503 unchanged
+├── isStreamRequest → isLogFollowRequest (api/instance_debug_access.go:214; GET logs with follow=true only; everything else straight to the handler)
+├── at open: instanceLogStreamAccess (api/instance_debug_access.go:224) → parseLogsInstance + decideInstanceDebugAccess (workload.read)
+│   refusal → writeStreamOpenRefusal (api/stream_reauthorization.go:141): the D1 403 body or 503 unchanged
 ├── every 30 s ±20 %: re-authenticate + instanceLogStreamAccess; refused or fingerprint changed
 │   ("cluster" ↔ "team:<owner>") → end(): stream.close audit (deny), cancel the stream context
-└── endReauthorizedStream (api/stream_reauthorization.go:124) → streamEndsByCut: panic(http.ErrAbortHandler), the body is cut, no SSE frame
+└── the end: on an established follow the reverse proxy aborts the response itself (its copy panics http.ErrAbortHandler once the stream context is cancelled);
+    endReauthorizedStream (api/stream_reauthorization.go:126) → streamEndsByCut panics the same way when the handler returns normally, close frame otherwise; no SSE frame on logs
 
 Server.handleNodeDebugProxy(w, r)                     [api/node_debug_proxy.go:75]
 ├── parseNodeDebugPath → nodeID, endpoint
 ├── nodeDebugEndpointRules[endpoint] → method, capability, authorization   [unknown → 404]
 ├── requireNodeDebugEndpointAccess :115
 │   ├── containers, images, stats, images/pull → requireCapability(capability, cluster)
-│   └── exec, logs → requireInstanceDebugAccess (api/instance_debug_access.go:128)   [M311]
+│   └── exec, logs → requireInstanceDebugAccess (api/instance_debug_access.go:144)   [M311]
 │       ├── bindInstanceDebugRequest :142 (D2)
 │       │   ├── exec → bindExecRequestBody :158: decode types.DebugExecRequest once (64 KiB limit),
 │       │   │         instance_id + args required, runtime.InstanceIDPattern, body re-encoded (ContentLength)

@@ -17,9 +17,14 @@ import (
 // a caller without the capability" (M311 task 2.9, user decision 2026-12-12:
 // authorization before input validation, validation before any lookup).
 
-// invalidDebugInstanceIDs are the IDs outside runtime.InstanceIDPattern the
-// test sends, by label.
-var invalidDebugInstanceIDs = map[string]string{"empty": "", "dot-dot": "../x", "slash": "a/b", "leading dash": "-x"}
+// invalidDebugInstanceID is one ID outside runtime.InstanceIDPattern the tests send.
+type invalidDebugInstanceID struct {
+	label      string // label names the sub-case.
+	instanceID string // instanceID is the invalid ID.
+}
+
+// invalidDebugInstanceIDs are the invalid IDs of the tests, in a fixed order.
+var invalidDebugInstanceIDs = []invalidDebugInstanceID{{"empty", ""}, {"dot-dot", "../x"}, {"slash", "a/b"}, {"leading dash", "-x"}}
 
 // failEveryInstanceDebugLookup makes every instance mapping and service owner
 // read on the fixture's lookup store fail: the mapping key of each invalid ID
@@ -29,8 +34,8 @@ func failEveryInstanceDebugLookup(fixture *teamDebugFixture) {
 	fixture.lookupStore.failPrefix(types.PrefixObserved+"/instance/", true)
 	fixture.lookupStore.failPrefix(types.ScanDesiredServices, true)
 	instanceIDs := []string{checkoutInstanceID, webInstanceID, jobInstanceID, orphanInstanceID, platformInstanceID, unknownInstanceID}
-	for _, invalidInstanceID := range invalidDebugInstanceIDs {
-		instanceIDs = append(instanceIDs, invalidInstanceID)
+	for _, invalidID := range invalidDebugInstanceIDs {
+		instanceIDs = append(instanceIDs, invalidID.instanceID)
 	}
 	for _, instanceID := range instanceIDs {
 		fixture.lookupStore.failKey(types.KeyObservedInstanceService(instanceID), true)
@@ -58,9 +63,9 @@ func TestInvalidInstanceIDIsCheckedAfterAuthorizationAndBeforeLookup(t *testing.
 		{debugUser("node-reader", ""), http.StatusForbidden},
 	}
 	for _, caller := range callers {
-		for idLabel, invalidInstanceID := range invalidDebugInstanceIDs {
-			for _, debugRequest := range execAndLogsRequests(invalidInstanceID) {
-				t.Run(fmt.Sprintf("%s by %s, invalid ID %s", debugRequest.name, caller.principal.Name, idLabel), func(t *testing.T) {
+		for _, invalidID := range invalidDebugInstanceIDs {
+			for _, debugRequest := range execAndLogsRequests(invalidID.instanceID) {
+				t.Run(fmt.Sprintf("%s by %s, invalid ID %s", debugRequest.name, caller.principal.Name, invalidID.label), func(t *testing.T) {
 					recorder, agentRequests := fixture.send(caller.principal, debugRequest)
 					requireStatusWithoutAgentRequest(t, debugRequest, recorder, agentRequests, caller.wantStatus)
 				})

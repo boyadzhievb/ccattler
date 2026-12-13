@@ -59,7 +59,7 @@ var canaryRouteClassification = map[string]canaryRouteClass{
 // and logs follow the instance's owner, the node-level endpoints stay
 // cluster-only. An endpoint missing here fails the matrix until classified.
 var canaryDebugEndpointClassification = map[string]canaryRouteClass{
-	"logs": canaryTeamVisible, "exec": canaryTeamVisible,
+	nodeDebugEndpointLogs: canaryTeamVisible, nodeDebugEndpointExec: canaryTeamVisible,
 	"containers": canaryClusterOnly, "images": canaryClusterOnly, "stats": canaryClusterOnly, "images/pull": canaryClusterOnly,
 }
 
@@ -324,7 +324,7 @@ func canaryDebugInstances() []string {
 // for instanceID on canaryDebugNodeID, as the CLI sends them.
 func canaryDebugRequest(endpointName string, instanceID string) (string, string) {
 	endpointPath := nodeDebugPathPrefix + canaryDebugNodeID + "/" + endpointName
-	if endpointName == "exec" {
+	if endpointName == nodeDebugEndpointExec {
 		execBody, _ := json.Marshal(map[string]any{"instance_id": instanceID, "args": []string{"hostname"}})
 		return endpointPath, string(execBody)
 	}

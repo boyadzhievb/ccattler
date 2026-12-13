@@ -8,9 +8,13 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/boyadzhievb/ccattler/agent"
+	"github.com/boyadzhievb/ccattler/runtime"
 	"github.com/boyadzhievb/ccattler/types"
 )
+
+// execOutputTruncatedNote is the stderr note of an exec whose output passed
+// the agent's capture limit; its argument is the limit in MiB.
+const execOutputTruncatedNote = "exec output truncated at %d MiB: the command was stopped\n"
 
 // executeExecCommand runs a command inside a container instance by discovering
 // which node hosts the instance, then sending the exec request through the API
@@ -42,7 +46,7 @@ func executeExecCommand(instanceID string, commandParts []string) {
 	defer func() { _ = httpResponse.Body.Close() }()
 	checkAPIResponseStatus(httpResponse)
 
-	var execResponse agent.DebugExecResponse
+	var execResponse types.DebugExecResponse
 	if decodeError := json.NewDecoder(httpResponse.Body).Decode(&execResponse); decodeError != nil {
 		fmt.Fprintf(os.Stderr, "error decoding response: %v\n", decodeError)
 		os.Exit(1)
@@ -50,6 +54,11 @@ func executeExecCommand(instanceID string, commandParts []string) {
 
 	if execResponse.Output != "" {
 		fmt.Print(execResponse.Output)
+	}
+
+	if execResponse.Truncated {
+		fmt.Fprintf(os.Stderr, execOutputTruncatedNote, runtime.MaxDebugExecOutputBytes>>20)
+		os.Exit(1)
 	}
 
 	if execResponse.Error != "" {

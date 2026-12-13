@@ -64,6 +64,9 @@ const (
 // certificate NotAfter); other methods set a cache or synthetic value.
 var expiringAuthMethods = map[string]bool{"oidc": true, "mtls": true}
 
+// auditFollowParameter is the /api/audit query parameter that keeps the stream open.
+const auditFollowParameter = "follow"
+
 // streamEndStyle is how a stream route tells the client that a re-check
 // ended its stream.
 type streamEndStyle string
@@ -81,11 +84,10 @@ const (
 // fingerprint ends the stream so the reconnect gets the new filter.
 type streamAccessCheck func(apiServer *Server, request *http.Request, principal security.Principal) (string, error)
 
-// withStreamReauthorization wraps a stream handler: it guards the stream with
-// the authentication the middleware admitted it with, re-runs the chain and
-// accessCheck every interval and ends the stream (endStyle, audit) on a
-// refusal or change. A stream without that authentication or access is
-// refused, never run unguarded; only a server without a chain skips this.
+// withStreamReauthorization wraps a stream handler: every interval it re-runs
+// the authentication chain and accessCheck, and a refusal or change ends the
+// stream (endStyle, audit). A stream without access is refused, never run
+// unguarded; only a server without a chain skips this.
 func (apiServer *Server) withStreamReauthorization(accessCheck streamAccessCheck, endStyle streamEndStyle, streamHandler http.HandlerFunc) http.HandlerFunc {
 	return func(responseWriter http.ResponseWriter, request *http.Request) {
 		if apiServer.authenticatorChain == nil || !isStreamRequest(request) {
@@ -151,7 +153,7 @@ func writeStreamOpenRefusal(responseWriter http.ResponseWriter, accessError erro
 func isStreamRequest(request *http.Request) bool {
 	switch {
 	case request.URL.Path == "/api/audit":
-		return request.URL.Query().Get("follow") == "true"
+		return request.URL.Query().Get(auditFollowParameter) == "true"
 	case strings.HasPrefix(request.URL.Path, nodeDebugPathPrefix):
 		return isLogFollowRequest(request)
 	default:

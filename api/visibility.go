@@ -28,6 +28,13 @@ func (visibility workloadVisibility) isEmpty() bool {
 	return !visibility.allTeams && len(visibility.teams) == 0
 }
 
+// allowsOwner reports whether a service owned by ownerTenant is covered: a
+// platform-owned service ("") by no grant, otherwise every owner for a
+// cluster grant or the owners among the team grants.
+func (visibility workloadVisibility) allowsOwner(ownerTenant string) bool {
+	return ownerTenant != "" && (visibility.allTeams || tenant.IsOwnerOneOfTeams(ownerTenant, visibility.teams))
+}
+
 // allowsFactKey reports whether a fact key is visible: everything for a
 // cluster-scope grant, otherwise the tenant package's per-key team filter,
 // which reads owners through ownerMemo (D11, D12) and instance attributions
@@ -71,7 +78,7 @@ func resolveCapabilityTeams(apiAuthorizer *security.APIAuthorizer, principal sec
 // request must stop.
 func (apiServer *Server) requireWorkloadVisibility(responseWriter http.ResponseWriter, request *http.Request) (workloadVisibility, bool) {
 	if apiServer.apiAuthorizer == nil {
-		writeJSONError(responseWriter, "authorization not configured", http.StatusInternalServerError)
+		writeJSONError(responseWriter, authorizationNotConfiguredMessage, http.StatusInternalServerError)
 		return workloadVisibility{}, false
 	}
 	visibility := resolveCapabilityTeams(apiServer.apiAuthorizer, security.PrincipalStructFromContext(request.Context()), security.CapabilityWorkloadRead)

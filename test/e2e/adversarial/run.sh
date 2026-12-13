@@ -493,43 +493,30 @@ run_case() {
     run_cca_or_fatal $td_cmd
   done
 
-  # Run assert_after_teardown.
-  local aat_count
-  aat_count=$(yq ".[$index].assert_after_teardown // [] | length" "$CASES_FILE")
-  for ((a=0; a<aat_count; a++)); do
-    local aat_cmd aat_as aat_identity
-    aat_cmd=$(yq ".[$index].assert_after_teardown[$a].command" "$CASES_FILE")
-    aat_as=$(yq ".[$index].assert_after_teardown[$a].as // \"\"" "$CASES_FILE")
-    aat_identity="${aat_as:-$identity}"
-    if [[ "$aat_identity" == "null" || -z "$aat_identity" ]]; then
-      aat_identity="$identity"
-    fi
+  run_case_assertions "$index" assert_after_teardown "after teardown" "$identity"
+  run_case_assertions "$index" assert assert "$identity"
 
-    local actual_exit=0
-    local output=""
-    if [[ "$aat_identity" == "adv-admin" ]]; then
-      output=$(run_cca $aat_cmd 2>&1) || actual_exit=$?
-    else
-      require_identity_token "$aat_identity"
-      output=$(run_cca_as "$aat_identity" $aat_cmd 2>&1) || actual_exit=$?
-    fi
-
-    echo "\`cca $aat_cmd\` (as $aat_identity, after teardown) → exit $actual_exit" >> "$TRANSCRIPT"
-    echo '```' >> "$TRANSCRIPT"
-    head -20 <<< "$output" >> "$TRANSCRIPT"
-    echo '```' >> "$TRANSCRIPT"
-    echo "" >> "$TRANSCRIPT"
-
-    assert_step "$index" "$a" "$actual_exit" "$output" "assert_after_teardown"
+  # Run cleanup (as admin).
+  local cleanup_count
+  cleanup_count=$(yq ".[$index].cleanup // [] | length" "$CASES_FILE")
+  for ((c=0; c<cleanup_count; c++)); do
+    local c_cmd
+    c_cmd=$(yq ".[$index].cleanup[$c]" "$CASES_FILE")
+    run_cca $c_cmd >/dev/null 2>&1 || true
   done
+}
 
-  # Run assert.
-  local assert_count
-  assert_count=$(yq ".[$index].assert // [] | length" "$CASES_FILE")
-  for ((a=0; a<assert_count; a++)); do
+# Run the commands of case index's list group (assert_after_teardown or
+# assert), each as its own "as" identity or the case identity, write them to
+# the transcript (group_label) and assert each against its expectations.
+run_case_assertions() {
+  local index="$1" group="$2" group_label="$3" identity="$4"
+  local count a
+  count=$(yq ".[$index].$group // [] | length" "$CASES_FILE")
+  for ((a=0; a<count; a++)); do
     local a_cmd a_as a_identity
-    a_cmd=$(yq ".[$index].assert[$a].command" "$CASES_FILE")
-    a_as=$(yq ".[$index].assert[$a].as // \"\"" "$CASES_FILE")
+    a_cmd=$(yq ".[$index].${group}[$a].command" "$CASES_FILE")
+    a_as=$(yq ".[$index].${group}[$a].as // \"\"" "$CASES_FILE")
     a_identity="${a_as:-$identity}"
     if [[ "$a_identity" == "null" || -z "$a_identity" ]]; then
       a_identity="$identity"
@@ -544,22 +531,13 @@ run_case() {
       output=$(run_cca_as "$a_identity" $a_cmd 2>&1) || actual_exit=$?
     fi
 
-    echo "\`cca $a_cmd\` (as $a_identity, assert) → exit $actual_exit" >> "$TRANSCRIPT"
+    echo "\`cca $a_cmd\` (as $a_identity, $group_label) → exit $actual_exit" >> "$TRANSCRIPT"
     echo '```' >> "$TRANSCRIPT"
     head -20 <<< "$output" >> "$TRANSCRIPT"
     echo '```' >> "$TRANSCRIPT"
     echo "" >> "$TRANSCRIPT"
 
-    assert_step "$index" "$a" "$actual_exit" "$output" "assert"
-  done
-
-  # Run cleanup (as admin).
-  local cleanup_count
-  cleanup_count=$(yq ".[$index].cleanup // [] | length" "$CASES_FILE")
-  for ((c=0; c<cleanup_count; c++)); do
-    local c_cmd
-    c_cmd=$(yq ".[$index].cleanup[$c]" "$CASES_FILE")
-    run_cca $c_cmd >/dev/null 2>&1 || true
+    assert_step "$index" "$a" "$actual_exit" "$output" "$group"
   done
 }
 

@@ -161,10 +161,11 @@ type ImageLister interface {
 }
 
 // ExecCapturer is an optional interface for runtimes that can capture the
-// combined stdout and stderr output of an exec command. The standard Exec
-// method returns only an error; ExecCapture returns the output as well.
+// combined stdout and stderr output of an exec command. Every call names its
+// capture policy (stop-at-limit or keep-tail); one without is refused with
+// ErrExecCapturePolicyMissing and no command runs.
 type ExecCapturer interface {
-	ExecCapture(ctx context.Context, instanceID string, execSpec ExecSpec) ([]byte, error)
+	ExecCapture(ctx context.Context, instanceID string, execSpec ExecSpec, policy ExecCapturePolicy) (ExecCaptureResult, error)
 }
 
 // ImagePuller is an optional interface for runtimes that can pull container

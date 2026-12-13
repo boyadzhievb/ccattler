@@ -100,7 +100,7 @@ func TestDebugExecEndpoint(testContext *testing.T) {
 	}
 	defer func() { _ = httpResponse.Body.Close() }()
 
-	var execResponse agent.DebugExecResponse
+	var execResponse types.DebugExecResponse
 	if decodeError := json.NewDecoder(httpResponse.Body).Decode(&execResponse); decodeError != nil {
 		testContext.Fatalf("decode error: %v", decodeError)
 	}
@@ -164,7 +164,7 @@ func TestDebugExecEndpointNotFound(testContext *testing.T) {
 	}
 	defer func() { _ = httpResponse.Body.Close() }()
 
-	var execResponse agent.DebugExecResponse
+	var execResponse types.DebugExecResponse
 	if decodeError := json.NewDecoder(httpResponse.Body).Decode(&execResponse); decodeError != nil {
 		testContext.Fatalf("decode error: %v", decodeError)
 	}

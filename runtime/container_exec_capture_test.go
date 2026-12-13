@@ -1,0 +1,178 @@
+// Copyright (C) 2026 CCattler Contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"runtime/pprof"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakeNerdctlScript stands in for nerdctl: `exec <name> <mode>` runs a test
+// command. Output is capped at 256 MiB per writer so a runtime that fails to
+// stop it ends the test instead of filling the machine. The process IDs of
+// the command and of its background child go to $FAKE_NERDCTL_DIR.
+const fakeNerdctlScript = `#!/bin/sh
+mode="$3"
+case "$mode" in
+endless)
+  echo $$ > "$FAKE_NERDCTL_DIR/parent.pid"
+  sh -c 'echo $$ > "$FAKE_NERDCTL_DIR/child.pid"; yes | head -c 268435456' &
+  yes | head -c 268435456
+  ;;
+big-exit-0)
+  head -c 5242880 /dev/zero
+  exit 0
+  ;;
+big-exit-1)
+  head -c 5242880 /dev/zero
+  printf 'TAILMARK'
+  exit 1
+  ;;
+endless-until-timeout)
+  yes
+  ;;
+esac
+`
+
+// Bounds of the nerdctl runtime tests.
+const (
+	// nerdctlTestReturnDeadline is how long a stopped capture may take to return (spec: 10 seconds).
+	nerdctlTestReturnDeadline = 10 * time.Second
+	// nerdctlTestSettleDeadline is how long processes and goroutines get to disappear after the call returned.
+	nerdctlTestSettleDeadline = 5 * time.Second
+	// nerdctlTestPollInterval is the polling step while waiting for a condition.
+	nerdctlTestPollInterval = 20 * time.Millisecond
+	// nerdctlTestProbeTimeout is the probe timeout of the endless-output case.
+	nerdctlTestProbeTimeout = time.Second
+	// nerdctlTestTailBytes is the probe tail size, as the agent's maxProbeOutputLogBytes.
+	nerdctlTestTailBytes = 512
+)
+
+// newFakeNerdctlRuntime returns a container runtime whose nerdctl is the fake
+// script, tracking instance "exec-1", and the directory for the PID files.
+func newFakeNerdctlRuntime(t *testing.T) (*ContainerRuntime, string) {
+	t.Helper()
+	fakeDirectory := t.TempDir()
+	scriptPath := filepath.Join(fakeDirectory, "nerdctl")
+	if writeError := os.WriteFile(scriptPath, []byte(fakeNerdctlScript), 0o700); writeError != nil { //nolint:gosec // test script must be executable
+		t.Fatal(writeError)
+	}
+	t.Setenv("FAKE_NERDCTL_DIR", fakeDirectory)
+	containerRuntime := NewContainerRuntime()
+	containerRuntime.containerCommand = scriptPath
+	containerRuntime.trackedContainers["exec-1"] = true
+	return containerRuntime, fakeDirectory
+}
+
+// waitUntil polls condition every nerdctlTestPollInterval until it holds or deadline passes.
+func waitUntil(deadline time.Duration, condition func() bool) bool {
+	deadlineTimer := time.NewTimer(deadline)
+	defer deadlineTimer.Stop()
+	pollTicker := time.NewTicker(nerdctlTestPollInterval)
+	defer pollTicker.Stop()
+	for !condition() {
+		select {
+		case <-deadlineTimer.C:
+			return condition()
+		case <-pollTicker.C:
+		}
+	}
+	return true
+}
+
+// processIsGone reports whether the process in pidFile no longer runs: it has
+// no /proc entry, or only a zombie awaiting its parent's wait.
+func processIsGone(pidFile string) bool {
+	pidText, readError := os.ReadFile(pidFile) //nolint:gosec // test reads a PID file it created
+	if readError != nil {
+		return false // the script has not written it yet
+	}
+	statPath := "/proc/" + strings.TrimSpace(string(pidText)) + "/stat"
+	statContent, statError := os.ReadFile(statPath) //nolint:gosec // test reads /proc of a PID it started
+	if statError != nil {
+		return true
+	}
+	closeParenthesis := bytes.LastIndexByte(statContent, ')')
+	return closeParenthesis >= 0 && strings.HasPrefix(strings.TrimSpace(string(statContent[closeParenthesis+1:])), "Z")
+}
+
+// execCopyGoroutineCount counts goroutines inside os/exec's output copying.
+func execCopyGoroutineCount() int {
+	var goroutineDump bytes.Buffer
+	_ = pprof.Lookup("goroutine").WriteTo(&goroutineDump, 1)
+	return strings.Count(goroutineDump.String(), "os/exec.(*Cmd).Start.func")
+}
+
+// TestContainerRuntimeDebugExecStopsAtOutputLimit: spec exec-output-capture,
+// "The nerdctl runtime stops a process that keeps writing". The command and
+// its background child write without end; the capture returns within 10
+// seconds with 4 MiB marked truncated, both processes are gone and reaped,
+// and no capture goroutine is left.
+func TestContainerRuntimeDebugExecStopsAtOutputLimit(t *testing.T) {
+	if goruntime.GOOS != "linux" {
+		t.Skip("reads process state from /proc")
+	}
+	containerRuntime, fakeDirectory := newFakeNerdctlRuntime(t)
+	captureContext, cancelCapture := context.WithTimeout(context.Background(), nerdctlTestReturnDeadline)
+	defer cancelCapture()
+
+	startTime := time.Now()
+	captured, captureError := containerRuntime.ExecCapture(captureContext, "exec-1", ExecSpec{Args: []string{"endless"}},
+		StopAtLimitPolicy(MaxDebugExecOutputBytes))
+	if captureError != nil {
+		t.Fatalf("a stop at the limit is not an error, got %v after %v", captureError, time.Since(startTime))
+	}
+	if len(captured.Output) != MaxDebugExecOutputBytes || !captured.Truncated {
+		t.Errorf("kept %d bytes truncated=%v, want 4 MiB truncated", len(captured.Output), captured.Truncated)
+	}
+	for _, pidName := range []string{"parent.pid", "child.pid"} {
+		pidFile := filepath.Join(fakeDirectory, pidName)
+		if !waitUntil(nerdctlTestSettleDeadline, func() bool { return processIsGone(pidFile) }) {
+			pidText, _ := os.ReadFile(pidFile) //nolint:gosec // test reads a PID file it created
+			t.Errorf("%s: process %s is still running", pidName, strings.TrimSpace(string(pidText)))
+		}
+	}
+	if !waitUntil(nerdctlTestSettleDeadline, func() bool { return execCopyGoroutineCount() == 0 }) {
+		t.Errorf("%d capture goroutines are left", execCopyGoroutineCount())
+	}
+}
+
+// TestContainerRuntimeProbeCaptureFollowsExitStatus: spec exec-output-capture,
+// "A probe with large output follows its exit status, on each runtime". The
+// keep-tail policy never stops the command for its output: exit 0 passes,
+// exit 1 fails with the last 512 bytes, and endless output ends at the timeout.
+func TestContainerRuntimeProbeCaptureFollowsExitStatus(t *testing.T) {
+	probePolicy := KeepTailPolicy(nerdctlTestTailBytes)
+	t.Run("exit 0 passes", func(t *testing.T) {
+		containerRuntime, _ := newFakeNerdctlRuntime(t)
+		captured, captureError := containerRuntime.ExecCapture(context.Background(), "exec-1", ExecSpec{Args: []string{"big-exit-0"}}, probePolicy)
+		if captureError != nil || len(captured.Output) != nerdctlTestTailBytes {
+			t.Errorf("error %v with %d bytes, want success keeping %d", captureError, len(captured.Output), nerdctlTestTailBytes)
+		}
+	})
+	t.Run("exit 1 keeps tail", func(t *testing.T) {
+		containerRuntime, _ := newFakeNerdctlRuntime(t)
+		captured, captureError := containerRuntime.ExecCapture(context.Background(), "exec-1", ExecSpec{Args: []string{"big-exit-1"}}, probePolicy)
+		if captureError == nil || len(captured.Output) != nerdctlTestTailBytes || !strings.HasSuffix(string(captured.Output), "TAILMARK") {
+			t.Errorf("error %v with tail %q, want a failure keeping the last %d bytes", captureError, captured.Output, nerdctlTestTailBytes)
+		}
+	})
+	t.Run("endless output ends at timeout", func(t *testing.T) {
+		containerRuntime, _ := newFakeNerdctlRuntime(t)
+		timeoutContext, cancelTimeout := context.WithTimeout(context.Background(), nerdctlTestProbeTimeout)
+		defer cancelTimeout()
+		startTime := time.Now()
+		captured, captureError := containerRuntime.ExecCapture(timeoutContext, "exec-1", ExecSpec{Args: []string{"endless-until-timeout"}}, probePolicy)
+		if captureError == nil || len(captured.Output) > nerdctlTestTailBytes || time.Since(startTime) > nerdctlTestReturnDeadline {
+			t.Errorf("error %v with %d bytes after %v, want a failure at the timeout within the tail", captureError, len(captured.Output), time.Since(startTime))
+		}
+	})
+}

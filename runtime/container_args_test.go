@@ -457,13 +457,16 @@ func (stream fifoLikeStream) Read(chunk []byte) (int, error) {
 	return stream.inner.Read(chunk)
 }
 
-// TestSynchronizedOutputBufferKeepsBothStreams copies an empty stdout that is
+// TestExecOutputCaptureKeepsBothStreams copies an empty stdout that is
 // still blocked in Read while stderr is written, as containerd does for exec.
 // A shared bytes.Buffer lost stderr in this case (deploy run 41650731009).
-func TestSynchronizedOutputBufferKeepsBothStreams(t *testing.T) {
+func TestExecOutputCaptureKeepsBothStreams(t *testing.T) {
 	const stderrText = "Usage of /whoami:\n  -port int\n"
 	for attempt := 0; attempt < 200; attempt++ {
-		outputBuffer := &synchronizedOutputBuffer{}
+		outputBuffer, policyError := newExecOutputCapture(StopAtLimitPolicy(MaxDebugExecOutputBytes))
+		if policyError != nil {
+			t.Fatal(policyError)
+		}
 		release := make(chan struct{})
 		var copyGroup sync.WaitGroup
 		copyGroup.Add(2)
@@ -477,7 +480,7 @@ func TestSynchronizedOutputBufferKeepsBothStreams(t *testing.T) {
 			close(release)
 		}()
 		copyGroup.Wait()
-		if got := string(outputBuffer.Bytes()); got != stderrText {
+		if got := string(outputBuffer.result().Output); got != stderrText {
 			t.Fatalf("attempt %d: output %q, want %q", attempt, got, stderrText)
 		}
 	}

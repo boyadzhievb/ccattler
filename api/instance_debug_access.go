@@ -14,7 +14,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 
 	"github.com/boyadzhievb/ccattler/logging"
 	"github.com/boyadzhievb/ccattler/runtime"
@@ -32,6 +31,8 @@ const (
 	instanceDebugClusterFingerprint = "cluster"
 	// instanceDebugTeamFingerprintPrefix precedes the owner in D1's answer for a team caller.
 	instanceDebugTeamFingerprintPrefix = "team:"
+	// authorizationNotConfiguredMessage is the 500 body when the server has no authorizer.
+	authorizationNotConfiguredMessage = "authorization not configured"
 	// instanceDebugLookupFailedMessage is the 503 body of a failed mapping or owner read.
 	instanceDebugLookupFailedMessage = "instance ownership could not be checked"
 )
@@ -66,6 +67,19 @@ func newInstanceDebugBadRequest(message string) *instanceDebugRefusal {
 	return &instanceDebugRefusal{statusCode: http.StatusBadRequest, message: message}
 }
 
+// newAuthorizationNotConfigured is the 500 refusal of a server without an authorizer.
+func newAuthorizationNotConfigured() *instanceDebugRefusal {
+	return &instanceDebugRefusal{statusCode: http.StatusInternalServerError, message: authorizationNotConfiguredMessage}
+}
+
+// resolveInstanceDebugGrants returns whether principal holds capability at
+// cluster scope and the teams it holds it for; the one place that reads both.
+// The authorizer must not be nil.
+func (apiServer *Server) resolveInstanceDebugGrants(principal security.Principal, capability security.Capability) (bool, workloadVisibility) {
+	holdsClusterGrant := apiServer.apiAuthorizer.AuthorizeAPI(principal, capability, security.ScopeCluster, nil) == nil
+	return holdsClusterGrant, resolveCapabilityTeams(apiServer.apiAuthorizer, principal, capability)
+}
+
 // authorizeInstanceDebug is D1: may principal use capability on instanceID.
 // A cluster grant answers "cluster" without a lookup; otherwise the instance
 // must be a service instance whose owner is one of the capability's exact
@@ -73,12 +87,12 @@ func newInstanceDebugBadRequest(message string) *instanceDebugRefusal {
 func (apiServer *Server) authorizeInstanceDebug(ctx context.Context, principal security.Principal, capability security.Capability,
 	instanceID string) (string, *instanceDebugRefusal) {
 	if apiServer.apiAuthorizer == nil {
-		return "", &instanceDebugRefusal{statusCode: http.StatusInternalServerError, message: "authorization not configured"}
+		return "", newAuthorizationNotConfigured()
 	}
-	if apiServer.apiAuthorizer.AuthorizeAPI(principal, capability, security.ScopeCluster, nil) == nil {
+	holdsClusterGrant, grantedTeams := apiServer.resolveInstanceDebugGrants(principal, capability)
+	if holdsClusterGrant {
 		return instanceDebugClusterFingerprint, nil
 	}
-	grantedTeams := resolveCapabilityTeams(apiServer.apiAuthorizer, principal, capability)
 	if grantedTeams.isEmpty() {
 		return "", newInstanceDebugForbidden(capability, instanceID)
 	}
@@ -93,7 +107,7 @@ func (apiServer *Server) authorizeInstanceDebug(ctx context.Context, principal s
 	if ownerError != nil {
 		return "", instanceDebugLookupFailure(instanceID, ownerError)
 	}
-	if owner == "" || !grantedTeams.includesTeam(owner) {
+	if !grantedTeams.allowsOwner(owner) {
 		return "", newInstanceDebugForbidden(capability, instanceID)
 	}
 	return instanceDebugTeamFingerprintPrefix + owner, nil
@@ -115,8 +129,10 @@ func (apiServer *Server) decideInstanceDebugAccess(ctx context.Context, principa
 	if bindError == nil {
 		return apiServer.authorizeInstanceDebug(ctx, principal, capability, instanceID)
 	}
-	if apiServer.apiAuthorizer != nil && (apiServer.apiAuthorizer.AuthorizeAPI(principal, capability, security.ScopeCluster, nil) == nil ||
-		!resolveCapabilityTeams(apiServer.apiAuthorizer, principal, capability).isEmpty()) {
+	if apiServer.apiAuthorizer == nil {
+		return "", newAuthorizationNotConfigured()
+	}
+	if holdsClusterGrant, grantedTeams := apiServer.resolveInstanceDebugGrants(principal, capability); holdsClusterGrant || !grantedTeams.isEmpty() {
 		return "", bindError
 	}
 	return "", &instanceDebugRefusal{statusCode: http.StatusForbidden, message: fmt.Sprintf("forbidden: %s is not granted at any scope", capability)}
@@ -190,13 +206,6 @@ func parseLogsInstance(query url.Values) (string, *instanceDebugRefusal) {
 		return "", newInstanceDebugBadRequest("invalid instance query parameter")
 	}
 	return instanceValues[0], nil
-}
-
-// includesTeam reports whether the set covers teamName: every team for a
-// cluster grant, else a binary search of the sorted team list.
-func (visibility workloadVisibility) includesTeam(teamName string) bool {
-	_, isGranted := slices.BinarySearch(visibility.teams, teamName)
-	return visibility.allTeams || isGranted
 }
 
 // isLogFollowRequest reports whether a debug proxy request is a logs GET

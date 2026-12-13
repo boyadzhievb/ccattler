@@ -32,6 +32,8 @@ const (
 	logStreamLinesWait = 3 * time.Second
 	// logStreamAuditCapacity is the in-memory audit log size of the tests.
 	logStreamAuditCapacity = 1000
+	// logStreamReadsCapacity is the buffer of the channel that carries the client's reads.
+	logStreamReadsCapacity = 1000
 	// logStreamReadBufferBytes is the client's read buffer.
 	logStreamReadBufferBytes = 4096
 )
@@ -107,7 +109,7 @@ func (harness *logStreamHarness) openLogFollow(token string) *followedLogStream 
 		responseBody, _ := io.ReadAll(response.Body)
 		harness.t.Fatalf("open logs follow: HTTP %d %s, want 200", response.StatusCode, responseBody)
 	}
-	stream := &followedLogStream{reads: make(chan streamRead, logStreamAuditCapacity)}
+	stream := &followedLogStream{reads: make(chan streamRead, logStreamReadsCapacity)}
 	go func() {
 		readBuffer := make([]byte, logStreamReadBufferBytes)
 		for {

@@ -29,7 +29,14 @@ reading source.
 | `HostPortProvider` | `HostPortsForInstance(id) map[int]int` | `:115` | Containerd, Container |
 | `ImageLister` | `ListImages(ctx) ([]ImageInfo, error)` | `:147` | Containerd, Container |
 | `ImagePuller` | `PullImage(ctx, ref, creds) error` / `IsImageCached(ctx, ref) bool` | `:161` | Containerd, Container |
-| `ExecCapturer` | `ExecCapture(ctx, id, ExecSpec) ([]byte, error)` | `:154` | Containerd, Container |
+| `ExecCapturer` | `ExecCapture(ctx, id, ExecSpec, ExecCapturePolicy) (ExecCaptureResult, error)` | `:166` | Containerd, Container, Simulator |
+
+Capture policies (runtime/exec_capture.go, M311): every `ExecCapture` call names `StopAtLimitPolicy(n)` (debug exec: keep the first n bytes, stop the
+exec process and its descendants, `Truncated`) or `KeepTailPolicy(n)` (probes: keep the last n, drain the rest, never stop for output); a zero policy is
+refused (`ErrExecCapturePolicyMissing`). One writer, `execOutputCapture` (`newExecOutputCapture`, `Write`, `result`, `stoppedByLimit`), serves
+`ContainerdRuntime.ExecCapture` (`execInContainer` → `awaitExecExit`; stop = `terminateExecProcessTree`, runtime/exec_process_tree.go: SIGSTOP the
+`/proc` tree until stable, SIGKILL, then containerd Kill), `ContainerRuntime.ExecCapture` (stop = cancel the command's context; `buildExecCommand` kills
+the process group) and `SimulatorRuntime.ExecCapture`.
 
 ### Implementations
 
@@ -660,7 +667,7 @@ IF --cloud-provider set:
 | `Runtime.Status` | `startInstanceAndPublishState`, `observeInstanceState` (agent) |
 | `Runtime.List` | `executeReconciliationCycle` (agent), `CollectAndReportTelemetry` |
 | `Runtime.Exec` | `runExecProbe` (exec probes, runtimes without ExecCapturer) |
-| `ExecCapturer.ExecCapture` | `runExecProbe` (exec probes; output tail logged on failure, not stored) |
+| `ExecCapturer.ExecCapture` | `runExecProbe` (exec probes; `KeepTailPolicy(maxProbeOutputLogBytes)`, tail logged on failure, not stored) |
 | `Runtime.ExecInit` | `runInitCommand` (init steps) |
 | `Runtime.Stats` | `reportWorkloadTelemetry` |
 | `Runtime.Resize` | `reconcileResourceChanges` |
@@ -670,7 +677,7 @@ IF --cloud-provider set:
 | `ImagePuller.PullImage` | `ensureImageAvailable` |
 | `ImagePuller.IsImageCached` | `ensureImageAvailable` |
 | `ImageLister.ListImages` | `handleImagesList` (api) |
-| `ExecCapturer.ExecCapture` | `handleExec` (api) |
+| `ExecCapturer.ExecCapture` | `handleDebugExec` (agent/debug_api.go; `StopAtLimitPolicy(MaxDebugExecOutputBytes)`, 4 MiB, truncation in `types.DebugExecResponse`) |
 | `createAgentRuntimeAdapter` | `cmd/cca/command_agent.go` (agent startup) |
 | `CloudProvider.ListInstances` | `NodeLifecycleController.Reconcile` |
 | `CloudProvider.EnsureLoadBalancer` | `CloudLoadBalancerController.Reconcile` |

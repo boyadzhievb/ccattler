@@ -468,6 +468,24 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
     - agent, API and CLI: `agent/TestDebugExecReportsTruncatedOutput`,
       `agent/TestExecProbeWithLargeOutputFollowsExitStatus`, `api/TestNodeDebugExecKeepsTruncatedFlag` and
       `cmd/cca/TestExecReportsTruncatedOutput`.
+  - **Tests-first results (lead-developer, base b898fa1 = d3fb046 for product code; scratch worktree, a test-only
+    shim mapping the new call onto the old `ExecCapture` where the type is missing):**
+    - `runtime/TestExecCapture{StopAtLimit,KeepTail}Policy`, `TestExecCaptureRequiresPolicy`: do not compile on the
+      base (`execOutputCapture`, the policies and `ErrExecCapturePolicyMissing` do not exist). Hidden: the whole
+      cap, tail, stop-once and refusal behaviour.
+    - nerdctl `TestContainerRuntimeDebugExecStopsAtOutputLimit`: FAIL (kept 512 MiB, not truncated).
+      `...ProbeCaptureFollowsExitStatus`: `exit 0 passes` FAIL (5 MiB held, not 512), `exit 1 keeps tail` FAIL (5 MiB
+      tail); `endless output ends at timeout` not run on the base (it would buffer without bound).
+    - containerd sub-cases: compile with `go vet ./runtime/`; not run (root and containerd).
+    - `agent/TestDebugExecReportsTruncatedOutput`, `agent/TestExecProbeWithLargeOutputFollowsExitStatus`: do not
+      compile on the base (`types.DebugExecResponse`, the policy argument). Hidden: the flag and exit code 1, the
+      policy each caller names.
+    - `api/TestNodeDebugExecKeepsTruncatedFlag`: PASS on the base (the proxy already relays the body unchanged); a
+      regression guard, not a failing test. `cmd/cca/TestExecReportsTruncatedOutput`: `truncated` FAIL (no note,
+      exit 0), `not truncated` PASS.
+  - **After the fix (lead-developer):** all of the above PASS with `-race` (`go test -race ./runtime ./agent ./api
+    ./cmd/cca ./types ./tenant`), `go vet ./...`, `golangci-lint run` (also `--build-tags etcd_integration`) 0 issues,
+    `gofmt -l` empty, `run_selftest.sh` all passed.
   - **Fix:**
     - **Two explicit capture policies in the runtime API** (design.md, 2026-12-13):
       - stop-at-limit (debug exec): 4 MiB combined as a named constant, stopping the exec process and its

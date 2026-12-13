@@ -44,16 +44,16 @@ func ResolvePrincipalTenant(principal security.Principal) string {
 func FilterServiceNamesByTeams(serviceNames []string, teamNames []string, ownerByService map[string]string) []string {
 	var visibleServiceNames []string
 	for _, serviceName := range serviceNames {
-		if isOwnerOneOfTeams(ownerByService[serviceName], teamNames) {
+		if IsOwnerOneOfTeams(ownerByService[serviceName], teamNames) {
 			visibleServiceNames = append(visibleServiceNames, serviceName)
 		}
 	}
 	return visibleServiceNames
 }
 
-// isOwnerOneOfTeams reports whether a non-empty owner is one of the teams; a
+// IsOwnerOneOfTeams reports whether a non-empty owner is one of the teams; a
 // platform-owned service ("") belongs to no team, the one named platform included.
-func isOwnerOneOfTeams(ownerTenant string, teamNames []string) bool {
+func IsOwnerOneOfTeams(ownerTenant string, teamNames []string) bool {
 	return ownerTenant != "" && slices.Contains(teamNames, ownerTenant)
 }
 
@@ -115,5 +115,5 @@ func IsFactVisibleToTeams(ctx context.Context, factKey string, teamNames []strin
 	if ownerError != nil {
 		return false, ownerError
 	}
-	return isOwnerOneOfTeams(ownerTenant, teamNames), nil
+	return IsOwnerOneOfTeams(ownerTenant, teamNames), nil
 }

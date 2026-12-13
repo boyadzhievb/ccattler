@@ -121,6 +121,8 @@ func TestContainerdRuntimeConformance(t *testing.T) {
 	t.Run("StartAfterStopRestarts", testContainerdStartAfterStopRestarts)
 	t.Run("ExecRunsCommand", testContainerdExecRunsCommand)
 	t.Run("ExecCaptureReturnsOutput", testContainerdExecCaptureOutput)
+	t.Run("DebugExecStopsAtOutputLimit", testContainerdDebugExecStopsAtOutputLimit)
+	t.Run("ProbeCaptureFollowsExitStatus", testContainerdProbeCaptureFollowsExitStatus)
 	t.Run("PullAndIsImageCached", testContainerdPullAndCache)
 	t.Run("StopCleansResources", testContainerdStopCleansResources)
 }
@@ -333,14 +335,14 @@ func testContainerdExecCaptureOutput(t *testing.T) {
 
 	time.Sleep(200 * time.Millisecond)
 
-	output, captureError := containerdRuntime.ExecCapture(testCtx, "ctest-execcap-1", ExecSpec{
+	captured, captureError := containerdRuntime.ExecCapture(testCtx, "ctest-execcap-1", ExecSpec{
 		Command: "echo containerd-test-output",
-	})
+	}, StopAtLimitPolicy(MaxDebugExecOutputBytes))
 	if captureError != nil {
 		t.Fatalf("ExecCapture failed: %v", captureError)
 	}
 
-	outputString := string(output)
+	outputString := string(captured.Output)
 	if !contains(outputString, "containerd-test-output") {
 		t.Errorf("expected output to contain 'containerd-test-output', got: %q", outputString)
 	}
@@ -487,4 +489,101 @@ func searchSubstring(haystack, needle string) bool {
 		}
 	}
 	return false
+}
+
+// Bounds of the containerd exec capture tests.
+const (
+	// containerdExecReturnDeadline is how long a stopped capture may take to return (spec: 10 seconds).
+	containerdExecReturnDeadline = 10 * time.Second
+	// containerdProbeTailBytes is the probe tail size, as the agent's maxProbeOutputLogBytes.
+	containerdProbeTailBytes = 512
+	// containerdProbeTimeout is the probe timeout of the endless-output case.
+	containerdProbeTimeout = 2 * time.Second
+)
+
+// runningProcessNames lists the command of every process in the test
+// container, read with `ps`, so a test can tell that a command is gone.
+func runningProcessNames(t *testing.T, containerdRuntime *ContainerdRuntime, instanceID string) []string {
+	t.Helper()
+	captured, captureError := containerdRuntime.ExecCapture(context.Background(), instanceID, ExecSpec{Args: []string{"ps"}},
+		StopAtLimitPolicy(MaxDebugExecOutputBytes))
+	if captureError != nil {
+		t.Fatalf("ps failed: %v", captureError)
+	}
+	var processNames []string
+	for _, psLine := range strings.Split(string(captured.Output), "\n") {
+		if fields := strings.Fields(psLine); len(fields) >= 4 {
+			processNames = append(processNames, strings.Join(fields[3:], " "))
+		}
+	}
+	return processNames
+}
+
+// testContainerdDebugExecStopsAtOutputLimit: spec exec-output-capture, "The
+// containerd runtime stops a process that keeps writing". `sh -c 'yes & yes'`
+// returns within 10 seconds with 4 MiB marked truncated and no `yes` is left.
+func testContainerdDebugExecStopsAtOutputLimit(t *testing.T) {
+	skipIfNoContainerd(t)
+	containerdRuntime := newTestContainerdRuntime(t)
+	defer containerdRuntime.Close()
+	testCtx := context.Background()
+	containerdRuntime.Start(testCtx, containerdTestSpec("ctest-execlimit-1"))
+	defer containerdRuntime.Stop(testCtx, "ctest-execlimit-1")
+	time.Sleep(200 * time.Millisecond)
+
+	limitContext, cancelLimit := context.WithTimeout(testCtx, containerdExecReturnDeadline)
+	defer cancelLimit()
+	captured, captureError := containerdRuntime.ExecCapture(limitContext, "ctest-execlimit-1",
+		ExecSpec{Args: []string{"sh", "-c", "yes & yes"}}, StopAtLimitPolicy(MaxDebugExecOutputBytes))
+	if captureError != nil {
+		t.Fatalf("a stop at the limit is not an error, got %v", captureError)
+	}
+	if len(captured.Output) != MaxDebugExecOutputBytes || !captured.Truncated {
+		t.Errorf("kept %d bytes truncated=%v, want 4 MiB truncated", len(captured.Output), captured.Truncated)
+	}
+	for _, processName := range runningProcessNames(t, containerdRuntime, "ctest-execlimit-1") {
+		if processName == "yes" || strings.Contains(processName, "yes &") {
+			t.Errorf("process %q remains in the container", processName)
+		}
+	}
+}
+
+// testContainerdProbeCaptureFollowsExitStatus: spec exec-output-capture, "A
+// probe with large output follows its exit status, on each runtime". Output
+// beyond the tail never stops the command: exit 0 passes, exit 1 fails with
+// the last bytes, and endless output ends at the timeout.
+func testContainerdProbeCaptureFollowsExitStatus(t *testing.T) {
+	skipIfNoContainerd(t)
+	containerdRuntime := newTestContainerdRuntime(t)
+	defer containerdRuntime.Close()
+	testCtx := context.Background()
+	containerdRuntime.Start(testCtx, containerdTestSpec("ctest-execprobe-1"))
+	defer containerdRuntime.Stop(testCtx, "ctest-execprobe-1")
+	time.Sleep(200 * time.Millisecond)
+
+	probePolicy := KeepTailPolicy(containerdProbeTailBytes)
+	capture := func(commandContext context.Context, shellCommand string) (ExecCaptureResult, error) {
+		return containerdRuntime.ExecCapture(commandContext, "ctest-execprobe-1", ExecSpec{Args: []string{"sh", "-c", shellCommand}}, probePolicy)
+	}
+	t.Run("exit 0 passes", func(t *testing.T) {
+		captured, captureError := capture(testCtx, "head -c 5242880 /dev/zero; exit 0")
+		if captureError != nil || len(captured.Output) != containerdProbeTailBytes {
+			t.Errorf("error %v with %d bytes, want success keeping %d", captureError, len(captured.Output), containerdProbeTailBytes)
+		}
+	})
+	t.Run("exit 1 keeps tail", func(t *testing.T) {
+		captured, captureError := capture(testCtx, "head -c 5242880 /dev/zero; printf TAILMARK; exit 1")
+		if captureError == nil || len(captured.Output) != containerdProbeTailBytes || !strings.HasSuffix(string(captured.Output), "TAILMARK") {
+			t.Errorf("error %v with tail %q, want a failure keeping the last bytes", captureError, captured.Output)
+		}
+	})
+	t.Run("endless output ends at timeout", func(t *testing.T) {
+		timeoutContext, cancelTimeout := context.WithTimeout(testCtx, containerdProbeTimeout)
+		defer cancelTimeout()
+		startTime := time.Now()
+		captured, captureError := capture(timeoutContext, "yes")
+		if captureError == nil || len(captured.Output) > containerdProbeTailBytes || time.Since(startTime) > containerdExecReturnDeadline {
+			t.Errorf("error %v with %d bytes after %v, want a failure at the timeout within the tail", captureError, len(captured.Output), time.Since(startTime))
+		}
+	})
 }

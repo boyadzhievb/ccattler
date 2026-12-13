@@ -168,23 +168,29 @@ func (simulator *SimulatorRuntime) Exec(_ context.Context, id string, execSpec E
 	return nil
 }
 
-// ExecCapture simulates running a command and capturing its output. Returns
-// a synthetic response indicating success, or ErrNotFound if not running.
-func (simulator *SimulatorRuntime) ExecCapture(_ context.Context, instanceID string, execSpec ExecSpec) ([]byte, error) {
+// ExecCapture simulates running a command and capturing its output under the
+// given policy. Returns a synthetic response indicating success, or
+// ErrNotFound if not running.
+func (simulator *SimulatorRuntime) ExecCapture(_ context.Context, instanceID string, execSpec ExecSpec, policy ExecCapturePolicy) (ExecCaptureResult, error) {
+	outputCapture, policyError := newExecOutputCapture(policy)
+	if policyError != nil {
+		return ExecCaptureResult{}, policyError
+	}
 	simulator.mutex.Lock()
 	defer simulator.mutex.Unlock()
 
 	workload, exists := simulator.workloads[instanceID]
 	if !exists {
-		return nil, ErrNotFound
+		return ExecCaptureResult{}, ErrNotFound
 	}
 	if !workload.isRunning {
-		return nil, &StartError{ID: instanceID, Reason: "workload not running"}
+		return ExecCaptureResult{}, &StartError{ID: instanceID, Reason: "workload not running"}
 	}
 	if simulator.ExecFailures[instanceID] {
-		return nil, &StartError{ID: instanceID, Reason: "exec probe failed (injected)"}
+		return ExecCaptureResult{}, &StartError{ID: instanceID, Reason: "exec probe failed (injected)"}
 	}
-	return fmt.Appendf(nil, "[simulated] exec %q in %s\n", execProcessArgs(execSpec), instanceID), nil
+	_, _ = fmt.Fprintf(outputCapture, "[simulated] exec %q in %s\n", execProcessArgs(execSpec), instanceID)
+	return outputCapture.result(), nil
 }
 
 // ClearPullFailure removes a previously injected pull failure so subsequent

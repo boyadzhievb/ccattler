@@ -258,7 +258,7 @@ func TestDebugExecPassesArgsWithoutShell(testContext *testing.T) {
 	}
 	defer httpResponse.Body.Close()
 
-	var execResponse DebugExecResponse
+	var execResponse types.DebugExecResponse
 	if decodeError := json.NewDecoder(httpResponse.Body).Decode(&execResponse); decodeError != nil {
 		testContext.Fatalf("decode: %v", decodeError)
 	}

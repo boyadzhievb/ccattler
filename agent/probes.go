@@ -400,9 +400,9 @@ func (probeScheduler *ProbeScheduler) runExecProbe(ctx context.Context, instance
 		}
 		return true, ""
 	}
-	probeOutput, execErr := execCapturer.ExecCapture(execCtx, instanceID, execSpec)
+	probeCapture, execErr := execCapturer.ExecCapture(execCtx, instanceID, execSpec, runtime.KeepTailPolicy(maxProbeOutputLogBytes))
 	if execErr != nil {
-		if outputTail := probeOutputTail(probeOutput); outputTail != "" {
+		if outputTail := probeOutputTail(probeCapture.Output); outputTail != "" {
 			logging.Default().Warn("exec probe output", "instance", instanceID, "output", outputTail)
 		}
 		return false, execErr.Error()

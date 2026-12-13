@@ -350,15 +350,6 @@ func (debugServer *DebugServer) handleDebugStats(responseWriter http.ResponseWri
 	})
 }
 
-// DebugExecResponse is the JSON envelope for /debug/exec.
-type DebugExecResponse struct {
-	NodeID     string `json:"node_id"`
-	InstanceID string `json:"instance_id"`
-	ExitCode   int    `json:"exit_code"`
-	Output     string `json:"output"`
-	Error      string `json:"error,omitempty"`
-}
-
 // handleDebugExec runs a command inside a container and returns the output.
 // Requires the runtime to implement ExecCapturer; returns 501 otherwise.
 func (debugServer *DebugServer) handleDebugExec(responseWriter http.ResponseWriter, request *http.Request) {
@@ -383,16 +374,19 @@ func (debugServer *DebugServer) handleDebugExec(responseWriter http.ResponseWrit
 		return
 	}
 
-	output, execError := execCapturer.ExecCapture(
-		request.Context(), execRequest.InstanceID, runtime.ExecSpec{Args: execRequest.Args})
+	captured, execError := execCapturer.ExecCapture(request.Context(), execRequest.InstanceID,
+		runtime.ExecSpec{Args: execRequest.Args}, runtime.StopAtLimitPolicy(runtime.MaxDebugExecOutputBytes))
 
-	response := DebugExecResponse{
+	response := types.DebugExecResponse{
 		NodeID:     debugServer.nodeID,
 		InstanceID: execRequest.InstanceID,
-		Output:     string(output),
+		Output:     string(captured.Output),
+		Truncated:  captured.Truncated,
 	}
 	if execError != nil {
 		response.Error = execError.Error()
+	}
+	if execError != nil || captured.Truncated {
 		response.ExitCode = 1
 	}
 	writeJSONResponse(responseWriter, response)

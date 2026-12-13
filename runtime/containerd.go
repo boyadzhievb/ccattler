@@ -4,7 +4,6 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -950,14 +949,19 @@ var _ InstanceDataRemover = (*ContainerdRuntime)(nil)
 
 // Exec runs a command inside a running container via the containerd exec API.
 func (containerdRuntime *ContainerdRuntime) Exec(ctx context.Context, instanceID string, execSpec ExecSpec) error {
-	_, execError := containerdRuntime.execInContainer(ctx, instanceID, execSpec, false)
-	return execError
+	return containerdRuntime.execInContainer(ctx, instanceID, execSpec, nil)
 }
 
 // ExecCapture runs a command inside a running container and captures combined
-// stdout and stderr output via the containerd exec API.
-func (containerdRuntime *ContainerdRuntime) ExecCapture(ctx context.Context, instanceID string, execSpec ExecSpec) ([]byte, error) {
-	return containerdRuntime.execInContainer(ctx, instanceID, execSpec, true)
+// stdout and stderr via the containerd exec API under policy. Stop-at-limit
+// terminates the exec process and its descendants once the limit is passed.
+func (containerdRuntime *ContainerdRuntime) ExecCapture(ctx context.Context, instanceID string, execSpec ExecSpec, policy ExecCapturePolicy) (ExecCaptureResult, error) {
+	outputCapture, policyError := newExecOutputCapture(policy)
+	if policyError != nil {
+		return ExecCaptureResult{}, policyError
+	}
+	execError := containerdRuntime.execInContainer(ctx, instanceID, execSpec, outputCapture)
+	return outputCapture.result(), execError
 }
 
 // execOutputCopyGracePeriod bounds how long an exec waits for containerd to
@@ -980,20 +984,21 @@ func waitForExecOutputCopy(processIO cio.IO) {
 	}
 }
 
-// execInContainer is the shared implementation for Exec and ExecCapture. When
-// captureOutput is true, stdout and stderr are captured and returned.
-func (containerdRuntime *ContainerdRuntime) execInContainer(ctx context.Context, instanceID string, execSpec ExecSpec, captureOutput bool) ([]byte, error) {
+// execInContainer is the shared implementation for Exec and ExecCapture. A
+// non-nil outputCapture receives stdout and stderr and is stopped, with the
+// exec process tree, when its policy says so or the context ends.
+func (containerdRuntime *ContainerdRuntime) execInContainer(ctx context.Context, instanceID string, execSpec ExecSpec, outputCapture *execOutputCapture) error {
 	namespacedCtx := containerdRuntime.containerdContext(ctx)
 	containerName := containerdRuntime.resolveContainerName(instanceID)
 
 	container, loadError := containerdRuntime.client.LoadContainer(namespacedCtx, containerName)
 	if loadError != nil {
-		return nil, ErrNotFound
+		return ErrNotFound
 	}
 
 	task, taskError := container.Task(namespacedCtx, nil)
 	if taskError != nil {
-		return nil, fmt.Errorf("container %s has no running task: %w", instanceID, taskError)
+		return fmt.Errorf("container %s has no running task: %w", instanceID, taskError)
 	}
 
 	execID := fmt.Sprintf("cca-exec-%s-%d", instanceID[:minInt(8, len(instanceID))], time.Now().UnixNano())
@@ -1009,72 +1014,61 @@ func (containerdRuntime *ContainerdRuntime) execInContainer(ctx context.Context,
 		Cwd:  "/",
 	}
 
-	outputBuffer := &synchronizedOutputBuffer{}
-	var ioCreator cio.Creator
-	if captureOutput {
-		ioCreator = cio.NewCreator(cio.WithStreams(nil, outputBuffer, outputBuffer))
-	} else {
-		ioCreator = cio.NullIO
+	ioCreator := cio.NullIO
+	if outputCapture != nil {
+		ioCreator = cio.NewCreator(cio.WithStreams(nil, outputCapture, outputCapture))
 	}
 
 	execProcess, execError := task.Exec(namespacedCtx, execID, processSpec, ioCreator)
 	if execError != nil {
-		return nil, fmt.Errorf("exec in container %s: %w", instanceID, execError)
+		return fmt.Errorf("exec in container %s: %w", instanceID, execError)
 	}
-	defer func() { _, _ = execProcess.Delete(namespacedCtx) }()
+	defer func() { _, _ = execProcess.Delete(context.WithoutCancel(namespacedCtx)) }()
 
 	exitStatusChannel, waitError := execProcess.Wait(namespacedCtx)
 	if waitError != nil {
-		return nil, fmt.Errorf("exec wait setup in %s: %w", instanceID, waitError)
+		return fmt.Errorf("exec wait setup in %s: %w", instanceID, waitError)
 	}
 
+	if outputCapture != nil {
+		stopExec := func() { terminateExecProcessTree(context.WithoutCancel(namespacedCtx), execProcess) }
+		outputCapture.setStopFunction(stopExec)
+		defer context.AfterFunc(ctx, stopExec)()
+	}
 	if startError := execProcess.Start(namespacedCtx); startError != nil {
-		return nil, fmt.Errorf("exec start in %s: %w", instanceID, startError)
+		return fmt.Errorf("exec start in %s: %w", instanceID, startError)
 	}
+	return containerdRuntime.awaitExecExit(namespacedCtx, task, execProcess, exitStatusChannel, instanceID, outputCapture)
+}
 
+// awaitExecExit waits for the exec process to exit and its output copy to
+// finish, then turns the exit status into the caller's error. A stop-at-limit
+// kill is not an error.
+func (containerdRuntime *ContainerdRuntime) awaitExecExit(namespacedCtx context.Context, task containerd.Task, execProcess containerd.Process,
+	exitStatusChannel <-chan containerd.ExitStatus, instanceID string, outputCapture *execOutputCapture) error {
 	exitStatus := <-exitStatusChannel
 	// The exit status can arrive before containerd has finished copying the
-	// process output into outputBuffer; wait for the copy so the output is
+	// process output into outputCapture; wait for the copy so the output is
 	// complete before it is returned.
-	if captureOutput {
+	if outputCapture != nil {
 		waitForExecOutputCopy(execProcess.IO())
+		if outputCapture.stoppedByLimit() {
+			return nil
+		}
 	}
 	exitCode, exitError := exitStatus.ExitCode(), exitStatus.Error()
 	if exitError != nil {
 		oomSuffix := containerdRuntime.detectOOMKill(namespacedCtx, task)
-		return outputBuffer.Bytes(), fmt.Errorf("exec in %s: %w%s", instanceID, exitError, oomSuffix)
+		return fmt.Errorf("exec in %s: %w%s", instanceID, exitError, oomSuffix)
 	}
 	if exitCode == 137 {
 		oomSuffix := containerdRuntime.detectOOMKill(namespacedCtx, task)
-		return outputBuffer.Bytes(), fmt.Errorf("exec in %s exited with code 137 (SIGKILL)%s", instanceID, oomSuffix)
+		return fmt.Errorf("exec in %s exited with code 137 (SIGKILL)%s", instanceID, oomSuffix)
 	}
 	if exitCode != 0 {
-		return outputBuffer.Bytes(), fmt.Errorf("exec in %s exited with code %d", instanceID, exitCode)
+		return fmt.Errorf("exec in %s exited with code %d", instanceID, exitCode)
 	}
-	return outputBuffer.Bytes(), nil
-}
-
-// synchronizedOutputBuffer collects exec stdout and stderr, which containerd
-// copies in two goroutines. A shared bytes.Buffer is unsafe there: io.Copy uses
-// its ReadFrom, and the stdout copy finishing with zero bytes can truncate what
-// stderr already wrote. Write is serialized and ReadFrom is not exposed.
-type synchronizedOutputBuffer struct {
-	mutex  sync.Mutex   // mutex serializes writes from the stdout and stderr copies
-	buffer bytes.Buffer // buffer holds the combined output in write order
-}
-
-// Write appends a chunk of process output.
-func (outputBuffer *synchronizedOutputBuffer) Write(chunk []byte) (int, error) {
-	outputBuffer.mutex.Lock()
-	defer outputBuffer.mutex.Unlock()
-	return outputBuffer.buffer.Write(chunk)
-}
-
-// Bytes returns a copy of the collected output.
-func (outputBuffer *synchronizedOutputBuffer) Bytes() []byte {
-	outputBuffer.mutex.Lock()
-	defer outputBuffer.mutex.Unlock()
-	return append([]byte(nil), outputBuffer.buffer.Bytes()...)
+	return nil
 }
 
 // minInt returns the smaller of two integers.

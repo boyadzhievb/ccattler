@@ -539,26 +539,35 @@ func (containerRuntime *ContainerRuntime) Exec(ctx context.Context, id string, e
 	return nil
 }
 
-// ExecCapture runs a command inside a running container and returns the
-// combined stdout and stderr output. Unlike Exec, this captures the output
-// for relay back to callers (e.g. the debug API exec endpoint).
-func (containerRuntime *ContainerRuntime) ExecCapture(ctx context.Context, instanceID string, execSpec ExecSpec) ([]byte, error) {
+// ExecCapture runs a command inside a running container and captures the
+// combined stdout and stderr under policy. Stop-at-limit cancels the command's
+// context, which kills its process group; Run reaps it and closes its pipes.
+func (containerRuntime *ContainerRuntime) ExecCapture(ctx context.Context, instanceID string, execSpec ExecSpec, policy ExecCapturePolicy) (ExecCaptureResult, error) {
+	outputCapture, policyError := newExecOutputCapture(policy)
+	if policyError != nil {
+		return ExecCaptureResult{}, policyError
+	}
 	containerRuntime.mutex.Lock()
 	tracked := containerRuntime.trackedContainers[instanceID]
 	containerName := containerRuntime.resolveContainerName(instanceID)
 	containerRuntime.mutex.Unlock()
 
 	if !tracked {
-		return nil, ErrNotFound
+		return ExecCaptureResult{}, ErrNotFound
 	}
 
+	captureContext, stopCapture := context.WithCancel(ctx)
+	defer stopCapture()
+	outputCapture.setStopFunction(stopCapture)
 	args := append([]string{"exec", containerName}, execProcessArgs(execSpec)...)
-	execCommand := containerRuntime.buildExecCommand(ctx, args...)
-	var combinedOutput bytes.Buffer
-	execCommand.Stdout = &combinedOutput
-	execCommand.Stderr = &combinedOutput
+	execCommand := containerRuntime.buildExecCommand(captureContext, args...)
+	execCommand.Stdout = outputCapture
+	execCommand.Stderr = outputCapture
 	execError := execCommand.Run()
-	return combinedOutput.Bytes(), execError
+	if outputCapture.stoppedByLimit() {
+		execError = nil // the kill is the policy at work, not a failure of the command
+	}
+	return outputCapture.result(), execError
 }
 
 // ExecInit runs an initialization command by creating a temporary container

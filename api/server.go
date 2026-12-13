@@ -397,7 +397,7 @@ func principalFromAuthenticationResult(result *security.AuthenticationResult) se
 // the capability or the authorizer is not configured.
 func (apiServer *Server) requireCapability(responseWriter http.ResponseWriter, request *http.Request, capability security.Capability, scope security.Scope) bool {
 	if apiServer.apiAuthorizer == nil {
-		writeJSONError(responseWriter, "authorization not configured", http.StatusInternalServerError)
+		writeJSONError(responseWriter, authorizationNotConfiguredMessage, http.StatusInternalServerError)
 		return false
 	}
 	principal := security.PrincipalStructFromContext(request.Context())

@@ -43,6 +43,7 @@ type recordingDebugAgent struct {
 	streamFollowedLogs bool                   // streamFollowedLogs makes logs?follow=true stream lines.
 	linesPaused        bool                   // linesPaused stops further stream lines (the connection stays open).
 	linesWritten       int                    // linesWritten counts the stream lines written so far.
+	execResponseBody   string                 // execResponseBody, when set, is the answer to /debug/exec instead of the instance JSON.
 }
 
 // ServeHTTP records the request and answers it: a streamed log for a
@@ -53,6 +54,7 @@ func (debugAgent *recordingDebugAgent) ServeHTTP(responseWriter http.ResponseWri
 	debugAgent.mutex.Lock()
 	debugAgent.requests = append(debugAgent.requests, recordedAgentRequest{path: request.URL.Path,
 		rawQuery: request.URL.RawQuery, body: string(requestBody), instance: instanceID})
+	execAnswer := debugAgent.execResponseBody
 	streamLines := debugAgent.streamFollowedLogs && request.URL.Path == "/debug/logs" && request.URL.Query().Get("follow") == "true"
 	debugAgent.mutex.Unlock()
 	if streamLines {
@@ -60,6 +62,10 @@ func (debugAgent *recordingDebugAgent) ServeHTTP(responseWriter http.ResponseWri
 		return
 	}
 	responseWriter.Header().Set("Content-Type", "application/json")
+	if execAnswer != "" && request.URL.Path == "/debug/exec" {
+		_, _ = io.WriteString(responseWriter, execAnswer)
+		return
+	}
 	_ = json.NewEncoder(responseWriter).Encode(map[string]string{"node_id": "worker-1", "instance": instanceID})
 }
 

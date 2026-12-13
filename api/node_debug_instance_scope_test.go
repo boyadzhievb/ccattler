@@ -255,15 +255,18 @@ func TestOnlyAnExactTeamGrantAllowsInstanceDebug(t *testing.T) {
 // refused". A failing read of checkout-a1's mapping or checkout's owner
 // answers the member's exec and logs with 503, reaching no agent.
 func TestInstanceDebugLookupFailureIsRefused(t *testing.T) {
-	failingReads := map[string]string{
-		"mapping": types.KeyObservedInstanceService(checkoutInstanceID),
-		"owner":   types.KeyDesiredServiceOwner("checkout"),
+	failingReads := []struct {
+		name string // name is the sub-case name.
+		key  string // key is the store key whose read fails.
+	}{
+		{"mapping", types.KeyObservedInstanceService(checkoutInstanceID)},
+		{"owner", types.KeyDesiredServiceOwner("checkout")},
 	}
-	for readName, failingKey := range failingReads {
+	for _, failingRead := range failingReads {
 		for _, debugRequest := range execAndLogsRequests(checkoutInstanceID) {
-			t.Run(readName+" "+debugRequest.name, func(t *testing.T) {
+			t.Run(failingRead.name+" "+debugRequest.name, func(t *testing.T) {
 				fixture := newTeamDebugFixture(t)
-				fixture.lookupStore.failKey(failingKey, true)
+				fixture.lookupStore.failKey(failingRead.key, true)
 				recorder, agentRequests := fixture.send(debugUser(teamDebugMember, "payments"), debugRequest)
 				requireStatusWithoutAgentRequest(t, debugRequest, recorder, agentRequests, http.StatusServiceUnavailable)
 			})
