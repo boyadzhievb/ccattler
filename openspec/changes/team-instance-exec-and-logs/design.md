@@ -180,7 +180,11 @@ not reachable through either runtime.
     session member) holds for writing, on any fd. A pipe that a process older than the exec also writes is dropped,
     so `>/proc/1/fd/1` never makes the container's log pipe the exec's. Pipes are compared by `stat` of
     `/proc/<pid>/fd/<n>` (device and inode), never by link text; write access comes from `fdinfo` flags. A pipe inode
-    is not reused while the shim holds its read end.
+    is not reused while the shim holds its read end. Only descriptors whose file type is FIFO (`S_IFIFO`) count, on
+    the shim's side and on the process's side (user decision 2026-12-13, V3): anonymous descriptors (epoll, eventfd,
+    inotify) share one device and inode, and regular files and devices are never pipes. A descriptor whose type or
+    access cannot be read never widens the set; if that leaves the selection uncertain, the cleanup is incomplete
+    (or unsupported where inspection is not available).
   - **Set:** the members of those sessions, every process holding one of those pipes for writing, and their
     descendants through parent links that still exist (today's containerd tree kill, kept so a probe timeout on
     containerd stops no fewer processes).
@@ -499,3 +503,23 @@ Read only. M311 writes no fact, so there is no change budget or transaction limi
     termination of processes that can be attributed are unchanged.
   - Two test corrections approved: removing the status file must succeed before each case, so case 1's status can
     never satisfy case 2; the 30 s window starts the instant the capture returns.
+- **2026-12-13, the user's go for the task 3.5 implementation.** Asked after the 3.5 tests failed on base on both
+  runtimes (6911a6c); the user deferred it for weekly usage, then answered "continue" in the next session. D6 is
+  implemented on both runtimes by `lead-developer` as specified; the 3.5 tests are unchanged.
+- **2026-12-13, the user's decision on V3 (option A): candidate pipes are FIFOs only.** Found in the main-session
+  verification of d60fc20. The implementation took every read-only shim descriptor as an exec pipe. A probe on the
+  VM showed the shim holding `anon_inode:inotify` read-only. That descriptor has the same device and inode
+  (17:1078) as every epoll, eventfd and timerfd. So an exec process using epoll made every epoll user in the
+  container a "pipe writer". The effects were a false `incomplete` when the init uses epoll, and signals to newer
+  processes, such as another exec or an exec probe. That breaks the approved isolation invariant, so V3 is fixed,
+  not documented as a limitation. Required:
+  1. Only descriptors whose file type is FIFO (`S_IFIFO`) with matching device and inode are candidates.
+  2. The guards test builds real named pipes at run time; git cannot store FIFOs. Its assertions stay as they are.
+  3. A new guard case: the shim and a newer process share the epoll/inotify identity; the newer process receives no
+     signal.
+  4. A separate test keeps the regular-file rejection: a regular file shared by the shim and a process is never a
+     pipe. That coverage is not lost when the old stand-ins are replaced.
+  5. When descriptor inspection fails or a type cannot be established, the candidate set is never widened; the
+     cleanup is reported incomplete or unsupported.
+  - The PID-reuse, namespace and concurrent-exec protections stay mandatory. Rework 2 is separate from rework 1
+    (fbbf076): its own commit and tests.

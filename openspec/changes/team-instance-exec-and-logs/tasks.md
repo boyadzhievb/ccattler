@@ -639,9 +639,92 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
         (the existing note) and `not truncated` PASS as guards.
   - **Implementation (lead-developer, after the user's go):** D6 on both runtimes; `ExecCaptureResult` and
     `types.DebugExecResponse` carry the cleanup state; the CLI note per state; the 2 s copy grace removed.
+    - First hand-back: d60fc20 (tests committed unchanged: byte-identical to the 3.5 backup, checked with `cmp`).
   - **Main-session verification** (CLAUDE.md): the tests above on the change, on the VM and locally; read the code
     against every requirement, both limitations and the four conditions; look for reachable cases the tests miss;
     record findings here.
+    - Verification of d60fc20, 2026-12-13:
+      - Local: `gofmt -l .` empty, `go vet ./...` clean; the six named local tests PASS (`go test -race -count=1`).
+      - VM, log `m311-3.5-change`, no cca process on the VM: nerdctl PASSes every sub-case. containerd PASSes four and
+        FAILs two: `UnattributableProcessesUntouched/first process gone` (cleanup `complete` while the unmarked
+        writer lives; 10.03 s) and `IncompleteCleanupReported` (10.20 s).
+      - Diagnosis, throwaway worktree with phase timestamps (log `m311-3.5-diag`):
+        - V1, race: `awaitOutputEnd` runs its own 5 s timer, which fires a few ms before the stop sequence's
+          deadline (the sequence polls every 20 ms). The timer releases the streams. The sequence then takes the
+          copy end caused by the release for EOF and classifies `complete`. In the diag run `IncompleteCleanupReported`
+          also came out `complete`, so the result is flaky. Spec: never `complete` without EOF.
+        - V2, time: after the release, `Delete` blocks for its full 5 s bound ("context deadline exceeded") while a
+          writer holds the pipe. 5 s cleanup + 5 s delete passes the 10 s return bound.
+      - V3, a case the tests miss: `listDescriptorKeys` takes every read-only shim descriptor as an exec pipe, with
+        no file-type check. Probe on the VM (`m311-shim-fd-probe`): the shim holds `anon_inode:inotify` read-only,
+        key 17:1078. That is the same key as every eventpoll, eventfd and timerfd on the host (systemd's epoll is
+        17:1078). It also holds `/dev/null` and its log file read-only.
+        - Effect when an associated exec process uses epoll (Go, asyncio): every epoll user in the container
+          becomes a writer of a "candidate pipe".
+        - If the init uses epoll, the cleanup is reported `incomplete` although it completed.
+        - If only processes newer than the exec use epoll (a later exec, an exec probe, a job the init spawned
+          later), they are signalled. That breaks the isolation condition.
+        - The guards fixture stands in for pipes with regular files, so a FIFO-only filter fails the frozen
+          guards test. Decision pending with the user.
+    - Rework 1 (V1, V2) by `lead-developer`: fbbf076.
+      - V1: a stream release is no longer an EOF (`released` flag, `reachedEOF`). While a stop sequence runs,
+        `awaitOutputEnd` neither releases nor records a state.
+      - V2: the exec Delete is bounded by `execDeleteTimeout` = 2 s. The stop path's worst case is
+        5 s + 20 ms + 1 s + 2 s = 8.02 s.
+      - New test `TestContainerdCleanupNeverCompleteWithoutEOF` (fake `cio.IO`, no daemon). The agent reports it
+        fails with the old release and classification logic put back. It does not compile on d60fc20 (new field).
+    - Verification of fbbf076, 2026-12-13:
+      - Code read against V1/V2: `complete` now needs a copy that ended without a release. A real EOF racing the
+        release can only yield `incomplete`, never a false `complete`. The non-limit path keeps release +
+        `incomplete` after 5 s.
+      - Local: `gofmt -l runtime/` empty, `go vet ./runtime/` clean. The new test and the guards and policy tests
+        PASS with `-race -count=3`. `go test -race -count=1 ./runtime/ ./agent/ ./api/ ./cmd/cca/` all ok.
+      - VM, log `m311-3.5-change2`, no cca process on the VM:
+        - every ExecTermination sub-case PASSes on both runtimes;
+        - containerd `first process gone` takes 7.80 s and `IncompleteCleanupReported` 7.50 s, both under the
+          10 s bound;
+        - the nerdctl case 2 limitation was logged: unmarked `yes` blocked in `anon_pipe_write`;
+        - afterwards the VM has no cca process and no container.
+      - V3 is still open (decision pending).
+    - V3 decided 2026-12-13 by the user: option A, fix (design.md decision entry, five requirements). Rework 2 goes
+      to `lead-developer` as its own commit and tests, after rework 1 passed on both real runtimes.
+    - Rework 2 (V3) by `lead-developer`: 6c9eee4.
+      - Candidates are FIFO descriptors only (`readFIFOKey`, stat type `S_IFIFO`), on the shim's side and the
+        process's side.
+      - A process or descriptor that vanished is skipped. Any other failure to read a process stat, ns link, fd
+        stat or fdinfo, or a malformed fdinfo, is never a candidate and sets `snapshot.uncertain`, which makes the
+        cleanup incomplete.
+      - The guards fixture makes real FIFOs at run time (`buildGuardProcFixture`, `unix.Mkfifo`); the committed
+        `pipe-*` stand-ins are removed. In `exec_termination_guards_test.go` exactly one line changed, the fixture
+        root in the call; no assertion, case or table entry changed (checked with `git diff fbbf076 6c9eee4`).
+      - New tests in `runtime/exec_termination_descriptor_test.go`:
+        - `TestExecTerminationAnonymousDescriptorsAreNotPipes` (`newer process`, `init holds the identity`) uses real
+          inotify and epoll descriptors of the test process and fails at once unless the two share device and inode.
+        - `TestExecTerminationRegularFileIsNotAPipe`.
+        - `TestExecTerminationUncertainDescriptorNeverWidensTheSet` (`malformed flags`, `no flags line`, `unreadable
+          fdinfo`, `vanished descriptor`).
+    - Verification of 6c9eee4, 2026-12-13:
+      - Local: `gofmt -l runtime/` empty, `go vet ./runtime/` clean, `golangci-lint run ./runtime/...` 0 issues. The
+        new tests, the guards test and `TestContainerdCleanupNeverCompleteWithoutEOF` PASS with `-race -count=3`.
+        `go test -race -count=1 ./runtime/ ./agent/ ./api/ ./cmd/cca/` all ok.
+      - On fbbf076 (throwaway worktree with a test-only `readFIFOKey` shim; script `m311-rework2-base.sh`):
+        - FAIL: `AnonymousDescriptors/newer_process` (signalled [300 310 320], want [300 320]);
+          `AnonymousDescriptors/init_holds_the_identity` (false `incomplete`); `RegularFileIsNotAPipe` (310
+          signalled); `Uncertain.../malformed_flags`, `no_flags_line`, `unreadable_fdinfo` (incomplete false).
+        - PASS, as a guard: `Uncertain.../vanished_descriptor`.
+        - `TestExecTerminationSetGuards` also failed there, but only because the script removed the stand-ins
+          that fbbf076's own version reads; not a product result.
+      - VM, log `m311-3.5-change3`, no cca process on the VM:
+        - every ExecTermination sub-case PASSes on both runtimes; containerd `first process gone` takes 7.89 s and
+          `IncompleteCleanupReported` 7.55 s;
+        - the nerdctl case 2 limitation was logged (unmarked `yes` blocked in `anon_pipe_write`);
+        - afterwards the VM has no cca process and no container.
+      - Points for the reviewers (not findings):
+        - every container descriptor is now stat-ed, not only write descriptors; a hung network or FUSE file
+          could block the stat;
+        - a non-vanished read failure on any host process's ns link makes the cleanup incomplete; this matters
+          only if the agent is not root;
+        - an unreadable environ only narrows the set; requirement 5 names descriptor inspection.
   - **Docs:** Flow 24 in `design/runtime-invariant-flows.md`; `EXTENSIBILITY_GRAPH.md` (capture policies
     paragraph); `CALL_GRAPH.md` (Flow 24).
   - **Reviews:** `security-audit` focused on discovery and signalling (PID reuse, namespace checks, cross-exec and
