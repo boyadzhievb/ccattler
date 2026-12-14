@@ -211,6 +211,50 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
         ignore declared volumes (`cmd/cca/command_agent.go:603`). There is no home node, and Flow 26 does not apply.
       - The proposal's premise "the LAN cluster has local storage" (design.md D1) was wrong.
       - Not ticked: back to the user (D1), 2026-12-14. The user chose C (NFS from y510p), recorded in design.md.
+  - Evidence, on NFS: run 49324745573 (workflow_dispatch, 5d166e9), success. Job times come from the run API; the
+    job waited 5 minutes for push run 49324733305 on the same runner.
+    - **Job duration:**
+
+      | Run | Workload | Job duration |
+      |---|---|---|
+      | 49324745573 | whoami,wordpress, NFS | 7m21s |
+      | 49319514648 | whoami,wordpress, no storage | 8m18s |
+      | 49317730597 | whoami | 3m43s |
+      | 49288604506 (baseline) | whoami | 3m35s |
+
+    - **Time per stage,** from the log stamps (scratchpad `stage_times.sh`), against 49319514648:
+      - cluster setup: 1m44s against 1m18s;
+      - whoami deploy: 29s against 35s;
+      - WordPress deploy (cold image pulls): 1m52s against 2m35s;
+      - common checks: 1m58s against 2m00s;
+      - WordPress checks: 1m05s against 1m41s.
+    - **NFS mount:** the share was mounted by the push run just before, on the same commit (49324733305).
+      - In that run, "Install NFS client", "Create NFS mount point" and "Mount NFS share" reported `changed` on all
+        three nodes. Installing the NFS client once added about 40s.
+      - In 49324745573, "Mount NFS share" reported `ok` on all three nodes, and "Verify NFS mount is accessible"
+        reported `ok` on all three.
+    - **Volumes,** from the final status: all three are `attached` under `/mnt/nfs/cca-volumes/`.
+      - `wordpress-content` on cca-lan-worker-1 and cca-lan-worker-2, which is the shared-attach path;
+      - `wordpress-db` on cca-lan-worker-2;
+      - whoami's `persistent-nfs-volume` on both workers.
+    - **Instances:** 7/7 running (cca-lan-worker-1: 4, cca-lan-worker-2: 3). The node-failure test passed, with the
+      VIP serving traffic while worker-1 was down.
+    - **WordPress** answered 302 (to `/wp-admin/install.php`) through the nginx VIP 10.185.0.4:80 and through gate
+      wordpress.home.arpa, both sent from cca-lan-worker-1.
+    - **No OOM in the log.** "Error: exit status 3" appears 3 times, as in the earlier push and manual runs.
+  - Evidence, on NFS, second run: 49330715410 (workflow_dispatch, 5d166e9, `whoami,wordpress`), success, job
+    7m57s.
+    - **Stages:** setup 2m19s (the binary build took 50s, against 30s), whoami 29s, WordPress deploy 1m45s, common
+      checks 1m56s, WordPress checks 1m15s.
+    - **NFS mount:** "Mount NFS share" reported `ok` on all three nodes.
+    - **WordPress** answered 302 (to `/wp-admin/install.php`) through the nginx VIP 10.195.0.4:80 and through the
+      gate, both from cca-lan-worker-1.
+    - **No OOM in the log.**
+    - **Data kept between runs:** this was the first run to start MariaDB on the data that 49324745573 left on the
+      export. WordPress redirecting to its setup page, not failing with a database connection error, shows that the
+      passwords in the kept secrets file still open that database.
+  - **Still open:** the volume directories on y510p's export, which need the user's
+    `sudo ls -la /srv/exports/cca-volumes`.
 - [ ] 4.2 **Checkpoint:** the user decides whether the measured time is acceptable for every push. Record the
   decision (date, the user's words) in design.md under "Decisions recorded during apply".
   - If the answer is no, part 2 is not built and the rest is decided with the user.
