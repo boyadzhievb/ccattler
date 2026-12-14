@@ -110,7 +110,7 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
        - **WORKLOAD_EXPOSE:** unused while Caddy is disabled (cluster_test.sh header).
     4. No findings to fix. Open risks for 4.1: the gate self-request, and memory on the home worker (whoami, MariaDB,
        two WordPress and nginx on 3 GB workers).
-- [ ] 3.5 (Added 2026-12-14, D1 = C.) `deploy/ansible/lan-e2e-inventory.ini`, `[all:vars]`:
+- [x] 3.5 (Added 2026-12-14, D1 = C.) `deploy/ansible/lan-e2e-inventory.ini`, `[all:vars]`:
   - add `nfs_server=192.168.100.77`, `nfs_export_path=/srv/exports/cca-volumes`,
     `nfs_mount_path=/mnt/nfs/cca-volumes`, `storage_backend=nfs` and `storage_directory=/mnt/nfs/cca-volumes`, as
     in `deploy-inventory.ini`;
@@ -126,8 +126,30 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
     `nfs_server=192.168.100.77`, `nfs_export_path=/srv/exports/cca-volumes`, `nfs_mount_path=/mnt/nfs/cca-volumes`,
     `storage_backend=nfs`, `storage_directory=/mnt/nfs/cca-volumes`; `ansible-playbook -i lan-e2e-inventory.ini
     baremetal-deploy.yml --syntax-check` passes; `openspec validate push-run-real-application --strict` is valid.
-- [ ] 3.6 Main-session verification of 3.5 (as 3.4): re-run the checks here, read the diff against D1, look for
+- [x] 3.6 Main-session verification of 3.5 (as 3.4): re-run the checks here, read the diff against D1, look for
   missed cases, and record the findings here.
+  - Evidence (2026-12-14, main session, on b8ef90d):
+    1. Re-run here:
+       - `ansible-inventory --host cca-lan-ctrl` shows the five variables, which apply to the control node too, as
+         the `nfs-client` play needs;
+       - `--syntax-check` on `baremetal-deploy.yml` passes;
+       - `openspec validate --strict` reports the change valid.
+    2. The diff matches D1: the five variables are the same as in `deploy-inventory.ini` except `nfs_server`.
+       `lan-ha-inventory.ini` is unchanged. The only user of the inventory is `cluster_test.sh`.
+    3. Cases checked:
+       - **Node-failure test on NFS:** `NFSStorageProvider.SupportsSharedAttach()` is true (`storage/nfs.go`), so
+         the agent takes the shared-attach path (`agent/agent.go`, `SupportsSharedAttach` branch). whoami's
+         replacement during worker-1's outage can attach on worker-2, as on m4800.
+       - **Agent flags:** `cca-agent.service.j2` adds `--storage-backend nfs --storage-dir /mnt/nfs/cca-volumes`
+         once `storage_backend` is defined. The `nfs` backend also enables the local fallback at
+         `/var/lib/cca/volumes`, which `cluster_test.sh` already wipes.
+       - **Order:** the `nfs-client` play ("Mount NFS storage on all nodes") runs before "Provision worker nodes",
+         so the share is mounted before the agents start.
+       - **Order of the user's steps:** pushing b8ef90d before the export exists makes every LAN run fail at
+         "Mount NFS share". Push only after 2.3.
+       - **Not checkable from here:** a firewall on y510p's INPUT chain. 2.3's `rpcinfo` check and the measured
+         run show it.
+    4. No findings to fix.
 
 ## 4. Measured run and the user's checkpoint
 
