@@ -518,6 +518,9 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
        user prefers.
     3. The input name `"workload"` is a raw literal twice (:164, :170). The list `{"whoami", "wordpress"}` (:286)
        repeats what `e2eWordPressWorkloadChoice` already says. **Open: recorded only**, small.
+  - User go, 2026-12-14 ("Yes"): finding 1 goes to `lead-developer` to fix, as one test-only commit. Findings 2 and
+    3 stay recorded only, as recommended; the go did not ask to fold them in. Not a second review round: the fix is
+    a test-only refactor that changes no assertion. The main session verifies it itself.
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule), with `wordpress` among its workloads (design.md D4).
   Its job summary says `full run`. Record its run ID and the WordPress result on the deploy layout.
 
