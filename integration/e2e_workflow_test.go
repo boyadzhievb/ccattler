@@ -152,15 +152,22 @@ func TestE2EWorkflowAlwaysRunsClusterTest(testContext *testing.T) {
 	}
 }
 
+// parseProjectWorkflow reads a workflow file of the project and unmarshals its
+// YAML into parsedWorkflow, failing the test when the file does not parse.
+func parseProjectWorkflow(testContext *testing.T, workflowPath string, parsedWorkflow any) {
+	testContext.Helper()
+	workflowContents := readProjectFile(testContext, workflowPath)
+	if parseError := yaml.Unmarshal([]byte(workflowContents), parsedWorkflow); parseError != nil {
+		testContext.Fatalf("%s does not parse: %v", workflowPath, parseError)
+	}
+}
+
 // TestE2EWorkflowOffersWordPressChoice fails when the `workload` input of the
 // E2E workflow does not offer whoami plus WordPress (M312, design.md D8).
 func TestE2EWorkflowOffersWordPressChoice(testContext *testing.T) {
 	testContext.Parallel()
 	var workflow githubDispatchWorkflowFile
-	workflowContents := readProjectFile(testContext, e2eWorkflowPath)
-	if parseError := yaml.Unmarshal([]byte(workflowContents), &workflow); parseError != nil {
-		testContext.Fatalf("%s does not parse: %v", e2eWorkflowPath, parseError)
-	}
+	parseProjectWorkflow(testContext, e2eWorkflowPath, &workflow)
 	for _, offeredChoice := range workflow.Triggers.Dispatch.Inputs["workload"].Options {
 		if offeredChoice == e2eWordPressWorkloadChoice {
 			return
@@ -267,10 +274,7 @@ func quotedLiterals(workflowExpression string) []string {
 func TestE2EWorkflowPushDefaultIncludesWordPress(testContext *testing.T) {
 	testContext.Parallel()
 	var workflow githubWorkflowFile
-	workflowContents := readProjectFile(testContext, e2eWorkflowPath)
-	if parseError := yaml.Unmarshal([]byte(workflowContents), &workflow); parseError != nil {
-		testContext.Fatalf("%s does not parse: %v", e2eWorkflowPath, parseError)
-	}
+	parseProjectWorkflow(testContext, e2eWorkflowPath, &workflow)
 	clusterTestJobID, clusterTestJob, clusterTestIndex, found := findClusterTestStep(workflow)
 	if !found {
 		testContext.Fatalf("%s: no step named %q", e2eWorkflowPath, e2eClusterTestStepName)
@@ -296,12 +300,8 @@ func TestE2EWorkflowPushDefaultIncludesWordPress(testContext *testing.T) {
 func TestHealthCheckRunsOnPushClusterRunner(testContext *testing.T) {
 	testContext.Parallel()
 	var healthWorkflow, e2eWorkflow githubConcurrencyWorkflowFile
-	if parseError := yaml.Unmarshal([]byte(readProjectFile(testContext, healthCheckWorkflowPath)), &healthWorkflow); parseError != nil {
-		testContext.Fatalf("%s does not parse: %v", healthCheckWorkflowPath, parseError)
-	}
-	if parseError := yaml.Unmarshal([]byte(readProjectFile(testContext, e2eWorkflowPath)), &e2eWorkflow); parseError != nil {
-		testContext.Fatalf("%s does not parse: %v", e2eWorkflowPath, parseError)
-	}
+	parseProjectWorkflow(testContext, healthCheckWorkflowPath, &healthWorkflow)
+	parseProjectWorkflow(testContext, e2eWorkflowPath, &e2eWorkflow)
 	if len(healthWorkflow.Jobs) == 0 {
 		testContext.Fatalf("%s has no jobs", healthCheckWorkflowPath)
 	}
