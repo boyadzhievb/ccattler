@@ -267,6 +267,36 @@ Filed 2026-12-12 (user decision), from M311's replay base run on the deploy clus
 
 To be proposed as an OpenSpec change.
 
+### Phase 314 — Cancelling an Exec on nerdctl Leaves Its Command Running (M314, bug)
+
+Filed 2026-12-14 (user decision, option A: a bug milestone, not backlog-only and not only an archived note). It
+predates M311. M311's design deferred it explicitly to its own bug milestone (archived `design.md`, "Per runtime" and
+Risks: "nerdctl cancellation stops only the client").
+- **The bug:** on containerd, a cancelled exec is stopped: `ExecCapture` registers
+  `context.AfterFunc(ctx, terminator.requestStop)` (`runtime/containerd.go:1031`). The nerdctl runtime's
+  `ExecCapture` (`runtime/container.go:548`) calls `requestStop` only at the output limit (:571). On cancellation,
+  `buildExecCommand`'s `Cancel` (:86) kills only the nerdctl client's process group on the host, and the command
+  inside the container keeps running.
+- **Reached by:**
+  - an exec probe timeout: the probe runs `ExecCapture` under `context.WithTimeout` (`agent/probes.go:393`, :403);
+  - a user cancelling `cca exec`, Ctrl-C included: the agent runs it with the request's context
+    (`agent/debug_api.go:377`), which ends when the client goes away.
+- **Impact:** every probe timeout can leave another process running in the container, so repeated probe intervals
+  accumulate orphaned processes. A cancelled `cca exec` leaves its command running.
+- **Who:** hosts on the nerdctl runtime, an officially supported runtime path: the fallback when the containerd
+  socket is unavailable, and macOS hosts through Lima. The deploy cluster and e2e use containerd, so neither shows
+  it. Being a fallback does not make it acceptable (user, 2026-12-14).
+- **Wanted (user decision 2026-12-14):**
+  - Cancellation propagates from the agent into the exec process inside the container, for exec probe timeouts and
+    for user cancellation of `cca exec`, Ctrl-C included. Killing only the host-side nerdctl client is not enough.
+  - Tests show that the container-side command and its attributable processes actually stop, and that repeated
+    probe timeouts do not accumulate processes.
+  - Tests also cover normal completion and the output limit, so the cancellation handling does not interfere with
+    M311's termination behaviour.
+- **Order (user decision 2026-12-14):** after bug bundle 3 (M249, M250), before M306–M309.
+
+To be proposed as an OpenSpec change.
+
 ### Phase 289 — Clusters Set Up by Hand Have No Overlay Between Nodes (M289, bug)
 
 Found on 2026-11-30 in M286 task 3.2: the two-node check with Rocky .108 as the control plane and Debian .103 as a
@@ -1358,7 +1388,7 @@ bugs). M306–M309 (one contract suite per further component) follow as separate
 and test infrastructure. **M310 goes right after M305, before bundle 3** (user decision 2026-12-11). **M311 goes
 right after M310** (user decision 2026-12-11). **M312 (testbed) goes after M311** (user decision 2026-12-12: "keep
 M311 before M312"). **M313 goes after M249 and M250, before M306–M309** (user decision 2026-12-12), keeping the
-bug-bundle order.
+bug-bundle order. **M314 goes after bug bundle 3 (M249, M250), before M306–M309** (user decision 2026-12-14).
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
@@ -1394,6 +1424,7 @@ After the bundles: M264, M302, M300, then M281.
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
 | M313 — A Stateful Service Can Get Random Instance IDs | 313 | Bug fix (found 2026-12-12 in M311's replay run, first seen in M214): a service declared `stateful` could get random instance IDs instead of `{service}-0`, `{service}-1`, … on its first apply; stateful instances now always get ordinal IDs. |
+| M314 — Cancelling an Exec on nerdctl Leaves Its Command Running | 314 | Bug fix (filed 2026-12-14, deferred from M311): on the nerdctl runtime, a timed-out exec probe or a cancelled `cca exec` killed only the host-side nerdctl client, and the command kept running inside the container, so repeated probe timeouts accumulated processes; cancellation now stops the command and its attributable processes inside the container. |
 | M242 — Names the DSL Accepts Are Refused Elsewhere | 242 | Bug fix (found in the M238 reviews): names the configuration language accepts for services and jobs (dots, colons, underscores, uppercase) produced instance IDs that secret delivery and the container runtime refused; one naming rule is now enforced when a configuration is applied. |
 | M252 — Short Image Names Do Not Pull | 252 | Bug fix (found testing the install docs, 2026-11-19): the containerd runtime passed image names as written, so a Docker Hub short name such as `nginx:1.28` or `redis:7-alpine` failed to pull (`parse "dummy://nginx:1.28": invalid port`). Names are now normalized as Docker and Kubernetes do (`nginx:1.28` → `docker.io/library/nginx:1.28`). |
 | M263 — A Service Without `instances` Gets Zero Silently | 263 | Bug fix (found testing v1.95.0-beta on a single host, 2026-11-23): a service declared without `instances` got 0 instances and never started, with no warning. An omitted `instances` now means 1, as in Kubernetes and Nomad; `instances 0` still means 0. **BREAKING** for configurations that relied on the omission meaning 0. |
