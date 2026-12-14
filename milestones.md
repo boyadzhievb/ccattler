@@ -293,6 +293,21 @@ Risks: "nerdctl cancellation stops only the client").
     probe timeouts do not accumulate processes.
   - Tests also cover normal completion and the output limit, so the cancellation handling does not interfere with
     M311's termination behaviour.
+- **Also in scope: four M311 Lows (user decision 2026-12-14, option B).** M314 reworks the same nerdctl
+  terminator, sweep setup and abandon path. They are fixed, not only recorded, and the proposal, design and tasks
+  name each one, so M314's review and verification cover them. Source: the M311 round 2 patterns review in the
+  archived change's tasks.md.
+  - **L3:** the magic number `2` for the /proc/uptime decimals (`runtime/exec_termination.go:137-138`) becomes a
+    named constant, as CLAUDE.md requires.
+  - **L5:** `TestContainerdCleanupNeverCompleteWithoutEOF` orders its steps with `time.Sleep`
+    (`runtime/containerd_exec_cleanup_test.go:47`). If the goroutine is late, it passes without reaching the path
+    it guards. The test is strengthened so it demonstrably exercises that path and cannot pass vacuously.
+  - **L7:** the affected graphs match the implementation. `recordRuntimeProcess` and `runningRuntimeProcess` are
+    missing today, and M311's review also named containerd's `Kill` step and `awaitOutputEnd`'s no-sequence branch.
+  - **L8:** the affected code follows the documented style rules: test struct fields have comments, receivers
+    are named after their type, and `execTerminationIdentity`'s capitalized fields are reviewed against the rules.
+  - **Not reopened:** both L4 findings stay dropped, the `execProcessSweep` middleman (round 2) and the
+    `workloadVisibility` naming (round 1, decided 2026-12-12).
 - **Order (user decision 2026-12-14):** after bug bundle 3 (M249, M250), before M306–M309.
 
 To be proposed as an OpenSpec change.
