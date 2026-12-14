@@ -533,7 +533,7 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
       client is left. After the run: no container and no task, and the cleanup unit reported success.
     - So on nerdctl the approved termination does not hold even for the foreground command. The unit test passes
       because its fake nerdctl runs the command on the host (runtime/container_exec_capture_test.go).
-- [ ] 3.5 Exec termination at the output limit (user decision 2026-12-13, option A with the attribution
+- [x] 3.5 Exec termination at the output limit (user decision 2026-12-13, option A with the attribution
   limitation; design D6).
   - **Spec, design and proposal (main session):** the amended requirement and both limitations are in
     `specs/exec-output-capture/spec.md`, D6 and the decision entry in design.md, the capability in proposal.md.
@@ -893,6 +893,12 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
           would surface as a package timeout rather than the test's own message. Both mutations above return.
   - **Lint and suite:** `gofmt -l`, `go vet ./...`, `golangci-lint run` (also `--build-tags etcd_integration`), the
     full suite with `ETCD_BIN`. Record commands and results.
+    - Main session, 2026-12-14, on 9c57db1 (script `handoff/m311/scratchpad-2026-12-14/m311-lint-suite.sh`).
+      `gofmt -l`: nothing. `go vet ./...` and `go vet -tags etcd_integration ./...`: exit 0. `golangci-lint run`
+      and `golangci-lint run --build-tags etcd_integration`: 0 issues.
+    - `go test -race -short -count=1 -timeout=15m -tags etcd_integration ./...` with `ETCD_BIN` (etcd v3.5.16,
+      downloaded again 2026-12-14 after a host reboot, SHA-256 b414b27a…ccc checked): exit 0 after 100 s, 21
+      packages ok, no failure.
 - [ ] 3.6 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run (including `team-member-debugs-own-instance`, passed).
   Record the run ID and result.
