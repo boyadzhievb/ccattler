@@ -20,13 +20,27 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
 
 ## 2. LAN registry seeding (the user, on y510p; design.md D3)
 
-- [ ] 2.1 The user pulls, tags and pushes `mariadb:11` and `wordpress:6-apache` to `127.0.0.1:5000` on y510p. The
+- [x] 2.1 The user pulls, tags and pushes `mariadb:11` and `wordpress:6-apache` to `127.0.0.1:5000` on y510p. The
   main session verifies from here:
   - `curl -s http://192.168.100.77:5000/v2/_catalog` lists `mariadb` and `wordpress`;
   - `/v2/mariadb/tags/list` holds `11`, and `/v2/wordpress/tags/list` holds `6-apache`.
-- [ ] 2.2 design/TESTING.md, E2E cluster section: record each seeding command as it was run and its result, and add
+  - Evidence (2026-12-14, checked from m4800 after the user's "pushed"):
+    - `_catalog`: `["airflow","mariadb","netshoot","nginx","postgres","redis","whoami","wordpress",
+      "zabbix-server-pgsql","zabbix-web-nginx-pgsql"]`;
+    - `{"name":"mariadb","tags":["11"]}` and `{"name":"wordpress","tags":["6-apache"]}`;
+    - digests: mariadb:11 `sha256:500be3ad…50fe`, wordpress:6-apache `sha256:538c48f8…1ea3`.
+- [x] 2.2 design/TESTING.md, E2E cluster section: record each seeding command as it was run and its result, and add
   the two images to the list of what the registry must hold. Verify: each documented command matches what the user
   ran in 2.1, and the image list matches the 2.1 tag lists.
+  - Evidence:
+    - TESTING.md, E2E cluster section, now has:
+      - the registry's image list (the 2.1 `_catalog`);
+      - the seeding commands as given to the user (the same as `scripts/setup-deploy-host.sh`);
+      - the check commands;
+      - the two full digests;
+      - the floating-tag note.
+    - The user did not paste their terminal output. The documented commands are the ones handed over for 2.1, and
+      the result was checked through the registry API.
 
 ## 3. Part 1: WordPress on the LAN cluster (lead-developer)
 

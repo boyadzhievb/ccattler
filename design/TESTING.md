@@ -120,7 +120,26 @@ Three vmherd VMs (Debian cloud image) on testbed-100.77, attached to the host br
 | cca-lan-worker-2 | 192.168.100.52 | worker | 3072 MB / 2 vCPU |
 
 - Addresses are static (cloud-init), from the range 192.168.100.50–.60 reserved for e2e VMs; keep that range outside the router's DHCP pool. Gateway and DNS are the LAN router (192.168.100.1), the host's upstream resolver — the host's own resolv.conf points at a 127.0.0.1 local resolver the VMs cannot use.
-- Images come from the `registry:2` container on testbed-100.77 (`192.168.100.77:5000`).
+- Images come from the `registry:2` container on testbed-100.77 (`192.168.100.77:5000`). It is not a pull-through
+  cache, and nothing in the repo seeds it: an image missing there leaves instances in `image-pull-backoff`. It holds
+  airflow, mariadb, netshoot, nginx, postgres, redis, whoami, wordpress and the two zabbix images.
+- **Seeding the WordPress images (M312, by hand, 2026-12-14).** On testbed-100.77, as the user with sudo; the
+  same commands `scripts/setup-deploy-host.sh` uses on m4800:
+
+  ```bash
+  sudo docker ps --filter name=registry --format '{{.Names}} {{.Image}} {{.Ports}}'   # the registry runs
+  sudo docker pull mariadb:11 && sudo docker tag mariadb:11 127.0.0.1:5000/mariadb:11 \
+    && sudo docker push 127.0.0.1:5000/mariadb:11
+  sudo docker pull wordpress:6-apache && sudo docker tag wordpress:6-apache 127.0.0.1:5000/wordpress:6-apache \
+    && sudo docker push 127.0.0.1:5000/wordpress:6-apache
+  ```
+
+  Check from any LAN host: `curl -s http://192.168.100.77:5000/v2/_catalog` lists `mariadb` and `wordpress`, and
+  `/v2/mariadb/tags/list` and `/v2/wordpress/tags/list` hold `11` and `6-apache`. Seeded on 2026-12-14:
+  - `mariadb:11` `sha256:500be3adf5b9abd1be0eadc05810659d5fc7f0d6c6b630b7d0e2fcb38dbf50fe`;
+  - `wordpress:6-apache` `sha256:538c48f8b3f5315351cd79b71ac22292f9887e7ad06dbab8b415b0ca45761ea3`.
+
+  The tags float on Docker Hub. The registry keeps this copy until the steps are run again.
 - VMs stay running after a run (failed runs keep them for inspection); destroy with `cd test/e2e/vm-lan && vmherd destroy`.
 
 Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; runs on every code push and by hand; every run runs the cluster test; the manual `workload` choice `whoami,wordpress` (M312) also deploys WordPress, whose checks in `wordpress_checks.sh` send every request, the VIP one and the gate one, from the first node with an active agent, because the LAN control node runs no agent)
