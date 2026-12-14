@@ -552,6 +552,20 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
     straight through (deploy-testbed.yml:103), so the dispatch itself carried the default.
   - Push runs on e885d552 (docs only since eb7cddd9): Test 49369745976 success, so the M293 test passed on the
     same code; Trivy, Pages and CodeQL also passed.
+  - Run 49372633983 (workflow_dispatch, e885d552, 19:26:55–19:33:55 UTC): **failure.** Workload input
+    `airflow,whoami,whoami-multiport,gate-tls,wordpress`, `run_kind=full`. Step "Deploy cluster" stopped with
+    "No convergence progress for 120s — stuck at 18/21 (failed at wordpress)"; the replay did not run.
+    - Cause: the deploy cluster is out of capacity. Each VM has 2 CPUs and 4096 MB (agent capacity 2000m /
+      3142Mi, test/e2e/vm-deploy/Herdfile). After the first four workloads and mariadb plus one WordPress, the
+      scheduler logs cca-deploy-ctrl at 92 % CPU, cca-deploy-worker-1 at 100 % CPU and cca-deploy-worker-2 at
+      99 % memory. The three missing instances, nginx ×2 (250m, 128Mi) and wordpress ×1 (500m, 512Mi), fit on no
+      node and stay `pending` with no node (kept cluster, `cca get instances`, 2026-12-14 ~19:45 UTC).
+    - Classified as a testbed fault: the scheduler correctly leaves the instances unplaced, and the convergence
+      check fails correctly. The menu option with `wordpress` has existed since M231 (3b581e92); no M312 change
+      touches placement or the deploy VMs. What to change goes to the user.
+    - Seen on the way, not caused by M312: the pending instances show no reason (open bug M261), and
+      `cca get nodes` shows 2000m/2000m CPU and 3142Mi/3142Mi memory available on every node while the
+      scheduler counts them 72–100 % allocated.
 
 ## Workflow follow-up
 

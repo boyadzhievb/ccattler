@@ -810,6 +810,9 @@ Wanted: an omitted `instances` means 1 (an explicit `instances 0` stays 0), stat
 Found in the M243 testbed run (2026-11-23).
 - **Wrong status code:** an apply refused for a schema error (`memory "512MB" cannot be read`) comes back from the API as HTTP 403, which means forbidden. It is a bad request and should be 400 or 422.
 - **Unplaced reason not shown:** `cca describe service` shows a pending instance with an empty REASON column. The scheduler's `derived/scheduler/unplaced/{id}/reason` (for example `insufficient_capacity`) is visible only inside a rollout reason or through `cca watch`.
+- **Seen again 2026-12-14 (Deploy Testbed 49372633983, M312):** nginx ×2 and wordpress ×1 stay `pending` with
+  no node on a full deploy cluster; `cca get instances` and `cca describe service` show REASON `-` and AGE
+  `<unknown>`.
 - **Same on a single host (v1.95.0-beta on 192.168.100.99, 2026-11-23):** `memory 4Gi` on a 1.2 GiB node and `cpu 100` stay `pending`; `cca status`, `cca describe service` and `cca get instances` all show no reason, and AGE is `<unknown>` for a pending instance. The v1.94 changelog says the reason shows "in rollout reasons and `cca status`"; `cca status` shows it only through a rollout's state, not for a plain pending instance.
 
 Wanted: schema errors answer 400 or 422 with the message, and `cca status`, `cca describe service` and `cca get instances` show each unplaced instance's reason; a pending instance shows its age. To be proposed as an OpenSpec change.
