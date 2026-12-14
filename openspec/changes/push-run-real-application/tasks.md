@@ -111,6 +111,28 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
 
   If WordPress does not converge on local storage, stop and take the storage question back to the user (design.md
   D1).
+
+  - Evidence: run 49319514648 (workflow_dispatch, ffe89ee), success.
+    - Total time: 8m22s (15:16:34 to 15:24:56 UTC).
+      - The whoami-only push run 49317730597 on 2ddcfdb, the same part 1 code, took 3m46s.
+      - Baseline 49288604506 took 3m28s.
+    - Time per stage, this run against 49317730597:
+      - cluster setup: 1m13s against 1m26s;
+      - whoami deploy: 35s against 35s;
+      - WordPress deploy (5 new instances, cold image pulls): 2m35s, new;
+      - common checks (VIP, DNS, HTTP, churn, node failure): 2m00s against 1m29s;
+      - WordPress checks: 1m40s, new.
+    - WordPress answered 302 through the nginx VIP 10.245.0.4:80 and through gate wordpress.home.arpa, both sent from
+      cca-lan-worker-1. The gate self-request risk did not occur.
+    - Memory: no OOM. The final status shows WordPress at 135 MB and 127 MB and MariaDB at 162 MB.
+    - **Not met: "both WordPress instances on the home node".**
+      - Final placement: 016d2c2d08 on worker-1 (created 15:23:00, after worker-1's agent restart) and 4bd82c7014
+        on worker-2.
+      - MariaDB a84924f7fe was re-created on worker-2 at 15:22:43, during the node-failure test.
+      - Cause: `lan-e2e-inventory.ini` sets no `storage_backend`. The LAN agents run without a storage provider and
+        ignore declared volumes (`cmd/cca/command_agent.go:603`). There is no home node, and Flow 26 does not apply.
+      - The proposal's premise "the LAN cluster has local storage" (design.md D1) was wrong.
+      - Not ticked: back to the user (D1), 2026-12-14.
 - [ ] 4.2 **Checkpoint:** the user decides whether the measured time is acceptable for every push. Record the
   decision (date, the user's words) in design.md under "Decisions recorded during apply".
   - If the answer is no, part 2 is not built and the rest is decided with the user.
