@@ -12,11 +12,13 @@ succeeded, and runs waited hours in the queue.
 
 ## What Changes
 
-- **WordPress joins the push run, on local storage (D1 = A, user decision 2026-12-14).** The LAN registry
-  (`192.168.100.77:5000`) gets `mariadb:11` and `wordpress:6-apache`. The user seeds them by hand on y510p, and
-  every step is documented in design/TESTING.md. No NFS service is added. Both WordPress instances share
-  `wordpress-content` on its home node (Flow 26), so the push run keeps covering node-local volumes; the deploy
-  cluster keeps covering NFS.
+- **WordPress joins the push run, on NFS from y510p (D1 = C, user decision 2026-12-14 during apply; first A).**
+  - The LAN registry (`192.168.100.77:5000`) gets `mariadb:11` and `wordpress:6-apache`. The user seeds them by
+    hand on y510p, and every step is documented in design/TESTING.md.
+  - The LAN cluster had no storage backend: its agents ignored declared volumes. y510p now exports
+    `/srv/exports/cca-volumes` over NFS to the three LAN cluster addresses (by hand, documented), and
+    `lan-e2e-inventory.ini` gets the NFS variables m4800's inventory has.
+  - The push run then uses the same shared-volume path as the deploy cluster.
 - **The WordPress checks send their requests from a node that runs an agent.** Today they send from the control
   node, which runs no agent on the LAN cluster and so has no VIP data plane.
 - **`e2e.yml` gets the menu choice `whoami,wordpress`.**
@@ -36,8 +38,9 @@ succeeded, and runs waited hours in the queue.
 - **Docs:** design/graphs/CI_GRAPH.md and design/TESTING.md.
 - **Out of scope:**
   - Airflow on push, and the Deploy Testbed workloads.
-  - NFS on y510p (D1 = B, not chosen).
-  - A seeding script for the LAN registry: seeding is manual and documented.
+  - Local storage on the LAN cluster (B, not chosen), and how an agent without a storage backend treats declared
+    volumes.
+  - A seeding or NFS setup script for y510p: both are manual and documented.
   - The `all` choice on the LAN cluster (its registry lacks the Airflow and Zabbix images).
   - A health check for the m4800 deploy cluster (D2 = B, not chosen).
 
@@ -57,11 +60,11 @@ None.
 
 ## Impact
 
-- `test/e2e/wordpress_checks.sh`, `test/e2e/health_check.sh`, `.github/workflows/e2e.yml`,
-  `.github/workflows/health-check.yml`, new tests in `integration/e2e_workflow_test.go`, design/graphs/CI_GRAPH.md,
-  design/TESTING.md.
-- y510p: two images in its registry (manual step by the user). The m4800 `deploy` runner no longer gets the hourly
-  job.
+- `test/e2e/wordpress_checks.sh`, `test/e2e/health_check.sh`, `deploy/ansible/lan-e2e-inventory.ini`,
+  `.github/workflows/e2e.yml`, `.github/workflows/health-check.yml`, new tests in
+  `integration/e2e_workflow_test.go`, design/graphs/CI_GRAPH.md, design/TESTING.md.
+- y510p: two images in its registry, and an NFS server exporting `/srv/exports/cca-volumes` to 192.168.100.50–.52
+  (manual steps by the user). The m4800 `deploy` runner no longer gets the hourly job.
 - No product code, no store keys.
 - Every push run takes longer by the measured amount, which is the user's checkpoint.
 
@@ -74,8 +77,10 @@ None.
     concurrency group of its own.
 - **Seeding:** `_catalog` and the tag lists show `mariadb:11` and `wordpress:6-apache` in the LAN registry; the
   documented steps are in design/TESTING.md.
-- **Measured run:** a manual E2E run with `whoami,wordpress`: its run ID, total time, time per stage, and WordPress
-  passing through the VIP and the gate.
+- **NFS export:** the export list of 192.168.100.77 shows `/srv/exports/cca-volumes` for the three addresses; the
+  documented steps are in design/TESTING.md.
+- **Measured run:** a manual E2E run with `whoami,wordpress` on NFS: its run ID, total time, time per stage,
+  WordPress passing through the VIP and the gate, and the volume directories on the export.
 - **Push run:** the first code push after the default changes. Its run ID and duration are recorded, with WordPress
   checked.
 - **Health check:**

@@ -243,13 +243,15 @@ default, WordPress as an option.
 
 Change: [`push-run-real-application`](openspec/changes/push-run-real-application/), proposed 2026-12-14 after a
 discovery plan the user approved that day. User decisions (2026-12-14), in the change's design.md:
-- D1 = A: keep local storage on y510p; both WordPress instances share the volume on its home node.
+- D1 = C (changed during apply, 2026-12-14; first A): NFS from y510p. Measured run 49319514648 showed that the LAN
+  cluster had no storage backend at all, so A rested on a wrong finding.
 - D2 = A: the hourly health check moves to y510p only. All LAN VMs stopped means a successful skip with a
   job-summary line; only some stopped means failure. Its concurrency group is independent of the E2E runs.
 - **Checkpoint:** a measured manual run with `whoami,wordpress` comes first. The user then decides whether the push
   default changes and the health check is built.
 
-Approved scope so far: the proposal only. Implementation waits for the user's go.
+Approved scope so far: part 1 (user's go 2026-12-14) and the NFS export with the LAN inventory change (D1 = C).
+Part 2 waits for the checkpoint.
 
 ### Phase 313 — A Stateful Service Can Get Random Instance IDs (M313, bug)
 

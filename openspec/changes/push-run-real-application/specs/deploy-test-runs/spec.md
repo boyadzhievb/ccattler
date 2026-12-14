@@ -9,11 +9,11 @@ The deploy test SHALL be able to deploy WordPress (MariaDB, two WordPress instan
 - Check: `deploy-run:wordpress-manual` (first, by hand: failed on the `/run` bug, M232); passing is M232's closing check
 
 #### Scenario: WordPress on the push cluster
-- **GIVEN** the bridged-LAN cluster, whose control node runs no agent and whose volumes are node-local
+- **GIVEN** the bridged-LAN cluster, whose control node runs no agent and whose volumes are on an NFS export of
+  testbed-100.77
 - **WHEN** an E2E run is started by hand with the choice `whoami,wordpress`
-- **THEN** the five WordPress instances reach running, both WordPress instances run on the home node of
-  `wordpress-content`, and requests sent from a node with an agent get a WordPress page through the VIP and through
-  the gate
+- **THEN** the five WordPress instances reach running with their volumes on that export, and requests sent from a
+  node with an agent get a WordPress page through the VIP and through the gate
 - Check: `e2e-run:wordpress-lan-measured` (its run ID, total time and time per stage are recorded); the choice is
   offered: `TestE2EWorkflowOffersWordPressChoice` (red first: the menu has no WordPress choice)
 

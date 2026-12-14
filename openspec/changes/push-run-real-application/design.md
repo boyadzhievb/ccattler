@@ -12,12 +12,18 @@ See proposal.md (Why). Facts found during discovery (2026-12-14) that shape the 
   the VIP request cannot answer. The gate request reaches a worker's IP directly, so only the VIP request is
   affected. `run_wordpress_checks` already finds an agent node for the gate. The whoami check does the same
   (`test/e2e/cluster_test.sh`, the `WHOAMI_CHECK_NODE` loop).
-- **Storage is node-local on the LAN cluster.** Both WordPress instances mount the exclusive volume
-  `wordpress-content`, so [Flow 26](../../../design/runtime-invariant-flows.md#flow-26-node-local-volume-home-node)
-  pins both to the volume's home node. The push run already depends on this: whoami's two instances share one volume,
-  and run 49288604506 ended with both on worker-2. This change uses Flow 26 and does not alter it.
-- **Every LAN run starts cold.** `cluster_test.sh` wipes etcd, containers, images and volume directories before each
-  run, so every push pulls both WordPress images again and initialises MariaDB again.
+- **The LAN cluster has no storage backend** (corrected 2026-12-14 after run 49319514648; the proposal first said
+  "node-local").
+  - `deploy/ansible/lan-e2e-inventory.ini` sets no `storage_backend`, so the agents start without a storage
+    provider and ignore declared volumes (`cmd/cca/command_agent.go`, `configureAgentStorageProvider`).
+  - whoami's two instances ending on one worker in run 49288604506 was not Flow 26 at work.
+  - The m4800 deploy cluster mounts an NFS export of its host (`deploy-inventory.ini`: `nfs_server`,
+    `storage_backend=nfs`). The WordPress workload was built for that (M235): MariaDB keeps its data on the NFS
+    volume between runs, and each host reuses its WordPress secrets (`~/.cca-test/wordpress-secrets.env`).
+  - See "Decisions recorded during apply".
+- **Every LAN run starts with a fresh cluster.** `cluster_test.sh` wipes etcd, containers, images and node-local
+  volume directories before each run. Every push pulls both WordPress images again. Data on an NFS export is not
+  wiped (M235), so MariaDB initialises only on the first run against the export.
 - **`health_check.sh` assumes the deploy layout:**
   - its VM set is fixed to `test/e2e/vm-deploy`;
   - Check 4 expects as many alive nodes as VMs, and Check 8 warns for every VM without an active agent;
@@ -41,22 +47,40 @@ openspec/config.yaml therefore have nothing to apply to.
   cluster.
 
 **Non-Goals:**
-- Making LAN runs warm (keeping images or the database between runs). The wipe is what makes a push run trustworthy.
+- Keeping images between LAN runs. The wipe is what makes a push run trustworthy. MariaDB's data on the NFS export
+  is kept, as on m4800 (M235).
 - Changing the WordPress workload. Its two WordPress instances stay; the `instances 1` advice in its comment
   remains for clusters that cannot place both on the home node.
+- Changing how an agent without a storage backend treats declared volumes. Whether that is a defect is a separate
+  question for the user.
 - Changing `health_check.sh` checks other than those that assume the deploy layout.
 
 ## Decisions
 
-### D1: Keep local storage on the LAN cluster (user decision 2026-12-14, option A)
+### D1: NFS from y510p for the LAN cluster (user decision 2026-12-14, option C; replaces option A)
 
-Both WordPress instances run on the home node of `wordpress-content`. y510p gets no new service.
+First decided as A, "keep local storage". That rested on a wrong finding: the LAN cluster had no storage at all.
+The change is recorded under "Decisions recorded during apply".
 
-Alternative: **NFS on y510p** (option B). It needs `nfs-kernel-server`, an export to .50–.52 and the NFS variables in
-the LAN inventory. Rejected: it adds a host service and leaves no cluster running node-local volumes.
+- **On y510p (by hand, by the user, documented in design/TESTING.md):** `nfs-kernel-server`, and the directory
+  `/srv/exports/cca-volumes` (mode 0777) exported with `rw,sync,no_subtree_check,no_root_squash`. These are the
+  same path and options as on m4800 (design/deploy-host.md).
+  - The export goes to the three LAN cluster addresses only (192.168.100.50, .51, .52), never to the /24. The VMs
+    sit on the home LAN, unlike m4800's private 192.168.124.0/24.
+  - The control node is included because the `nfs-client` play mounts the share on every host.
+  - The HA set (.53–.56) is not included.
+- **`deploy/ansible/lan-e2e-inventory.ini`:** the five variables `deploy-inventory.ini` sets, with the address seen
+  by the VMs (`nfs_server=192.168.100.77`). The existing `nfs-client` play (`when: nfs_server is defined`) then
+  mounts the share, and the agent unit gets `--storage-backend nfs --storage-dir /mnt/nfs/cca-volumes`.
+- **Result:** WordPress, MariaDB and whoami run on the same shared-attach path (Flow 14) as on the deploy cluster.
+  The node-failure test keeps working, because an NFS volume is not pinned to one node.
 
-If the measured run shows that the two WordPress instances do not converge on the home node, the work stops and the
-storage question goes back to the user (see Failure cases). It does not switch to NFS on its own.
+Alternatives, offered 2026-12-14 after run 49319514648:
+- **A′, no storage on the LAN cluster (as before).** Rejected by the user: the push run would deploy WordPress with
+  its volumes silently ignored.
+- **B, local storage (`storage_backend=local`).** Not chosen: Flow 26 pins all of whoami's instances to its volume's
+  home node. If that node is worker-1, the node-failure test (which stops worker-1's agent) leaves nothing to serve,
+  so that test would have to change.
 
 ### D2: Health-check y510p only (user decision 2026-12-14, option A)
 
@@ -73,6 +97,9 @@ The user runs on y510p, for each of `mariadb:11` and `wordpress:6-apache`: pull 
 `127.0.0.1:5000/<name>:<tag>`, push. The main session checks the result from here with `/v2/_catalog` and
 `/v2/<name>/tags/list`, and design/TESTING.md (E2E cluster section) records each command with its output. This
 follows the manual-first rule for host setup.
+
+The NFS export (D1) is set up the same way: the user runs the steps on y510p. The main session checks the export
+list from here (`showmount -e 192.168.100.77` or `rpcinfo`), and design/TESTING.md records each step.
 
 Alternative: **a seeding script like `scripts/setup-deploy-host.sh`**. Deferred: the milestone asks for manual
 steps first. A script can follow once the steps are known.
@@ -172,8 +199,16 @@ some stopped, and empty. Its results are recorded in tasks.md.
 - **[Docker Hub tags move: `mariadb:11` and `wordpress:6-apache` are floating tags]** → the LAN registry keeps the
   copy seeded by hand until someone seeds it again. Push runs do not pull from Docker Hub, so an upstream change
   reaches them only through a recorded seeding step.
-- **[First placement on local storage: both WordPress instances wait for the volume's home node]** → the measured
-  run records whether both reach running within `WORDPRESS_READY_TIMEOUT` (300 s). If not, stop and ask (D1).
+- **[The NFS export is on the home LAN, with `no_root_squash`]** → it is exported to the three cluster addresses
+  only.
+  - NFS AUTH_SYS trusts the client's address and user ids, so a LAN host that takes one of those addresses can
+    read and write the volumes as root.
+  - Accepted for a testbed that holds only test data. `no_root_squash` is needed because MariaDB's entrypoint
+    changes the owner of its data directory, as on m4800.
+- **[MariaDB's data persists on the export between runs (M235)]** → a run that corrupts it breaks the runs after it.
+  - The reset step (remove the export's `wordpress-db` directory on y510p) is documented with the setup.
+  - The WordPress secrets stay in the runner's `~/.cca-test/wordpress-secrets.env` and must not be deleted while
+    the data is kept, or WordPress cannot log in to MariaDB.
 - **[A broken E2E run leaves the LAN cluster unhealthy, so hourly checks fail until the next run]** → that is the
   signal the check exists for. It is not suppressed.
 - **[A check queued behind a long E2E run runs late]** → accepted. A check runs at most hourly, and the E2E run is the
@@ -185,7 +220,8 @@ some stopped, and empty. Its results are recorded in tasks.md.
 |---|---|
 | The registry lacks a WordPress image | The instances never reach running; the WordPress step fails after its timeout; the run is red |
 | No node runs an active agent | `run_wordpress_checks` fails: "no node runs cca-agent to serve the gate" |
-| The two WordPress instances do not converge on the home node | The run is red. Work stops; the storage question goes back to the user (D1) |
+| A LAN VM cannot mount the NFS export (server down, address not exported) | The `nfs-client` play's mount or verify task fails; the run is red before any workload |
+| The secrets file was deleted while MariaDB's data is kept | WordPress cannot log in to MariaDB; the WordPress check fails. Reset the `wordpress-db` directory (D1, Risks) |
 | The measured time is not acceptable to the user | Part 2 is not built. The menu choice stays, and the push default stays whoami. The rest is decided with the user |
 | All LAN VMs stopped when the check is due | Success, with the skip line in the job summary |
 | Some LAN VMs stopped | The check fails and names them |
@@ -198,13 +234,35 @@ some stopped, and empty. Its results are recorded in tasks.md.
 
 1. The user seeds the two images (D3).
 2. Part 1 lands: menu choice and WordPress checks.
-3. Measured manual run, then the user's checkpoint.
-4. Part 2 lands after the yes: push default, `health_check.sh --env lan`, `health-check.yml`, docs.
+3. Measured manual run (the first, 49319514648, ran without storage; see below).
+4. The user sets up the NFS export on y510p (D1), and the NFS variables land in the LAN inventory.
+5. A second measured run on NFS, then the user's checkpoint.
+6. Part 2 lands after the yes: push default, `health_check.sh --env lan`, `health-check.yml`, docs.
 
-The first scheduled check after part 2 runs on y510p. Rollback is reverting the part-2 commit: the push default goes
-back to whoami and the hourly job back to m4800. The seeded images can stay in the registry.
+The first scheduled check after part 2 runs on y510p.
+
+Rollback:
+- Reverting the part-2 commit sends the push default back to whoami and the hourly job back to m4800.
+- Removing the NFS variables from the LAN inventory brings back the agents without storage. The export can stay.
+- The seeded images can stay in the registry.
 
 ## Open Questions
 
-None. The storage and health-check questions were settled by D1 and D2. The checkpoint is a user decision built into
-the tasks, not an open question.
+None. The storage and health-check questions were settled by D1 (revised during apply) and D2. The checkpoint is a
+user decision built into the tasks, not an open question.
+
+## Decisions recorded during apply
+
+- **2026-12-14, the user ("do c"): D1 changes from A (local storage) to C (NFS from y510p).**
+  - Reason: measured run 49319514648 passed, but the two WordPress instances ran on different workers.
+    `lan-e2e-inventory.ini` sets no `storage_backend`, so the LAN agents had no storage provider and ignored every
+    declared volume. The discovery finding "storage is node-local" was wrong (the main session's error).
+  - Options offered: A′ no storage (as before), B local storage (breaks the node-failure test's whoami failover), C
+    NFS like m4800. The main session recommended A′; the user chose C.
+  - Consequences:
+    - the spec scenario "WordPress on the push cluster" says the volumes are on the NFS export, not on a home node;
+    - the proposal scope now includes the export and the inventory variables;
+    - tasks 2.3, 2.4, 3.5 and 3.6 are added;
+    - task 4.1 is repeated on NFS before the checkpoint.
+  - Not yet answered by the user: whether an agent without a storage backend silently running a service that
+    declares a persistent volume is a defect to file as its own milestone.

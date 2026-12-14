@@ -41,6 +41,17 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
       - the floating-tag note.
     - The user did not paste their terminal output. The documented commands are the ones handed over for 2.1, and
       the result was checked through the registry API.
+- [ ] 2.3 (Added 2026-12-14, D1 = C.) The user sets up the NFS export on y510p (design.md D1):
+  - install `nfs-kernel-server`;
+  - create `/srv/exports/cca-volumes` with mode 0777;
+  - export it to 192.168.100.50, .51 and .52 only, with `rw,sync,no_subtree_check,no_root_squash`;
+  - `exportfs -ra`, and enable `nfs-server`.
+
+  The main session verifies from m4800 that 192.168.100.77 runs the NFS service (`rpcinfo -p`) and exports the
+  path. The user's `exportfs -v` output shows the three addresses and their options.
+- [ ] 2.4 (Added 2026-12-14.) design/TESTING.md, E2E cluster section: record each NFS step as it was run, the
+  check commands, and the reset step for MariaDB's data (design.md Risks). Verify: the documented export line
+  matches the user's `exportfs -v` output.
 
 ## 3. Part 1: WordPress on the LAN cluster (lead-developer)
 
@@ -99,6 +110,20 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
        - **WORKLOAD_EXPOSE:** unused while Caddy is disabled (cluster_test.sh header).
     4. No findings to fix. Open risks for 4.1: the gate self-request, and memory on the home worker (whoami, MariaDB,
        two WordPress and nginx on 3 GB workers).
+- [ ] 3.5 (Added 2026-12-14, D1 = C.) `deploy/ansible/lan-e2e-inventory.ini`, `[all:vars]`:
+  - add `nfs_server=192.168.100.77`, `nfs_export_path=/srv/exports/cca-volumes`,
+    `nfs_mount_path=/mnt/nfs/cca-volumes`, `storage_backend=nfs` and `storage_directory=/mnt/nfs/cca-volumes`, as
+    in `deploy-inventory.ini`;
+  - the header comment says the volumes are on y510p's NFS export.
+
+  design/TESTING.md, E2E cluster section: the LAN cluster's volumes are on that export. The HA inventory
+  (`lan-ha-inventory.ini`) is not changed.
+
+  Verify:
+  - `ansible-inventory -i deploy/ansible/lan-e2e-inventory.ini --host cca-lan-worker-1` shows the five variables;
+  - `ansible-playbook --syntax-check` passes on the playbook `cluster_test.sh` runs for `--env lan`.
+- [ ] 3.6 Main-session verification of 3.5 (as 3.4): re-run the checks here, read the diff against D1, look for
+  missed cases, and record the findings here.
 
 ## 4. Measured run and the user's checkpoint
 
@@ -107,10 +132,11 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
   - the run ID and the total time against the baseline 49288604506 (whoami only, 3m28s);
   - the time per stage: cluster setup, whoami, WordPress deploy, WordPress checks;
   - WordPress answering through the VIP and through the gate;
-  - both WordPress instances on the home node of `wordpress-content`.
+  - (revised 2026-12-14, D1 = C) the NFS share mounted on all three nodes (the `nfs-client` play), the volume
+    directories `wordpress-content` and `wordpress-db` present on y510p's export, and the instances running.
 
-  If WordPress does not converge on local storage, stop and take the storage question back to the user (design.md
-  D1).
+  The first run (below) ran without storage, so 4.1 is repeated on NFS after 2.3–3.6. The user's checkpoint uses the
+  NFS run.
 
   - Evidence: run 49319514648 (workflow_dispatch, ffe89ee), success.
     - Total time: 8m22s (15:16:34 to 15:24:56 UTC).
@@ -132,7 +158,7 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
       - Cause: `lan-e2e-inventory.ini` sets no `storage_backend`. The LAN agents run without a storage provider and
         ignore declared volumes (`cmd/cca/command_agent.go:603`). There is no home node, and Flow 26 does not apply.
       - The proposal's premise "the LAN cluster has local storage" (design.md D1) was wrong.
-      - Not ticked: back to the user (D1), 2026-12-14.
+      - Not ticked: back to the user (D1), 2026-12-14. The user chose C (NFS from y510p), recorded in design.md.
 - [ ] 4.2 **Checkpoint:** the user decides whether the measured time is acceptable for every push. Record the
   decision (date, the user's words) in design.md under "Decisions recorded during apply".
   - If the answer is no, part 2 is not built and the rest is decided with the user.
