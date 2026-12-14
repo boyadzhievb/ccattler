@@ -57,7 +57,7 @@ func (terminator *containerExecTerminator) run() {
 			knownIncomplete = sweep.incomplete
 		} else {
 			knownIncomplete = true
-			sweep.abandon() // kills what it stopped before the runtime kill below
+			sweep.abandon() // SIGKILLs what the sweep stopped, before the cleanup wait and the stopClient below
 		}
 	}
 	knownIncomplete = knownIncomplete || !sweepStarted

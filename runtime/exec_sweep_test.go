@@ -6,6 +6,8 @@ package runtime
 import (
 	"context"
 	"os"
+	"os/exec"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -177,5 +179,104 @@ func TestContainerdStopNeverWaitsForABlockedSweep(t *testing.T) {
 	}
 	if signalsAfterWake := signaller.signalled()[signalsAtReturn:]; len(signalsAfterWake) != 0 {
 		t.Errorf("the abandoned sweep sent %d signals after the stop returned: %+v", len(signalsAfterWake), signalsAfterWake)
+	}
+}
+
+// nerdctlSweepStackMarker is the stack text of a sweep goroutine that has not returned.
+const nerdctlSweepStackMarker = "execProcessSweep).run"
+
+// sweepGoroutineAlive reports whether a termination sweep goroutine still exists in this process.
+func sweepGoroutineAlive() bool {
+	stackBuffer := make([]byte, 1<<20)
+	return strings.Contains(string(stackBuffer[:goruntime.Stack(stackBuffer, true)]), nerdctlSweepStackMarker)
+}
+
+// TestNerdctlStopNeverWaitsForABlockedSweep: spec exec-output-capture, "Cleanup that cannot finish is
+// reported, bounded". The nerdctl stop sequence runs with a fake nerdctl whose container init is a child of
+// this test (so this test is the shim) and a sweep that blocks in its first descriptor stat. The stop returns
+// by the cleanup deadline with cleanup incomplete and the client stopped. Safety: the marker is carried by no
+// process and, once released, the stat stub reports every descriptor as gone, so the sweep can associate and
+// signal nothing; the test refuses to run as root.
+func TestNerdctlStopNeverWaitsForABlockedSweep(t *testing.T) {
+	const returnSlack = 3 * time.Second
+	const exitWait = 10 * time.Second
+	if os.Geteuid() == 0 {
+		t.Skip("the sweep reads the real /proc: never run as root")
+	}
+	pipeReader, pipeWriter, pipeError := os.Pipe() // gives the shim (this process) a pipe: link to read
+	if pipeError != nil {
+		t.Fatal(pipeError)
+	}
+	t.Cleanup(func() { _ = pipeReader.Close(); _ = pipeWriter.Close() })
+	initCommand := exec.Command("sleep", "60")
+	if startError := initCommand.Start(); startError != nil {
+		t.Fatal(startError)
+	}
+	t.Cleanup(func() { _ = initCommand.Process.Kill(); _ = initCommand.Wait() })
+	scriptPath := t.TempDir() + "/fake-nerdctl"
+	scriptText := "#!/bin/sh\necho " + strconv.Itoa(initCommand.Process.Pid) + "\n"
+	if writeError := os.WriteFile(scriptPath, []byte(scriptText), 0o700); writeError != nil { //nolint:gosec // the test's own fake client
+		t.Fatal(writeError)
+	}
+	releaseStat := make(chan struct{})
+	var releaseOnce sync.Once
+	wakeSweep := func() { releaseOnce.Do(func() { close(releaseStat) }) }
+	blockedStat := make(chan struct{}) // closed inside the stub when the sweep is blocked in its first stat
+	var statCalls atomic.Int32
+	originalStat, originalReadLink := descriptorStat, descriptorReadLink
+	var linkCalls atomic.Int32 // linkCalls orders the sweep's reads of descriptorReadLink before its restoration
+	stopReturned := make(chan struct{})
+	t.Cleanup(func() {
+		wakeSweep()
+		<-stopReturned
+		if waitUntil(exitWait, func() bool { return !sweepGoroutineAlive() }) {
+			_ = statCalls.Load() // pairs with the stub's last Add: the sweep's reads of descriptorStat happen before this
+			_ = linkCalls.Load()
+			descriptorStat, descriptorReadLink = originalStat, originalReadLink // only after the sweep goroutine exited
+		} else {
+			t.Errorf("the sweep goroutine did not exit after release; descriptorStat left stubbed")
+		}
+	})
+	descriptorReadLink = func(path string) (string, error) {
+		linkCalls.Add(1)
+		return originalReadLink(path)
+	}
+	descriptorStat = func(string, *syscall.Stat_t) error {
+		if statCalls.Add(1) == 1 {
+			close(blockedStat)
+			<-releaseStat
+		}
+		return syscall.ENOENT // never lets the sweep associate a real process
+	}
+	outputCapture, captureError := newExecOutputCapture(StopAtLimitPolicy(MaxDebugExecOutputBytes))
+	if captureError != nil {
+		t.Fatal(captureError)
+	}
+	var clientStopped atomic.Bool
+	terminator := &containerExecTerminator{containerRuntime: &ContainerRuntime{containerCommand: scriptPath}, containerName: "blocked-sweep-test",
+		outputCapture: outputCapture, marker: "m311-blocked-sweep-" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36),
+		execStartTicks: 1, clientEnded: make(chan struct{}), stopClient: func() { clientStopped.Store(true) }, stopSequence: newExecStopSequence()}
+
+	startTime := time.Now()
+	go func() {
+		defer close(stopReturned)
+		terminator.requestStop()
+		terminator.stopSequence.await()
+	}()
+	select {
+	case <-blockedStat:
+	case <-time.After(execCleanupDeadline):
+		t.Fatalf("the sweep never reached its first descriptor stat: the check would pass vacuously")
+	}
+	select {
+	case <-stopReturned:
+	case <-time.After(execCleanupDeadline + returnSlack):
+		t.Fatalf("the stop was still waiting for the blocked sweep %v after it began, want about %v", time.Since(startTime), execCleanupDeadline)
+	}
+	if got := outputCapture.result().Cleanup; got != types.ExecCleanupIncomplete {
+		t.Errorf("cleanup %q, want %q", got, types.ExecCleanupIncomplete)
+	}
+	if !clientStopped.Load() {
+		t.Errorf("the client that never ended was not stopped")
 	}
 }
