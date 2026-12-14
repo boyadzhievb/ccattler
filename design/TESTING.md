@@ -177,7 +177,7 @@ The cluster's volumes are on testbed-100.77's NFS export (`/srv/exports/cca-volu
     the deploy cluster then. No inventory in the repo uses it.
 - VMs stay running after a run (failed runs keep them for inspection); destroy with `cd test/e2e/vm-lan && vmherd destroy`.
 
-Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; runs on every code push and by hand; every run runs the cluster test; a push deploys `whoami,wordpress` (M312, user decision 2026-12-14; the manual `workload` menu offers the same choice), and WordPress's volumes are on the NFS export of testbed-100.77. Its checks whose checks in `wordpress_checks.sh` send every request, the VIP one and the gate one, from the first node with an active agent, because the LAN control node runs no agent)
+Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; runs on every code push and by hand; every run runs the cluster test; a push deploys `whoami,wordpress` (M312, user decision 2026-12-14; the manual `workload` menu offers the same choice), and WordPress's volumes are on the NFS export of testbed-100.77. WordPress's checks in `wordpress_checks.sh` send every request, the VIP one and the gate one, from the first node with an active agent, because the LAN control node runs no agent)
 
 ### Deploy cluster (libvirt VMs on m4800)
 
