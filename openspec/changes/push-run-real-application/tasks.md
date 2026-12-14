@@ -122,6 +122,10 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
   Verify:
   - `ansible-inventory -i deploy/ansible/lan-e2e-inventory.ini --host cca-lan-worker-1` shows the five variables;
   - `ansible-playbook --syntax-check` passes on the playbook `cluster_test.sh` runs for `--env lan`.
+  - Evidence (2026-12-14): `ansible-inventory ... --host cca-lan-worker-1 -e vmherd_ssh_key=/dev/null` shows
+    `nfs_server=192.168.100.77`, `nfs_export_path=/srv/exports/cca-volumes`, `nfs_mount_path=/mnt/nfs/cca-volumes`,
+    `storage_backend=nfs`, `storage_directory=/mnt/nfs/cca-volumes`; `ansible-playbook -i lan-e2e-inventory.ini
+    baremetal-deploy.yml --syntax-check` passes; `openspec validate push-run-real-application --strict` is valid.
 - [ ] 3.6 Main-session verification of 3.5 (as 3.4): re-run the checks here, read the diff against D1, look for
   missed cases, and record the findings here.
 

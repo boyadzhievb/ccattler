@@ -113,6 +113,8 @@ Two separate clusters, on separate hosts to avoid resource contention:
 
 Three vmherd VMs (Debian cloud image) on testbed-100.77, attached to the host bridge `br1` with vmherd bridge mode (vmherd >= 0.4.0), so they sit directly on the LAN like bare-metal nodes. Herdfile: `test/e2e/vm-lan/Herdfile`; inventory: `deploy/ansible/lan-e2e-inventory.ini`; values: `test/e2e/e2e-lan.ccv`. Layout matches the old bare-metal e2e cluster: the control-plane node runs no agent.
 
+The cluster's volumes are on testbed-100.77's NFS export (`/srv/exports/cca-volumes`), mounted on every node.
+
 | VM | IP | Role | Resources |
 |----|-----|------|-----------|
 | cca-lan-ctrl | 192.168.100.50 | etcd + controlplane | 4096 MB / 2 vCPU |
