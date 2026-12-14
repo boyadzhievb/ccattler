@@ -48,6 +48,26 @@ type githubWorkflowFile struct {
 	Jobs map[string]githubWorkflowJob `yaml:"jobs"` // jobs by job id
 }
 
+// githubWorkflowDispatchInput is one workflow_dispatch input.
+type githubWorkflowDispatchInput struct {
+	Options []string `yaml:"options"` // the choices of a choice input
+}
+
+// githubDispatchWorkflowFile is the workflow_dispatch part of a workflow file.
+// The `on` key is read as a string key because yaml.v3 does not turn it into a
+// boolean.
+type githubDispatchWorkflowFile struct {
+	Triggers struct {
+		Dispatch struct {
+			Inputs map[string]githubWorkflowDispatchInput `yaml:"inputs"` // inputs by name
+		} `yaml:"workflow_dispatch"` // the manual trigger
+	} `yaml:"on"` // the workflow's triggers
+}
+
+// e2eWordPressWorkloadChoice is the workload menu entry that deploys WordPress
+// next to whoami on the LAN cluster (M312).
+const e2eWordPressWorkloadChoice = "whoami,wordpress"
+
 // findClusterTestStep returns the id and the job that hold the cluster-test
 // step and the step's index in the job, or found=false when no job has it.
 // Job ids are visited in sorted order so the result is deterministic.
@@ -130,6 +150,24 @@ func TestE2EWorkflowAlwaysRunsClusterTest(testContext *testing.T) {
 	for _, problem := range findClusterTestSkipProblems([]byte(workflowContents)) {
 		testContext.Errorf("%s: %s", e2eWorkflowPath, problem)
 	}
+}
+
+// TestE2EWorkflowOffersWordPressChoice fails when the `workload` input of the
+// E2E workflow does not offer whoami plus WordPress (M312, design.md D8).
+func TestE2EWorkflowOffersWordPressChoice(testContext *testing.T) {
+	testContext.Parallel()
+	var workflow githubDispatchWorkflowFile
+	workflowContents := readProjectFile(testContext, e2eWorkflowPath)
+	if parseError := yaml.Unmarshal([]byte(workflowContents), &workflow); parseError != nil {
+		testContext.Fatalf("%s does not parse: %v", e2eWorkflowPath, parseError)
+	}
+	for _, offeredChoice := range workflow.Triggers.Dispatch.Inputs["workload"].Options {
+		if offeredChoice == e2eWordPressWorkloadChoice {
+			return
+		}
+	}
+	testContext.Errorf("%s: the workload input does not offer %q (offers %v)", e2eWorkflowPath,
+		e2eWordPressWorkloadChoice, workflow.Triggers.Dispatch.Inputs["workload"].Options)
 }
 
 // guardTestWorkflowTemplate is a small workflow in the shape of e2e.yml; the
