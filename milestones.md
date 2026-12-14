@@ -215,35 +215,6 @@ Decision (2026-11-16): kube-apiserver, etcd, Consul and Vault all stop at startu
   - noted, pre-existing — `--listen ""` and non-TLS `--listen 0.0.0.0:…` only warn
 - [x] Unit tests, Deploy Testbed (run 43836945179 on 5a0751c green: servers and agents start through the new parsers, workers enrol with `cca join`)
 
-### Phase 311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances (M311, bug)
-
-Filed 2026-12-11 (user decision: a bug milestone right after M310). The node debug proxy
-(`api/node_debug_proxy.go:67`, `handleNodeDebugProxy`) checks every endpoint's capability at cluster scope.
-- **The bug:** `workload.exec` or `workload.read` granted at a team scope (`team/payments`) does nothing for
-  `cca exec` and `cca logs`. A team member cannot exec into or read the logs of their own team's instances. The grant
-  is accepted but never honoured. The request is refused, so it fails closed and leaks nothing.
-- **Prior art:** Kubernetes `pods/exec` and `pods/log` are namespaced subresources, and Nomad's `alloc-exec` is a
-  namespace capability.
-- **Wanted (user decision 2026-12-11):**
-  - `exec` and `logs` resolve the instance's service and then its team, and check the capability at that team
-    scope, the way `/api/state` decides visibility.
-  - The node-level endpoints (`containers`, `images`, `stats`, `images/pull`) stay cluster-scope only.
-- **To settle at the proposal:**
-  - Deny-by-default (CLAUDE.md): an instance whose service or team cannot be resolved is refused.
-  - Tests cover:
-    - a team member's exec and logs on their own instance (allowed);
-    - another team's instance (refused);
-    - node-level endpoints at team scope (refused).
-
-Change: [`team-instance-exec-and-logs`](openspec/changes/team-instance-exec-and-logs/), proposed 2026-12-12 after a
-discovery plan the user approved that day. The plan's decisions are in the change's design.md:
-- D1: the check;
-- D2: the instance checked is the one forwarded;
-- D3: `cca logs -f` re-authorized while open;
-- D4: no exec audit entry.
-
-Implementation waits for the user's go; tests come first.
-
 ### Phase 312 — The Push Run Deploys No Real Application (M312, testbed)
 
 Filed 2026-12-12 (user decision: a testbed milestone after M311). The E2E push run (`e2e.yml`, LAN cluster) deploys
@@ -1412,7 +1383,6 @@ After the bundles: M264, M302, M300, then M281.
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
-| M311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances | 311 | Bug fix (filed 2026-12-11): the node debug proxy checked every capability at cluster scope, so `workload.exec` and `workload.read` granted to a team did nothing for `cca exec` and `cca logs`; exec and logs are now checked at the instance's team scope, and node-level debug endpoints stay cluster-only.<br><br>`cca exec` now caps combined stdout and stderr output at 4 MiB. When output exceeds the limit, the agent attempts bounded cleanup of the exec command and processes it can safely attribute to that exec. The CLI reports truncation and the cleanup outcome, then exits 1. Exec probe output is bounded too, without changing probe success semantics: the result still follows the command's exit status. |
 | M312 — The Push Run Deploys No Real Application | 312 | Testbed (filed 2026-12-12): the E2E push run deployed only whoami, so no real application ran on push; WordPress (MariaDB, WordPress, nginx through the VIP and the TLS gate) now runs with whoami on the push cluster, and the hourly cluster health check watches that cluster. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |

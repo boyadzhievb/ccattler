@@ -2790,6 +2790,76 @@ Implemented on 2026-12-12 by the `lead-developer` subagent.
   - Install Script Test 48978370140 passed every job: ShellCheck, Debian 12, Ubuntu 24.04, RHEL 9 and macOS.
   - Push runs on 4e1a6be passed: Test 48978370011, CodeQL, Trivy and Pages.
 
+### Phase 311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances (M311, bug)
+
+Filed 2026-12-11 (user decision: a bug milestone right after M310). The node debug proxy
+(`api/node_debug_proxy.go:67`, `handleNodeDebugProxy`) checks every endpoint's capability at cluster scope.
+- **The bug:** `workload.exec` or `workload.read` granted at a team scope (`team/payments`) does nothing for
+  `cca exec` and `cca logs`. A team member cannot exec into or read the logs of their own team's instances. The grant
+  is accepted but never honoured. The request is refused, so it fails closed and leaks nothing.
+- **Prior art:** Kubernetes `pods/exec` and `pods/log` are namespaced subresources, and Nomad's `alloc-exec` is a
+  namespace capability.
+- **Wanted (user decision 2026-12-11):**
+  - `exec` and `logs` resolve the instance's service and then its team, and check the capability at that team
+    scope, the way `/api/state` decides visibility.
+  - The node-level endpoints (`containers`, `images`, `stats`, `images/pull`) stay cluster-scope only.
+- **To settle at the proposal:**
+  - Deny-by-default (CLAUDE.md): an instance whose service or team cannot be resolved is refused.
+  - Tests cover:
+    - a team member's exec and logs on their own instance (allowed);
+    - another team's instance (refused);
+    - node-level endpoints at team scope (refused).
+
+Change: [`team-instance-exec-and-logs`](openspec/changes/archive/2026-12-14-team-instance-exec-and-logs/), proposed
+2026-12-12 after a discovery plan the user approved that day. The plan's decisions are in the change's design.md:
+- D1: the check;
+- D2: the instance checked is the one forwarded;
+- D3: `cca logs -f` re-authorized while open;
+- D4: no exec audit entry.
+
+**Approved by the user on 2026-12-12:** the go for section 1, then for section 2 after section 1 was shown failing on
+the base. Review round 1's M-1 (exec output unbounded in the agent) added a capability, `exec-output-capture`, and
+D6, exec termination at the output limit (user decision 2026-12-13, option A, with the attribution limitation).
+
+Implemented 2026-12-12 to 2026-12-14 by the `lead-developer` subagent: section 2 on Opus, and from the 3.4 rework on
+Sonnet (the subagent rule changed 2026-12-13). Opus's version of the 3.4 rework is kept on the branch
+`worktree-agent-aca07a0dd867ae228` (7f72a0e); `design/plans/article-comparing-models-for-one-task.md` compares the
+two.
+- The node debug proxy checks `workload.exec` and `workload.read` for `exec` and `logs` at the instance's team
+  scope. Node-level endpoints stay cluster-only. The instance checked is the instance forwarded, and a team
+  `cca logs -f` ends when access to the instance ends.
+- Debug exec output is capped at 4 MiB of combined stdout and stderr. At the limit the agent stops the exec command
+  and the processes it can attribute to the exec (its session, its marker, its output pipes) within a bounded
+  cleanup, and reports the cleanup state: complete, incomplete or unsupported. The CLI prints a note and exits 1.
+- Exec probes keep the tail of their output, and their result follows the exit status.
+
+**Released as v1.115.0-beta (2026-12-14).**
+- **User decisions during the work:**
+  - Authorization comes before input validation for an invalid instance ID.
+  - Exec probes: option C. Exec termination: option A (D6); processes the agent cannot attribute are outside the
+    termination guarantee.
+  - Candidate pipes are FIFOs only (V3). Rework 3: the stop sweep never blocks the exec.
+  - Review round 3 as an exception to the two-round limit. A nerdctl blocked-sweep test and a comment fix, tests
+    and comments only (2026-12-14).
+- **Reviews:** 3 rounds, Opus, effort high. Codex was unavailable (usage limit until 2026-12-18).
+  - Round 1: correctness M-1, fixed in the 3.4 rework and D6. Security passed. Patterns had 13 Lows; all but L4
+    were fixed.
+  - Round 2: security passed, with one precondition recorded (below). Correctness had one Medium: the stop sweep
+    could block on a hung NFS stat. Fixed in rework 3. Patterns had eight Lows, recorded.
+  - Round 3: security passed and correctness approved. The reviewer's note (no nerdctl blocked-sweep test, a stale
+    comment) was fixed in 9c57db1.
+- **Specs:**
+  - `service-ownership`: 3 added, 1 modified (the canary matrix also covers every debug endpoint).
+  - `exec-output-capture`: new, 8 requirements.
+  - 25 of 25 specs pass strict validation.
+- **Closing run:** Deploy Testbed 49261112568 (full run on 0c9d44c; replay 51 passed, 0 failed, 0 skipped).
+- **Push runs on 0c9d44c:** all 5 workflows passed (Test 49261040382, E2E 49261040418, CodeQL, Trivy and Pages).
+- **Live check on the deploy cluster** (containerd; nerdctl is not installed there): `cca exec … -- yes` ended
+  truncated at 4 MiB in 0.70 s, no `yes` was left, and the agent's RSS peaked at 80 MiB and returned to 39 MiB. The
+  nerdctl path is covered by the real-runtime tests only.
+- **Open, not in scope:** the security precondition. `selectExecTerminationSet` ignores `snapshot.uncertain`, which
+  becomes reachable if M276 removes CAP_SYS_PTRACE from the agent. It waits for its own decision.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
@@ -3009,5 +3079,6 @@ Implemented on 2026-12-12 by the `lead-developer` subagent.
 | M304 — Store Contract Suite | 304 | Tests (user decision 2026-12-10): one contract suite proves that the in-memory store and etcd give the same guarantees: reads and writes, revisions, transactions and compare-and-swap under concurrent writers, watch order, replay, overflow, compaction and recovery, leases, and closing. The in-memory store now reports that it has no leases instead of granting leases it never enforced, and refuses lease IDs it never granted. Fixed along the way: the in-memory store could deliver concurrent writers' watch events out of revision order, and etcd reported an oversized transaction with its own error instead of `ErrTransactionTooLarge`. The suite runs on a real etcd in the required CI test job, and a store backend the server accepts without contract coverage fails CI. Known gaps are listed by milestone and fail the suite once fixed. One etcd test harness replaces three. |
 | M305 — An Idle Store Never Reports Lost Watch Events | 305 | Bug fix (found in M298, 2026-12-10): a watcher whose last event was dropped learned of the drop only when another write arrived under its prefix, so on an idle store it never did; the overflow marker now reaches the watcher within a bounded time on both stores, one marker per gap. etcd watches hold 256 events like the memory store, so one transaction at the 128-operation limit reaches a caught-up watcher whole. The gate key syncer now runs a full key sync on a missed-events marker instead of waiting up to 5 minutes. Every production watch consumer is classified (incremental, trigger-only or API stream) by a test that fails on an unlisted one, and the unused `store.ChangeStream` is removed. |
 | M310 — API Watch Streams Hide Missed Events | 310 | Bug fix (found proposing M305, 2026-12-11): the API watch multiplexer sent its missed-events signal only with the next event, and cluster-scope `/api/watch` and `/api/events?follow` dropped the signal, so `cca watch` and event followers continued silently after losing events; the API streams now report the gap to the client. |
+| M311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances | 311 | Bug fix (filed 2026-12-11): the node debug proxy checked every capability at cluster scope, so `workload.exec` and `workload.read` granted to a team did nothing for `cca exec` and `cca logs`; exec and logs are now checked at the instance's team scope, and node-level debug endpoints stay cluster-only.<br><br>`cca exec` now caps combined stdout and stderr output at 4 MiB. When output exceeds the limit, the agent attempts bounded cleanup of the exec command and processes it can safely attribute to that exec. The CLI reports truncation and the cleanup outcome, then exits 1. Exec probe output is bounded too, without changing probe success semantics: the result still follows the command's exit status. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.
