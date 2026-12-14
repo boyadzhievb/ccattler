@@ -1,0 +1,147 @@
+# Tasks
+
+Milestone M312. See proposal.md; requirements in specs/deploy-test-runs/spec.md; decisions in design.md.
+Each ticked task records its evidence (command and result, commit, or run ID) under its checkbox.
+
+Who does what (CLAUDE.md):
+- The `lead-developer` subagent implements groups 3 and 6 with `openspec-apply-change`.
+- The main session runs the tests, handles the user steps, the testbed runs, the reviews and the release.
+- The user seeds the registry (group 2), pushes and dispatches runs, and decides at the checkpoint (4.2).
+
+**Part 2 (groups 5–7) starts only after the user's yes at 4.2.** Its tests are written at the start of part 2, not
+here (design.md D8): committed earlier, a red test would keep `go test ./...` red on `master` during the wait.
+
+## 1. Part 1: test that fails first
+
+- [ ] 1.1 Add `TestE2EWorkflowOffersWordPressChoice` in `integration/e2e_workflow_test.go` (design.md D8). It checks
+  that the `workload` input offers `whoami,wordpress`. Commit it alone and record it **failing** on today's `e2e.yml`:
+  `go test ./integration/ -run TestE2EWorkflowOffersWordPressChoice -count=1`.
+
+## 2. LAN registry seeding (the user, on y510p; design.md D3)
+
+- [ ] 2.1 The user pulls, tags and pushes `mariadb:11` and `wordpress:6-apache` to `127.0.0.1:5000` on y510p. The
+  main session verifies from here:
+  - `curl -s http://192.168.100.77:5000/v2/_catalog` lists `mariadb` and `wordpress`;
+  - `/v2/mariadb/tags/list` holds `11`, and `/v2/wordpress/tags/list` holds `6-apache`.
+- [ ] 2.2 design/TESTING.md, E2E cluster section: record each seeding command as it was run and its result, and add
+  the two images to the list of what the registry must hold. Verify: each documented command matches what the user
+  ran in 2.1, and the image list matches the 2.1 tag lists.
+
+## 3. Part 1: WordPress on the LAN cluster (lead-developer)
+
+- [ ] 3.1 `test/e2e/wordpress_checks.sh` (design.md D4):
+  - `run_wordpress_checks` finds the agent node before the VIP check;
+  - `wordpress_answer` sends both the VIP and the gate requests from that node;
+  - with no agent node, the existing failure message fires before any request is sent.
+
+  Verify: `shellcheck test/e2e/wordpress_checks.sh` is clean and `bash -n` passes. The executed proof is 4.1 (LAN)
+  and 8.4 (deploy layout).
+- [ ] 3.2 `.github/workflows/e2e.yml`: add the `workload` choice `whoami,wordpress`; the push default stays
+  `whoami`. Verify: 1.1 passes; `go test ./integration/ -run TestE2EWorkflow -count=1` passes (the M292 guards
+  included).
+- [ ] 3.3 Docs for part 1:
+  - design/graphs/CI_GRAPH.md, `e2e.yml` row: the new choice;
+  - design/TESTING.md, E2E section: the choice, and the agent-node sender for the WordPress checks.
+
+  Verify: `grep -n "whoami,wordpress" design/graphs/CI_GRAPH.md design/TESTING.md .github/workflows/e2e.yml` shows
+  each place.
+- [ ] 3.4 Main-session verification after the lead-developer hand-back (CLAUDE.md, user decision 2026-12-13):
+  1. Run 1.1, `go test ./integration/ -count=1`, shellcheck and golangci-lint here, without relying on the report.
+  2. Read the diff against the "WordPress is a deploy workload" requirement and D4/D5.
+  3. Look for reachable cases the spec or tests missed, for example:
+     - a node whose agent is active but whose VIP data plane is not ready yet;
+     - the gate `--resolve` IP for the sending node.
+  4. Record the findings here.
+
+## 4. Measured run and the user's checkpoint
+
+- [ ] 4.1 The user pushes part 1 and dispatches a manual E2E run with the workload `whoami,wordpress`
+  (`e2e-run:wordpress-lan-measured`). Record:
+  - the run ID and the total time against the baseline 49288604506 (whoami only, 3m28s);
+  - the time per stage: cluster setup, whoami, WordPress deploy, WordPress checks;
+  - WordPress answering through the VIP and through the gate;
+  - both WordPress instances on the home node of `wordpress-content`.
+
+  If WordPress does not converge on local storage, stop and take the storage question back to the user (design.md
+  D1).
+- [ ] 4.2 **Checkpoint:** the user decides whether the measured time is acceptable for every push. Record the
+  decision (date, the user's words) in design.md under "Decisions recorded during apply".
+  - If the answer is no, part 2 is not built and the rest is decided with the user.
+  - If yes, continue with group 5.
+
+## 5. Part 2: tests that fail first (after the yes at 4.2)
+
+- [ ] 5.1 Add `TestE2EWorkflowPushDefaultIncludesWordPress` and `TestHealthCheckRunsOnPushClusterRunner` in
+  `integration/e2e_workflow_test.go` (design.md D8). Commit them alone and record both **failing** on the workflows
+  of that commit: `go test ./integration/ -run 'TestE2EWorkflowPushDefault|TestHealthCheckRuns' -count=1`.
+- [ ] 5.2 Write the scratch harness `health-check:lan-state-harness` in the session scratchpad (design.md D8).
+  - It sources the state-decision file and feeds it four sample listings, in the real `vmherd status` columns:
+    - all running;
+    - all stopped, with `stopped` and `not created`;
+    - one stopped;
+    - empty.
+  - Record it **failing**: the file does not exist yet.
+
+## 6. Part 2: push default and hourly check (lead-developer)
+
+- [ ] 6.1 `.github/workflows/e2e.yml`: the push default becomes `'whoami,wordpress'`; the header comment and the input
+  description say so (design.md D5). Verify: `TestE2EWorkflowPushDefaultIncludesWordPress` passes, and
+  `go test ./integration/ -run TestE2EWorkflow -count=1` passes.
+- [ ] 6.2 `test/e2e/health_check.sh --env deploy|lan` and its sourced state-decision file (design.md D6). Verify:
+  - shellcheck is clean on both files;
+  - harness 5.2 gives the D6 result for each of the four listings;
+  - the default layout is unchanged: one hand run of `./test/e2e/health_check.sh` on the m4800 deploy cluster
+    (as bojan via `ssh bojan@localhost`) gives the same checks and result as before the change.
+- [ ] 6.3 `.github/workflows/health-check.yml`: the job runs on `[self-hosted, e2e]` with `--env lan`, in the
+  concurrency group `health-check-lan` with `cancel-in-progress: false`; the cron and `workflow_dispatch` stay
+  (design.md D7). Verify: `TestHealthCheckRunsOnPushClusterRunner` passes.
+- [ ] 6.4 Docs for part 2:
+  - design/graphs/CI_GRAPH.md: host table, trigger table (`health-check.yml` on `e2e`, the `e2e.yml` push default),
+    the flow, and the changes section;
+  - design/TESTING.md: the push-run paragraph, the health-check row and its later mention (y510p, `--env lan`, the
+    skip rule).
+
+  Verify: `grep -rn "health" design/graphs/CI_GRAPH.md design/TESTING.md` shows no remaining claim that the hourly
+  check runs on m4800 or on the `deploy` runner.
+- [ ] 6.5 Main-session verification after the lead-developer hand-back, as in 3.4:
+  1. Run 5.1, harness 5.2, shellcheck and lint.
+  2. Read the diff against both added requirements and D6/D7.
+  3. Look for missed cases, for example:
+     - a STATE value with two words;
+     - a VM listed in the inventory but missing from `vmherd status`;
+     - `$GITHUB_STEP_SUMMARY` unset in a hand run.
+  4. Record the findings here.
+
+## 7. Part 2 on the testbed
+
+- [ ] 7.1 `e2e-run:push-wordpress`: the first code push after 6.1. Record its run ID, duration and the checked
+  WordPress step.
+- [ ] 7.2 `health-check:lan-scheduled`: one scheduled check on y510p passes. Record its run ID and runner.
+- [ ] 7.3 `health-check:lan-agent-down`, by the user on y510p:
+  1. Stop `cca-agent` on one LAN worker.
+  2. Run the check (by hand or dispatched). It fails and names that worker.
+  3. Start the agent again.
+
+  Record the run ID or the output.
+
+## 8. Closing checks
+
+- [ ] 8.1 Lint and unit tests:
+  - `gofmt -l integration/` prints nothing;
+  - `golangci-lint run ./integration/...` reports 0 issues;
+  - `shellcheck` passes on every changed script;
+  - `go test ./... -count=1` passes;
+  - `openspec validate push-run-real-application --strict` passes.
+- [ ] 8.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against this change's
+  design and checklist. It runs the new tests on the base commit and confirms they fail there. At most two rounds; the
+  main session stops after each round and waits for the user's go. Each finding is recorded as fixed or rejected,
+  with one line of reasoning. No `security-audit`: no auth, secrets, enrollment or network-facing product change.
+- [ ] 8.3 Patterns review: a separate `code-reviewer` run checks the diff against design/Anti-pattern.md and its
+  references. Each finding is recorded as fixed or rejected.
+- [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule), with `wordpress` among its workloads (design.md D4).
+  Its job summary says `full run`. Record its run ID and the WordPress result on the deploy layout.
+
+## Workflow follow-up
+
+- Release with `scripts/release.sh M312 <version>`, then archive the change and sync its specs into
+  `openspec/specs/deploy-test-runs/`.

@@ -241,7 +241,15 @@ default, WordPress as an option.
   - Whether the m4800 deploy cluster still needs its own check between manual runs.
 - **Out of scope:** Airflow on push, and the Deploy Testbed workloads.
 
-To be proposed as an OpenSpec change after M311.
+Change: [`push-run-real-application`](openspec/changes/push-run-real-application/), proposed 2026-12-14 after a
+discovery plan the user approved that day. User decisions (2026-12-14), in the change's design.md:
+- D1 = A: keep local storage on y510p; both WordPress instances share the volume on its home node.
+- D2 = A: the hourly health check moves to y510p only. All LAN VMs stopped means a successful skip with a
+  job-summary line; only some stopped means failure. Its concurrency group is independent of the E2E runs.
+- **Checkpoint:** a measured manual run with `whoami,wordpress` comes first. The user then decides whether the push
+  default changes and the health check is built.
+
+Approved scope so far: the proposal only. Implementation waits for the user's go.
 
 ### Phase 313 — A Stateful Service Can Get Random Instance IDs (M313, bug)
 
