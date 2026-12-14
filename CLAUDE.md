@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M310 — API Watch Streams Hide Missed Events (v1.114.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances (v1.115.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 

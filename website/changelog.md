@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.114.0-beta <Badge type="tip" text="latest" /> {#v1-114-0-beta}
+## v1.115.0-beta <Badge type="tip" text="latest" /> {#v1-115-0-beta}
+
+**2026-12-14** — Team Members Cannot Exec Into or Read Logs of Their Own Instances.
+
+- **Team Members Cannot Exec Into or Read Logs of Their Own Instances** (M311) — Bug fix (filed 2026-12-11): the node debug proxy checked every capability at cluster scope, so `workload.exec` and `workload.read` granted to a team did nothing for `cca exec` and `cca logs`; exec and logs are now checked at the instance's team scope, and node-level debug endpoints stay cluster-only.<br><br>`cca exec` now caps combined stdout and stderr output at 4 MiB. When output exceeds the limit, the agent attempts bounded cleanup of the exec command and processes it can safely attribute to that exec. The CLI reports truncation and the cleanup outcome, then exits 1. Exec probe output is bounded too, without changing probe success semantics: the result still follows the command's exit status.
+
+---
+
+## v1.114.0-beta {#v1-114-0-beta}
 
 **2026-12-12** — API Watch Streams Hide Missed Events.
 
