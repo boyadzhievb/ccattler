@@ -368,7 +368,7 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
     - `go vet ./...`: exit 0.
     - `golangci-lint run` and `golangci-lint run --build-tags etcd_integration`: 0 issues each.
     - `shellcheck run.sh run_selftest.sh`: clean.
-- [ ] 3.2 Main-session check:
+- [x] 3.2 Main-session check:
   - every section 1 test fails on the base (as recorded) and passes on HEAD, with commands and results;
   - full `go test -race -short -count=1 -timeout=15m -tags etcd_integration ./...` with `ETCD_BIN` (etcd 3.5.16,
     SHA-256 checked);
@@ -390,11 +390,16 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
       integration code (`git diff --stat f06bf38..HEAD` on those paths: empty). Recorded in milestones.md (d2428b1,
       with a possible link to M313), not rerun.
   - **`run_selftest.sh`** on b17c368: 35/35 PASS.
-  - **Still open:**
-    - the CI push runs, after the user's push;
-    - the replay case on HEAD. It runs inside the full Deploy Testbed run of 3.6, the one dispatch of the
-      milestone ("no staged verification"), so it is checked there, after the review.
-- [ ] 3.3 Independent review (CLAUDE.md):
+  - **Closed 2026-12-14 on 0c9d44c** (the last commit; 9c57db1 is the last code commit):
+    - CI push runs, all success: Test 49261040382, E2E Cluster Test 49261040418, CodeQL 49261039912, Trivy
+      49261040007, Pages 49261040193.
+    - The replay case ran inside the full Deploy Testbed run 49261112568 (3.6): `team-member-debugs-own-instance`
+      PASS on all 7 steps; replay 51 passed, 0 failed, 0 skipped.
+    - The full suite on the final code is in 3.5 ("Lint and suite", 9c57db1): exit 0, 21 packages ok. M293 did not
+      fail there.
+    - `run_selftest.sh` again on 0c9d44c, because d7f5169 (3.4) changed `run.sh` after the b17c368 run: 35 PASS,
+      0 FAIL, "all passed". `shellcheck run.sh run_selftest.sh`: clean.
+- [x] 3.3 Independent review (CLAUDE.md):
   - `code-reviewer` for correctness against this design: D1's decision and its single body, D2's binding, D3's end
     with no frame, no change on the cluster path;
   - a patterns review of the diff against `design/Anti-pattern.md`;
@@ -451,7 +456,7 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
     API tests. This was known from the plan (design "Findings").
   - Handling (user decision 2026-12-12, design.md): fix M-1 and L1–L3, L5–L13 in one rework commit (3.4). L4 is
     kept, with the reason recorded. No second full review round; the main session runs a focused check (3.4).
-- [ ] 3.4 Round 1 rework, one commit by `lead-developer`, then the main session's focused check.
+- [x] 3.4 Round 1 rework, one commit by `lead-developer`, then the main session's focused check.
   - **Spec first (main session), done 2026-12-13:** the approved M-1 requirement (verbatim) and the probe rule of
     the user's option C (design.md, 2026-12-13) are in a new capability, `specs/exec-output-capture/spec.md`. Its
     three requirements name the tests below. `openspec validate --strict` passes.
@@ -505,6 +510,23 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
       cluster after the Deploy run of the rework: `cca exec <instance> -- yes` ends truncated, and on the worker no
       `yes` process remains and the agent's memory stays bounded;
     - lint, the full suite, and the CI push runs.
+  - **Focused check results (main session):** the round 1 rework was superseded by the D6 termination work of 3.5,
+    so the checks ran on the final code.
+    - Tests on the base and the rework: base failures under "Tests-first results" above and in 3.5 ("Tests-first
+      results", base 68ee17b); PASS on the change in 3.5 ("Main-session verification").
+    - Lint, the full suite (3.5, 9c57db1), and the CI push runs on 0c9d44c (3.2): all pass.
+    - **Live check, 2026-12-14 10:20Z**, on the deploy cluster after the full Deploy run 49261112568 of 0c9d44c.
+      The agent runs the default containerd runtime; nerdctl is not installed there. Script:
+      `handoff/m311/scratchpad-2026-12-14/m311-live-exec-check.sh`, run as bojan through vmherd; log alongside.
+      - `sudo cca exec 00c0d7a02d -- yes` (airflow `webserver`, on the node cca-deploy-ctrl, stdout discarded)
+        printed `exec output truncated at 4 MiB: the command was stopped` (cleanup complete), exit 1, after 0.70 s.
+      - Three seconds later the node had no `yes` process, zombies included (`ps`; `pgrep -x yes`: 0).
+      - The agent's RSS was 36840 KiB before, peaked at 80104 KiB (sampled every 0.25 s for 30 s) and was
+        39236 KiB after. That is one bounded peak of about 43 MiB for the 4 MiB capture, which ends within a
+        second, with no growth afterwards.
+      - Not covered: the nerdctl path (no nerdctl on the cluster; covered by the 3.5 tests and the nerdctl
+        measurement above), and a worker node (the first running instance that has `yes` was on the control-plane
+        node, which runs the same agent binary).
   - **Detached-process measurement (main session, 2026-12-13, measurement only, user-approved):** containerd 2.2.2
     on the throwaway VM (kernel 7.0.0-38), master 798f490, a scratchpad-only test (`go test -c -overlay`), debug
     exec `StopAtLimitPolicy(4 MiB)` on a busybox container whose PID 1 is `sleep`. Three cases, clean run:
@@ -899,9 +921,17 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
     - `go test -race -short -count=1 -timeout=15m -tags etcd_integration ./...` with `ETCD_BIN` (etcd v3.5.16,
       downloaded again 2026-12-14 after a host reboot, SHA-256 b414b27a…ccc checked): exit 0 after 100 s, 21
       packages ok, no failure.
-- [ ] 3.6 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
+- [x] 3.6 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
   run`, with no check group skipped and every replay case run (including `team-member-debugs-own-instance`, passed).
   Record the run ID and result.
+  - Run 49261112568 (workflow_dispatch, 0c9d44c, 2026-12-14 10:05–10:18Z): success.
+    - `RUN_KIND: full`, with the default workloads `airflow,whoami,whoami-multiport,gate-tls` and dataplane ebpf.
+    - "Skipped check groups: none" in both check passes; `ADVERSARIAL_CASES` empty, so every case was selected.
+    - Deploy outcome success; replay outcome success, 51 passed, 0 failed, 0 skipped, including
+      `team-member-debugs-own-instance` (7 steps PASS).
+    - With `RUN_KIND` full and both outcomes success, the summary step writes "Deploy Testbed: full run" and "This
+      is a **full run** and it passed: it can close a milestone." The summary also lists caddy-sync and the external
+      route path as SKIP, deferred to M281 (as in every run since M280), not a skipped check group.
 
 ## Workflow follow-up
 
