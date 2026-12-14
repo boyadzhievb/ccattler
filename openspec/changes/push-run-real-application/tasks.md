@@ -179,7 +179,7 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
 
 ## 4. Measured run and the user's checkpoint
 
-- [ ] 4.1 The user pushes part 1 and dispatches a manual E2E run with the workload `whoami,wordpress`
+- [x] 4.1 The user pushes part 1 and dispatches a manual E2E run with the workload `whoami,wordpress`
   (`e2e-run:wordpress-lan-measured`). Record:
   - the run ID and the total time against the baseline 49288604506 (whoami only, 3m28s);
   - the time per stage: cluster setup, whoami, WordPress deploy, WordPress checks;
@@ -253,8 +253,22 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
     - **Data kept between runs:** this was the first run to start MariaDB on the data that 49324745573 left on the
       export. WordPress redirecting to its setup page, not failing with a database connection error, shows that the
       passwords in the kept secrets file still open that database.
-  - **Still open:** the volume directories on y510p's export, which need the user's
-    `sudo ls -la /srv/exports/cca-volumes`.
+  - **Volume directories on y510p's export:** the user's `sudo ls -la /srv/exports/cca-volumes`, pasted after
+    49330715410, lists:
+    - `persistent-nfs-volume`, mode 0777;
+    - `wordpress-content`, owned by `www-data` (uid 33);
+    - `wordpress-db`, mode 0777, owned by uid 999. That is the `mysql` user of the MariaDB image; y510p calls uid
+      999 `systemd-coredump`.
+  - **Found, not changed:** the export root is now 0750, not the 0777 that 2.3 set.
+    - Cause: the `nfs-client` role's "Create NFS mount point" task (`mode: "0750"`) runs on every deploy. Once the
+      share is mounted, it changes the mode of the export root through the mount, as root, which `no_root_squash`
+      allows. That is why worker-1 reported `changed` in 49324745573.
+    - m4800's export is the same (`stat`: 750 root).
+    - No effect on the runs: the agents run as root, the volume directories are 0777, and containers see only their
+      own directory.
+    - Not in M312's scope.
+
+  4.1 is met on NFS: runs 49324745573 and 49330715410 cover every item above.
 - [ ] 4.2 **Checkpoint:** the user decides whether the measured time is acceptable for every push. Record the
   decision (date, the user's words) in design.md under "Decisions recorded during apply".
   - If the answer is no, part 2 is not built and the rest is decided with the user.
