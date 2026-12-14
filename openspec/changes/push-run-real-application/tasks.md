@@ -546,6 +546,12 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
       - Classified as the known intermittent defect M293: the same Go code, except the test-only parse helper, passed
         in Test 49342201997 on d71575e3, and M312 changes no product Go code.
       - Recorded in milestones.md Phase 293, not rerun.
+  - Run 49369796679 (workflow_dispatch, e885d552, 19:13–19:25 UTC): success, `run_kind=full`, no check skipped,
+    replay 51 / 0 / 0. **Does not close 8.4 either:** the log shows `WORKLOAD_INPUT:
+    airflow,whoami,whoami-multiport,gate-tls`, which is the default again. The workflow passes `inputs.workload`
+    straight through (deploy-testbed.yml:103), so the dispatch itself carried the default.
+  - Push runs on e885d552 (docs only since eb7cddd9): Test 49369745976 success, so the M293 test passed on the
+    same code; Trivy, Pages and CodeQL also passed.
 
 ## Workflow follow-up
 
