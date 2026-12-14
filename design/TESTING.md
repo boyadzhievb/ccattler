@@ -142,6 +142,39 @@ The cluster's volumes are on testbed-100.77's NFS export (`/srv/exports/cca-volu
   - `wordpress:6-apache` `sha256:538c48f8b3f5315351cd79b71ac22292f9887e7ad06dbab8b415b0ca45761ea3`.
 
   The tags float on Docker Hub. The registry keeps this copy until the steps are run again.
+- **NFS export for the volumes (M312, by hand, 2026-12-14).** On testbed-100.77, as the user with sudo.
+  `nfs-kernel-server` was already installed and serving the older export below.
+
+  ```bash
+  sudo apt-get install -y nfs-kernel-server
+  sudo mkdir -p /srv/exports/cca-volumes
+  sudo chmod 0777 /srv/exports/cca-volumes
+  opts='rw,sync,no_subtree_check,no_root_squash'
+  # Append once; check /etc/exports before running this line again.
+  echo "/srv/exports/cca-volumes 192.168.100.50($opts) 192.168.100.51($opts) 192.168.100.52($opts)" \
+    | sudo tee -a /etc/exports
+  sudo systemctl enable --now nfs-server
+  sudo exportfs -ra
+  ```
+
+  - **Who can mount it:** only the three cluster VMs can mount it. The HA set (.53–.56) uses no NFS.
+  - **Why `no_root_squash`:** the agents run as root and must be able to change the owner of volume directories
+    (MariaDB needs this). The server trusts client addresses (AUTH_SYS), which is accepted for test data.
+  - **Check:**
+    - on testbed-100.77, `sudo exportfs -v` lists `/srv/exports/cca-volumes` once for each of .50, .51 and .52,
+      with `rw`, `sync`, `no_subtree_check` and `no_root_squash`;
+    - from another LAN host, `rpcinfo -p 192.168.100.77` lists `nfs` (versions 3 and 4) and `mountd`;
+    - in every LAN run, the Ansible play "Mount NFS storage on all nodes" mounts the export at
+      `/mnt/nfs/cca-volumes`. It fails the run if any VM cannot mount it.
+  - **The data is kept between runs.** `cluster_test.sh` wipes only `/var/lib/cca/volumes` (M235). Each volume is a
+    directory on the export, named after the volume.
+  - **MariaDB's database** lives in `wordpress-db`. It was set up with the passwords in
+    `~/.cca-test/wordpress-secrets.env`, which is in the runner user's home on testbed-100.77. Keep that file. If it
+    is lost, reset the database while no run is in progress: on testbed-100.77, run
+    `sudo rm -r /srv/exports/cca-volumes/wordpress-db`. The next run creates new passwords and a new database.
+  - **Older export, not used by the LAN cluster:** `exportfs -v` also lists `/mnt/disk2/exports/cca-volumes`,
+    exported to 192.168.124.0/24 and 192.168.100.0/24. It was set up when this host was testbed-100.49, which ran
+    the deploy cluster then. No inventory in the repo uses it.
 - VMs stay running after a run (failed runs keep them for inspection); destroy with `cd test/e2e/vm-lan && vmherd destroy`.
 
 Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; runs on every code push and by hand; every run runs the cluster test; the manual `workload` choice `whoami,wordpress` (M312) also deploys WordPress, whose checks in `wordpress_checks.sh` send every request, the VIP one and the gate one, from the first node with an active agent, because the LAN control node runs no agent)

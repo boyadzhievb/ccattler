@@ -41,7 +41,7 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
       - the floating-tag note.
     - The user did not paste their terminal output. The documented commands are the ones handed over for 2.1, and
       the result was checked through the registry API.
-- [ ] 2.3 (Added 2026-12-14, D1 = C.) The user sets up the NFS export on y510p (design.md D1):
+- [x] 2.3 (Added 2026-12-14, D1 = C.) The user sets up the NFS export on y510p (design.md D1):
   - install `nfs-kernel-server`;
   - create `/srv/exports/cca-volumes` with mode 0777;
   - export it to 192.168.100.50, .51 and .52 only, with `rw,sync,no_subtree_check,no_root_squash`;
@@ -49,9 +49,35 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
 
   The main session verifies from m4800 that 192.168.100.77 runs the NFS service (`rpcinfo -p`) and exports the
   path. The user's `exportfs -v` output shows the three addresses and their options.
-- [ ] 2.4 (Added 2026-12-14.) design/TESTING.md, E2E cluster section: record each NFS step as it was run, the
+  - Evidence (2026-12-14):
+    - **The user's output, pasted:**
+      - `nfs-kernel-server` was already installed (`1:2.6.2-4+deb12u1`);
+      - `df` shows the root filesystem: 130G, 58G free;
+      - `exportfs -v` lists `/srv/exports/cca-volumes` for 192.168.100.50, .51 and .52, each with
+        `sync,wdelay,hide,no_subtree_check,sec=sys,rw,secure,no_root_squash,no_all_squash`.
+    - **From m4800:**
+      - `rpcinfo -p 192.168.100.77` lists portmapper (2–4), `nfs` 3 and 4 over TCP, `mountd` 1–3 and `nfs_acl` 3;
+      - TCP port 2049 accepts a connection.
+      - m4800 is not in the export list, so no test mount was made here. The run's "Mount NFS share" task is the
+        mount check (4.1).
+    - **Found on the host, not changed:** the older export `/mnt/disk2/exports/cca-volumes`, to 192.168.124.0/24 and
+      192.168.100.0/24 with `no_root_squash`, from the testbed-100.49 era. No inventory in the repo uses it.
+      Reported to the user.
+- [x] 2.4 (Added 2026-12-14.) design/TESTING.md, E2E cluster section: record each NFS step as it was run, the
   check commands, and the reset step for MariaDB's data (design.md Risks). Verify: the documented export line
   matches the user's `exportfs -v` output.
+  - Evidence (2026-12-14): the bullet "NFS export for the volumes" in the E2E cluster section of design/TESTING.md
+    holds:
+    - the commands the user ran;
+    - who can mount the export, and why it uses `no_root_squash`;
+    - the `exportfs -v` / `rpcinfo` checks and the Ansible mount check;
+    - that data is kept between runs;
+    - the `wordpress-db` reset step;
+    - the older export.
+
+    The documented export line has the same path, the same three addresses and the same four options as the
+    user's `exportfs -v` output; the other options it shows (`wdelay`, `hide` and the rest) are the defaults.
+    The volume directory is named after the volume: `filepath.Join(basePath, volumeName)` in `storage/nfs.go`.
 
 ## 3. Part 1: WordPress on the LAN cluster (lead-developer)
 
