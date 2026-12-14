@@ -533,6 +533,19 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
   - Findings 2 and 3: recorded only (user go above).
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule), with `wordpress` among its workloads (design.md D4).
   Its job summary says `full run`. Record its run ID and the WordPress result on the deploy layout.
+  - Run 49366664827 (workflow_dispatch, eb7cddd9, 2026-12-14 18:58–19:11 UTC): success. `run_kind=full`, no check
+    skipped, replay 51 passed / 0 failed / 0 skipped. **Does not close 8.4:** its workload input was the default
+    `airflow,whoami,whoami-multiport,gate-tls`, without `wordpress`, and the log has no WordPress line. A full run
+    with `airflow,whoami,whoami-multiport,gate-tls,wordpress` is still needed.
+  - Push runs on eb7cddd9:
+    - E2E 49366563976: success, job 18:57:46–19:05:57 UTC (8m11s, second push sample after 7.1's 10m25s).
+      WordPress answers 200 through the VIP 10.223.0.4:80 from cca-lan-worker-1 and through the gate.
+    - Trivy, Pages, CodeQL: success.
+    - Test 49366563811: **failure.** `TestStatefulServiceThreeInstancesOrderedStartup` timed out after 50.03 s
+      waiting for "postgres-0 created".
+      - Classified as the known intermittent defect M293: the same Go code, except the test-only parse helper, passed
+        in Test 49342201997 on d71575e3, and M312 changes no product Go code.
+      - Recorded in milestones.md Phase 293, not rerun.
 
 ## Workflow follow-up
 

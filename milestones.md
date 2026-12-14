@@ -398,6 +398,12 @@ Found on 2026-12-02 in the "Test" workflow, run 46867919549 on d28e802.
 - **Seen again 2026-12-12 (M311 task 3.2, local):** the tagged `go test -race -short -count=1 -tags
   etcd_integration ./...` run timed out after 25.06 s waiting for "postgres-0 created". M311 changes no controller,
   store, runtime or integration code. It was recorded, not rerun. Log: the M311 scratchpad `full-suite.log`.
+- **Seen again 2026-12-14 (M312 push, CI):**
+  - Test run 49366563811 on eb7cddd9 failed in "Test with race detector (with the etcd tier)": it timed out
+    after 50.03 s waiting for "postgres-0 created".
+  - Test run 49342201997 on d71575e3 passed. The only code change between the two is a test-only refactor in
+    `integration/e2e_workflow_test.go`: one parse helper for the workflow files.
+  - Recorded, not rerun.
 - **Possibly the same defect as M313** (a stateful service can get random instance IDs). Both show a stateful
   service whose `{service}-0` instance never appears. If M313 is confirmed as a product race, this test may be
   catching it, not timing out because it is wrong. Settle this together when either is proposed.
