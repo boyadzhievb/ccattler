@@ -856,6 +856,41 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
       5. The corrected comment describes the actual nerdctl path and names no runtime kill.
 
       The main session checks the test and its regression evidence and records the result here.
+      - Done in 9c57db1 (`lead-developer`): `TestNerdctlStopNeverWaitsForABlockedSweep` in runtime/exec_sweep_test.go.
+        - It drives the real `requestStop` → `run` → `startProcessSweep`.
+        - A fake nerdctl in a temporary directory answers `inspect` with the PID of a `sleep` child, so the test
+          process is the shim.
+        - A held os.Pipe gives the shim a `pipe:[` link.
+        - The first `descriptorStat` call blocks until the test releases it. The test fails if that point is never
+          reached.
+        - Report: `handoff/m311/nerdctl_sweep_test.md`.
+      - Main-session check, 2026-12-14 (script scratchpad/m311-nerdctl-sweep-verify.sh):
+        - Scope: 2 files. Outside tests, only the comment line changes, which now reads "SIGKILLs what the sweep
+          stopped, before the cleanup wait and the stopClient below" (requirement 5).
+        - On 9c57db1: `go test -race -count=5 -run '^TestNerdctlStopNeverWaitsForABlockedSweep$' ./runtime/` passed
+          5 of 5 at 5.02-5.03 s each (requirement 2: execCleanupDeadline is 5 s; the bound asserted is 5 s + 3 s).
+          The test also asserts cleanup `incomplete` and the client stopped. `go test -race -count=1 ./runtime/`:
+          ok, 12.1 s.
+        - Mutations in throwaway worktrees at 9c57db1, removed afterwards (requirement 3). Each FAILS on the test's
+          own timer, "the stop was still waiting for the blocked sweep 8.00s after it began, want about 5s", and
+          the package ends at 8.06 s, with no hang:
+          - (a) the reviewer's mutation: `<-sweep.terminated` instead of `sweep.awaitTerminated(deadline)` in the
+            nerdctl `run`;
+          - (b) the shared sweep wait losing its timer (exec_sweep.go `case <-waitTimer.C`).
+        - Safety, read in the code: the test can signal no real process.
+          - `findFirstExecProcess` needs a marked child of the shim, and the marker is unique.
+          - `anchoredSessionIDs` adds sessions only for marked processes.
+          - The stub returns ENOENT on every call, so no process has a written pipe and no candidate pipe exists.
+          - Unreadable descriptors only set `uncertain`, which adds no member.
+          - The selected set is therefore empty. The test also skips as root.
+          - CI runs `go test -race -short` as the runner user, and the test does not check `-short`, so it runs
+            in CI.
+        - Leaks (requirement 4): the cleanup kills and reaps the `sleep`, and closes the pipe. It waits until no
+          `execProcessSweep).run` goroutine is left, and only then restores `descriptorStat` and
+          `descriptorReadLink`.
+        - Noted, not fixed (Low, test robustness only): the cleanup waits for the stop goroutine without a bound.
+          This matters only if a future regression blocked `run` even after the sweep is released. Such a failure
+          would surface as a package timeout rather than the test's own message. Both mutations above return.
   - **Lint and suite:** `gofmt -l`, `go vet ./...`, `golangci-lint run` (also `--build-tags etcd_integration`), the
     full suite with `ETCD_BIN`. Record commands and results.
 - [ ] 3.6 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
