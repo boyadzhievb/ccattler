@@ -845,7 +845,17 @@ The refusal tests (1.2, 1.3) include the allowed own-instance request as their p
         - Noted, not a finding: the nerdctl path has no blocked-sweep test. In the reviewer's throwaway worktree,
           an unbounded wait on that path still passed `./runtime/`. A comment there is also stale:
           container_exec_termination.go:60 says "before the runtime kill below", but that path has no runtime
-          kill. I checked both in the code. Decision pending with the user.
+          kill. I checked both in the code. Decided by the user 2026-12-14, next entry.
+    - Nerdctl blocked-sweep test (the user's go 2026-12-14, option A). `lead-developer` adds the test and corrects
+      the comment at container_exec_termination.go:60 in one commit. Only tests and documentation comments
+      change: no production behaviour change and no new review round. The requirements:
+      1. The test exercises the nerdctl stop path with a deliberately blocked sweep.
+      2. The stop returns within its documented bound.
+      3. The test fails with the reviewer's unbounded wait and passes on the current code.
+      4. The test leaves no blocked goroutine or leaked resource.
+      5. The corrected comment describes the actual nerdctl path and names no runtime kill.
+
+      The main session checks the test and its regression evidence and records the result here.
   - **Lint and suite:** `gofmt -l`, `go vet ./...`, `golangci-lint run` (also `--build-tags etcd_integration`), the
     full suite with `ETCD_BIN`. Record commands and results.
 - [ ] 3.6 The full Deploy Testbed run that closes the milestone, dispatched by the user. Its job summary says `full
