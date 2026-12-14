@@ -406,8 +406,28 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
 
 ## 7. Part 2 on the testbed
 
-- [ ] 7.1 `e2e-run:push-wordpress`: the first code push after 6.1. Record its run ID, duration and the checked
+- [x] 7.1 `e2e-run:push-wordpress`: the first code push after 6.1. Record its run ID, duration and the checked
   WordPress step.
+  - Result (2026-12-14): push run **49342202264** (commit d71575e3, event `push`), success. It logs
+    `Selected workloads: whoami wordpress`; the job ran 17:00:57–17:11:22 UTC, **10m25s**.
+  - Checked WordPress step `Validating WordPress (VIP and gate)`:
+    - `WordPress answers 200 through the nginx VIP 10.158.0.4:80 from cca-lan-worker-1`;
+    - `WordPress answers 200 through gate wordpress.home.arpa on cca-lan-worker-1`;
+    - then `All checks passed`.
+    - It answered 200 instead of the 302 of 49330715410: the site's installation was finished between the runs,
+      and its data stays on the NFS export. So the check's 200 branch ran.
+  - Duration against the measured runs (`stage_times.sh`, from the job log):
+
+    | Run | Setup | whoami | WordPress deploy | Common | WordPress checks | Total |
+    |---|---|---|---|---|---|---|
+    | 49330715410 (manual) | 2m19s | 29s | 1m45s | 1m56s | 1m15s | 7m51s |
+    | 49342202264 (push) | 3m18s | 22s | 2m28s | 2m12s | 1m52s | 10m17s |
+
+    - The binary build took 1m35s against 50s.
+    - Ansible took 1m01s against 48s.
+    - Every later stage was slower except whoami.
+  - Curl errors: `exit status 28` ×7, all during the node-failure test right after `Stopped cca-agent on worker-1`,
+    and `exit status 3` ×3. The two measured runs show the same: 28 ×8 and 3 ×3 each.
 - [ ] 7.2 `health-check:lan-scheduled`: one scheduled check on y510p passes. Record its run ID and runner.
 - [ ] 7.3 `health-check:lan-agent-down`, by the user on y510p:
   1. Stop `cca-agent` on one LAN worker.
