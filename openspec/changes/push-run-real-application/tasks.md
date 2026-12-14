@@ -269,10 +269,12 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
     - Not in M312's scope.
 
   4.1 is met on NFS: runs 49324745573 and 49330715410 cover every item above.
-- [ ] 4.2 **Checkpoint:** the user decides whether the measured time is acceptable for every push. Record the
+- [x] 4.2 **Checkpoint:** the user decides whether the measured time is acceptable for every push. Record the
   decision (date, the user's words) in design.md under "Decisions recorded during apply".
   - If the answer is no, part 2 is not built and the rest is decided with the user.
   - If yes, continue with group 5.
+  - Decision: the user said "yes" on 2026-12-14, to about 7½–8 minutes (NFS runs 49324745573 and 49330715410).
+    It is recorded in design.md. Part 2 goes ahead.
 
 ## 5. Part 2: tests that fail first (after the yes at 4.2)
 

@@ -266,3 +266,12 @@ user decision built into the tasks, not an open question.
     - task 4.1 is repeated on NFS before the checkpoint.
   - Not yet answered by the user: whether an agent without a storage backend silently running a service that
     declares a persistent volume is a defect to file as its own milestone.
+- **2026-12-14, the user ("yes"), checkpoint 4.2: the measured time is acceptable for every push.**
+  - Question asked: "Is about 7½–8 minutes acceptable for every push run? Whoami alone takes about 3m40s."
+  - Measured on NFS:
+    - 49324745573: 7m21s;
+    - 49330715410: 7m57s;
+    - whoami only: 3m35s (49288604506) and 3m43s (49317730597).
+
+    WordPress adds about 3m40s to 4m20s, slightly above the 2–4 minutes estimated under Risks.
+  - Consequence: part 2 (groups 5–7) goes ahead as planned in D5–D8. The job's 45-minute timeout stays (D5).

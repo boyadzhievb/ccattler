@@ -250,8 +250,8 @@ discovery plan the user approved that day. User decisions (2026-12-14), in the c
 - **Checkpoint:** a measured manual run with `whoami,wordpress` comes first. The user then decides whether the push
   default changes and the health check is built.
 
-Approved scope so far: part 1 (user's go 2026-12-14) and the NFS export with the LAN inventory change (D1 = C).
-Part 2 waits for the checkpoint.
+Approved scope: part 1 (user's go 2026-12-14), the NFS export with the LAN inventory change (D1 = C), and part 2
+(user's "yes" at checkpoint 4.2, 2026-12-14: about 7½–8 minutes per push run is acceptable).
 
 ### Phase 313 — A Stateful Service Can Get Random Instance IDs (M313, bug)
 
