@@ -485,8 +485,39 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
   design and checklist. It runs the new tests on the base commit and confirms they fail there. At most two rounds; the
   main session stops after each round and waits for the user's go. Each finding is recorded as fixed or rejected,
   with one line of reasoning. No `security-audit`: no auth, secrets, enrollment or network-facing product change.
+  - Round 1 (2026-12-14, on `bacd18f6..a4b4c8ea`): **APPROVE, no finding met the admission criteria.**
+    - Base check:
+      - In a worktree at 421dc295 with the HEAD test file, both new tests fail;
+      - `TestE2EWorkflowPushDefaultIncludesWordPress` fails at :288 (push default `"whoami"` does not name
+        `"wordpress"`);
+      - `TestHealthCheckRunsOnPushClusterRunner` fails at :314 (`[self-hosted deploy]` lacks `e2e`), :317 (uses
+        `deploy`), :322 (no workflow-level group) and :334 (`cancel-in-progress` nil);
+      - at HEAD both pass. Output: the reviewer's scratchpad file `base-test-output.txt`, which I read.
+    - Checked without findings:
+      - the VM-state decision, with its own harness (all running, two-word states, mixed, empty, and a vmherd
+        error on stderr giving an empty listing that fails);
+      - the `[workers]` awk (3 expected nodes on deploy, 2 on LAN);
+      - Checks 4/8/9 on both layouts;
+      - the workflow group, disjoint from every `baremetal-e2e*` group;
+      - the shared runner workspace and the vmherd project path;
+      - the WordPress sender's argument shifts;
+      - the NFS variable names against the `nfs-client` role and `cca-agent.service.j2`.
+    - Codex adversarial review did not run: its account is over its usage limit until 2026-12-18. Not a finding;
+      a Codex pass on this diff after that date is the user's call.
 - [ ] 8.3 Patterns review: a separate `code-reviewer` run checks the diff against design/Anti-pattern.md and its
   references. Each finding is recorded as fixed or rejected.
+  - Round 1 (2026-12-14, same diff without `openspec/` and `milestones.md`): **APPROVE with minor changes.** Shell
+    scripts, workflows and inventory clean. Three findings in `integration/e2e_workflow_test.go`, each checked in
+    the code and attributable to M312 (c6882e79, part 1; ea5a6973, part 2):
+    1. The block "read the workflow, `yaml.Unmarshal`, `Fatalf("%s does not parse")`" appears 4 times (:161,
+       :271, :299, :302). This breaks the rule that a pattern used in 3 or more places becomes a shared helper.
+       **Open: to be fixed** with one parse helper, if the user gives the go.
+    2. Two more partial structs for one workflow document: `githubDispatchWorkflowFile` (part 1) and
+       `githubConcurrencyWorkflowFile`, with its own job type carrying `RunsOn` (:246–253), sit beside
+       `githubWorkflowFile` and `githubWorkflowJob`. **Open: recorded only**, or folded into item 1's fix if the
+       user prefers.
+    3. The input name `"workload"` is a raw literal twice (:164, :170). The list `{"whoami", "wordpress"}` (:286)
+       repeats what `e2eWordPressWorkloadChoice` already says. **Open: recorded only**, small.
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule), with `wordpress` among its workloads (design.md D4).
   Its job summary says `full run`. Record its run ID and the WordPress result on the deploy layout.
 
