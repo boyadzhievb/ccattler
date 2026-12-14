@@ -103,7 +103,10 @@ type execProcessSweep struct {
 	terminated chan struct{}           // terminated is closed when the signals were sent
 	incomplete bool                    // incomplete is the sweep's own verdict; valid once terminated is closed
 	gone       atomic.Bool             // gone is true once a poll found no process of the set left
-	exited     chan struct{}           // exited is closed when the sweep's goroutine returns; an abandoned sweep may end much later
+	// exited is closed when the sweep's goroutine returns; an abandoned sweep may end much later. No production
+	// code receives from it: the sweep tests wait on it before restoring shared test state and before checking
+	// that no signal followed a wake. Do not remove it or replace it with a timing-based wait.
+	exited chan struct{}
 }
 
 // newExecProcessSweep prepares a sweep for the exec of identity.
