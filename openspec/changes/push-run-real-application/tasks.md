@@ -13,9 +13,10 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
 
 ## 1. Part 1: test that fails first
 
-- [ ] 1.1 Add `TestE2EWorkflowOffersWordPressChoice` in `integration/e2e_workflow_test.go` (design.md D8). It checks
+- [x] 1.1 Add `TestE2EWorkflowOffersWordPressChoice` in `integration/e2e_workflow_test.go` (design.md D8). It checks
   that the `workload` input offers `whoami,wordpress`. Commit it alone and record it **failing** on today's `e2e.yml`:
   `go test ./integration/ -run TestE2EWorkflowOffersWordPressChoice -count=1`.
+  Evidence: commit c6882e7, FAIL: `e2e_workflow_test.go:169: .github/workflows/e2e.yml: the workload input does not offer "whoami,wordpress" (offers [whoami whoami,whoami-multiport whoami,whoami-multiport,gate-tls all])`.
 
 ## 2. LAN registry seeding (the user, on y510p; design.md D3)
 
@@ -29,22 +30,27 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
 
 ## 3. Part 1: WordPress on the LAN cluster (lead-developer)
 
-- [ ] 3.1 `test/e2e/wordpress_checks.sh` (design.md D4):
+- [x] 3.1 `test/e2e/wordpress_checks.sh` (design.md D4):
   - `run_wordpress_checks` finds the agent node before the VIP check;
   - `wordpress_answer` sends both the VIP and the gate requests from that node;
   - with no agent node, the existing failure message fires before any request is sent.
 
   Verify: `shellcheck test/e2e/wordpress_checks.sh` is clean and `bash -n` passes. The executed proof is 4.1 (LAN)
   and 8.4 (deploy layout).
-- [ ] 3.2 `.github/workflows/e2e.yml`: add the `workload` choice `whoami,wordpress`; the push default stays
+  Evidence (8265ac4): `shellcheck test/e2e/wordpress_checks.sh` clean, `bash -n` ok; agent-node loop now runs before the
+  VIP check, `wordpress_answer`/`wordpress_wait_for` take the sender node; no CTRL_NODE left in the file.
+- [x] 3.2 `.github/workflows/e2e.yml`: add the `workload` choice `whoami,wordpress`; the push default stays
   `whoami`. Verify: 1.1 passes; `go test ./integration/ -run TestE2EWorkflow -count=1` passes (the M292 guards
   included).
-- [ ] 3.3 Docs for part 1:
+  Evidence (8265ac4): `go test ./integration/ -count=1` ok (1.1 passes, M292 guards included); push default unchanged.
+- [x] 3.3 Docs for part 1:
   - design/graphs/CI_GRAPH.md, `e2e.yml` row: the new choice;
   - design/TESTING.md, E2E section: the choice, and the agent-node sender for the WordPress checks.
 
   Verify: `grep -n "whoami,wordpress" design/graphs/CI_GRAPH.md design/TESTING.md .github/workflows/e2e.yml` shows
   each place.
+  Evidence (8265ac4): CI_GRAPH.md `e2e.yml` row and TESTING.md E2E section updated; no graph indexes
+  `wordpress_checks.sh` (`grep -rn wordpress_checks design/graphs` empty).
 - [ ] 3.4 Main-session verification after the lead-developer hand-back (CLAUDE.md, user decision 2026-12-13):
   1. Run 1.1, `go test ./integration/ -count=1`, shellcheck and golangci-lint here, without relying on the report.
   2. Read the diff against the "WordPress is a deploy workload" requirement and D4/D5.
