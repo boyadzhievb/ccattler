@@ -51,13 +51,40 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
   each place.
   Evidence (8265ac4): CI_GRAPH.md `e2e.yml` row and TESTING.md E2E section updated; no graph indexes
   `wordpress_checks.sh` (`grep -rn wordpress_checks design/graphs` empty).
-- [ ] 3.4 Main-session verification after the lead-developer hand-back (CLAUDE.md, user decision 2026-12-13):
+- [x] 3.4 Main-session verification after the lead-developer hand-back (CLAUDE.md, user decision 2026-12-13):
   1. Run 1.1, `go test ./integration/ -count=1`, shellcheck and golangci-lint here, without relying on the report.
   2. Read the diff against the "WordPress is a deploy workload" requirement and D4/D5.
   3. Look for reachable cases the spec or tests missed, for example:
      - a node whose agent is active but whose VIP data plane is not ready yet;
      - the gate `--resolve` IP for the sending node.
   4. Record the findings here.
+  - Evidence (2026-12-14, main session, on d802145):
+    1. Re-run here:
+       - `gofmt -l integration/` printed nothing.
+       - golangci-lint `0 issues.`
+       - `shellcheck` and `bash -n` on wordpress_checks.sh clean.
+       - `go test ./integration/ -count=1` ok.
+       - `-run TestE2EWorkflow -v`: AlwaysRunsClusterTest, OffersWordPressChoice and GuardCatchesSkips (4 cases) PASS.
+       - Red re-checked myself: in a throwaway worktree with 9974b40's e2e.yml, 1.1 FAILS with "the workload input
+         does not offer "whoami,wordpress"". The worktree was removed.
+    2. The diff matches D4/D5:
+       - One agent node is found before any request, and both requests are sent from it.
+       - With no agent node, the existing `fail` fires before `/api/status` is read.
+       - `CTRL_NODE` is gone from the file.
+       - The menu gains `whoami,wordpress`; the push default is still `'whoami'`.
+    3. Cases checked:
+       - **Deploy layout unchanged:** `VM_NAMES[0]` there is cca-deploy-ctrl, which runs an agent. It stays the sender
+         and the gate target, as before.
+       - **Gate request to the sender's own IP (LAN: worker-1 to worker-1):** the gate is a userspace TLS listener
+         on each agent node (NETWORK_GRAPH.md, `StartTLS`, `--proxy-tls-listen`), not a DNAT rule, so local
+         delivery should reach it. Not proven yet: watch for it in 4.1.
+       - **VIP data plane not ready on the sender:** `wordpress_wait_for` retries for its 300 s. Acceptable; 4.1
+         shows the time.
+       - **Pre-apply step:** `workload_pre_apply` still copies nginx.conf to `CTRL_NODE`, where `cca apply` runs.
+         That is correct, because it is the apply host, not a request sender.
+       - **WORKLOAD_EXPOSE:** unused while Caddy is disabled (cluster_test.sh header).
+    4. No findings to fix. Open risks for 4.1: the gate self-request, and memory on the home worker (whoami, MariaDB,
+       two WordPress and nginx on 3 GB workers).
 
 ## 4. Measured run and the user's checkpoint
 
