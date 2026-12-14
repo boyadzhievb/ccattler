@@ -464,12 +464,23 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
 
 ## 8. Closing checks
 
-- [ ] 8.1 Lint and unit tests:
+- [x] 8.1 Lint and unit tests:
   - `gofmt -l integration/` prints nothing;
   - `golangci-lint run ./integration/...` reports 0 issues;
   - `shellcheck` passes on every changed script;
   - `go test ./... -count=1` passes;
   - `openspec validate push-run-real-application --strict` passes.
+  - Result (main session, 2026-12-14, on f9d1f6ae):
+    - `gofmt -l integration/` prints nothing;
+    - `golangci-lint run ./integration/...` → `0 issues.`;
+    - `go test ./... -count=1` exits 0, with 20 packages `ok`, 0 `FAIL` and 2 without test files;
+    - `openspec validate push-run-real-application --strict` is valid.
+    - shellcheck on the changed scripts (`health_check.sh`, `health_check_vm_state.sh`, `wordpress_checks.sh`):
+      - `shellcheck -x -S warning` exits 0.
+      - At default severity only SC2001 (style) remains, at `health_check.sh:275` (`sed 's/^/    /'`, a line M312
+        did not change). The base version (bacd18f6) shows the same note plus two SC2034 warnings (`REPO_DIR` and
+        `VM_IP_MAP` unused); M312's code now uses both.
+      - No workflow shellchecks these scripts.
 - [ ] 8.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against this change's
   design and checklist. It runs the new tests on the base commit and confirms they fail there. At most two rounds; the
   main session stops after each round and waits for the user's go. Each finding is recorded as fixed or rejected,
