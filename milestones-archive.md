@@ -2859,6 +2859,12 @@ two.
   nerdctl path is covered by the real-runtime tests only.
 - **Open, not in scope:** the security precondition. `selectExecTerminationSet` ignores `snapshot.uncertain`, which
   becomes reachable if M276 removes CAP_SYS_PTRACE from the agent. It waits for its own decision.
+- **Release runs (v1.115.0-beta, tag on 7a0dcd8):**
+  - Release 49281814877 passed. The release was published 2026-12-14 12:06Z with 23 assets, neither draft nor
+    prerelease.
+  - Install Script Test 49281814961 passed every job: ShellCheck, Debian 12, Ubuntu 24.04, RHEL 9 and macOS.
+  - Push runs on adecb5a passed: Test 49281816573, CodeQL, Trivy and Pages. E2E did not run: every file changed
+    since 0c9d44c is in its ignored paths.
 
 ### Backlog
 
