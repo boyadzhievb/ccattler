@@ -278,9 +278,16 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
 
 ## 5. Part 2: tests that fail first (after the yes at 4.2)
 
-- [ ] 5.1 Add `TestE2EWorkflowPushDefaultIncludesWordPress` and `TestHealthCheckRunsOnPushClusterRunner` in
+- [x] 5.1 Add `TestE2EWorkflowPushDefaultIncludesWordPress` and `TestHealthCheckRunsOnPushClusterRunner` in
   `integration/e2e_workflow_test.go` (design.md D8). Commit them alone and record both **failing** on the workflows
   of that commit: `go test ./integration/ -run 'TestE2EWorkflowPushDefault|TestHealthCheckRuns' -count=1`.
+  - Result (2026-12-14, `go test ./integration/ -run 'TestE2EWorkflowPushDefault|TestHealthCheckRuns' -count=1`),
+    both **failing** on the committed workflows:
+    - `e2e_workflow_test.go:289: .github/workflows/e2e.yml: the push default "whoami" does not name "wordpress"`
+    - `e2e_workflow_test.go:315: .github/workflows/health-check.yml: job "health" runs on [self-hosted deploy]; it must include "e2e"`
+    - `e2e_workflow_test.go:318: ... job "health" runs on [self-hosted deploy]; it must not use "deploy"`
+    - `e2e_workflow_test.go:323: ... no workflow-level concurrency group`
+    - `e2e_workflow_test.go:335: ... cancel-in-progress is <nil>; it must be false`
 - [ ] 5.2 Write the scratch harness `health-check:lan-state-harness` in the session scratchpad (design.md D8).
   - It sources the state-decision file and feeds it four sample listings, in the real `vmherd status` columns:
     - all running;

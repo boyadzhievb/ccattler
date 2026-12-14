@@ -225,3 +225,112 @@ func TestE2EWorkflowGuardCatchesSkips(testContext *testing.T) {
 		})
 	}
 }
+
+// healthCheckWorkflowPath is the hourly health-check workflow (M312).
+const healthCheckWorkflowPath = ".github/workflows/health-check.yml"
+
+// pushClusterRunnerLabel is the runner label of testbed-100.77, which hosts the push cluster.
+const pushClusterRunnerLabel = "e2e"
+
+// deployRunnerLabel is the runner label of the m4800 deploy host.
+const deployRunnerLabel = "deploy"
+
+// quotedLiteralPattern matches one single-quoted literal in a workflow expression.
+var quotedLiteralPattern = regexp.MustCompile(`'([^']+)'`)
+
+// e2ePushWorkloadDefaultPattern matches the workload fallback of the cluster-test step
+// (`${{ inputs.workload || '<default>' }}`) and captures the default.
+var e2ePushWorkloadDefaultPattern = regexp.MustCompile(`inputs\.workload\s*\|\|\s*'([^']*)'`)
+
+// githubConcurrencyWorkflowFile is the concurrency and runner part of a workflow file.
+type githubConcurrencyWorkflowFile struct {
+	Concurrency struct {
+		Group            string `yaml:"group"`              // concurrency group, possibly an expression
+		CancelInProgress any    `yaml:"cancel-in-progress"` // false, true or an expression
+	} `yaml:"concurrency"` // the workflow-level concurrency setting
+	Jobs map[string]struct {
+		RunsOn []string `yaml:"runs-on"` // runner labels of the job
+	} `yaml:"jobs"` // jobs by job id
+}
+
+// quotedLiterals returns every single-quoted literal of a workflow expression.
+func quotedLiterals(workflowExpression string) []string {
+	var literals []string
+	for _, match := range quotedLiteralPattern.FindAllStringSubmatch(workflowExpression, -1) {
+		literals = append(literals, match[1])
+	}
+	return literals
+}
+
+// TestE2EWorkflowPushDefaultIncludesWordPress fails when the workload a push run
+// uses does not name both whoami and wordpress (M312 part 2, design.md D5, D8).
+func TestE2EWorkflowPushDefaultIncludesWordPress(testContext *testing.T) {
+	testContext.Parallel()
+	var workflow githubWorkflowFile
+	workflowContents := readProjectFile(testContext, e2eWorkflowPath)
+	if parseError := yaml.Unmarshal([]byte(workflowContents), &workflow); parseError != nil {
+		testContext.Fatalf("%s does not parse: %v", e2eWorkflowPath, parseError)
+	}
+	clusterTestJobID, clusterTestJob, clusterTestIndex, found := findClusterTestStep(workflow)
+	if !found {
+		testContext.Fatalf("%s: no step named %q", e2eWorkflowPath, e2eClusterTestStepName)
+	}
+	defaultMatch := e2ePushWorkloadDefaultPattern.FindStringSubmatch(clusterTestJob.Steps[clusterTestIndex].Run)
+	if defaultMatch == nil {
+		testContext.Fatalf("%s: job %q has no push default (inputs.workload || '...')", e2eWorkflowPath, clusterTestJobID)
+	}
+	workloadNames := make(map[string]bool)
+	for _, workloadName := range strings.Split(defaultMatch[1], ",") {
+		workloadNames[strings.TrimSpace(workloadName)] = true
+	}
+	for _, requiredWorkload := range []string{"whoami", "wordpress"} {
+		if !workloadNames[requiredWorkload] {
+			testContext.Errorf("%s: the push default %q does not name %q", e2eWorkflowPath, defaultMatch[1], requiredWorkload)
+		}
+	}
+}
+
+// TestHealthCheckRunsOnPushClusterRunner fails when a health-check job is not on
+// the e2e runner, or when its concurrency group is missing, equals a group of
+// e2e.yml, or cancels a run in progress (M312 part 2, design.md D7, D8).
+func TestHealthCheckRunsOnPushClusterRunner(testContext *testing.T) {
+	testContext.Parallel()
+	var healthWorkflow, e2eWorkflow githubConcurrencyWorkflowFile
+	if parseError := yaml.Unmarshal([]byte(readProjectFile(testContext, healthCheckWorkflowPath)), &healthWorkflow); parseError != nil {
+		testContext.Fatalf("%s does not parse: %v", healthCheckWorkflowPath, parseError)
+	}
+	if parseError := yaml.Unmarshal([]byte(readProjectFile(testContext, e2eWorkflowPath)), &e2eWorkflow); parseError != nil {
+		testContext.Fatalf("%s does not parse: %v", e2eWorkflowPath, parseError)
+	}
+	if len(healthWorkflow.Jobs) == 0 {
+		testContext.Fatalf("%s has no jobs", healthCheckWorkflowPath)
+	}
+	for jobID, healthJob := range healthWorkflow.Jobs {
+		runnerLabels := make(map[string]bool)
+		for _, runnerLabel := range healthJob.RunsOn {
+			runnerLabels[runnerLabel] = true
+		}
+		if !runnerLabels[pushClusterRunnerLabel] {
+			testContext.Errorf("%s: job %q runs on %v; it must include %q", healthCheckWorkflowPath, jobID, healthJob.RunsOn, pushClusterRunnerLabel)
+		}
+		if runnerLabels[deployRunnerLabel] {
+			testContext.Errorf("%s: job %q runs on %v; it must not use %q", healthCheckWorkflowPath, jobID, healthJob.RunsOn, deployRunnerLabel)
+		}
+	}
+	healthGroup := healthWorkflow.Concurrency.Group
+	if healthGroup == "" {
+		testContext.Errorf("%s: no workflow-level concurrency group", healthCheckWorkflowPath)
+	}
+	e2eGroups := quotedLiterals(e2eWorkflow.Concurrency.Group)
+	if len(e2eGroups) == 0 {
+		testContext.Fatalf("%s: found no group literal in %q", e2eWorkflowPath, e2eWorkflow.Concurrency.Group)
+	}
+	for _, e2eGroup := range e2eGroups {
+		if healthGroup == e2eGroup {
+			testContext.Errorf("%s: group %q is an E2E group; it must have its own", healthCheckWorkflowPath, healthGroup)
+		}
+	}
+	if healthWorkflow.Concurrency.CancelInProgress != false {
+		testContext.Errorf("%s: cancel-in-progress is %v; it must be false", healthCheckWorkflowPath, healthWorkflow.Concurrency.CancelInProgress)
+	}
+}
