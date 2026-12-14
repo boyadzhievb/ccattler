@@ -443,12 +443,24 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
   - Observation, not changed (it predates M312): Check 9 probes only the services listed in the status JSON's
     `.networking`. Here that is one entry, `mariadb (10.158.0.2:3306): TCP open`, and on m4800 one entry,
     `metadata-db`. The whoami, nginx and WordPress VIPs are not probed by Check 9.
-- [ ] 7.3 `health-check:lan-agent-down`, by the user on y510p:
+- [x] 7.3 `health-check:lan-agent-down`, by the user on y510p:
   1. Stop `cca-agent` on one LAN worker.
   2. Run the check (by hand or dispatched). It fails and names that worker.
   3. Start the agent again.
 
   Record the run ID or the output.
+  - Result (2026-12-14, the user's hand run on y510p as bojan, pasted into the session). Run from the runner's
+    checkout `~/actions-runner/_work/ccattler/ccattler/test/e2e/vm-lan`:
+    1. `vmherd ssh cca-lan-worker-2 -- sudo systemctl stop cca-agent`.
+    2. `../health_check.sh --env lan` at 20:36 local time:
+       - Check 8: `cca-lan-worker-2: server=inactive agent=inactive`, then
+         `WARNING: cca-lan-worker-2 cca-agent not running`. The control node (`agent=inactive`) gets no warning.
+       - Check 9: `Sending requests from cca-lan-worker-1`, then `mariadb (10.158.0.2:3306): unreachable`, then
+         `WARNING: 1 endpoint(s) unreachable`. MariaDB runs on worker-2.
+       - Check 10: `cca-lan-worker-2: debug API unreachable at https://192.168.100.52:9771 — skipping`.
+       - Result: `HEALTH CHECK: FAIL (2 warning(s))`, `exit 1`. Check 4 still read `Alive nodes: 2/2`: the run
+         came seconds after the stop, before the node's heartbeat expired.
+    3. `vmherd ssh cca-lan-worker-2 -- sudo systemctl start cca-agent`.
 
 ## 8. Closing checks
 
