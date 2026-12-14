@@ -2,7 +2,8 @@
 # WordPress deploy checks (M231, spec deploy-test-runs "WordPress is a deploy
 # workload"). Sourced by cluster_test.sh when the wordpress workload is
 # deployed; uses its log, fail, ssh_vm, vm_has_active_agent, NODE_IPS, VM_NAMES,
-# CTRL_NODE, CCA_API and control_plane_api_curl.
+# CCA_API and control_plane_api_curl. Every request is sent from one agent node
+# (M312), so the check also runs where the control node has no agent.
 
 WORDPRESS_READY_TIMEOUT=300    # seconds for MariaDB, WordPress and nginx to answer (first start initialises the database)
 WORDPRESS_GATE_HOST="wordpress.home.arpa"
@@ -10,10 +11,11 @@ WORDPRESS_GATE_PORT=443        # agent --proxy-tls-listen port
 WORDPRESS_RETRY_SECONDS=5      # pause between attempts
 
 # wordpress_answer prints "<status> R<redirect URL> <WordPress markers in the
-# body>" for a request from the control node (extra curl arguments first). The
-# R prefix keeps the field present when there is no redirect.
+# body>" for a request sent from the given agent node (extra curl arguments
+# after it). The R prefix keeps the field present when there is no redirect.
 wordpress_answer() {
-    ssh_vm "$CTRL_NODE" "curl -s -o /tmp/wordpress-check-body -w '%{http_code} R%{redirect_url}' --max-time 10 $*; \
+    local sender_node="$1"; shift
+    ssh_vm "$sender_node" "curl -s -o /tmp/wordpress-check-body -w '%{http_code} R%{redirect_url}' --max-time 10 $*; \
         echo \" \$(grep -cE 'wp-content|wp-includes|wp-admin' /tmp/wordpress-check-body 2>/dev/null || true)\"" \
         2>/dev/null || echo "000 R 0"
 }
@@ -31,12 +33,13 @@ wordpress_is_answering() {
 }
 
 # wordpress_wait_for retries one request until WordPress answers or the
-# timeout passes; description names what is being checked.
+# timeout passes; the request is sent from sender_node and description names
+# what is being checked.
 wordpress_wait_for() {
-    local description="$1"; shift
+    local sender_node="$1" description="$2"; shift 2
     local deadline=$((SECONDS + WORDPRESS_READY_TIMEOUT)) answer_code="000" redirect_url="-" marker_count=0
     while [[ $SECONDS -lt $deadline ]]; do
-        read -r answer_code redirect_url marker_count <<< "$(wordpress_answer "$@")"
+        read -r answer_code redirect_url marker_count <<< "$(wordpress_answer "$sender_node" "$@")"
         redirect_url="${redirect_url#R}"
         if wordpress_is_answering "$answer_code" "$redirect_url" "$marker_count"; then
             log "  WordPress answers $answer_code ${redirect_url} through $description"
@@ -52,12 +55,6 @@ wordpress_wait_for() {
 run_wordpress_checks() {
     log "Validating WordPress (VIP and gate)..."
     local networking_json nginx_vip nginx_port gate_node=""
-    networking_json=$(control_plane_api_curl -sf -H "Accept: application/json" "${CCA_API}/api/status" 2>/dev/null || echo "{}")
-    nginx_vip=$(echo "$networking_json" | jq -r '.networking[]? | select(.service == "nginx") | .vip' | head -1)
-    nginx_port=$(echo "$networking_json" | jq -r '.networking[]? | select(.service == "nginx") | .port' | head -1)
-    [[ -n "$nginx_vip" && "$nginx_vip" != "null" ]] || fail "wordpress: service nginx has no VIP in /api/status"
-    wordpress_wait_for "the nginx VIP ${nginx_vip}:${nginx_port}" "http://${nginx_vip}:${nginx_port}/"
-
     for vm in "${VM_NAMES[@]}"; do
         if vm_has_active_agent "$vm"; then
             gate_node="$vm"
@@ -65,7 +62,13 @@ run_wordpress_checks() {
         fi
     done
     [[ -n "$gate_node" ]] || fail "wordpress: no node runs cca-agent to serve the gate"
-    wordpress_wait_for "gate ${WORDPRESS_GATE_HOST} on ${gate_node}" \
+    networking_json=$(control_plane_api_curl -sf -H "Accept: application/json" "${CCA_API}/api/status" 2>/dev/null || echo "{}")
+    nginx_vip=$(echo "$networking_json" | jq -r '.networking[]? | select(.service == "nginx") | .vip' | head -1)
+    nginx_port=$(echo "$networking_json" | jq -r '.networking[]? | select(.service == "nginx") | .port' | head -1)
+    [[ -n "$nginx_vip" && "$nginx_vip" != "null" ]] || fail "wordpress: service nginx has no VIP in /api/status"
+    wordpress_wait_for "$gate_node" "the nginx VIP ${nginx_vip}:${nginx_port} from ${gate_node}" \
+        "http://${nginx_vip}:${nginx_port}/"
+    wordpress_wait_for "$gate_node" "gate ${WORDPRESS_GATE_HOST} on ${gate_node}" \
         "-k --resolve ${WORDPRESS_GATE_HOST}:${WORDPRESS_GATE_PORT}:${NODE_IPS[$gate_node]} https://${WORDPRESS_GATE_HOST}/"
     log "WordPress checks PASSED"
 }

@@ -123,7 +123,7 @@ Three vmherd VMs (Debian cloud image) on testbed-100.77, attached to the host br
 - Images come from the `registry:2` container on testbed-100.77 (`192.168.100.77:5000`).
 - VMs stay running after a run (failed runs keep them for inspection); destroy with `cd test/e2e/vm-lan && vmherd destroy`.
 
-Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; runs on every code push and by hand; every run runs the cluster test)
+Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; runs on every code push and by hand; every run runs the cluster test; the manual `workload` choice `whoami,wordpress` (M312) also deploys WordPress, whose checks in `wordpress_checks.sh` send every request, the VIP one and the gate one, from the first node with an active agent, because the LAN control node runs no agent)
 
 ### Deploy cluster (libvirt VMs on m4800)
 

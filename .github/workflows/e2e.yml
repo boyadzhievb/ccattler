@@ -27,6 +27,7 @@ on:
           - "whoami"
           - "whoami,whoami-multiport"
           - "whoami,whoami-multiport,gate-tls"
+          - "whoami,wordpress"
           - "all"
       clear_first:
         description: "Clear existing workloads before deploying"
