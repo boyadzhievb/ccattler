@@ -305,7 +305,7 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
   `go test ./integration/ -run TestE2EWorkflow -count=1` passes.
   - Result: `go test ./integration/ -run 'TestE2EWorkflow|TestHealthCheckRuns' -count=1` passes; e2e.yml:81 now
     `inputs.workload || 'whoami,wordpress'`; header comment and input description updated.
-- [ ] 6.2 `test/e2e/health_check.sh --env deploy|lan` and its sourced state-decision file (design.md D6). Verify:
+- [x] 6.2 `test/e2e/health_check.sh --env deploy|lan` and its sourced state-decision file (design.md D6). Verify:
   - shellcheck is clean on both files;
   - harness 5.2 gives the D6 result for each of the four listings;
   - the default layout is unchanged: one hand run of `./test/e2e/health_check.sh` on the m4800 deploy cluster
@@ -321,8 +321,17 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
   - Also run through `health_check.sh --env lan` with a fake `vmherd` on PATH: all stopped (`not created`,
     `stopped`) exits 0 and appends the skip line to `$GITHUB_STEP_SUMMARY`; unset summary: exits 0, no error;
     one stopped exits 1 naming it; empty exits 1; `--env bad` exits 1.
-  - **Not done here (main session):** the hand run of `./test/e2e/health_check.sh` on the m4800 deploy cluster.
-    That bullet stays open.
+  - Hand run on the m4800 deploy cluster (main session, 2026-12-14, as bojan via `ssh bojan@localhost`):
+    - the scripts of 421dc29 (before) and 04beee1 (after) were each extracted with `git archive` into
+      `/tmp/m312-hc.fc2j0G/{old,new}` on bojan's side; each `test/e2e/vm-deploy` points by symlink at the runner's
+      `/home/bojan/actions-runner/_work/ccattler/ccattler/test/e2e/vm-deploy`;
+    - vmherd finds a project's VMs by the logical working directory: a copy elsewhere lists all three as
+      `not created`, and so does the symlink under a plain `cd`, so both copies ran with
+      `bash -o physical ./test/e2e/health_check.sh` (no `--env`, the default layout);
+    - both end `HEALTH CHECK: PASS (0 warnings)`, exit 0, with Checks 1–10;
+    - with timestamps removed, the only difference is one new line in Check 9:
+      `Sending requests from cca-deploy-ctrl`. This is the same node as the old sender (`CTRL_NAME`), because
+      the deploy inventory's `[workers]` lists `cca-deploy-ctrl` first.
 - [x] 6.3 `.github/workflows/health-check.yml`: the job runs on `[self-hosted, e2e]` with `--env lan`, in the
   concurrency group `health-check-lan` with `cancel-in-progress: false`; the cron and `workflow_dispatch` stay
   (design.md D7). Verify: `TestHealthCheckRunsOnPushClusterRunner` passes.
@@ -341,7 +350,7 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
     push paragraph, deploy-cluster health paragraph, OAT row, line 294 paragraph) updated;
     `grep -rn "health" design/graphs/CI_GRAPH.md design/TESTING.md` shows no remaining claim that the hourly check
     runs on m4800 or `deploy`.
-- [ ] 6.5 Main-session verification after the lead-developer hand-back, as in 3.4:
+- [x] 6.5 Main-session verification after the lead-developer hand-back, as in 3.4:
   1. Run 5.1, harness 5.2, shellcheck and lint.
   2. Read the diff against both added requirements and D6/D7.
   3. Look for missed cases, for example:
@@ -349,6 +358,51 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
      - a VM listed in the inventory but missing from `vmherd status`;
      - `$GITHUB_STEP_SUMMARY` unset in a hand run.
   4. Record the findings here.
+
+  Results (main session, 2026-12-14, on 04beee1 and then bad46656):
+  1. Commands, each run here:
+     - `go test ./integration/ -run 'TestE2EWorkflow|TestHealthCheckRuns' -count=1` → `ok`;
+     - `gofmt -l integration` prints nothing; `golangci-lint run ./integration/...` → `0 issues.`;
+     - `shellcheck -x test/e2e/health_check.sh test/e2e/health_check_vm_state.sh`: only SC2001 (style) at
+       `health_check.sh:275`, the existing `sed 's/^/    /'`, which is unchanged since 421dc29;
+     - harness 5.2: four PASS, `failures: 0`;
+     - `openspec validate push-run-real-application --strict` is valid;
+     - the hand run on m4800 is recorded under 6.2.
+  2. The diff matches the requirements:
+     - D5: `e2e.yml:81` falls back to `'whoami,wordpress'`; the header and the input description say so; the menu
+       is unchanged.
+     - D6:
+       - `--env` picks `vm-deploy` with `deploy-inventory.ini`, or `vm-lan` with `lan-e2e-inventory.ini`; deploy is
+         the default, and an unknown value or argument exits 1;
+       - the state decision comes first, from one `vmherd status` capture, and the sourced
+         `health_check_vm_state.sh` decides it;
+       - the skip text matches design.md D6 word for word and goes to the job summary only when the variable is
+         set;
+       - Check 4 expects the number of `[workers]` hosts, and Check 8 warns only for those hosts;
+       - Check 9 sends from the first expected agent node whose agent is active, and warns when there is none.
+     - D7: `[self-hosted, e2e]`, `--env lan`, group `health-check-lan` with `cancel-in-progress: false`; cron,
+       dispatch, the 5-minute timeout and the vmherd step are kept.
+     - D8: the concurrency test takes e2e.yml's groups from the expression's quoted literals, as asked.
+     - The VM names in `vm-lan/Herdfile` (cca-lan-ctrl, -worker-1, -worker-2) match the LAN inventory.
+  3. Missed cases:
+     - Two-word STATE: `read -r vm_name _ _ vm_state` gives the last variable the rest of the line, so `not created`
+       and `shut off` count as stopped (harness listings). The VM parse that follows reads only NAME and IP and
+       runs only once every VM is `running`.
+     - A worker in the inventory that is missing from the listing: it is warned about, so the check fails. That
+       goes beyond D6, but it is consistent with "expected agent nodes".
+     - `$GITHUB_STEP_SUMMARY` unset: guarded with `${GITHUB_STEP_SUMMARY:-}` under `set -u`; the fake-vmherd run
+       exits 0.
+     - Workspace on y510p: vmherd finds a project's VMs by its working directory (6.2). `health-check.yml`
+       checks out into the runner's per-repository workspace, the same directory e2e.yml uses, so it lists the
+       VMs e2e.yml created. This is the same layout as on m4800 before.
+     - When the HA set is up, `vm-lan` VMs are `not created`, so the check skips, which is the intended case. A
+       single y510p runner runs one job at a time, so a check never runs during an E2E run.
+  4. Findings:
+     - **Fixed:** `design/TESTING.md:180` had a garbled sentence ("Its checks whose checks in …"). It went back to
+       lead-developer and was fixed in bad46656.
+     - **Recorded, not changed (Low):** Check 1 compares all reachable VMs (3 on LAN) with the expected agent
+       nodes (2), so its log line "Only N/M VMs reachable" does not appear when one LAN worker is down. It is only
+       a log line: Checks 4 and 8 still fail that case.
 
 ## 7. Part 2 on the testbed
 
