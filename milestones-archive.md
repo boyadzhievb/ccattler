@@ -2858,7 +2858,9 @@ two.
   truncated at 4 MiB in 0.70 s, no `yes` was left, and the agent's RSS peaked at 80 MiB and returned to 39 MiB. The
   nerdctl path is covered by the real-runtime tests only.
 - **Open, not in scope:** the security precondition. `selectExecTerminationSet` ignores `snapshot.uncertain`, which
-  becomes reachable if M276 removes CAP_SYS_PTRACE from the agent. It waits for its own decision.
+  becomes reachable if M276 removes CAP_SYS_PTRACE from the agent. Decided 2026-12-14 (user, option B): a
+  prerequisite in Phase 276. The agent keeps CAP_SYS_PTRACE until the fix, with a failing test and a check without
+  the capability. The finding is not resolved, only excluded by the agent's privileges.
 - **Release runs (v1.115.0-beta, tag on 7a0dcd8):**
   - Release 49281814877 passed. The release was published 2026-12-14 12:06Z with 23 assets, neither draft nor
     prerelease.
