@@ -481,7 +481,7 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
         did not change). The base version (bacd18f6) shows the same note plus two SC2034 warnings (`REPO_DIR` and
         `VM_IP_MAP` unused); M312's code now uses both.
       - No workflow shellchecks these scripts.
-- [ ] 8.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against this change's
+- [x] 8.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against this change's
   design and checklist. It runs the new tests on the base commit and confirms they fail there. At most two rounds; the
   main session stops after each round and waits for the user's go. Each finding is recorded as fixed or rejected,
   with one line of reasoning. No `security-audit`: no auth, secrets, enrollment or network-facing product change.
@@ -504,7 +504,7 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
       - the NFS variable names against the `nfs-client` role and `cca-agent.service.j2`.
     - Codex adversarial review did not run: its account is over its usage limit until 2026-12-18. Not a finding;
       a Codex pass on this diff after that date is the user's call.
-- [ ] 8.3 Patterns review: a separate `code-reviewer` run checks the diff against design/Anti-pattern.md and its
+- [x] 8.3 Patterns review: a separate `code-reviewer` run checks the diff against design/Anti-pattern.md and its
   references. Each finding is recorded as fixed or rejected.
   - Round 1 (2026-12-14, same diff without `openspec/` and `milestones.md`): **APPROVE with minor changes.** Shell
     scripts, workflows and inventory clean. Three findings in `integration/e2e_workflow_test.go`, each checked in
@@ -521,6 +521,16 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
   - User go, 2026-12-14 ("Yes"): finding 1 goes to `lead-developer` to fix, as one test-only commit. Findings 2 and
     3 stay recorded only, as recommended; the go did not ask to fold them in. Not a second review round: the fix is
     a test-only refactor that changes no assertion. The main session verifies it itself.
+  - Finding 1 **fixed** in 8383861a (`lead-developer`): `parseProjectWorkflow` (`e2e_workflow_test.go:157`)
+    replaces the 4 blocks (:170, :277, :303, :304). Main-session check (script `verify_parse_helper.sh`):
+    - the commit touches only `integration/e2e_workflow_test.go` (14 lines in, 14 out);
+    - the diff removes only the 4 parse blocks; every assertion, message, test name and type is unchanged;
+    - `gofmt -l integration/` prints nothing; `golangci-lint run ./integration/...` → `0 issues.`;
+    - `go test ./integration/ -run 'TestE2EWorkflow|TestHealthCheckRuns' -count=1` → ok;
+    - the fixed test file still fails against the old workflows, in throwaway worktrees (removed afterwards):
+      - at bacd18f6: all three M312 tests fail (:176 menu, :292 push default, :314/:317/:322/:334 health check);
+      - at 421dc295: the two part 2 tests fail at the same lines.
+  - Findings 2 and 3: recorded only (user go above).
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule), with `wordpress` among its workloads (design.md D4).
   Its job summary says `full run`. Record its run ID and the WordPress result on the deploy layout.
 
