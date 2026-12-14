@@ -27,7 +27,7 @@ go run ./cmd/cca/ readiness            # test suite across 16 areas, readiness r
 | Placement and tenant quota (12 scenarios, deploy cluster) | `test/e2e/placement_test.sh` | by hand; no workflow runs it |
 | HA failover on the `vm-ha-lan` set (testbed-100.77) | `HA_VM_SET=lan HA_VMHERD_DIR=… test/e2e/vm-ha/ha_test.sh` | `e2e-ha.yml` (runner labels `e2e` + `ha`), manual dispatch; refuses to run while the e2e set is up |
 | HA failover on the retired bare-metal nodes | `test/e2e/baremetal_ha_test.sh` | by hand; no workflow runs it |
-| Deploy cluster health | `test/e2e/health_check.sh` | `health-check.yml`, hourly |
+| Push cluster health (LAN VMs) | `test/e2e/health_check.sh --env lan` | `health-check.yml`, hourly, on the `e2e` runner (M312) |
 
 ## Contract suites
 
@@ -177,7 +177,7 @@ The cluster's volumes are on testbed-100.77's NFS export (`/srv/exports/cca-volu
     the deploy cluster then. No inventory in the repo uses it.
 - VMs stay running after a run (failed runs keep them for inspection); destroy with `cd test/e2e/vm-lan && vmherd destroy`.
 
-Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; runs on every code push and by hand; every run runs the cluster test; the manual `workload` choice `whoami,wordpress` (M312) also deploys WordPress, whose checks in `wordpress_checks.sh` send every request, the VIP one and the gate one, from the first node with an active agent, because the LAN control node runs no agent)
+Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; runs on every code push and by hand; every run runs the cluster test; a push deploys `whoami,wordpress` (M312, user decision 2026-12-14; the manual `workload` menu offers the same choice), and WordPress's volumes are on the NFS export of testbed-100.77. Its checks whose checks in `wordpress_checks.sh` send every request, the VIP one and the gate one, from the first node with an active agent, because the LAN control node runs no agent)
 
 ### Deploy cluster (libvirt VMs on m4800)
 
@@ -189,7 +189,7 @@ Long-lived 3-node cluster on m4800 (192.168.100.71, 31 GB), managed by vmherd. R
 | cca-deploy-worker-1 | 192.168.124.20 | worker | 4 GB |
 | cca-deploy-worker-2 | 192.168.124.30 | worker | 4 GB |
 
-VM state: `test/e2e/vm-deploy/.vmherd/`. Health check: `./test/e2e/health_check.sh` (hourly cron via `health-check.yml`).
+VM state: `test/e2e/vm-deploy/.vmherd/`. Health check of this cluster, by hand only: `./test/e2e/health_check.sh` (default `--env deploy`). The hourly cron (`health-check.yml`) checks the LAN cluster instead: `./test/e2e/health_check.sh --env lan` on the `e2e` runner of testbed-100.77, in its own concurrency group `health-check-lan` (never cancels an E2E run). Expected agent nodes are the inventory's `[workers]` hosts; the Check 9 requests come from the first of them with an active agent. When every VM is stopped, the check ends successfully and its job summary says it was skipped because all LAN VMs are stopped; when only some are stopped, or none is listed, it fails (`test/e2e/health_check_vm_state.sh`).
 
 #### Check groups and narrowed runs (M231)
 
@@ -213,7 +213,7 @@ Self-tests that need no cluster: `test/e2e/check_groups_selftest.sh`, `test/e2e/
 `test/e2e/select_deploy_checks.sh` decides what a run executes; the workflow only passes it the form.
 
 - **Manual (Run workflow)**: the form's workload list, one checkbox per slow group plus the replay (all ticked by default) and a replay case filter. Running the form unchanged is a full run.
-- **No push runs here** (user decision 2026-11-30): a code push runs the E2E workflow on testbed-100.77 instead (`e2e.yml`, whoami on the LAN cluster; see "E2E cluster" and design/graphs/CI_GRAPH.md), so m4800 serves only runs started by hand.
+- **No push runs here** (user decision 2026-11-30): a code push runs the E2E workflow on testbed-100.77 instead (`e2e.yml`, whoami and wordpress on the LAN cluster; see "E2E cluster" and design/graphs/CI_GRAPH.md), so m4800 serves only runs started by hand.
 - **Full run**: at least the default workloads (airflow, whoami, whoami-multiport, gate-tls), no group skipped, every replay case. The job summary says `full run` only when the run was planned as full and both the deploy and the replay step passed; otherwise it names what it was (partial, or incomplete with each step's outcome). **The Deploy Testbed run that closes a milestone must be a full run**; partial runs are for iterating.
 
 ### Resource requirements for workloads
@@ -291,7 +291,7 @@ sudo systemctl start actions.runner.boyadzhievb-ccattler.y510p.service
 
 The HA servers listen on the host IP only: on a control-plane host use `CCA_API=<host ip>:9770 sudo -E cca …`.
 
-Since 2026-11-30, `e2e.yml` runs again on every code push (the fast check, whoami). `e2e-extended.yml` and `upgrade-test.yml` stay manual only.
+Since 2026-11-30, `e2e.yml` runs again on every code push (whoami and wordpress since M312; whoami alone before). `e2e-extended.yml` and `upgrade-test.yml` stay manual only.
 
 ## Root key rotation (runbook, M178)
 
@@ -334,7 +334,7 @@ Based on [IEEE/ISTQB acceptance testing](https://en.wikipedia.org/wiki/Acceptanc
 | Type | Definition | CCattler Implementation |
 |------|-----------|------------------------|
 | **UAT** (User Acceptance Testing) | Verify the solution works for the user — test scenarios, not click-by-click steps | M214 adversarial testing: real user scenarios against a live cluster; each milestone's deploy-cluster check verifies the user story works end-to-end |
-| **OAT** (Operational Acceptance Testing) | Operational readiness: backup, disaster recovery, maintenance, security procedures | Deploy Testbed workflow: deploy → converge → health check → data plane verification → adversarial replay; `cca health` and `health-check.yml` (hourly) |
+| **OAT** (Operational Acceptance Testing) | Operational readiness: backup, disaster recovery, maintenance, security procedures | Deploy Testbed workflow: deploy → converge → health check → data plane verification → adversarial replay; `cca health` and `health-check.yml` (hourly, LAN cluster) |
 | **ATDD** (Acceptance Test-Driven Development) | Acceptance criteria drive development — tests written before code | Every milestone: design spec with acceptance criteria in `milestones.md` → failing tests → implementation → deploy check. A milestone is not complete until its acceptance tests pass |
 | **Field Testing** | Real-world customer environment with real workloads | Airflow (DAGs, scheduler, workers, metadata-db, redis) running continuously on the deploy cluster under load |
 | **Alpha Testing** | Internal pre-release at developer's site | Integration tests (`integration/`), chaos benchmarks (`cca benchmark`), demos |

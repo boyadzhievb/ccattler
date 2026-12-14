@@ -8,17 +8,51 @@
 # All cluster topology and configuration is discovered dynamically from
 # vmherd and the running cluster — no hardcoded VM names, ports, or paths.
 #
-# Exit codes: 0 = healthy, 1 = unhealthy
+# Usage: health_check.sh [--env deploy|lan]
+#   deploy (default): the m4800 deploy cluster (vm-deploy, deploy-inventory.ini)
+#   lan: the bridged-LAN cluster of testbed-100.77 (vm-lan, lan-e2e-inventory.ini)
+#
+# Exit codes: 0 = healthy or skipped (every VM stopped), 1 = unhealthy
 #
 # Prerequisites:
-#   - Cluster deployed via cluster_test.sh --env deploy or deploy workflow
+#   - Cluster deployed via cluster_test.sh --env deploy|lan or deploy workflow
 #   - vmherd installed and in PATH
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-VMHERD_DIR="$SCRIPT_DIR/vm-deploy"
+
+# ---- Layout (--env) ----
+HEALTH_ENV="deploy"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --env)
+            HEALTH_ENV="${2:-}"
+            shift 2 || { echo "ERROR: --env needs a value (deploy|lan)" >&2; exit 1; }
+            ;;
+        *)
+            echo "ERROR: unknown argument: $1 (usage: health_check.sh [--env deploy|lan])" >&2
+            exit 1
+            ;;
+    esac
+done
+case "$HEALTH_ENV" in
+    deploy)
+        VMHERD_DIR="$SCRIPT_DIR/vm-deploy"
+        INVENTORY_FILE="$REPO_DIR/deploy/ansible/deploy-inventory.ini"
+        ;;
+    lan)
+        VMHERD_DIR="$SCRIPT_DIR/vm-lan"
+        INVENTORY_FILE="$REPO_DIR/deploy/ansible/lan-e2e-inventory.ini"
+        ;;
+    *)
+        echo "ERROR: unknown --env '$HEALTH_ENV' (expected deploy or lan)" >&2
+        exit 1
+        ;;
+esac
+# shellcheck source=test/e2e/health_check_vm_state.sh
+source "$SCRIPT_DIR/health_check_vm_state.sh"
 
 VMHERD_BIN=$(command -v vmherd 2>/dev/null || echo "")
 if [[ -z "$VMHERD_BIN" ]]; then
@@ -27,6 +61,29 @@ if [[ -z "$VMHERD_BIN" ]]; then
 fi
 
 # ---- Discover VMs from vmherd ----
+VM_LISTING=$( (cd "$VMHERD_DIR" && "$VMHERD_BIN" status 2>/dev/null) || true)
+
+# VM state comes first: all stopped skips the check, some stopped fails (M312, D6).
+VM_STATE_DECISION=$(decide_health_check_vm_state <<<"$VM_LISTING") || true
+case "$VM_STATE_DECISION" in
+    empty)
+        echo "ERROR: no VMs found in $VMHERD_DIR — is the Herdfile present?" >&2
+        exit 1
+        ;;
+    skip\ *)
+        skip_message="Health check skipped: all LAN VMs are stopped (${VM_STATE_DECISION#skip })"
+        echo "$skip_message"
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            echo "$skip_message" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit 0
+        ;;
+    stopped\ *)
+        echo "ERROR: VMs stopped while others run: ${VM_STATE_DECISION#stopped }" >&2
+        exit 1
+        ;;
+esac
+
 ALL_VM_NAMES=()
 ALL_VM_IPS=()
 declare -A VM_IP_MAP
@@ -35,10 +92,17 @@ while read -r vm_name _ vm_ip _; do
     ALL_VM_NAMES+=("$vm_name")
     ALL_VM_IPS+=("$vm_ip")
     VM_IP_MAP["$vm_name"]="$vm_ip"
-done < <(cd "$VMHERD_DIR" && "$VMHERD_BIN" status 2>/dev/null)
+done <<<"$VM_LISTING"
 
-if [[ ${#ALL_VM_NAMES[@]} -eq 0 ]]; then
-    echo "ERROR: no VMs found in $VMHERD_DIR — is the Herdfile present?" >&2
+# Expected agent nodes: the inventory's [workers] hosts (the deploy inventory
+# lists its control node there too; the LAN control node runs no agent).
+AGENT_NODE_NAMES=()
+while read -r agent_host_name _; do
+    AGENT_NODE_NAMES+=("$agent_host_name")
+done < <(awk '/^\[/ { in_workers = ($0 == "[workers]"); next }
+    in_workers && NF > 0 && $1 !~ /^[#;]/ { print $1 }' "$INVENTORY_FILE")
+if [[ ${#AGENT_NODE_NAMES[@]} -eq 0 ]]; then
+    echo "ERROR: no [workers] hosts in $INVENTORY_FILE" >&2
     exit 1
 fi
 
@@ -89,7 +153,7 @@ for vm in "${ALL_VM_NAMES[@]}"; do
     fi
 done
 
-EXPECTED_NODES=${#ALL_VM_NAMES[@]}
+EXPECTED_NODES=${#AGENT_NODE_NAMES[@]}
 if [[ ${#REACHABLE_VMS[@]} -lt "$EXPECTED_NODES" ]]; then
     log "Only ${#REACHABLE_VMS[@]}/$EXPECTED_NODES VMs reachable — remaining checks may fail"
 fi
@@ -317,12 +381,28 @@ fi
 
 # ---- Check 8: systemd services ----
 log "Check 8: systemd services"
+declare -A EXPECTED_AGENT_NODE=()
+for agent_node_name in "${AGENT_NODE_NAMES[@]}"; do
+    EXPECTED_AGENT_NODE["$agent_node_name"]=1
+done
+ACTIVE_AGENT_NODE=""  # first expected agent node whose agent is active (Check 9 sender)
 for vm in "${ALL_VM_NAMES[@]}"; do
     server_active=$(ssh_vm "$vm" "systemctl is-active cca-server 2>/dev/null || true" 2>/dev/null | tr -d '\n\r')
     agent_active=$(ssh_vm "$vm" "systemctl is-active cca-agent 2>/dev/null || true" 2>/dev/null | tr -d '\n\r')
     log "  $vm: server=${server_active:-unknown} agent=${agent_active:-unknown}"
+    if [[ -z "${EXPECTED_AGENT_NODE[$vm]:-}" ]]; then
+        continue
+    fi
     if [[ "${agent_active:-inactive}" != "active" ]]; then
         warn "$vm cca-agent not running"
+    elif [[ -z "$ACTIVE_AGENT_NODE" ]]; then
+        ACTIVE_AGENT_NODE="$vm"
+    fi
+done
+# An expected agent node with no VM listed has no agent either.
+for agent_node_name in "${AGENT_NODE_NAMES[@]}"; do
+    if [[ -z "${VM_IP_MAP[$agent_node_name]:-}" ]]; then
+        warn "$agent_node_name is in the inventory but not in the vmherd listing"
     fi
 done
 
@@ -330,21 +410,24 @@ done
 log "Check 9: Endpoint reachability"
 if [[ -n "$STATUS_JSON" ]]; then
     networking_count=$(echo "$STATUS_JSON" | jq '.networking | length // 0' 2>/dev/null || echo 0)
-    if [[ "$networking_count" -gt 0 ]]; then
+    if [[ "$networking_count" -gt 0 && -z "$ACTIVE_AGENT_NODE" ]]; then
+        warn "no node with an active agent to send the endpoint requests from"
+    elif [[ "$networking_count" -gt 0 ]]; then
+        log "  Sending requests from $ACTIVE_AGENT_NODE"
         endpoint_failures=0
         while read -r svc_name svc_vip svc_port; do
             if [[ -z "$svc_vip" ]] || [[ "$svc_vip" == "null" ]]; then
                 log "  $svc_name: no VIP assigned, skipping"
                 continue
             fi
-            http_status=$(ssh_vm "$CTRL_NAME" \
+            http_status=$(ssh_vm "$ACTIVE_AGENT_NODE" \
                 "curl -sf -o /dev/null -w '%{http_code}' --connect-timeout 5 http://${svc_vip}:${svc_port}/" \
                 2>/dev/null | tr -d "'\n\r" || true)
             http_status="${http_status:-000}"
             if [[ "$http_status" =~ ^[23] ]]; then
                 log "  $svc_name (${svc_vip}:${svc_port}): HTTP $http_status — ok"
             elif [[ "$http_status" == "000" ]]; then
-                tcp_ok=$(ssh_vm "$CTRL_NAME" \
+                tcp_ok=$(ssh_vm "$ACTIVE_AGENT_NODE" \
                     "timeout 5 bash -c 'echo > /dev/tcp/${svc_vip}/${svc_port}' 2>/dev/null && echo yes || echo no" \
                     2>/dev/null | tr -d '\n\r' || true)
                 if [[ "$tcp_ok" == "yes" ]]; then

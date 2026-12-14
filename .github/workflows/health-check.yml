@@ -5,9 +5,15 @@ on:
     - cron: '18 * * * *'
   workflow_dispatch:
 
+# The check watches the bridged-LAN cluster on y510p, in a group of its own: at
+# most one check waits, and it never cancels or replaces an E2E run (M312).
+concurrency:
+  group: health-check-lan
+  cancel-in-progress: false
+
 jobs:
   health:
-    runs-on: [self-hosted, deploy]
+    runs-on: [self-hosted, e2e]
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -27,4 +33,4 @@ jobs:
           vmherd version
 
       - name: Run health check
-        run: ./test/e2e/health_check.sh
+        run: ./test/e2e/health_check.sh --env lan

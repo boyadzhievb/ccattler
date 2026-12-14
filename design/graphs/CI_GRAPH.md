@@ -9,8 +9,8 @@ Test levels, testbeds and check groups are explained in [TESTING.md](../TESTING.
 | Runner | Host | Labels | Clusters it builds | Notes |
 |---|---|---|---|---|
 | GitHub-hosted | ubuntu-latest | — | none | unit tests, scans, docs |
-| `m4800` | m4800, 192.168.100.71, 31 GB | `deploy` | Deploy cluster: 3 vmherd VMs, 192.168.124.10/.20/.30 | manual Deploy Testbed runs only, plus the hourly health check |
-| `y510p` | testbed-100.77, 16 GB, HDD | `e2e`, `ha` | LAN cluster `vm-lan` (192.168.100.50–52) **or** HA set `vm-ha-lan` (.53–.56), never both | push E2E runs; manual E2E, HA and upgrade runs |
+| `m4800` | m4800, 192.168.100.71, 31 GB | `deploy` | Deploy cluster: 3 vmherd VMs, 192.168.124.10/.20/.30 | manual Deploy Testbed runs only (the hourly health check moved to y510p, M312) |
+| `y510p` | testbed-100.77, 16 GB, HDD | `e2e`, `ha` | LAN cluster `vm-lan` (192.168.100.50–52) **or** HA set `vm-ha-lan` (.53–.56), never both | push E2E runs; manual E2E, HA and upgrade runs; the hourly health check of the LAN cluster |
 
 ## 2. When each workflow runs
 
@@ -25,12 +25,12 @@ Test levels, testbeds and check groups are explained in [TESTING.md](../TESTING.
 | `pages.yml` (website) | yes | — | yes | — | GitHub |
 | `release.yml` (release build and assets) | tag push | — | — | — | GitHub |
 | `dependency-review.yml`, `pr-quality.yml`, `pr-security.yml` | — | yes | — | — | GitHub |
-| **`e2e.yml`** (fast check: whoami on the LAN cluster; manual choice `whoami,wordpress`, M312) | **yes**, code changes only | — | yes | — | **y510p** |
+| **`e2e.yml`** (check on every push: `whoami,wordpress` on the LAN cluster since M312; manual choice menu includes `whoami,wordpress`) | **yes**, code changes only | — | yes | — | **y510p** |
 | `e2e-extended.yml` | — | — | yes | — | y510p |
 | `e2e-ha.yml` (HA checks on `vm-ha-lan`) | — | — | yes | — | y510p |
 | `upgrade-test.yml` (`cluster_test.sh --upgrade`) | — | — | yes | — | y510p |
 | **`deploy-testbed.yml`** (full or narrowed run: Airflow, whoami, multiport, gate-tls, replay) | **no** (since 2026-11-30) | — | **yes** | — | **m4800** |
-| `health-check.yml` (deploy cluster health) | — | — | yes | hourly (`18 * * * *`) | m4800 |
+| `health-check.yml` (LAN cluster health, `health_check.sh --env lan`; group `health-check-lan`; skips when every LAN VM is stopped; M312) | — | — | yes | hourly (`18 * * * *`) | y510p |
 
 "Code changes only" means the push changes something outside `openspec/`, `design/`, `website/` and Markdown files.
 Pushes of only those files start no cluster run.
@@ -39,10 +39,12 @@ Pushes of only those files start no cluster run.
 
 ```
 git push ──► GitHub-hosted: test, auth, security, aws-emulator, codeql, trivy, install, pages
-        └──► y510p: e2e.yml fast check (whoami, LAN cluster)
+        └──► y510p: e2e.yml check (whoami + wordpress, LAN cluster)
 
 by hand ──► m4800: deploy-testbed.yml full run   ← the run that closes a milestone (job summary "full run")
         ──► y510p: e2e-ha.yml / upgrade-test.yml / e2e-extended.yml as needed
+
+hourly ──► y510p: health-check.yml (LAN cluster, own group; skipped when every LAN VM is stopped)
 
 tag push ─► GitHub-hosted: release.yml (assets), install-test (release)
 ```
@@ -58,3 +60,7 @@ tag push ─► GitHub-hosted: release.yml (assets), install-test (release)
 - **2026-11-30 (user decision):** the push run moved from `deploy-testbed.yml` (m4800, fast profile) to `e2e.yml`
   (y510p), so m4800 serves only manual runs. The push-profile code in `test/e2e/select_deploy_checks.sh` and its
   self-test was removed.
+- **2026-12-14 (user decision, M312):** the push default became `whoami,wordpress` (NFS volumes on y510p), and the
+  hourly health check moved from m4800 (`deploy` runner) to y510p (`e2e` runner), checking the LAN cluster with
+  `health_check.sh --env lan` in the concurrency group `health-check-lan` (never cancels an E2E run). It skips with
+  success when every LAN VM is stopped (`test/e2e/health_check_vm_state.sh`).

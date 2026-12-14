@@ -288,28 +288,48 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
     - `e2e_workflow_test.go:318: ... job "health" runs on [self-hosted deploy]; it must not use "deploy"`
     - `e2e_workflow_test.go:323: ... no workflow-level concurrency group`
     - `e2e_workflow_test.go:335: ... cancel-in-progress is <nil>; it must be false`
-- [ ] 5.2 Write the scratch harness `health-check:lan-state-harness` in the session scratchpad (design.md D8).
+- [x] 5.2 Write the scratch harness `health-check:lan-state-harness` in the session scratchpad (design.md D8).
   - It sources the state-decision file and feeds it four sample listings, in the real `vmherd status` columns:
     - all running;
     - all stopped, with `stopped` and `not created`;
     - one stopped;
     - empty.
   - Record it **failing**: the file does not exist yet.
+  - Result (2026-12-14): harness `/tmp/claude-1000/s/938437250137/scratchpad/health_state_harness.sh`, run before
+    the file existed, **failing**: `FAIL: state-decision file missing: .../test/e2e/health_check_vm_state.sh`, exit 1.
 
 ## 6. Part 2: push default and hourly check (lead-developer)
 
-- [ ] 6.1 `.github/workflows/e2e.yml`: the push default becomes `'whoami,wordpress'`; the header comment and the input
+- [x] 6.1 `.github/workflows/e2e.yml`: the push default becomes `'whoami,wordpress'`; the header comment and the input
   description say so (design.md D5). Verify: `TestE2EWorkflowPushDefaultIncludesWordPress` passes, and
   `go test ./integration/ -run TestE2EWorkflow -count=1` passes.
+  - Result: `go test ./integration/ -run 'TestE2EWorkflow|TestHealthCheckRuns' -count=1` passes; e2e.yml:81 now
+    `inputs.workload || 'whoami,wordpress'`; header comment and input description updated.
 - [ ] 6.2 `test/e2e/health_check.sh --env deploy|lan` and its sourced state-decision file (design.md D6). Verify:
   - shellcheck is clean on both files;
   - harness 5.2 gives the D6 result for each of the four listings;
   - the default layout is unchanged: one hand run of `./test/e2e/health_check.sh` on the m4800 deploy cluster
     (as bojan via `ssh bojan@localhost`) gives the same checks and result as before the change.
-- [ ] 6.3 `.github/workflows/health-check.yml`: the job runs on `[self-hosted, e2e]` with `--env lan`, in the
+  - Result: new `test/e2e/health_check_vm_state.sh` (`decide_health_check_vm_state`); `health_check.sh` gets
+    `--env deploy|lan`, expected agent nodes from the inventory `[workers]`, Check 4/8/9 per D6.
+  - `shellcheck -x` on both files: the new file is clean; `health_check.sh` shows only SC2001 (style, pre-existing
+    `sed 's/^/    /'`).
+  - Harness 5.2 after the file exists: `PASS: all running -> 'run' (status 0)`;
+    `PASS: all stopped -> 'skip cca-lan-ctrl cca-lan-worker-1 cca-lan-worker-2' (status 0)`;
+    `PASS: one stopped -> 'stopped cca-lan-worker-1' (status 1)`; `PASS: empty (header only) -> 'empty' (status 1)`;
+    `failures: 0`.
+  - Also run through `health_check.sh --env lan` with a fake `vmherd` on PATH: all stopped (`not created`,
+    `stopped`) exits 0 and appends the skip line to `$GITHUB_STEP_SUMMARY`; unset summary: exits 0, no error;
+    one stopped exits 1 naming it; empty exits 1; `--env bad` exits 1.
+  - **Not done here (main session):** the hand run of `./test/e2e/health_check.sh` on the m4800 deploy cluster.
+    That bullet stays open.
+- [x] 6.3 `.github/workflows/health-check.yml`: the job runs on `[self-hosted, e2e]` with `--env lan`, in the
   concurrency group `health-check-lan` with `cancel-in-progress: false`; the cron and `workflow_dispatch` stay
   (design.md D7). Verify: `TestHealthCheckRunsOnPushClusterRunner` passes.
-- [ ] 6.4 Docs for part 2:
+  - Result: `.github/workflows/health-check.yml` runs on `[self-hosted, e2e]` with `--env lan`, group
+    `health-check-lan`, `cancel-in-progress: false`; cron, dispatch, timeout and vmherd step kept.
+    `TestHealthCheckRunsOnPushClusterRunner` passes.
+- [x] 6.4 Docs for part 2:
   - design/graphs/CI_GRAPH.md: host table, trigger table (`health-check.yml` on `e2e`, the `e2e.yml` push default),
     the flow, and the changes section;
   - design/TESTING.md: the push-run paragraph, the health-check row and its later mention (y510p, `--env lan`, the
@@ -317,6 +337,10 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
 
   Verify: `grep -rn "health" design/graphs/CI_GRAPH.md design/TESTING.md` shows no remaining claim that the hourly
   check runs on m4800 or on the `deploy` runner.
+  - Result: CI_GRAPH.md (host table, trigger table, flow, changes section) and TESTING.md (health-check row, E2E
+    push paragraph, deploy-cluster health paragraph, OAT row, line 294 paragraph) updated;
+    `grep -rn "health" design/graphs/CI_GRAPH.md design/TESTING.md` shows no remaining claim that the hourly check
+    runs on m4800 or `deploy`.
 - [ ] 6.5 Main-session verification after the lead-developer hand-back, as in 3.4:
   1. Run 5.1, harness 5.2, shellcheck and lint.
   2. Read the diff against both added requirements and D6/D7.
