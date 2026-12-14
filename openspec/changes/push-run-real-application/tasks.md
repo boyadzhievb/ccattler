@@ -429,6 +429,20 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
   - Curl errors: `exit status 28` ×7, all during the node-failure test right after `Stopped cca-agent on worker-1`,
     and `exit status 3` ×3. The two measured runs show the same: 28 ×8 and 3 ×3 each.
 - [ ] 7.2 `health-check:lan-scheduled`: one scheduled check on y510p passes. Record its run ID and runner.
+  - Not yet a scheduled run (2026-12-14). GitHub created no scheduled run for the 16:18 or 17:18 UTC slots. The last
+    scheduled run, 49325541562, was created 15:44 UTC for the 15:18 slot, while the job still ran on `deploy`.
+  - Partial evidence: dispatched run **49358589033** (`workflow_dispatch`, commit d71575e3), success, job
+    18:18:50–18:19:24 UTC on runner `y510p`, step `./test/e2e/health_check.sh --env lan`:
+    - Check 1: all three LAN VMs reachable; control plane `cca-lan-ctrl`;
+    - Check 4: `Alive nodes: 2/2`;
+    - Check 5: mariadb 1/1, nginx 2/2, whoami 2/2, wordpress 2/2; Check 6: 7 running, 0 failed;
+    - Check 8: `cca-lan-ctrl: server=active agent=inactive` is logged with no warning; both workers `agent=active`;
+    - Check 9: `Sending requests from cca-lan-worker-1`;
+    - Check 10: worker-1 3/3 and worker-2 4/4 containers; `cca-lan-ctrl: no debug address — skipping`;
+    - `HEALTH CHECK: PASS (0 warnings)`.
+  - Observation, not changed (it predates M312): Check 9 probes only the services listed in the status JSON's
+    `.networking`. Here that is one entry, `mariadb (10.158.0.2:3306): TCP open`, and on m4800 one entry,
+    `metadata-db`. The whoami, nginx and WordPress VIPs are not probed by Check 9.
 - [ ] 7.3 `health-check:lan-agent-down`, by the user on y510p:
   1. Stop `cca-agent` on one LAN worker.
   2. Run the check (by hand or dispatched). It fails and names that worker.
