@@ -245,6 +245,36 @@ Found on 2026-12-14 during M312: the push cluster's agents had no `storage_backe
 User decision 2026-12-16 ("Yes. File M316 …"): a bug milestone of its own, not part of bundle 10, next in the
 queue. To be proposed as an OpenSpec change.
 
+### Phase 317 — SSH Calls Inside Test Loops Skip Services (M317, testbed bug)
+
+Found on 2026-12-16 while looking into the health check's Check 9; verified on the deploy VMs and in run logs.
+- **Seen:** three test loops read their service list from stdin and call `ssh_vm` inside the loop. On VMs,
+  `ssh_vm` is `vmherd ssh`; on bare metal it is plain `ssh`. Neither keeps the SSH call from reading stdin, so
+  the first SSH call swallows the rest of the list and the loop ends.
+  - `test/e2e/health_check.sh:418`: Check 9, endpoint reachability (input from `jq` at :442).
+  - `test/e2e/cluster_test.sh:1217`: VIP reachability and DNS (`<<< "$VIP_SERVICES"` at :1260).
+  - `test/e2e/cluster_test.sh:1298`: HTTP through the VIPs (`<<< "$VIP_SERVICES"` at :1351).
+- **Probe:** a `while read` loop over three items that calls `vmherd ssh <deploy VM> -- true` printed only
+  "reached: first" (2026-12-16, on cca-deploy-ctrl).
+- **In real runs:**
+  - Scheduled health check 49542785645 tested only `mariadb` in Check 9.
+  - Push E2E run 49366563976 checked the VIP of `mariadb` only. Its HTTP check ran only against `nginx` and said
+    "verified (1 services)"; whoami and wordpress were never reached.
+  - M312's closing Deploy Testbed run 49369796679 checked the VIP of `metadata-db` only and its HTTP check only
+    `tls-auto`, yet it logged "All service DNS names resolve correctly from all nodes".
+- **Consequence:** the VIP, DNS and HTTP parts of earlier full Deploy Testbed runs are incomplete evidence. The
+  cross-node whoami test and the WordPress checks are separate steps and still ran.
+- **Wanted (scope set by the user 2026-12-16):**
+  - The three loops are fixed so SSH cannot consume the loop's input, for both `vmherd ssh` and bare-metal `ssh`.
+  - Regression tests prove that every service in each loop is reached, not only that the script exits 0. The SSH
+    test double reads its stdin, reproducing the confirmed mechanism; a stub that never reads stdin is not enough.
+  - The per-service checks and failure reporting stay as they are. A skipped check never counts as a pass.
+  - A real testbed run shows Check 9, VIP reachability and DNS, and HTTP through the VIPs reaching several
+    services.
+
+User decision 2026-12-16 ("Decision: M317 goes directly after M316"): its own milestone, separate from M316. To
+be proposed as an OpenSpec change.
+
 ### Phase 313 — A Stateful Service Can Get Random Instance IDs (M313, bug)
 
 Filed 2026-12-12 (user decision), from M311's replay base run on the deploy cluster (`dev` build of 8e96d3b).
@@ -1445,7 +1475,8 @@ right after M310** (user decision 2026-12-11). **M312 (testbed) goes after M311*
 M311 before M312"). **M313 goes after M249 and M250, before M306–M309** (user decision 2026-12-12), keeping the
 bug-bundle order. **M314 goes after bug bundle 3 (M249, M250), before M306–M309** (user decision 2026-12-14).
 **M316 goes next, before bug bundle 3** (user decision 2026-12-16: a confirmed data-loss path, its own change, not
-in bundle 10).
+in bundle 10). **M317 goes directly after M316** (user decision 2026-12-16: the testbed evidence that closes
+milestones).
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
@@ -1482,6 +1513,7 @@ After the bundles: M264, M302, M300, then M281.
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
 | M316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes | 316 | Bug fix (found 2026-12-14 during M312): an agent started without `--storage-backend` started instances that declare a volume with nothing mounted and no warning, so their data was lost when the container was recreated. Such an instance now does not start on that agent and its status gives the reason; instances without volumes run as before. |
+| M317 — SSH Calls Inside Test Loops Skip Services | 317 | Testbed bug (found 2026-12-16): the health check's endpoint check and the cluster test's VIP, DNS and HTTP checks called SSH inside a loop that read its service list from stdin, so the first SSH call swallowed the list and only the first service was checked, while the run reported every service verified. Every service in each loop is now checked, with a test that proves it. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
 | M313 — A Stateful Service Can Get Random Instance IDs | 313 | Bug fix (found 2026-12-12 in M311's replay run, first seen in M214): a service declared `stateful` could get random instance IDs instead of `{service}-0`, `{service}-1`, … on its first apply; stateful instances now always get ordinal IDs. |
