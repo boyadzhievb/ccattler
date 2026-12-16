@@ -831,8 +831,21 @@ calls for the instance and asserts zero. A test that checks only that the state 
     - Resolved by the user the same day (design.md, "Resolved 2026-12-16"): option A, the lookup by name. Run 3 is
       the check's verification, and the strict match belongs to M326.
   - Done: the check is committed with the lookup by name, and run 3 above is its verification on the deploy VMs.
-- [ ] 8.3.3 Main-session verification of 8.3.1 and 8.3.2, then a patterns re-check (`code-reviewer`) of their diff
+- [x] 8.3.3 Main-session verification of 8.3.1 and 8.3.2, then a patterns re-check (`code-reviewer`) of their diff
   only.
+  - Patterns re-check, 2026-12-16 (code-reviewer, Opus high; no Codex pass, unavailable until 2026-12-18): APPROVE
+    for `git diff 610763f1 3bef17ec`. Report: `/home/bozhan/ccattler-handoff/m316/m316-patterns-recheck.md`.
+    - R1, R2 and R3 are resolved, with no new finding. The reviewer also ran go build, go vet and the targeted
+      tests, shellcheck and the doclen/funclen tools.
+    - Advisories, checked in the code and not acted on (M316 takes no further code changes except for a genuine
+      defect, user decision 2026-12-16):
+      - A1, confirmed: Step 5.19's workload loop is one more copy of a loop that cluster_test.sh already has
+        8 times (lines 205, 757, 770, 1372, 1670, 1843, 1961, 1979), next to the one-line form at :876. It
+        extends an existing duplication; a `workload_selected` helper would replace all of them.
+      - A2, confirmed: another hand-written deadline loop. No shared waiter is loaded at Step 5.19, and none
+        removes the marker on failure.
+      - A3, confirmed: the backend list `"local" or "nfs"` is still written out in two error texts, and one shell
+        doc comment has 5 lines. The 4-line rule is written for Go functions.
   - Main-session verification, 2026-12-16:
     - 8.3.1 (45d840c9):
       - The error texts and the order of the checks are unchanged: the typed constants equal the old literals.
