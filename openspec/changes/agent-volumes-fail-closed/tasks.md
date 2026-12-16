@@ -715,6 +715,49 @@ calls for the instance and asserts zero. A test that checks only that the state 
       It separates exploitable findings from theoretical concerns.
     - Codex: record it as unavailable (usage limit), not as a failed review.
     - Then stop. No push, no release.
+  - Round 2 results (2026-12-16, HEAD 2d2ec1f0; Codex unavailable (usage limit), not a failed review). Reports:
+    scratchpad m316-r2/code-review.md and security-audit.md.
+    - `code-reviewer` (Opus high): PASS, no admitted finding.
+      - Recovery: agent/agent.go:1955–1967.
+      - Idempotency, local-path and NFS: storage/local.go:54–118, storage/nfs.go:97–120.
+      - Error propagation: agent.go:2005 → volume_gate.go:78 → agent.go:795.
+      - No start without a path: the start's lookup reads the path again, agent.go:2079/2100.
+      - Base check: in its own worktree, with agent.go from 46d46f3a, all three new tests fail as recorded.
+      - On HEAD: `go test ./agent/ ./storage/ -count=1` ok, `-race -count=3` on the new tests ok, `go vet` ok.
+      - The known items of 6.3 are not worse than recorded.
+      - Notes, not findings, checked by the main session:
+        - (n1) three stale line numbers in design/graphs/CALL_GRAPH.md: :145 `attachSharedVolumeForInstance` :1731,
+          really :2057, stale before M316; :168 :2077, really :2079; :169 :2098, really :2100. Confirmed; to fix after
+          the user's go.
+        - (n2) NFS reports `SupportsSharedAttach` true, so the exclusive repair runs only on the local-path backend
+          in production. Its NFS guard test covers the shared attach, which repeats every cycle anyway. Confirmed
+          (storage/nfs.go:124). No change.
+    - `security-audit` (Opus high): FINDINGS, one Medium, pre-existing. Nothing exploitable in the M316 diff.
+      - Area 1 (the retry): no finding.
+      - Area 3 (`cca join` output): no finding. Only paths, the node ID, the server URL, the principal and the
+        storage note reach stdout; no token in errors or logs; keys are written at 0600.
+      - Area 2, M316 part: the `--storage-dir` allowlist holds (cmd/cca/agent_storage.go:39–58).
+      - Area 2, whole surface, MEDIUM pre-existing, CONFIRMED by the main session in the code:
+        - The Ansible control-plane roles run `cca init -o /tmp/cca-init` with
+          `creates: /tmp/cca-init/setup.sh`, then run that script as root
+          (deploy/ansible/roles/controlplane/tasks/main.yml:5–17; ha-controlplane/tasks/main.yml per the report).
+        - A local user who creates /tmp/cca-init first can plant setup.sh: init is skipped, and root runs the
+          planted script.
+        - Or they can pre-own the directory and plant files or symlinks: `MkdirAll` keeps an existing directory's
+          mode (cmd/cca/command_init.go:328), and `os.WriteFile` follows symlinks and keeps an existing file's mode
+          (:588). The CA keys then become readable or replaceable.
+        - The auditor reproduced the second path without root.
+        - Not in the M316 diff: the guide uses `-o ~/cca-init` (website/installation.md:390), and M316 does not
+          touch the output path.
+        - Rejected for M316 (not attributable to the diff). It is a confirmed security bug, to be filed as its own
+          milestone; priority is the user's decision.
+      - Theoretical, recorded only:
+        - `--advertise-address`, `--cluster-cidr`, `--vip-cidr` and `--output` reach setup.sh unvalidated; only the
+          operator who runs it as root writes them (D5 reasoning).
+        - The D5 allowlist accepts `/` or /var as `--storage-dir`: an operator mistake, same as before M316.
+        - The join token is visible in ps and shell history: single-use, TTL.
+        - Any node can rewrite another volume's facts (security/rbac.go:154, until M181).
+        - Two nodes race on a free local volume with no CAS: pre-existing, unchanged by the retry.
 - [ ] 8.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
   references. Record each finding as fixed or rejected.
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`,
