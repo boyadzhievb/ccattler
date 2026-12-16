@@ -103,7 +103,7 @@ calls for the instance and asserts zero. A test that checks only that the state 
   2. `TestJoinOutputNamesStorageFlags`: the captured output names `--storage-backend` and `--storage-dir` after the
      agent command.
   - Evidence (lead-developer): refactor commit f3c0e941 (`printJoinedAgentStartInstructions`; same three statements in the same order; `go test ./cmd/cca/ -run Join` ok); `TestJoinOutputNamesStorageFlags` in commit 84b880c8 also pins the old three lines as the output prefix.
-- [ ] 1.8 Commit the tests of 1.1–1.7 alone, after 1.7's refactor commit, and record the result of each on that
+- [x] 1.8 Commit the tests of 1.1–1.7 alone, after 1.7's refactor commit, and record the result of each on that
   commit:
   - test name, FAIL or PASS, and the failure line;
   - a test that passes there is a guard of behaviour that stays. Record it as such, with the reason. Expected
@@ -136,6 +136,25 @@ calls for the instance and asserts zero. A test that checks only that the state 
   - Changes forced on existing tests later: none yet. Known for group 2: `TestLookupVolumeHostMountPathPrefersOwnAttachment`
     (agent_test.go) calls `lookupVolumeHostMountPath`, whose signature D3 changes to `(string, error)`; it must be
     adapted to compile, assertions kept.
+  - Main-session check and decision (2026-12-16, on 6385432f, whose code equals 84b880c8):
+    - Re-ran every test above. Each FAIL and PASS was reproduced as recorded. The commands were the
+      `go test ./agent/ -run '^(…)$' -v` and `go test ./cmd/cca/ -run '^(…)$' -v` groups of the names above.
+    - The four unexpected passes are accepted as guards. Each checks behaviour the specs require and the base
+      already has:
+      - `backend_only`: the agent's existing pair rule;
+      - `without_flags`: "Neither flag given" leaves the unit unchanged;
+      - the two extended attach tests: "With a backend, every declared volume is mounted".
+      My expected-guard list was incomplete; the tests are not changed.
+    - `unknown_backend`: the spec says the error "SHALL name the missing or invalid flag". The flag is
+      `--storage-backend`, as the other two messages already spell it. The test stays as is, and 4.1 changes the
+      message (command_agent.go:150). No existing test asserts the old text.
+    - The adaptation of `TestLookupVolumeHostMountPathPrefersOwnAttachment` is accepted: signature only, assertions
+      kept, recorded here when done.
+    - `TestAgentRefusedVolumeRestartIsNotCounted` sets `nodeAgent.crashLoopBaseDelay` (an agent field, not a
+      global) to 1 ns. Its back-off is over at once, which matches "its crash-loop back-off has passed".
+    - Process slip: commits f3c0e941, 84b880c8 and 6385432f carry a `Claude-Session:` line, against the user's
+      no-trailer rule. My brief said "no commit trailers" without naming that line. History is not rewritten (user
+      rule), and later briefs name the line explicitly.
 
 ## 2. Agent: the volume gate (lead-developer; design.md D1–D3)
 
