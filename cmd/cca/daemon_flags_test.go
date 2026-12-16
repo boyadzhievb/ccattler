@@ -152,6 +152,10 @@ func TestShippedUnitFilesPassOnlyKnownFlags(testContext *testing.T) {
 	}
 	expectedInvocationCount += 1 + 2 + 1 + 1 // install docs: worker agent; Lima: server and agent; one per template
 
+	unitTextBySource["cca init setup script with storage flags"] = generateSetupScriptWithFlags(testContext,
+		"--storage-backend", "local", "--storage-dir", "/var/lib/cca/volumes")
+	expectedInvocationCount += 2 // the second setup script: one server unit, one agent unit
+
 	checkedInvocationCount := 0
 	for sourceName, unitText := range unitTextBySource {
 		invocationsByCommand := extractDaemonInvocations(unitText)

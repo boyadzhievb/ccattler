@@ -597,7 +597,7 @@ func TestTwoAgentsGetDifferentSubnetIPs(t *testing.T) {
 func TestAgentAttachesVolumeBeforeStart(t *testing.T) {
 	factStore := store.NewMemoryStore()
 	defer factStore.Close()
-	simulatorRuntime := runtime.NewSimulatorRuntime()
+	simulatorRuntime := newVolumeGateRuntime()
 	simulatorStorageProvider := storage.NewSimulatorStorageProvider()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -635,6 +635,14 @@ func TestAgentAttachesVolumeBeforeStart(t *testing.T) {
 	volumeNodeFact, _ := factStore.Get(ctx, types.KeyObservedVolumeNode("pgdata"))
 	if string(volumeNodeFact.Value) != "node-1" {
 		t.Errorf("volume node = %s, want node-1", volumeNodeFact.Value)
+	}
+
+	hostMountPath := readFactValue(ctx, factStore, types.KeyObservedVolumeMountPath("pgdata"))
+	if starts := simulatorRuntime.startCount("vol-aaa"); starts != 1 {
+		t.Errorf("runtime Start called %d times, want 1", starts)
+	}
+	if mounts := simulatorRuntime.lastStartedVolumeMounts("vol-aaa"); hostMountPath == "" || mounts[hostMountPath] != "/var/lib/postgresql/data" {
+		t.Errorf("started with mounts %v, want host path %q at /var/lib/postgresql/data", mounts, hostMountPath)
 	}
 }
 
@@ -725,7 +733,7 @@ func TestAgentDetachesVolumeOnStop(t *testing.T) {
 func TestAgentSharedVolumePerInstanceAttachments(t *testing.T) {
 	factStore := store.NewMemoryStore()
 	defer factStore.Close()
-	simulatorRuntime := runtime.NewSimulatorRuntime()
+	simulatorRuntime := newVolumeGateRuntime()
 	nfsProvider, providerError := storage.NewNFSStorageProvider(t.TempDir())
 	if providerError != nil {
 		t.Fatal(providerError)
@@ -769,6 +777,16 @@ func TestAgentSharedVolumePerInstanceAttachments(t *testing.T) {
 		return accessError == nil && string(accessFact.Value) == string(types.VolumeAccessShared) &&
 			string(volumeStateFact.Value) == string(types.VolumeAvailable)
 	})
+
+	for _, instanceID := range []string{"shared-1", "shared-2"} {
+		attachmentFact, _ := factStore.Get(ctx, types.KeyObservedVolumeAttachment("shared-data", "node-1", instanceID))
+		if starts := simulatorRuntime.startCount(instanceID); starts != 1 {
+			t.Errorf("runtime Start called %d times for %s, want 1", starts, instanceID)
+		}
+		if mounts := simulatorRuntime.lastStartedVolumeMounts(instanceID); attachmentFact == nil || mounts[string(attachmentFact.Value)] != "/data" {
+			t.Errorf("%s started with mounts %v, want its attachment host path at /data", instanceID, mounts)
+		}
+	}
 
 	types.DeletePlacement(ctx, factStore, "node-1", "shared-1")
 	waitFor(t, 2*time.Second, "first instance stopped, node still attached for the second", func() bool {
@@ -851,10 +869,12 @@ func TestAgentStartsWithSharedVolumeAttachedElsewhere(t *testing.T) {
 	})
 }
 
-// TestAgentWithoutStorageProviderIgnoresVolumes verifies backward compat:
-// agents without a StorageProvider start instances normally even if volume
-// mounts are declared in the service config.
-func TestAgentWithoutStorageProviderIgnoresVolumes(t *testing.T) {
+// TestAgentWithoutStorageBackendStartsServiceWithoutVolumes verifies that an
+// agent without a StorageProvider starts an instance of a service that
+// declares no volume (spec persistent-volumes, "No backend, no volumes"). The
+// test never declared a volume; the instance with a volume is refused in
+// TestAgentRefusesVolumeInstanceWithoutStorageBackend.
+func TestAgentWithoutStorageBackendStartsServiceWithoutVolumes(t *testing.T) {
 	factStore := store.NewMemoryStore()
 	defer factStore.Close()
 	simulatorRuntime := runtime.NewSimulatorRuntime()
