@@ -786,7 +786,9 @@ calls for the instance and asserts zero. A test that checks only that the state 
       (`for volumeName := range volumeMounts`, 4bdd4350 agent.go:1926). It still converges.
   - User decision 2026-12-16 (design.md "Decisions recorded"): R1–R3 are fixed in M316, A2 stays advisory, and
     the closing evidence gains `deploy-run:volume-survives-recreation`.
-- [ ] 8.3.1 Fix R1, R2 and R3 as recorded above, with no behaviour change. Unit tests, gofmt and golangci-lint pass.
+- [x] 8.3.1 Fix R1, R2 and R3 as recorded above, with no behaviour change. Unit tests, gofmt and golangci-lint pass.
+  Done in 45d840c9: `gofmt -l` empty, `golangci-lint run ./cmd/cca/ ./agent/` 0 issues, `go test ./agent/` ok,
+  `go test ./cmd/cca/` ok (in the CI-style unshare with a tmpfs /etc/ccattler); error texts unchanged.
 - [ ] 8.3.2 Add the check `deploy-run:volume-survives-recreation` (design.md, decision after the patterns review):
   a sourced script under `test/e2e/`, called from `cluster_test.sh` whenever airflow is in the workload set, plus
   its entry in design/TESTING.md and in any graph that lists the deploy steps. Run it on the deploy VMs before it
