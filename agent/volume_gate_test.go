@@ -32,6 +32,9 @@ const (
 	// volumeGateInstanceID is the instance the gate tests place.
 	volumeGateInstanceID = "gate-1"
 
+	// volumeFaultFailForever as a Put count makes every Put of the armed key fail.
+	volumeFaultFailForever = -1
+
 	// volumeGateFlagStorageBackend and volumeGateFlagStorageDirectory are the flags a no-backend reason names.
 	volumeGateFlagStorageBackend   = "--storage-backend"
 	volumeGateFlagStorageDirectory = "--storage-dir"
@@ -113,6 +116,37 @@ type volumeFaultStore struct {
 	countedWriteKey  string     // countedWriteKey is the key whose put operations are counted.
 	countedWrites    int        // countedWrites counts the put operations on countedWriteKey.
 	stopBeforeWrite  string     // stopBeforeWrite is a state key; once, just before the first transaction that puts it, "stopped" is stored there (another component's stop).
+	failedPutKey     string     // failedPutKey is the key whose Put fails while failedPutsLeft is not zero; empty means none.
+	failedPutsLeft   int        // failedPutsLeft is how many more Puts of failedPutKey fail; volumeFaultFailForever means every one.
+}
+
+// failPuts makes the next putCount Puts of key fail with a store error, then succeed; putCount
+// volumeFaultFailForever fails every one.
+func (faultStore *volumeFaultStore) failPuts(key string, putCount int) {
+	faultStore.mutex.Lock()
+	defer faultStore.mutex.Unlock()
+	faultStore.failedPutKey, faultStore.failedPutsLeft = key, putCount
+}
+
+// resetWriteCount sets the count of countedWriteKey puts back to zero.
+func (faultStore *volumeFaultStore) resetWriteCount() {
+	faultStore.mutex.Lock()
+	defer faultStore.mutex.Unlock()
+	faultStore.countedWrites = 0
+}
+
+// Put fails the Puts armed by failPuts, otherwise it stores the value.
+func (faultStore *volumeFaultStore) Put(ctx context.Context, key string, value []byte) (int64, error) {
+	faultStore.mutex.Lock()
+	failed := faultStore.failedPutKey != "" && key == faultStore.failedPutKey && faultStore.failedPutsLeft != 0
+	if failed && faultStore.failedPutsLeft > 0 {
+		faultStore.failedPutsLeft--
+	}
+	faultStore.mutex.Unlock()
+	if failed {
+		return 0, errors.New("store unavailable")
+	}
+	return faultStore.StateStore.Put(ctx, key, value)
 }
 
 // setFaults sets the read faults; empty values switch a fault off.
