@@ -367,6 +367,8 @@
             --ca {{ cca_cert_dir }}/ca.pem \
             --etcd-cert {{ cca_cert_dir }}/node.pem \
             --etcd-key {{ cca_cert_dir }}/node-key.pem \
+            --storage-backend local \
+            --storage-dir /var/lib/cca/volumes \
             --etcd-ca {{ cca_cert_dir }}/ca.pem
           Restart=on-failure
           RestartSec=5

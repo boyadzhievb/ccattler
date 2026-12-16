@@ -856,7 +856,7 @@ observed/volume/{name}/
 ├── state  = attached | available            ← StorageController only (shared)
 └── attachment/{node}/{instance} = mountPath ← owned by that node's agent
 
-agent: instance placed, image ready
+agent: instance placed, image ready   (the volume gate runs first: Flow 40)
   → for each volume the service mounts:
        provider shared:
            AttachVolume(this node) → mountPath
@@ -2210,3 +2210,39 @@ CLI: a stream that ends remotely without a close frame → "stream ended unexpec
   Calls: [graphs/CALL_GRAPH.md](graphs/CALL_GRAPH.md) "Memory Store Transactions and Watch Replay", "etcd Store
   Watch Forwarder", "API Watch Multiplexer" and "Watch consumers"; [graphs/AUTHZ_GRAPH.md](graphs/AUTHZ_GRAPH.md)
   `streamWatchEventsAsSSE`.
+
+## Flow 40: An instance with volumes starts only with them mounted (M316)
+
+**Chain:** `executeReconciliationCycle` → `reconcileInstanceWithoutRunningContainer` → `reconcileDesiredInstance` →
+`checkVolumeStartGate` → `ensureVolumesReadyForStart` → `resolveVolumeMountsForSpec` → `startInstanceAndPublishState`
+(the only `runtime.Start`).
+
+```
+reconcileDesiredInstance (after the config hash, before secrets, pull and init steps)
+  declarations = Scan desired/service/{svc}/volume/       (read once, handed to attach and mount resolution)
+    read error                          → refuse "waiting for volumes: cannot read the service's volume declarations: ..."
+    volumes declared, no storage backend → refuse "waiting for storage: this node's agent has no storage backend
+                                                   (start cca agent with --storage-backend and --storage-dir)"
+  attach (Flow 14) → resolve each host path (attachment fact, else mount_path)
+    no path recorded / read error       → refuse "waiting for volumes: no host path recorded for volume X on this node"
+                                                  / "waiting for volumes: cannot read the host path of volume X: ..."
+  refuse = state stays as it was (pending; crash-loop-backoff for a restart), status_reason written (guarded; an
+           identical value is dropped), one Warn when the reason differs from the last one logged, return false:
+           no start, no restart counted (Flow 33)
+running branch, no backend: one Warn per running instance whose service declares volumes, nothing stopped
+```
+
+- **What must hold:** the runtime is asked to start an instance with volumes only with a backend, with the declarations
+  read, and with every declared volume mapped to a host path. A failed read is never "no volumes". A refusal is retried
+  every cycle and never `failed` (the instance controller would replace it) or `stopped`.
+- **What must NOT happen:** a container started with some or none of its declared volumes; a refused restart counted as
+  a restart; a reason or warning repeated every cycle.
+- **Recovery:** an agent restarted with `--storage-backend` and `--storage-dir` passes the gate; the reason becomes
+  "waiting for volumes", then "starting". Instances without volumes start as before; a failed declaration read
+  delays them too, because they cannot be told apart from instances with volumes.
+- **Running instances** are not stopped. The agent logs one warning each (once per agent process); their next start is
+  refused. The agent prints one startup line when it has no backend.
+- Links: shared attach [Flow 14](#flow-14-shared-volume-attach-readwritemany), home node
+  [Flow 26](#flow-26-node-local-volume-home-node), restart counting
+  [Flow 33](#flow-33-in-place-restart-with-back-off-m233). Behaviour: `openspec/specs/persistent-volumes` (M316).
+  Calls: [graphs/INSTANCE_LIFECYCLE_GRAPH.md](graphs/INSTANCE_LIFECYCLE_GRAPH.md) "reconcileDesiredInstance".

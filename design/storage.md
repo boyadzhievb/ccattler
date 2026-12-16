@@ -94,7 +94,9 @@ The optional `type` field selects the storage backend per volume:
 
 - **`local`** — uses `LocalPathStorageProvider` at `/var/lib/cca/volumes`. The volume is pinned to the node where the instance first runs: the agent records `observed/volume/{name}/home_node`, the scheduler places instances that mount it only on that node, and other agents refuse to attach it (Flow 26). If the home node is down, the instance stays unplaced (`volume_home_node_unavailable`) instead of starting on another node's empty or stale directory. Use for databases that require POSIX fsync/flock semantics (PostgreSQL, MySQL), and accept that they do not fail over.
 - **`nfs`** — uses `NFSStorageProvider` on the NFS mount. Accessible from all nodes.
-- **(empty)** — uses the agent's `--storage-backend` default.
+- **(empty)** — uses the agent's `--storage-backend` (the primary provider). There is no default backend: an agent without `--storage-backend` does not start instances whose service declares a volume, it refuses them with a status reason that names `--storage-backend` and `--storage-dir` ([Flow 40](runtime-invariant-flows.md#flow-40-an-instance-with-volumes-starts-only-with-them-mounted-m316)).
+
+`cca init --storage-backend local|nfs --storage-dir <absolute path>` (both or neither) writes the two flags into the agent unit of its `setup.sh`; without them the unit has none. The directory may contain only letters, digits, `.`, `_`, `-` and `/`, because it goes into a root-run script and a systemd unit line.
 
 When the agent runs with `--storage-backend nfs`, it creates both an NFS provider (primary) and a local provider (fallback at `/var/lib/cca/volumes`). The agent reads the volume's type fact and routes attach/detach operations to the correct provider.
 

@@ -47,6 +47,7 @@ executeReconciliationCycle
 │   │       └── reconcileDesiredInstance         [full startup, see below]
 │   │
 │   └── IF running:
+│       ├── warnRunningInstanceWithoutStorage    [M316 D4, agent/volume_gate.go:70; only without a storageProvider; one Warn per instance with volumes, no write]
 │       ├── replaceContainerOnAnotherImage       [observed image ≠ recorded → stop; next cycle starts it (M241 2e.1)]
 │       ├── detectConfigChange                   [if changed → stop+restart]
 │       ├── reconcileResourceChanges
@@ -85,6 +86,13 @@ executeReconciliationCycle
 ```
 reconcileDesiredInstance(instanceInfo)
 ├── lookupInstanceImageFromStore                 [M241 D1: derived/instance/{id}/image; missing → lookupServiceImageFromStore (logged once); other read error → "" (B5); BAIL if empty]
+├── checkVolumeStartGate                         [M316, Flow 40; agent/volume_gate.go:30; after the config hash, before secrets]
+│   ├── lookupServiceVolumeMountsFromStore  :1892 → (map, error)   [Scan desired/service/{svc}/volume/, read once]
+│   ├── read error → refuseVolumeStart :44 ("waiting for volumes: cannot read the service's volume declarations: …") → BAIL
+│   ├── volumes declared + storageProvider == nil → refuseVolumeStart (noStorageBackendReason) → BAIL
+│   │   └── refuseVolumeStart: Warn once per changed reason (volumeStartRefusals), publishStatusReason (guarded), state unchanged
+│   └── returns declaredVolumes for the attach and mount steps
+│
 ├── prepareInstanceSecretMaterial                [M174, Flow 27; BAIL → waiting-for-secrets]
 │   ├── loadServiceSecretRequirements            [desired grants, connection secrets (collectConnectionSecretNames), image_pull_secret; never secrets/; store error → BAIL, retry]
 │   ├── SecretMaterialStore.ReadInstanceSecrets  [material from this boot → reuse if materialMatchesRequirements]
@@ -128,9 +136,10 @@ reconcileDesiredInstance(instanceInfo)
 │   │   │               └── runtime.ExecInit(image, initSpec)
 │   │   └── clearInitProgress                    [all passed]
 │
-├── IF storageProvider:
-│   ├── publishStatusReason("waiting for volumes")
-│   └── ensureVolumesAttachedForInstance  :1650 [BAIL if false, revoke token]
+├── IF len(declaredVolumes) > 0:
+│   └── ensureVolumesReadyForStart  (volume_gate.go:58) [BAIL if false, revoke token]
+│       ├── publishStatusReason("waiting for volumes")
+│       └── ensureVolumesAttachedForInstance(ctx, instanceInfo, declaredVolumes)  :1935
 │       ├── store.Get(observed/volume/{name}/state)  [missing → wait (BAIL)]
 │       ├── storageProviderForVolume  :1635   [route local vs NFS by type fact]
 │       ├── provider shared (Flow 14) → attachSharedVolumeForInstance :1731
@@ -153,9 +162,11 @@ reconcileDesiredInstance(instanceInfo)
 │
 ├── publishStatusReason("starting")
 ├── buildRuntimeSpecForInstance
-├── IF storageProvider:
-│   └── resolveVolumeMountsForSpec  :1753     [→ Spec.VolumeMounts]
-│       └── lookupVolumeHostMountPath :1777   [own attachment/{node}/{instance}, else mount_path]
+├── resolveVolumeMountsForSpec(…, declaredVolumes, &spec) :2077  [→ Spec.VolumeMounts; returns error]
+│   ├── lookupVolumeHostMountPath :2098 → (string, error)  [own attachment/{node}/{instance}, else mount_path;
+│   │   not found → "no host path recorded for volume X on this node"; read error → "cannot read the host path of volume X: …"]
+│   └── error → revoke token, refuseVolumeStart("waiting for volumes: " + error) → BAIL (no start)
+├── delete volumeStartRefusals[id]
 │   ├── resolveServiceConfigEnvVars
 │   ├── resolveServiceConfigFiles
 │   ├── lookupServiceExposedPortsFromStore
@@ -333,7 +344,13 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `resolveImagePullCredentials` | `reconcileDesiredInstance` |
 | `hasInitSteps` | `reconcileDesiredInstance` |
 | `publishStatusReason` | `reconcileDesiredInstance` (multiple points) |
-| `ensureVolumesAttachedForInstance` | `reconcileDesiredInstance` (if storageProvider) |
+| `checkVolumeStartGate` | `reconcileDesiredInstance` (M316; after the config hash) |
+| `refuseVolumeStart` | `checkVolumeStartGate`, `reconcileDesiredInstance` (mount path unresolved) |
+| `ensureVolumesReadyForStart` | `reconcileDesiredInstance` (if declaredVolumes) |
+| `warnRunningInstanceWithoutStorage` | `executeReconciliationCycle` running branch (no backend; once per instance, volumeWarningsChecked) |
+| `cleanupStaleVolumeGateState` | `executeReconciliationCycle` (cleanup of volumeStartRefusals, volumeWarningsChecked) |
+| `lookupServiceVolumeMountsFromStore` | `checkVolumeStartGate`, `warnRunningInstanceWithoutStorage`, `detachVolumesForInstance` (returns an error since M316; a read error is no longer "no volumes") |
+| `ensureVolumesAttachedForInstance` | `ensureVolumesReadyForStart` |
 | `attachSharedVolumeForInstance` | `ensureVolumesAttachedForInstance` (provider supports shared attach) |
 | `attachExclusiveVolumeForInstance` | `ensureVolumesAttachedForInstance` (exclusive volume available or migrating) |
 | `isExclusiveVolumeOnThisNode` | `ensureVolumesAttachedForInstance` |
@@ -341,7 +358,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `recordVolumeHomeNode` | `attachExclusiveVolumeForInstance` (node-local provider) |
 | `detachVolumesForInstance` | instance stop path; exclusive → DetachVolume + state=available, shared → `detachSharedVolumeForInstance` |
 | `detachSharedVolumeForInstance` | `detachVolumesForInstance` (deletes own attachment; DetachVolume when node has none left) |
-| `resolveVolumeMountsForSpec` | `reconcileDesiredInstance` (if storageProvider, after buildRuntimeSpec) |
+| `resolveVolumeMountsForSpec` | `reconcileDesiredInstance` (after buildRuntimeSpec; returns an error since M316) |
 | `lookupVolumeHostMountPath` | `resolveVolumeMountsForSpec` |
 | `runSingleController` | `Runner.Run` (goroutine per controller) |
 | `runControllerLoop` | `runSingleController` |
@@ -543,7 +560,7 @@ reconcileDesiredInstance
 │   │       └── PERMANENT FAIL: writes InitStepFailed, returns false
 │   └── BAIL: revokes secret token, skips startup
 │
-├── ensureVolumesAttachedForInstance → returns false
+├── ensureVolumesReadyForStart → returns false
 │   └── BAIL: revokes secret token, skips startup
 │
 └── startInstanceAndPublishState

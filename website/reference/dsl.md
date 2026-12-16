@@ -175,6 +175,10 @@ volume pgdata {
 }
 ```
 
+A service mounts it with `volume pgdata /var/lib/postgresql/data`. The node agent that runs the instance needs a storage
+backend (`cca agent --storage-backend local|nfs --storage-dir <path>`, or the same flags on `cca init`). Without one the
+instance does not start: it waits, its status reason names both flags, and instances without volumes are not affected.
+
 ### group
 
 Co-located containers sharing network and volumes.

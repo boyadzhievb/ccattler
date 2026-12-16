@@ -105,7 +105,7 @@ host (CR2-L4).
 | Node enrollment | `EnrollNode` → `signNodeCSR`, `signNodeEtcdClientCSR`; `cca join` → `writeEnrollmentCredentials` | AUTHN_GRAPH "EnrollNode" |
 | Gate certificates | `RouteTLSController.Reconcile` → `gateCertificateNeedsReissue`, `issueSealedGateCertificate` | NETWORK_GRAPH "RouteTLSController" |
 | Gate issuer, single-CA warning, enrollment etcd CA | `resolveGateCertificateIssuer`, `singleCAClusterWarning`, `loadEtcdAccessCertificateAuthority` (cmd/cca/server_cluster_cas.go) | — |
-| Files and units | `executeInitCommand` → `resolveInitCertificateAuthorities`, `buildInitLeafCertificates`; `buildSetupScript` (cmd/cca/command_init.go) | — |
+| Files and units | `executeInitCommand` → `resolveInitCertificateAuthorities`, `buildInitLeafCertificates`; `buildSetupScript` (cmd/cca/command_init.go; takes an `agentStorageConfiguration` and writes `--storage-backend`/`--storage-dir` into the agent unit, M316) | — |
 
 ## 5. Debugging one-liners
 

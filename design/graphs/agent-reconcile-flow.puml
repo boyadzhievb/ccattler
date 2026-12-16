@@ -116,7 +116,8 @@ rectangle "reconcileDesiredInstance" {
   (RegisterInstanceToken) as regtok
   (hasInitSteps) as hasinit
   (executeInitializationSteps) as execinit
-  (ensureVolumesAttachedForInstance) as volumes
+  (checkVolumeStartGate) as volumegate
+  (ensureVolumesReadyForStart) as volumes
   (publishStatusReason) as pubreason
   (buildRuntimeSpecForInstance) as buildspec
   (materializeSecretFiles) as matsecret
@@ -131,7 +132,8 @@ recondesired --> ensureimg
 recondesired --> regtok : if secretAPI
 recondesired --> hasinit
 recondesired --> execinit : if has init steps
-recondesired --> volumes : if storageProvider
+recondesired --> volumegate : after config hash; refuses when no storageProvider or declarations unreadable
+recondesired --> volumes : if volumes declared
 recondesired --> pubreason : "starting"
 recondesired --> buildspec
 recondesired --> matsecret

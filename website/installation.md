@@ -411,6 +411,11 @@ worker hosts to the `cca init` line, for example `--etcd-client-cidr 192.168.1.0
 several networks with commas): `setup.sh` then prints the 2379 rule with that network filled in. Without it,
 `setup.sh` prints the firewalld and ufw commands with a placeholder network.
 
+**Services with volumes on this host?** The agent unit that `setup.sh` writes has no storage backend, so instances
+that declare a volume do not start here. Add `--storage-backend local --storage-dir /var/lib/cca/volumes` (or
+`--storage-backend nfs` with the mounted share's directory) to the `cca init` line: the unit then passes both flags.
+The directory must be an absolute path of letters, digits, `.`, `_`, `-` and `/`.
+
 `cca init` writes three CAs, each for one purpose, and one certificate per process; every file starts with a
 `# CCattler ...` line that says what it is:
 
@@ -508,6 +513,30 @@ Start it, then check from the control-plane host that the worker shows as alive:
 sudo systemctl daemon-reload && sudo systemctl enable --now cca-agent
 sudo cca status        # on the control-plane host
 ```
+
+#### Persistent volumes on this worker
+
+An agent has no storage backend unless you give it one. Without `--storage-backend` and `--storage-dir`, an instance
+whose service declares a `volume` does not start on this worker: it waits, and its status reason (`cca get instances`,
+`cca describe instance`) names both flags. The agent logs one warning for it, and instances without volumes run as
+before. The unit above carries no storage flags for that reason. To run services with volumes here, add one of these
+pairs to the unit's `ExecStart` (before `--dns-upstream`, each line ending in `\`), then `sudo systemctl daemon-reload
+&& sudo systemctl restart cca-agent`:
+
+```ini
+  --storage-backend local \
+  --storage-dir /var/lib/cca/volumes \
+```
+
+```ini
+  --storage-backend nfs \
+  --storage-dir /mnt/nfs/cca-volumes \
+```
+
+For `nfs`, mount the share at that directory first: the agent exits at start when the directory does not exist, and
+systemd restarts it until it does. `cca init` takes the same two flags for the agent unit it writes on a control-plane
+host (`--storage-backend`, `--storage-dir`; both or neither). Data a running instance wrote before storage was
+configured is in its container, not in a volume.
 
 ### 3. Use the CLI without sudo
 

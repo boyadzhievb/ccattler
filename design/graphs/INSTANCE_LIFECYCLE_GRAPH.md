@@ -150,7 +150,7 @@ Scheduler.Reconcile
 
 ### reconcileDesiredInstance → full startup sequence
 ```
-reconcileDesiredInstance(instanceInfo)                        :736
+reconcileDesiredInstance(instanceInfo)                        :752
 ├── lookupInstanceImageFromStore(ctx, instanceInfo)          :1204  [M241 D1]
 │   ├── store.Get(derived/instance/{id}/image)  → the image recorded at creation;
 │   │   used for every start and in-place restart (Flow 33, Flow 34)
@@ -170,6 +170,13 @@ reconcileDesiredInstance(instanceInfo)                        :736
 │
 ├── dropSecretMaterialIfConfigChanged(ctx, id, hash)         :1334  [M236 review]
 │   └── stored observed/instance/{id}/config-hash != hash → secretMaterialStore.RemoveInstance (re-fetch)
+│
+├── checkVolumeStartGate(ctx, instanceInfo)                  agent/volume_gate.go:30  [M316, Flow 40]
+│   ├── lookupServiceVolumeMountsFromStore                   :1892 → (declaredVolumes, error); Scan desired/service/{svc}/volume/
+│   ├── error → refuseVolumeStart :44 "waiting for volumes: cannot read the service's volume declarations: …" → BAIL
+│   ├── volumes declared, storageProvider == nil → refuseVolumeStart "waiting for storage: … --storage-backend … --storage-dir …" → BAIL
+│   └── refuseVolumeStart: state unchanged; publishStatusReason (guarded; identical value dropped); one Warn when the reason
+│       differs from volumeStartRefusals[id]; false → no start, no restart counted (section 12)
 │
 ├── prepareInstanceSecretMaterial(ctx, instanceInfo)          [agent/secret_delivery.go, M174]
 │   ├── no grants / connection secrets / pull secret → proceed
@@ -261,9 +268,10 @@ reconcileDesiredInstance(instanceInfo)                        :736
 │   └── on all steps passed → clearInitProgress(ctx, id)     [init.go:200]
 │       └── DELETE observed/instance/{id}/init-progress
 │
-├── IF storageProvider:
-│   ├── publishStatusReason(ctx, id, "waiting for volumes")
-│   └── ensureVolumesAttachedForInstance(ctx, instanceInfo)
+├── IF len(declaredVolumes) > 0:                             [M316; was: IF storageProvider]
+│   └── ensureVolumesReadyForStart(ctx, instanceInfo, declaredVolumes)   volume_gate.go:58
+│       ├── publishStatusReason(ctx, id, "waiting for volumes")
+│       └── ensureVolumesAttachedForInstance(…, declaredVolumes) :1935
 │       ├── READY → continue
 │       └── NOT READY → revoke token, BAIL
 │           (only an EXCLUSIVE volume attached to another node waits forever;
@@ -277,6 +285,10 @@ reconcileDesiredInstance(instanceInfo)                        :736
 │   ├── lookupServiceExposedPortsFromStore(ctx, service)     :1204
 │   ├── resolveServiceConfigEnvVars(ctx, service)            :1222
 │   └── resolveServiceConfigFiles(ctx, service)              :1243
+│
+├── resolveVolumeMountsForSpec(ctx, instanceInfo, declaredVolumes, &spec) :2077  [M316: returns error]
+│   ├── lookupVolumeHostMountPath :2098 → (path, error); missing path or read error names the volume
+│   └── error → revoke token, refuseVolumeStart("waiting for volumes: …") → BAIL; success → delete volumeStartRefusals[id]
 │
 ├── buildInstanceSecretMounts(ctx, instanceInfo, secretValues)  [Spec.SecretMounts: read-only binds from tmpfs]
 │   └── addConnectionFileMounts → WriteConnectionFile         [connection URLs as files only]

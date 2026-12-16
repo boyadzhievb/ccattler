@@ -286,7 +286,7 @@ RecoveryReport.ToJSON()                             [chaos/recovery_report.go:11
 |---|---|
 | `SimulatorStorageProvider.CreateVolume` | StorageController.Reconcile |
 | `SimulatorStorageProvider.DeleteVolume` | StorageController.Reconcile |
-| `SimulatorStorageProvider.AttachVolume` | Agent (`ensureVolumesAttachedForInstance`) |
+| `SimulatorStorageProvider.AttachVolume` | Agent (`ensureVolumesAttachedForInstance`, called by `ensureVolumesReadyForStart`) |
 | `SimulatorStorageProvider.DetachVolume` | StorageController.Reconcile |
 | `SimulatorStorageProvider.SnapshotVolume` | StatefulVolumeController (before force-detach) |
 | `SimulatorStorageProvider.ForceDetach` | StorageController.Reconcile (unreachable node) |
@@ -316,7 +316,7 @@ StorageProvider.CreateVolume
 
 StorageProvider.AttachVolume
 ├── volume not found → return error
-│   └── Agent: ensureVolumesAttachedForInstance → BAIL (skip instance startup)
+│   └── Agent: ensureVolumesAttachedForInstance (via ensureVolumesReadyForStart, M316) → BAIL (skip instance startup)
 └── attached to different node → return error (ReadWriteOnce providers only)
     └── Agent never reaches this for exclusive volumes: the observed-state gate
         waits first; shared (NFS) providers accept multiple nodes
