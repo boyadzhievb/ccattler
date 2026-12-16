@@ -270,6 +270,9 @@ calls for the instance and asserts zero. A test that checks only that the state 
        volumes on this worker", then `sudo systemctl daemon-reload && sudo systemctl restart cca-agent`; do not
        run `cca init` again (it refuses an existing output directory, and a new one means new CAs).
     - Verify: the main session runs the documented commands on `cca-docs`.
+    - Evidence (lead-developer): both fixes made in `website/installation.md` (commit "M316: installation guide fixes
+      from the real-user check (task 5.2)"); `go test ./cmd/cca/ -run 'TestShippedUnitFilesPassOnlyKnownFlags|TestDocCrossCheck'
+      -count=1` and `go test ./... -run TestDocCrossCheck -count=1` results are in the commit report. Not ticked.
 - [x] 5.3 `website/reference/dsl.md` `### volume`: the agent needs a storage backend, and without one the instance
   waits with a reason. `design/storage.md`:
   - the no-backend behaviour, linking Flow 40;

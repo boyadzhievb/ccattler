@@ -413,8 +413,13 @@ several networks with commas): `setup.sh` then prints the 2379 rule with that ne
 
 **Services with volumes on this host?** The agent unit that `setup.sh` writes has no storage backend, so instances
 that declare a volume do not start here. Add `--storage-backend local --storage-dir /var/lib/cca/volumes` (or
-`--storage-backend nfs` with the mounted share's directory) to the `cca init` line: the unit then passes both flags.
+`--storage-backend nfs` with the mounted share's directory) to the `cca init` line of the first setup: the unit then passes both flags.
 The directory must be an absolute path of letters, digits, `.`, `_`, `-` and `/`.
+
+On a control-plane host that is already set up, add the same two lines to the `ExecStart` of
+`/etc/systemd/system/cca-agent.service`, as in [Persistent volumes on this worker](#persistent-volumes-on-this-worker),
+then run `sudo systemctl daemon-reload && sudo systemctl restart cca-agent`. Do not run `cca init` again: into the
+same output directory it refuses, and a new directory means new CAs.
 
 `cca init` writes three CAs, each for one purpose, and one certificate per process; every file starts with a
 `# CCattler ...` line that says what it is:
@@ -517,8 +522,8 @@ sudo cca status        # on the control-plane host
 #### Persistent volumes on this worker
 
 An agent has no storage backend unless you give it one. Without `--storage-backend` and `--storage-dir`, an instance
-whose service declares a `volume` does not start on this worker: it waits, and its status reason (`cca get instances`,
-`cca describe instance`) names both flags. The agent logs one warning for it, and instances without volumes run as
+whose service declares a `volume` does not start on this worker: it waits. `cca get instances` shows it as `pending`
+with the start of its reason, and `cca describe instance` shows the whole reason, which names both flags. The agent logs one warning for it, and instances without volumes run as
 before. The unit above carries no storage flags for that reason. To run services with volumes here, add one of these
 pairs to the unit's `ExecStart` (before `--dns-upstream`, each line ending in `\`), then `sudo systemctl daemon-reload
 && sudo systemctl restart cca-agent`:
