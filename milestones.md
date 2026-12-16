@@ -284,6 +284,25 @@ Found on 2026-12-16 while looking into the health check's Check 9; verified on t
 User decision 2026-12-16 ("Decision: M317 goes directly after M316"): its own milestone, separate from M316. To
 be proposed as an OpenSpec change.
 
+### Phase 319 — An Instance Shows `pulling` Long After Its Image Pull (M319, bug)
+
+Found on 2026-12-16 during M316's apply (task 2.2). The test `TestAgentRefusesStartWhenVolumeMountPathUnresolved`
+showed it; the rest comes from reading the code.
+- **Seen:** `ensureImageAvailable` writes the state `pulling` before an image pull (agent/agent.go:858). After a
+  successful pull, `clearPullStatusFromStore` (:914) deletes only `observed/instance/{id}/pull_status`. The next
+  state write is `starting`, in `startInstanceAndPublishState`.
+- **Consequence:** an instance held by a step after its pull stays `pulling` for as long as the hold lasts. The
+  steps that hold it are init steps, the volume attach, a secret-mount error, and M316's mount-path refusal. Its
+  status reason names the real cause. Init steps write no state of their own.
+- **Not affected:** no controller replaces an instance for staying `pulling` (`types/state.go`,
+  `controllers/job.go:266`).
+- **Wanted:** to be scoped with the user. Start with a diagnosis of the instance lifecycle from the end of the pull
+  to the start, and tests for each step that can hold the start.
+
+User decision 2026-12-16 ("File the stale `pulling` state as a separate milestone … after M317"): its own
+milestone. M316 does not change the start order (design.md of `agent-volumes-fail-closed`). The user named M318,
+which bundle 7 already holds. To be proposed as an OpenSpec change.
+
 ### Phase 313 — A Stateful Service Can Get Random Instance IDs (M313, bug)
 
 Filed 2026-12-12 (user decision), from M311's replay base run on the deploy cluster (`dev` build of 8e96d3b).
@@ -1506,7 +1525,7 @@ M311 before M312"). **M313 goes after M249 and M250, before M306–M309** (user 
 bug-bundle order. **M314 goes after bug bundle 3 (M249, M250), before M306–M309** (user decision 2026-12-14).
 **M316 goes next, before bug bundle 3** (user decision 2026-12-16: a confirmed data-loss path, its own change, not
 in bundle 10). **M317 goes directly after M316** (user decision 2026-12-16: the testbed evidence that closes
-milestones).
+milestones). **M319 goes after M317** (user decision 2026-12-16).
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
@@ -1545,6 +1564,7 @@ After the bundles: M264, M302, M300, then M281.
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
 | M316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes | 316 | Bug fix (found 2026-12-14 during M312): an agent started without `--storage-backend` started instances that declare a volume with nothing mounted and no warning, so their data was lost when the container was recreated. **BREAKING:** such an instance now does not start on that agent. Its status reason names the missing flags, the agent logs it, and it starts once the agent has a backend. The start also waits, instead of running without the mount, when the volume declarations cannot be read or a volume's host path cannot be resolved. Instances without volumes run as before. Migration: give the agent `--storage-backend` (`local` or `nfs`) and `--storage-dir <path>`, either through the new `cca init` flags of the same names (a pair, no default) or in the agent unit you manage. Running instances are not stopped, and the agent logs a warning naming each one. Their next start is refused until storage is configured, and data they wrote so far is in the container, not in the volume. `cca agent --storage-dir` without `--storage-backend` is now refused. |
 | M317 — SSH Calls Inside Test Loops Skip Services | 317 | Testbed bug (found 2026-12-16): the health check's endpoint check and the cluster test's VIP, DNS and HTTP checks called SSH inside a loop that read its service list from stdin, so the first SSH call swallowed the list and only the first service was checked, while the run reported every service verified. Every service in each loop is now checked, with a test that proves it. |
+| M319 — An Instance Shows `pulling` Long After Its Image Pull | 319 | Bug fix (found 2026-12-16 during M316): after a successful image pull, an instance held by a later step (init steps, the volume attach, a secret-mount error, a refused volume mount) kept the state `pulling` until it started, while its status reason named the real cause. The state now reflects the step that holds the start. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
 | M313 — A Stateful Service Can Get Random Instance IDs | 313 | Bug fix (found 2026-12-12 in M311's replay run, first seen in M214): a service declared `stateful` could get random instance IDs instead of `{service}-0`, `{service}-1`, … on its first apply; stateful instances now always get ordinal IDs. |

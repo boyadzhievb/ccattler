@@ -262,3 +262,18 @@ No new keys. No controller changes.
     - where the init-exec volume finding is filed;
     - whether a test enforces `startInstanceAndPublishState` as the only start site;
     - whether a Deploy Testbed check proves that a volume is mounted inside the container.
+- **2026-12-16, the user, during apply ("Decision: B"), on task 2.2:** a refusal after the image pull found the
+  state `pulling`, not `pending`. The pull writes `pulling` (agent.go:858), and nothing resets it before the start.
+  The spec's "leave the instance's state as it was" means the following, quoted from the user:
+  > A storage-related refusal does not change the instance's lifecycle state. It must not set the instance to
+  > failed or stopped. The refusal reason remains visible and the instance remains eligible for reconciliation
+  > when the condition is resolved.
+  - `TestAgentRefusesStartWhenVolumeMountPathUnresolved` keeps zero starts and the reason check, and asserts that
+    the state stays `pulling`, the state the flow wrote before the refusal. It is not loosened to "not `running`,
+    `failed` or `stopped`".
+  - The no-backend tests keep asserting `pending`. Their refusal comes before the pull.
+  - Rejected:
+    - A. Reset the state to `pending` on a refusal: extra writes and state churn, worst with pull policy `always`.
+    - C. Attach and resolve the volumes before the pull: it changes the start order of every volume instance.
+  - The stale `pulling` state is its own bug, filed as M319 after M317. The user named M318, which bundle 7
+    already holds.
