@@ -256,9 +256,15 @@ func executeJoinCommand(parsedConfig joinCommandConfig) {
 	saveServerAddressConfig(parsedConfig.serverAddress)
 
 	fmt.Printf("Enrolled as %s\n", enrollmentResponse.Principal)
+	printJoinedAgentStartInstructions(parsedConfig.nodeID, credentialPaths)
+}
+
+// printJoinedAgentStartInstructions prints the blank line, the heading and the
+// agent start command that cca join shows after a successful enrolment.
+func printJoinedAgentStartInstructions(nodeID string, credentialPaths joinedCredentialPaths) {
 	fmt.Println()
 	fmt.Println("Start the agent with:")
-	fmt.Printf("  %s\n", buildJoinedAgentStartCommand(parsedConfig.nodeID, credentialPaths))
+	fmt.Printf("  %s\n", buildJoinedAgentStartCommand(nodeID, credentialPaths))
 }
 
 // buildJoinEnrollmentRequest generates the node identity key and, separately,
