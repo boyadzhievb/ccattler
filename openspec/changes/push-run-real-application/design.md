@@ -110,7 +110,9 @@ steps first. A script can follow once the steps are known.
 of after it. `wordpress_answer` takes that node as the sender for both the VIP request and the gate request. No agent
 node means the check fails with its existing message. The sender changes from the control node to an agent node
 everywhere. On the deploy cluster the control node runs an agent, so the closing Deploy Testbed run (with
-`wordpress`) shows that layout still passes.
+`wordpress`) shows that layout still passes. **Changed during apply (2026-12-16, the user, "B"):** the closing run
+ran without `wordpress`, so the WordPress checks are not covered on the deploy layout (see "Decisions recorded
+during apply").
 
 Alternative: **send the VIP request from the control node where it runs an agent and from a worker otherwise.**
 Rejected: two paths for one check, with nothing gained.
@@ -275,3 +277,21 @@ user decision built into the tasks, not an open question.
 
     WordPress adds about 3m40s to 4m20s, slightly above the 2–4 minutes estimated under Risks.
   - Consequence: part 2 (groups 5–7) goes ahead as planned in D5–D8. The job's 45-minute timeout stays (D5).
+- **2026-12-16, the user ("B"): D4's closing run runs without `wordpress`; task 8.4 closes on full run
+  49369796679.**
+  - Reason: full run 49372633983 with `airflow,whoami,whoami-multiport,gate-tls,wordpress` could not converge.
+    The three deploy VMs (2 CPUs, 4096 MB each) have no room for nginx ×2 and one WordPress instance next to the
+    default workloads, so those instances stay `pending` (task 8.4 has the scheduler figures).
+  - Options offered:
+    - A (recommended by the main session): raise the deploy VMs to 3 CPUs / 6 GB. vmherd cannot resize, so the
+      VMs would be rebuilt once (`vmherd reload`), then a new full run with `wordpress`.
+    - B: close on the full default run and record the gap.
+
+    The user chose B.
+  - Consequences:
+    - Not covered: the WordPress checks on a cluster whose control node runs an agent. The push cluster (control
+      node without an agent) is covered by every push run, starting with 7.1.
+    - The spec is unchanged. "WordPress deployed" is not limited to one cluster, and "WordPress on the push
+      cluster" is covered.
+    - On the current deploy VMs, the Deploy Testbed menu choice that adds `wordpress` to the default workloads
+      cannot converge. Recorded only; no change made.

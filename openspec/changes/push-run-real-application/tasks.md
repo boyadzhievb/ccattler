@@ -545,8 +545,16 @@ here (design.md D8): committed earlier, a red test would keep `go test ./...` re
       - at bacd18f6: all three M312 tests fail (:176 menu, :292 push default, :314/:317/:322/:334 health check);
       - at 421dc295: the two part 2 tests fail at the same lines.
   - Findings 2 and 3: recorded only (user go above).
-- [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule), with `wordpress` among its workloads (design.md D4).
+- [x] 8.4 Closing run: a full Deploy Testbed run (M231 rule), with `wordpress` among its workloads (design.md D4).
   Its job summary says `full run`. Record its run ID and the WordPress result on the deploy layout.
+  - **Closed 2026-12-16 on run 49369796679, without `wordpress` (the user, "B"; design.md "Decisions recorded
+    during apply").**
+    - That run is the full run on e885d552: success, `run_kind=full`, no check skipped, replay 51 / 0 / 0
+      (details below).
+    - The commits after e885d552 only change records: bbe517f2, ced2cf77 and 558f908f touch only tasks.md and
+      milestones.md.
+    - The WordPress result on the deploy layout is not recorded: the deploy cluster has no room for it (run
+      49372633983 below). That case is not covered.
   - Run 49366664827 (workflow_dispatch, eb7cddd9, 2026-12-14 18:58–19:11 UTC): success. `run_kind=full`, no check
     skipped, replay 51 passed / 0 failed / 0 skipped. **Does not close 8.4:** its workload input was the default
     `airflow,whoami,whoami-multiport,gate-tls`, without `wordpress`, and the log has no WordPress line. A full run
