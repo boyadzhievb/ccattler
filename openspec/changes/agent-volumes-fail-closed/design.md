@@ -389,3 +389,18 @@ No new keys. No controller changes.
     user before choosing another trigger.
   - Correction: task 8.4 said the airflow volumes are on the NFS backend. They are `type local`. whoami's and
     wordpress's volumes use the NFS backend.
+- **2026-12-16, the user, after run 2 of the new check (tasks.md 8.3.2; "File M326 and change the check to look up
+  by volume name"):**
+  - Found: after `cca restart`, the replacement kept the bind mount and data, but the volume record said
+    `available` and named the stopped instance. This is pre-existing and not in M316's diff. It is filed as M326.
+  - The check looks the volume up by name:
+    - An exclusive volume: its recorded node and host path.
+    - A shared volume: the attachment of the checked instance.
+    - The container is read on the instance's node, and that node must equal the recorded node.
+  - It still proves the actual bind mount before and after recreation and the data read back in the new container
+    (the user's 8.4 condition).
+  - It no longer requires the record to name the new instance. That strict part moves to M326's regression test,
+    and M326 restores it in the deploy check.
+  - The spec scenario's wording ("a bind mount whose source is the volume's recorded host path") already fits, so
+    the spec is unchanged.
+  - M326's queue position (after M320) was proposed by the main session and awaits the user's confirmation.

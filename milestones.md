@@ -327,6 +327,37 @@ Found on 2026-12-16 in the main session's check of M316 task 2.5. Verified in th
 User decision 2026-12-16 ("Approved on all four decisions … do not reopen it for the additional recovery case"):
 its own milestone, kept separate from M316. To be proposed as an OpenSpec change.
 
+### Phase 326 — A Restarted Instance Leaves Its Volume Marked Available While In Use (M326, bug)
+
+Found on 2026-12-16 by M316's new check `deploy-run:volume-survives-recreation`, on the deploy cluster (an older
+`dev` build; the code paths are unchanged on master). Evidence: M316 tasks.md 8.3.2, log
+`/home/bozhan/ccattler-handoff/m316/volume-check-run2.log`.
+- **Seen:** `cca restart` on airflow's `redis` instance (exclusive local volume `redisdata`). The replacement
+  `b4bdb5a1c1` started on the same node, with `/data` bound to the volume's host path and the data intact. But
+  `cca get volumes` then showed `redisdata` with state `available`, still naming the stopped instance `20868ddb18`.
+- **Cause, from the worker's agent log and the code:**
+  - The replacement started first (19:58:46.433). The volume was still recorded as attached to this node with a host
+    path, so the agent skipped the attach (agent/agent.go:1955–1959), and the record kept the old instance.
+  - About 0.4 s later the old container's removal ran `detachVolumesForInstance` (agent/agent.go:2136, called at
+    :1113). For an exclusive volume it detaches and writes state `available`, without checking whether another
+    instance on the node still uses the volume.
+- **Who is affected:** any restart or rollout of an instance with an exclusive volume whose replacement lands on the
+  same node before the old one is removed. Start-new-then-stop-old does this by design.
+- **Impact:**
+  - `cca get volumes` misreports an in-use volume as available and names a stopped instance.
+  - From the code, not tested: a volume recorded as available can be attached by a second instance on the same node,
+    so two containers would write to one exclusive volume.
+- **Not M316's:** the attach skip and the detach are both at base 4bdd4350, and M316 changed neither for this case.
+- **Wanted:**
+  - After a replacement, the record names the running instance and keeps the state `attached`.
+  - The detach of a stopped instance leaves a volume alone while another instance on the node still uses it.
+  - A regression test reproduces the order (replacement starts, then the old instance is removed) and asserts the
+    record.
+  - The deploy check gets back its strict part: the record names the new instance.
+
+User decision 2026-12-16 ("File M326 and change the check to look up by volume name"): its own milestone. M316's
+check looks the volume up by name until M326 restores the instance match. To be proposed as an OpenSpec change.
+
 ### Phase 321 — The Ansible Control-Plane Roles Run a Root Script From a Shared Temporary Path (M321, security bug)
 
 Found on 2026-12-16 by M316's round-2 security audit (Opus high), and confirmed in the code by the main session.
@@ -1645,7 +1676,8 @@ M320. **M321 and M322 go together after M319, before bug bundle 3** (user decisi
 priority, the two kept separately identifiable; the position proposed by the main session was confirmed by the user
 the same day). M323, M324 and M325 were filed on 2026-12-16 (user decisions after M316's review round 1). They go
 after bundle 11 until the user sets their priority (order confirmed by the user 2026-12-16); M325 is low priority,
-after M323 and M324.
+after M323 and M324. **M326 goes after M320** (filed 2026-12-16 by user decision: a volume bookkeeping bug next to
+M320's; the position was proposed by the main session and awaits the user's confirmation).
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
@@ -1684,6 +1716,7 @@ After the bundles: M323, M324 and M325 (priority open), then M264, M302, M300, t
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
 | M316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes | 316 | Bug fix (found 2026-12-14 during M312): an agent started without `--storage-backend` started instances that declare a volume with nothing mounted and no warning, so their data was lost when the container was recreated. **BREAKING:** such an instance now does not start on that agent. Its status reason names the missing flags, the agent logs it, and it starts once the agent has a backend. The start also waits, instead of running without the mount, when the volume declarations cannot be read or a volume's host path cannot be resolved. Instances without volumes run as before. Migration: give the agent `--storage-backend` (`local` or `nfs`) and `--storage-dir <path>`, either through the new `cca init` flags of the same names (a pair, no default) or in the agent unit you manage. Configure storage before restarting the agent: an orderly agent stop ends its containers, and without a backend the instances with volumes do not start again and show `pending` with that reason. A container that survived an unclean agent failure keeps running, and the agent logs a warning naming it. Data written so far is in the container, not in the volume. `cca agent --storage-dir` without `--storage-backend` is now refused. |
 | M320 — A Volume Recorded as Attached to No Node Is Never Usable Again | 320 | Bug fix (found 2026-12-16 during M316): when the agent's attach of an exclusive volume stopped after saving the state `attached` but before saving its node (a failed store write or an agent crash), the volume read as attached to no node. The agent waited for it and the storage controller skipped it, so its instance stayed `pending` until the store was repaired by hand. The agent now recovers such a volume by itself. |
+| M326 — A Restarted Instance Leaves Its Volume Marked Available While In Use | 326 | Bug fix (found 2026-12-16 by M316's volume recreation check): after `cca restart` or a rollout of an instance with an exclusive volume, when the replacement started on the same node before the old instance was removed, removing the old instance marked the volume `available`. `cca get volumes` then showed an in-use volume as available and named the stopped instance. The volume now stays attached to the running instance. |
 | M317 — SSH Calls Inside Test Loops Skip Services | 317 | Testbed bug (found 2026-12-16): the health check's endpoint check and the cluster test's VIP, DNS and HTTP checks called SSH inside a loop that read its service list from stdin, so the first SSH call swallowed the list and only the first service was checked, while the run reported every service verified. Every service in each loop is now checked, with a test that proves it. |
 | M319 — An Instance Shows `pulling` Long After Its Image Pull | 319 | Bug fix (found 2026-12-16 during M316): after a successful image pull, an instance held by a later step (init steps, the volume attach, a secret-mount error, a refused volume mount) kept the state `pulling` until it started, while its status reason named the real cause. The state now reflects the step that holds the start. |
 | M321 — The Ansible Control-Plane Roles Run a Root Script From a Shared Temporary Path | 321 | Security fix (found by the M316 security audit, 2026-12-16): the Ansible control-plane roles ran `cca init -o /tmp/cca-init` and then ran `/tmp/cca-init/setup.sh` as root, skipping the init when that file already existed. A local user who created that directory first could get a script of their choice run as root, or read or replace the cluster CA keys. The output directory is now created safely, its owner and permissions are checked, and a file someone else left there is never run. |
