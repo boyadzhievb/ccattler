@@ -243,7 +243,16 @@ Found on 2026-12-14 during M312: the push cluster's agents had no `storage_backe
   - whether `cca init` offers a backend.
 
 User decision 2026-12-16 ("Yes. File M316 …"): a bug milestone of its own, not part of bundle 10, next in the
-queue. To be proposed as an OpenSpec change.
+queue.
+
+OpenSpec change: [openspec/changes/agent-volumes-fail-closed/](openspec/changes/agent-volumes-fail-closed/), with
+the checklist in its `tasks.md`. User decisions 2026-12-16 (D1–D4 with an addition to D4; the proposal summary
+approved with "Yes"):
+- D1: the changelog marks it BREAKING, with a migration note.
+- D2: `cca init --storage-backend local|nfs --storage-dir <path>`, as a pair, with no default backend.
+- D3: an instance with volumes starts only when every volume is resolved and mounted. Store and mount errors are
+  never turned into "no volumes". A refusal is retryable and visible in the status reason.
+- D4: running instances are not stopped. The agent logs one warning for each one, and their next start is refused.
 
 ### Phase 317 — SSH Calls Inside Test Loops Skip Services (M317, testbed bug)
 
@@ -1534,7 +1543,7 @@ After the bundles: M264, M302, M300, then M281.
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
-| M316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes | 316 | Bug fix (found 2026-12-14 during M312): an agent started without `--storage-backend` started instances that declare a volume with nothing mounted and no warning, so their data was lost when the container was recreated. Such an instance now does not start on that agent and its status gives the reason; instances without volumes run as before. |
+| M316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes | 316 | Bug fix (found 2026-12-14 during M312): an agent started without `--storage-backend` started instances that declare a volume with nothing mounted and no warning, so their data was lost when the container was recreated. **BREAKING:** such an instance now does not start on that agent. Its status reason names the missing flags, the agent logs it, and it starts once the agent has a backend. The start also waits, instead of running without the mount, when the volume declarations cannot be read or a volume's host path cannot be resolved. Instances without volumes run as before. Migration: give the agent `--storage-backend` (`local` or `nfs`) and `--storage-dir <path>`, either through the new `cca init` flags of the same names (a pair, no default) or in the agent unit you manage. Running instances are not stopped, and the agent logs a warning naming each one. Their next start is refused until storage is configured, and data they wrote so far is in the container, not in the volume. `cca agent --storage-dir` without `--storage-backend` is now refused. |
 | M317 — SSH Calls Inside Test Loops Skip Services | 317 | Testbed bug (found 2026-12-16): the health check's endpoint check and the cluster test's VIP, DNS and HTTP checks called SSH inside a loop that read its service list from stdin, so the first SSH call swallowed the list and only the first service was checked, while the run reported every service verified. Every service in each loop is now checked, with a test that proves it. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |

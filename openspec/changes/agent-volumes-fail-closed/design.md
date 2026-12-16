@@ -1,0 +1,264 @@
+# Design: M316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes
+
+## Context
+
+See proposal.md, "Why". Requirements: `specs/persistent-volumes/spec.md` and `specs/host-setup/spec.md`.
+
+The start path today, in `reconcileDesiredInstance` (agent/agent.go:744; graph: CALL_GRAPH.md "reconcileDesiredInstance
+→ full instance startup sequence", INSTANCE_LIFECYCLE_GRAPH.md section 3):
+
+```
+image → config hash → secrets → image pull → legacy token → init steps
+  → [storageProvider != nil] "waiting for volumes" + ensureVolumesAttachedForInstance   (Scan #1 of the declarations)
+  → "starting" → buildRuntimeSpecForInstance → secret mounts
+  → [storageProvider != nil] resolveVolumeMountsForSpec                                  (Scan #2, Warn + skip)
+  → startInstanceAndPublishState
+```
+
+`lookupServiceVolumeMountsFromStore` (agent.go:1881) returns nil on a Scan error. `resolveVolumeMountsForSpec`
+(agent.go:2066) skips a volume whose host path is "". Declarations exist only under
+`desired/service/{svc}/volume/{name}` = container path. Nothing else in the store says that a service has volumes.
+
+The agent starts a container in exactly one place: `runtime.Start` in `startInstanceAndPublishState` (agent.go:946).
+Its only caller is `reconcileDesiredInstance` (:814). A restart after an exit, or the replacement after an image or
+config change (`replaceContainerOnAnotherImage`, `detectConfigChange`, which stop the old container), reaches the
+runtime through that one path too. A gate in `reconcileDesiredInstance` therefore covers every start.
+
+Any bail-out returns false. `reconcileInstanceWithoutRunningContainer` then neither counts a restart nor changes the
+state, and the bail-out's own reason stays visible (INSTANCE_LIFECYCLE_GRAPH.md :750–765). M316 uses that path.
+
+## Goals / Non-Goals
+
+**Goals:**
+- One place decides whether an instance may be started with respect to volumes. It decides before any work with
+  side effects: secret delivery, image pull, init steps.
+- Attach and mount resolution use the same declaration list, read once per start attempt.
+- No new state, store key or controller change.
+
+**Non-Goals:**
+- Changing what "waiting for volumes" means when a backend is present: a volume that is not available, or an
+  exclusive volume held by another node. It keeps its current behaviour and per-cycle reason write.
+- Volumes in the config hash. Adding a volume to a running service still does not restart it (pre-existing).
+- Retrying a detach whose declaration read failed (pre-existing; see Risks).
+
+## Decisions
+
+### D1. The volume gate runs early, once, and hands its list on
+
+`reconcileDesiredInstance` reads the declarations right after the config hash (agent.go:752) and before
+`prepareInstanceSecretMaterial`:
+
+```
+declaredVolumes, readError := lookupServiceVolumeMountsFromStore(service)        // (map, error)
+readError != nil                          → refuse("cannot read the service's volume declarations: <err>")
+len(declaredVolumes) > 0 && no backend    → refuse(noStorageBackendReason)
+otherwise                                 → clear the refusal entry; go on
+```
+
+The map is passed to `ensureVolumesAttachedForInstance` and `resolveVolumeMountsForSpec`, which no longer read it
+themselves. The `storageProvider != nil` conditions at :782 and :808 become `len(declaredVolumes) > 0`. A
+non-empty list implies a backend once the gate has passed.
+
+- **Why before secrets and pulls:** an instance that cannot start should not fetch secret material, pull a large
+  image or run init exec steps. Init steps can have side effects, such as a schema migration.
+- **Why after the config hash:** the hash must be taken before anything the container is built from is read (Flow
+  33, "PUT config-hash = hash the start was built from"). Declarations are not hashed, so reading them after it
+  changes nothing.
+- **Alternative: keep the check at the existing volume step, after init.** Rejected. It runs secret delivery,
+  pulls and init steps for every refused cycle.
+- **Alternative: one Scan of all of `desired/service/{svc}/`.** Rejected. It changes every other lookup; out of scope.
+
+### D2. A refusal is a status reason, not a state
+
+`refuseVolumeStart(instanceInfo, reason)`:
+- compares the reason with `volumeStartRefusals[instanceID]`, a new per-instance map;
+- when the reason differs, logs one Warn (agent, instance, service, volumes, reason) and writes the reason with
+  `publishStatusReason` (guarded);
+- records the reason only when the guarded write succeeded;
+- returns false.
+
+When the gate passes, the entry is deleted. Entries of instances no longer placed are removed in the cycle's
+cleanup, next to `imagePullBackoffs` and `initStepBackoffs`.
+
+- **State stays as it was**, which is `pending` for a new instance and `crash-loop-backoff` for a refused restart.
+  `failed` would make the instance controller replace it (spec: "A refused start is retryable"). `stopped` would make
+  `findInstancesPlacedOnThisNode` skip it forever.
+- **Alternative: a new state `waiting-for-volumes`,** like `waiting-for-secrets`. Rejected for this bug. A typed
+  state reaches the CLI, the API, readiness and the rollout and instance controllers. The user asked for visibility
+  through the status reason (D3).
+- **Reason texts** (exact, so the tests and the .103 check can match them):
+  - `waiting for storage: this node's agent has no storage backend (start cca agent with --storage-backend and
+    --storage-dir)`;
+  - `waiting for volumes: cannot read the service's volume declarations: <error>`;
+  - `waiting for volumes: no host path recorded for volume <name> on this node`;
+  - `waiting for volumes: cannot read the host path of volume <name>: <error>`.
+
+### D3. Errors are returned, never turned into "nothing"
+
+- `lookupServiceVolumeMountsFromStore(ctx, service) (map[string]string, error)`: a Scan error is returned; no facts
+  gives `(nil, nil)`.
+- `lookupVolumeHostMountPath(ctx, volume, instance) (string, error)`, checked in this order:
+  1. the shared attachment fact; a value is returned;
+  2. a not-found, or an empty value, falls through to the exclusive `mount_path`;
+  3. any other read error is returned;
+  4. a missing `mount_path` returns an error that names the volume.
+- `resolveVolumeMountsForSpec(..., declaredVolumes, *spec) error`: it returns the first error, so the gate (D2)
+  refuses the start with that reason. The Warn + `continue` at agent.go:2075 is removed.
+- `detachVolumesForInstance` gets the new signature. On a read error it logs a Warn naming the instance and returns.
+  Today it detaches nothing, silently, so only the log line is new (see Risks).
+
+### D4. Running instances: one warning each, from the running branch
+
+In `executeReconciliationCycle`'s running branch, only when `storageProvider == nil`,
+`warnRunningInstanceWithoutStorage(instanceInfo)` works as follows:
+- an instance already in `volumeWarningsChecked` is skipped;
+- otherwise it reads the declarations:
+  - on a read error it returns, and the next cycle tries again;
+  - with no volumes the instance is marked checked;
+  - with volumes it logs one Warn naming the instance, its service, the volumes and "its next start will be
+    refused", and marks the instance checked.
+
+It writes nothing. Entries are cleaned with the other per-instance maps.
+
+- **Alternative: check every cycle.** Rejected. It costs one Scan per running instance per second on every agent
+  without a backend.
+- **Startup line:** with no backend, `configureAgentStorageProvider` prints `Agent <id>: no storage backend:
+  instances whose service declares a volume do not start on this node (set --storage-backend and --storage-dir)`.
+  `TestAgentStorageStartupLine` captures the output of `configureAgentStorageProvider` itself, so it compiles and
+  fails on the base. The code comment "volumes declared in .cca files are ignored" goes.
+
+### D5. Configuration surfaces
+
+- **`cca agent`:** `validateAgentCommandConfig` adds `--storage-dir` without `--storage-backend` → error
+  "--storage-backend is required when --storage-dir is set" (A1). The existing backend-without-directory rule stays.
+- **`cca init`:**
+  - `--storage-backend` and `--storage-dir` are parsed and validated in `parseInitCommandArgs`, before
+    `executeInitCommand` writes anything. The rules: a pair, `local|nfs`, an absolute path, `filepath.Clean`-stable,
+    and only `[A-Za-z0-9._/-]`.
+  - The path goes into a root-run script inside a quoted heredoc and into a systemd `ExecStart` line. The allowlist
+    keeps whitespace, newlines, `%` (systemd specifiers) and quotes out of both.
+  - `buildSetupScript` takes an `agentStorageConfiguration{backend, directory}` value. It does not get two more
+    string parameters. Both lines go after `--dns-upstream`, before the final `--etcd-ca` line.
+- **`cca join`:** one line after the printed agent command: `For services with volumes, add --storage-backend
+  local|nfs --storage-dir <path> (see the installation guide)` (A2). First, a refactor with no output change moves
+  the three printed lines of `executeJoinCommand` into `printJoinedAgentStartInstructions`. There is no end-to-end
+  `cca join` test, and this gives `TestJoinOutputNamesStorageFlags` a function that exists on the base, to capture
+  and fail on.
+- **Lima:** `deploy/lima/lima-deploy.yml`'s agent unit gets `--storage-backend local --storage-dir
+  /var/lib/cca/volumes` (A3). `TestShippedUnitFilesPassOnlyKnownFlags` already parses it.
+- **Installation guide:** the worker unit keeps no storage flags. A "Persistent volumes on this worker" step follows
+  it, with the two lines for `local` and for `nfs` (the share must be mounted first) and what happens without them.
+  - **Alternative: flags in the unit.** Placeholders fail `TestShippedUnitFilesPassOnlyKnownFlags`, because the
+    agent validates the backend name.
+  - **Alternative: a concrete `local` in the unit.** It would be the implicit default that D2 rules out.
+
+## Flow
+
+Graphs to update: CALL_GRAPH and INSTANCE_LIFECYCLE_GRAPH (reconcile order, the gate, new signatures), BACKUP_GRAPH
+(`lookupServiceVolumeMountsFromStore` callers), PKI_GRAPH (`buildSetupScript`), and `agent-reconcile-flow.puml`
+(its `if storageProvider` edge).
+
+New **Flow 40: An instance with volumes starts only with them mounted (M316)** in
+`design/runtime-invariant-flows.md`: the gate, the three refusal causes, a refusal keeps the state, the reason and
+log on change, running instances warned once, and recovery. It links Flow 14 (shared attach), Flow 26 (home node)
+and Flow 33 (a refused restart is not counted). Flow 14's "agent: instance placed, image ready" line gets a pointer
+to Flow 40.
+
+## Failure cases
+
+| Case | What happens |
+|---|---|
+| No backend, service declares volumes | Refused before secrets and pull. Reason names both flags. One Warn per change. State unchanged. |
+| No backend, no volumes | Starts as today. |
+| Declaration Scan fails | Refused for every instance, with or without volumes (spec: they cannot be told apart). Retried every cycle. |
+| Image or config change of a running volume instance, no backend | The old container is replaced as today, which means stopped. The new start is refused (user decision D4: refused at the next start or recreation). The status reason says why. |
+| Declaration Scan fails while the instance runs | Running branch: no warning this cycle, retried. The instance is not touched. |
+| `observed/volume/{name}/state` missing or unreadable | Unchanged: "waiting for volumes", no attach. |
+| Attach or create fails in the provider | Unchanged: Error log, wait. |
+| Volume attached but host path missing or unreadable | Refused, reason names the volume. An exclusive volume stays attached to this node and is found again next cycle (`isExclusiveVolumeOnThisNode`). |
+| Status reason write fails (store down) | The entry is not recorded, so the next cycle logs and tries again. |
+| Instance moved off the node during a refusal | The guarded write is not applied. The next cycle no longer sees the instance, and cleanup drops the entry. |
+| Agent restarted | Maps are empty. The gate decides again. An identical reason is dropped by `dropNoOpChanges` (no write). One new Warn per still-refused instance. |
+| Agent restarted with a backend | The gate passes. The reason becomes "waiting for volumes", then "starting". The instance starts with its mounts. |
+| `--storage-backend nfs` with the share not mounted | Unchanged: `NewNFSStorageProvider` fails, the agent exits non-zero, systemd restarts it. Documented. |
+| `cca init` with an incomplete or invalid pair | Error naming the flag. No file written. |
+| Data in a running instance's writable layer | Not moved. A recreated container mounts the (empty) volume. Migration note. |
+
+## Store keys
+
+| Key | This change | Other writers | Fencing |
+|---|---|---|---|
+| `desired/service/{svc}/volume/{name}` | read (Scan) | apply/compiler only | read-only here |
+| `observed/instance/{id}/status_reason` | write, on reason change | only the agent of the node the instance is placed on (the other `statusReasonChange` publishes) | `writeGuarded`: `placementGuard` compares the placement revision, so a node the instance moved off cannot write; `dropNoOpChanges` skips an identical value |
+| `observed/volume/{name}/attachment/{node}/{instance}` | read | this node's agent (shared attach, Flow 14) | read-only here |
+| `observed/volume/{name}/mount_path` | read | the attaching node's agent (`WriteObservedVolume`) | read-only here |
+
+No new keys. No controller changes.
+
+## Output per cycle
+
+- **Writes:** at most one guarded transaction with one op per refused instance, and only when its reason changes.
+  In steady state there are none (map, then `dropNoOpChanges`). The agent is not a controller, so the runner's change
+  budget does not apply. One op is far below the etcd transaction limit.
+- **Reads:**
+  - With a backend: one declaration Scan per not-running placed instance per cycle, down from two (attach and
+    resolve).
+  - Without a backend: one Scan per not-running instance per cycle (new, also for instances without volumes),
+    plus one Scan per running instance per agent process (D4).
+  - Steady state has no not-running instances, apart from refused ones.
+
+## Risks / Trade-offs
+
+- **A failed declaration read now blocks instances without volumes too.** → This follows the user's rule "never
+  convert it into an empty volume list". The config and secret reads already block the same way (agent.go:752).
+  The reason says what failed.
+- **Instances are placed on nodes that will refuse them** (no scheduler awareness). → A visible reason, and the
+  agent log at start. Scheduling is out of scope (proposal).
+- **A refused instance blocks a rollout that waits for its readiness.** → Intended (fail closed). The reason is
+  shown in `cca get instances` and `cca describe`.
+- **Detach after a failed declaration read is not retried** (pre-existing: teardown runs once). → Now logged.
+  Recorded as a note in the checklist, not fixed here.
+- **A volume added to a running service on an agent without a backend is not warned about** (D4 checks once per
+  instance). → Tied to "volumes not in the config hash" (pre-existing). The next start is still refused.
+
+## Migration Plan
+
+1. Before upgrading the agents of a cluster that runs services with volumes, check that each agent unit carries
+   `--storage-backend` and `--storage-dir`:
+   - `cca init` hosts: run `cca init` again with the flags, or edit `/etc/systemd/system/cca-agent.service`;
+   - hand-written workers: the installation guide's step;
+   - Ansible: `storage_backend` and `storage_directory` in the inventory.
+2. Data a running instance wrote so far is in its container, not in a volume. Copy it out before the container is
+   recreated, or accept the loss it already faced.
+3. Upgrade. Running instances keep running; the agent log names each affected one.
+4. **Rollback:** the previous agent accepts the same flags. Without them it starts such instances without mounts,
+  as before.
+
+**Changelog row (milestones.md table, D1, M243 style):**
+
+> Bug fix (found 2026-12-14 during M312): an agent started without `--storage-backend` started instances that
+> declare a volume with nothing mounted and no warning, so their data was lost when the container was recreated.
+> **BREAKING:** such an instance now does not start on that agent. Its status reason names the missing flags, the
+> agent logs it, and it starts once the agent has a backend. The start also waits, instead of running without the
+> mount, when the volume declarations cannot be read or a volume's host path cannot be resolved. Instances without
+> volumes run as before. Migration: give the agent `--storage-backend` (`local` or `nfs`) and `--storage-dir <path>`,
+> either through the new `cca init` flags of the same names (a pair, no default) or in the agent unit you manage.
+> Running instances are not stopped, and the agent logs a warning naming each one. Their next start is refused until
+> storage is configured, and data they wrote so far is in the container, not in the volume. `cca agent
+> --storage-dir` without `--storage-backend` is now refused.
+
+## Decisions recorded
+
+- **2026-12-16, the user, before apply:** D1–D4 approved, with the D4 addition (one warning for each affected
+  running instance) and the acceptance condition (tests prove that the runtime's start is never called for a
+  refused case).
+- **2026-12-16, the user ("Yes" to the proposal summary):** the eight points the summary raised are approved.
+  - Point 1 changes the D2 wording "update the hand-written worker unit": the unit in `website/installation.md`
+    stays without storage flags, and a separate storage step follows it (D5).
+  - The other points: a failed declaration read waits for every instance; A1–A3; the `--storage-dir` character
+    allowlist and a scoped `security-audit`; a replaced container on an agent without a backend is refused at its
+    new start; the bare-metal `--env test` inventory is recorded, not changed.
+  - Still open, outside this change:
+    - where the init-exec volume finding is filed;
+    - whether a test enforces `startInstanceAndPublishState` as the only start site;
+    - whether a Deploy Testbed check proves that a volume is mounted inside the container.
