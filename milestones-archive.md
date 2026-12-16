@@ -2947,6 +2947,20 @@ the NFS export.
   - Check 9 of the health check probes only the services listed in `.networking`.
   - The y510p runner stays down after a non-retryable GitHub error (2026-12-15, 21 hours).
   - The old export `/mnt/disk2/exports/cca-volumes` on y510p.
+- **Release runs (v1.116.0-beta, tag on 7f07623d):**
+  - Release 49773184887 passed. The release was published 2026-12-16 10:19Z with 23 assets, neither draft nor
+    prerelease.
+  - Install Script Test 49773184960 passed every job: ShellCheck, Debian 12, Ubuntu 24.04, RHEL 9 and macOS.
+  - Push runs on 4171bc83: CodeQL, Trivy and Pages passed. E2E did not run: every file changed since e885d552 is
+    in its ignored paths.
+  - Test 49773185547: **failure** in `TestMultipleServicesIndependentVolumes`
+    (`storage_test.go:295: volumes should be attached to different instances`).
+    - Classified as a test bug, not rerun: no Go file changed between e885d552, where Test 49369745976 passed,
+      and 4171bc83.
+    - Not new: the same test failed with the same message in Test 41054779803 and 41086262726 (2026-10-30) and
+      43901620174 (2026-11-16). It was never recorded before.
+    - Likely cause, not verified: the test waits until both volumes are attached, then compares their instances
+      outside the `waitFor`, against the CLAUDE.md rule. Filing it as a milestone is the user's decision.
 
 ### Backlog
 
