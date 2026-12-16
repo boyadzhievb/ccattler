@@ -291,6 +291,12 @@ calls for the instance and asserts zero. A test that checks only that the state 
     Reason writes per 10 steady cycles after the fix: no backend 0; unreadable declaration 0; state missing 0;
     attached to another node 0; provider attach error 0; save error (mount_path, state) 0; forced fault on every
     mount_path read 30 (3 per cycle, forced-fault-only, not fixed). Logs: scratchpad m316-2.5/.
+    Rework (main-session verification): the three agent tests now use `storage.NewLocalPathStorageProvider(t.TempDir())`
+    and assert the mount is the provider's volume directory; the repair test writes a marker file before the repair and
+    asserts it is kept after the start. Each still fails on 46d46f3a agent code (Retries: not started in 10 cycles;
+    Repairs: Start 0 times; WriteError: (true, nil) x3). Guard tests `TestLocalPathProviderRepeatedAttachKeepsData`
+    (also: another node still errors) and `TestNFSProviderRepeatedAttachKeepsData` (storage/reattach_idempotent_test.go)
+    pass on the unchanged storage code: same path, no error, file kept. Logs: scratchpad m316-2.5/tests-on-base-local.log.
 
 ## 3. Agent: running instances and the startup line (lead-developer; design.md D4)
 

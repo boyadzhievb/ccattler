@@ -47,7 +47,7 @@ func assertRepeatedAttachKeepsData(t *testing.T, storageProvider StorageProvider
 	if secondError != nil || secondPath != firstPath {
 		t.Errorf("second AttachVolume = %q, %v, want %q and no error", secondPath, secondError, firstPath)
 	}
-	if marker, readError := os.ReadFile(markerPath); readError != nil || string(marker) != reattachMarkerContent {
+	if marker, readError := os.ReadFile(markerPath); /* #nosec G304 -- test temp path */ readError != nil || string(marker) != reattachMarkerContent {
 		t.Errorf("marker file after the second attach = %q, %v, want %q", marker, readError, reattachMarkerContent)
 	}
 }

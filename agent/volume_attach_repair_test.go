@@ -124,7 +124,7 @@ func TestAgentRepairsHalfWrittenExclusiveAttachment(t *testing.T) {
 	runVolumeGateCycles(t, nodeAgent, 3)
 
 	assertStartedWithVolumeDirectory(t, gateRuntime, volumeDirectory)
-	if marker, readError := os.ReadFile(markerPath); readError != nil || string(marker) != attachRepairMarkerContent {
+	if marker, readError := os.ReadFile(markerPath); /* #nosec G304 -- test temp path */ readError != nil || string(marker) != attachRepairMarkerContent {
 		t.Errorf("marker file after the repair = %q, %v, want %q kept", marker, readError, attachRepairMarkerContent)
 	}
 	if recorded := readFactValue(context.Background(), memoryStore, types.KeyObservedVolumeMountPath(attachRepairVolumeName)); recorded != volumeDirectory {
