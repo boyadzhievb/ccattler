@@ -472,3 +472,56 @@ func TestAgentWarnsOnceForRunningVolumeInstanceWithoutBackend(t *testing.T) {
 		t.Errorf("%d warnings naming the instance, service and volume, want 1:\n%s", warnings, logBuffer.String())
 	}
 }
+
+// TestAgentRefusalTurnsRecordedRunningIntoPending: spec persistent-volumes, "A
+// refused start never shows the instance as running", scenario "Agent restarted
+// without a backend after its containers were stopped". The recorded state
+// running (or starting) has no container, so the refusal sets it to pending,
+// once, in the write of the reason.
+func TestAgentRefusalTurnsRecordedRunningIntoPending(t *testing.T) {
+	for _, recordedState := range []types.InstanceState{types.InstanceRunning, types.InstanceStarting} {
+		t.Run(string(recordedState), func(t *testing.T) {
+			memoryStore := store.NewMemoryStore()
+			defer memoryStore.Close()
+			stateKey := types.KeyObservedInstanceState(volumeGateInstanceID)
+			faultStore := &volumeFaultStore{StateStore: memoryStore, countedWriteKey: stateKey}
+			gateRuntime := newVolumeGateRuntime()
+			seedVolumeGateInstance(t, memoryStore, "data")
+			if _, putError := memoryStore.Put(context.Background(), stateKey, []byte(recordedState)); putError != nil {
+				t.Fatal(putError)
+			}
+
+			runVolumeGateCycles(t, newVolumeGateAgent(faultStore, gateRuntime, false), volumeGateCycleCount)
+
+			assertNoStartAndStatePending(t, memoryStore, gateRuntime)
+			reason := readFactValue(context.Background(), memoryStore, types.KeyObservedInstanceStatusReason(volumeGateInstanceID))
+			if !strings.Contains(reason, volumeGateFlagStorageBackend) || !strings.Contains(reason, volumeGateFlagStorageDirectory) {
+				t.Errorf("status reason = %q, want it to name %s and %s", reason, volumeGateFlagStorageBackend, volumeGateFlagStorageDirectory)
+			}
+			if writes := faultStore.writeCount(); writes != 1 {
+				t.Errorf("state written %d times over %d cycles, want 1", writes, volumeGateCycleCount)
+			}
+		})
+	}
+}
+
+// TestAgentMountRefusalAfterPullKeepsPulling: spec persistent-volumes, "A refused
+// start never shows the instance as running", scenario "A pull earlier in the
+// same cycle". The recorded running becomes pulling in the cycle's pull, and
+// the mount refusal that follows keeps it.
+func TestAgentMountRefusalAfterPullKeepsPulling(t *testing.T) {
+	memoryStore := store.NewMemoryStore()
+	defer memoryStore.Close()
+	faultStore := &volumeFaultStore{StateStore: memoryStore}
+	gateRuntime := newVolumeGateRuntime()
+	seedVolumeGateInstance(t, memoryStore, "data")
+	stateKey := types.KeyObservedInstanceState(volumeGateInstanceID)
+	if _, putError := memoryStore.Put(context.Background(), stateKey, []byte(types.InstanceRunning)); putError != nil {
+		t.Fatal(putError)
+	}
+	faultStore.setFaults("", "", types.KeyObservedVolumeMountPath("data"))
+
+	runVolumeGateCycles(t, newVolumeGateAgent(faultStore, gateRuntime, true), 3)
+
+	assertNoStartAndState(t, memoryStore, gateRuntime, types.InstancePulling)
+}
