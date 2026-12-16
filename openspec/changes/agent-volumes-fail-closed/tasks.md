@@ -551,6 +551,42 @@ calls for the instance and asserts zero. A test that checks only that the state 
   - the `cca join` (enrolment) output.
   - At most two rounds. After each round the main session stops and waits for the user's go.
   - Record each finding as fixed or rejected, with one line of reasoning.
+  - Round 1 (2026-12-16, range 4bdd4350..e28369c9). The user's go named the scope: one full-diff code review, plus a
+    security audit restricted to the storage refusal path and the new instance-state write.
+    - Not audited in round 1: the `cca init` input written into `setup.sh` and the unit (D5 allowlist), and the
+      `cca join` output, both named above. Raised with the user.
+    - `security-audit`: PASS, no finding.
+      - Report: scratchpad m316-review-r1-security.md.
+      - Evidence: `go test ./agent/ -run 'Volume|Refus|ConcurrentStop|InstanceWrite'` 34 passed.
+      - Checked by the main session:
+        - `runtime.Start` is called only at agent/agent.go:957;
+        - a move deletes `placement/node/{source}/{id}` in the same group (scheduler/scheduler.go:920), so the
+          refusal's guarded write fails for an instance that left the node.
+    - `code-reviewer`: REQUEST CHANGES, one Medium.
+      - Report: scratchpad m316-review-r1-code.md.
+      - Codex did not run: usage limit until 2026-12-18.
+      - Base runs as recorded: the 84b880c8 tests fail on 4bdd4350 (cmd/cca on f3c0e941), and the 1a13661e test
+        fails on 22b47246.
+      - `go test ./agent/ ./cmd/cca/` ok on e28369c9.
+    - M1 (Medium), CONFIRMED in the code: a half-written exclusive attach refuses the instance for good and rewrites
+      its reason 3 times every cycle.
+      - Cause, part 1: `WriteObservedVolume` makes separate Puts in a loop (types/codec.go:521), with node before
+        `mount_path`.
+      - Cause, part 2: `attachExclusiveVolumeForInstance` only logs that error (agent/agent.go:1993).
+      - Cause, part 3: once the state is `attached` and the node is this node, the attach is skipped
+        (agent/agent.go:1955), so `mount_path` is never written again.
+      - Trigger: the `mount_path` Put fails once, or the agent dies between the node Put and the `mount_path`
+        Put.
+      - Impact: every following start is refused, and each cycle writes "waiting for volumes", "starting" and the
+        refusal.
+      - Before M316 the same state started the container without the mount.
+      - Affected: the local-path backend only. The shared path (NFS) runs every cycle and returns its errors.
+      - Both providers can repeat create and attach for the same node (storage/local.go, storage/nfs.go), so
+        re-attaching is safe.
+      - Reviewer's probe: 51 cycles, 0 starts, 153 reason writes.
+      - The 6.1 rejection of the churn was WRONG: it stated that the attach writes state, node and mount path in
+        one write, and it does not.
+      - Fix: waits for the user's go.
 - [ ] 8.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
   references. Record each finding as fixed or rejected.
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`,
