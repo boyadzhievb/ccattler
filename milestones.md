@@ -215,6 +215,36 @@ Decision (2026-11-16): kube-apiserver, etcd, Consul and Vault all stop at startu
   - noted, pre-existing — `--listen ""` and non-TLS `--listen 0.0.0.0:…` only warn
 - [x] Unit tests, Deploy Testbed (run 43836945179 on 5a0751c green: servers and agents start through the new parsers, workers enrol with `cca join`)
 
+### Phase 316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes (M316, bug)
+
+Found on 2026-12-14 during M312: the push cluster's agents had no `storage_backend`. Verified in the code on
+2026-12-16.
+- **Seen:** an agent started without `--storage-backend` skips every volume step.
+  - `ensureVolumesAttachedForInstance` and `resolveVolumeMountsForSpec` run only when a storage provider is set
+    (agent/agent.go:782, :808).
+  - An instance whose service declares a volume starts with nothing mounted. Its data lives in the container's
+    writable layer and is lost when the container is recreated.
+- **Nobody is told:** no log line, status reason or apply error says so. The only mention is a code comment
+  (cmd/cca/command_agent.go:601: "volumes declared in .cca files are ignored").
+- **Who is affected:** every install path except the Ansible inventories that set `storage_backend`
+  (deploy-inventory.ini:34, lan-e2e-inventory.ini:36; the worker unit template adds the flag only when it is
+  defined). `cca init` sets no backend.
+- **Wanted (the user's direction for the proposal, 2026-12-16): fail closed at the agent.**
+  - An instance that declares a volume does not start on an agent without a storage backend.
+  - Its observed status gives a clear reason, and the agent logs it.
+  - The agent itself is not refused: instances without volumes run as before.
+  - Regression tests prove that no container starts in the unsupported case and that volume mounting still works
+    with a backend.
+  - A status warning alone is not enough. Keeping such instances off nodes without storage (scheduling) may come
+    later, but never instead of the agent-side check.
+- **Open for the proposal:** default installs (`cca init`) have no backend. A service with a volume that runs
+  today, without persistence, will stop starting after the upgrade. Decided with the user in the proposal:
+  - whether the changelog marks this BREAKING;
+  - whether `cca init` offers a backend.
+
+User decision 2026-12-16 ("Yes. File M316 …"): a bug milestone of its own, not part of bundle 10, next in the
+queue. To be proposed as an OpenSpec change.
+
 ### Phase 313 — A Stateful Service Can Get Random Instance IDs (M313, bug)
 
 Filed 2026-12-12 (user decision), from M311's replay base run on the deploy cluster (`dev` build of 8e96d3b).
@@ -1414,6 +1444,8 @@ and test infrastructure. **M310 goes right after M305, before bundle 3** (user d
 right after M310** (user decision 2026-12-11). **M312 (testbed) goes after M311** (user decision 2026-12-12: "keep
 M311 before M312"). **M313 goes after M249 and M250, before M306–M309** (user decision 2026-12-12), keeping the
 bug-bundle order. **M314 goes after bug bundle 3 (M249, M250), before M306–M309** (user decision 2026-12-14).
+**M316 goes next, before bug bundle 3** (user decision 2026-12-16: a confirmed data-loss path, its own change, not
+in bundle 10).
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
@@ -1449,6 +1481,7 @@ After the bundles: M264, M302, M300, then M281.
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
+| M316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes | 316 | Bug fix (found 2026-12-14 during M312): an agent started without `--storage-backend` started instances that declare a volume with nothing mounted and no warning, so their data was lost when the container was recreated. Such an instance now does not start on that agent and its status gives the reason; instances without volumes run as before. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
 | M313 — A Stateful Service Can Get Random Instance IDs | 313 | Bug fix (found 2026-12-12 in M311's replay run, first seen in M214): a service declared `stateful` could get random instance IDs instead of `{service}-0`, `{service}-1`, … on its first apply; stateful instances now always get ordinal IDs. |
