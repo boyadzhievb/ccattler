@@ -407,3 +407,12 @@ No new keys. No controller changes.
 - **Open, 2026-12-16 (the user's confirmation of M326):** that message also says the deploy check must require the
   volume record to name the new instance, and must not accept merely finding an attached volume. This conflicts with
   the lookup by name decided just before. The script is not committed until the user decides between the two.
+- **Resolved 2026-12-16, the user ("Approve option A. Keep M316's check based on the volume name, not the instance
+  ID"):** the strict instance match was "too strict for M316" because it belongs to M326.
+  - M316 proves persistence: it looks the volume up by name, checks the bind mount at `/data`, writes a marker
+    through the old container and reads it back in the new one. It does not require the record to name the new
+    instance.
+  - M326 repairs the record's ownership, restores the strict assertion, and tests the second-instance attach.
+  - Run 3 is M316's evidence for the check. The record happening to name the new instance does not change the
+    acceptance criteria.
+  - The patterns reviewer inspects only the fix diff.

@@ -789,7 +789,7 @@ calls for the instance and asserts zero. A test that checks only that the state 
 - [x] 8.3.1 Fix R1, R2 and R3 as recorded above, with no behaviour change. Unit tests, gofmt and golangci-lint pass.
   Done in 45d840c9: `gofmt -l` empty, `golangci-lint run ./cmd/cca/ ./agent/` 0 issues, `go test ./agent/` ok,
   `go test ./cmd/cca/` ok (in the CI-style unshare with a tmpfs /etc/ccattler); error texts unchanged.
-- [ ] 8.3.2 Add the check `deploy-run:volume-survives-recreation` (design.md, decision after the patterns review):
+- [x] 8.3.2 Add the check `deploy-run:volume-survives-recreation` (design.md, decision after the patterns review):
   a sourced script under `test/e2e/`, called from `cluster_test.sh` whenever airflow is in the workload set, plus
   its entry in design/TESTING.md and in any graph that lists the deploy steps. Run it on the deploy VMs before it
   is committed, and record the result.
@@ -826,11 +826,23 @@ calls for the instance and asserts zero. A test that checks only that the state 
         attached it. Then the old instance's detach stopped early because its service fact was gone, and wrote
         nothing. Added to M326.
     - Main-session reading of the script and of Step 5.19: it follows the five approved steps, every `ssh_vm` call
-      passes one string, and the step runs whenever airflow is in the workload set. The script is not committed:
-      the user's next message asked for a strict instance match, which conflicts with the lookup by name (design.md,
-      "Open, 2026-12-16").
+      passes one string, and the step runs whenever airflow is in the workload set. The user's next message asked
+      for a strict instance match, which conflicted with the lookup by name (design.md, "Open, 2026-12-16").
+    - Resolved by the user the same day (design.md, "Resolved 2026-12-16"): option A, the lookup by name. Run 3 is
+      the check's verification, and the strict match belongs to M326.
+  - Done: the check is committed with the lookup by name, and run 3 above is its verification on the deploy VMs.
 - [ ] 8.3.3 Main-session verification of 8.3.1 and 8.3.2, then a patterns re-check (`code-reviewer`) of their diff
   only.
+  - Main-session verification, 2026-12-16:
+    - 8.3.1 (45d840c9):
+      - The error texts and the order of the checks are unchanged: the typed constants equal the old literals.
+      - `gofmt -l` is empty, and `golangci-lint run ./cmd/cca/ ./agent/` reports 0 issues.
+      - `go vet` passes, and `go test ./agent/` passes.
+      - `go test ./cmd/cca/ -count=1` passes, run in a user and mount namespace with a tmpfs over
+        `/etc/ccattler`, because of the CA-file gotcha on m4800.
+    - 8.3.2: `bash -n` passes on both scripts. `shellcheck -x` is clean on the check and adds no warning in
+      cluster_test.sh. The three script defects were found by probe 1 and run 1 on the cluster, and run 3 passed.
+      Reading the code against the approved steps is recorded under 8.3.2 above.
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`,
   no check group skipped, every replay case. Record its run ID, that the whoami, wordpress (where the workload set
   includes it) and airflow volume instances reach `running`, and that `deploy-run:volume-survives-recreation`

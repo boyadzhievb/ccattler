@@ -215,6 +215,16 @@ VM state: `test/e2e/vm-deploy/.vmherd/`. Health check of this cluster, by hand o
 | `warmzero` | scale to zero and cold start (warmzero workload) | — (not in the default workloads) |
 | `gate-tls` | gate TLS T1–T19 (T19 = `deploy-run:gate-cert-not-client`, M280: a gate certificate, and a ClientAuth certificate minted from the gate CA on the control node, are refused as clients at the handshake by etcd and the API, judged by the peer certificate alert that `openssl s_client` reports after verifying the server (M287); T12's cca-server restart also runs `deploy-run:user-token-survives-restart`, M283: an `e2e-admin` user token works before and after it) | 1 min 20 s |
 
+`deploy-run:volume-survives-recreation` (M316, Step 5.19, `volume_recreation_checks.sh`) is not a group: it runs
+whenever `airflow` is in the workload set, so in every full run, and no form option skips it. On airflow's
+`redisdata` volume (`type local`, mounted at `/data`) it proves that: the volume, looked up by name in `cca get volumes`,
+is recorded on the instance's node, and its host path is the source of the container's bind mount at `/data` (read
+from the containerd spec of `redis-<id>` on that node); a marker written
+with `cca exec` is in that host path; after `cca restart` a running `redis` instance with a different ID and a
+running task exists (otherwise the check fails), binds the same path, and reads the marker back; then the marker
+is removed. Instance status or an application answer alone does not pass it.
+The check does not yet require the volume record to name the new instance; that comes back with M326.
+
 Each run logs `skipped check groups: …` before Step 5 and again in the final status (`none` for a full run). An unknown group name stops the run before anything is deployed. `--extended` (sticky sessions, DNS churn) is separate and unchanged.
 
 The adversarial replay runs all cases in `cases.yml`, or only those whose name matches `--case <glob>[,<glob>…]` (e.g. `--case 'scale-*'`). Identity setup and cleanup always run; a pattern that matches no case fails the run. `--list-cases` prints the selection without a cluster.

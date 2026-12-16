@@ -358,7 +358,9 @@ Found on 2026-12-16 by M316's new check `deploy-run:volume-survives-recreation`,
   - The detach of a stopped instance leaves a volume alone while another instance on the node still uses it.
   - A regression test reproduces the order (replacement starts, then the old instance is removed) and asserts the
     record.
+  - An interrupted or skipped attach cannot leave stale instance ownership.
   - The deploy check gets back its strict part: the record names the new instance.
+  - The second-instance attach is tested, not only inferred from the code (user decision 2026-12-16).
 
 User decision 2026-12-16 ("File M326 and change the check to look up by volume name"): its own milestone. M316's
 check looks the volume up by name until M326 restores the instance match. To be proposed as an OpenSpec change.

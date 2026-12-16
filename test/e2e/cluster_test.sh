@@ -1985,6 +1985,17 @@ if [[ "$WORDPRESS_DEPLOYED" == "true" ]]; then
     run_wordpress_checks
 fi
 
+# ---- Step 5.19: Volume survives recreation (M316 8.3.2) ----
+AIRFLOW_DEPLOYED=false
+for workload_name in "${WORKLOAD_NAMES[@]}"; do
+    [[ "$workload_name" == "airflow" ]] && AIRFLOW_DEPLOYED=true
+done
+if [[ "$AIRFLOW_DEPLOYED" == "true" ]]; then
+    # shellcheck source=test/e2e/volume_recreation_checks.sh
+    source "$SCRIPT_DIR/volume_recreation_checks.sh"
+    run_volume_recreation_check
+fi
+
 # ---- Step 6: Final status ----
 log "$(skipped_check_groups_report)"
 log "Final cluster status:"
