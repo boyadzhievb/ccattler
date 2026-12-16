@@ -253,11 +253,18 @@ func startVolumeInstanceOnPreviousAgent(t *testing.T, factStore store.StateStore
 // assertNoStartAndStatePending fails when the runtime was asked to start the instance or its state moved.
 func assertNoStartAndStatePending(t *testing.T, factStore store.StateStore, gateRuntime *volumeGateRuntime) {
 	t.Helper()
+	assertNoStartAndState(t, factStore, gateRuntime, types.InstancePending)
+}
+
+// assertNoStartAndState fails when the runtime was asked to start the instance
+// or its state is not exactly wantState (a refusal keeps the state it found).
+func assertNoStartAndState(t *testing.T, factStore store.StateStore, gateRuntime *volumeGateRuntime, wantState types.InstanceState) {
+	t.Helper()
 	if starts := gateRuntime.startCount(volumeGateInstanceID); starts != 0 {
 		t.Errorf("runtime Start called %d times for a refused instance, want 0", starts)
 	}
-	if state := readFactValue(context.Background(), factStore, types.KeyObservedInstanceState(volumeGateInstanceID)); state != string(types.InstancePending) {
-		t.Errorf("state = %q, want %q (a refusal keeps the state)", state, types.InstancePending)
+	if state := readFactValue(context.Background(), factStore, types.KeyObservedInstanceState(volumeGateInstanceID)); state != string(wantState) {
+		t.Errorf("state = %q, want %q (a refusal keeps the state)", state, wantState)
 	}
 }
 
@@ -342,7 +349,8 @@ func TestAgentRefusesStartWhenVolumeMountPathUnresolved(t *testing.T) {
 
 			runVolumeGateCycles(t, newVolumeGateAgent(faultStore, gateRuntime, true), volumeGateCycleCount)
 
-			assertNoStartAndStatePending(t, memoryStore, gateRuntime)
+			// The host path is known only after attach, which follows the image pull: the state is already pulling (user decision B, design.md).
+			assertNoStartAndState(t, memoryStore, gateRuntime, types.InstancePulling)
 			if reason := readFactValue(context.Background(), memoryStore, types.KeyObservedInstanceStatusReason(volumeGateInstanceID)); !strings.Contains(reason, "logs") {
 				t.Errorf("status reason = %q, want it to name volume logs", reason)
 			}

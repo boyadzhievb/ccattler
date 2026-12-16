@@ -133,9 +133,19 @@ calls for the instance and asserts zero. A test that checks only that the state 
       - `TestSetupScriptAgentStorageFlags/without_flags`: the base unit has no storage flag, which stays true.
       - the extended existing `TestAgentAttachesVolumeBeforeStart` and `TestAgentSharedVolumePerInstanceAttachments`:
         with a backend the base starts once with the mount; they are guards of behaviour that stays, not new tests.
-  - Changes forced on existing tests later: none yet. Known for group 2: `TestLookupVolumeHostMountPathPrefersOwnAttachment`
-    (agent_test.go) calls `lookupVolumeHostMountPath`, whose signature D3 changes to `(string, error)`; it must be
-    adapted to compile, assertions kept.
+  - Changes to tests after 1.8 (lead-developer):
+    - `TestLookupVolumeHostMountPathPrefersOwnAttachment` (agent_test.go) calls `lookupVolumeHostMountPath`, whose
+      signature D3 changes to `(string, error)`: adapted to `hostMountPath, _ :=`, assertions kept (accepted by the
+      main session).
+    - The 7 calls of `buildSetupScript(` in `cluster_pki_rework_test.go`, `cluster_pki_test.go`,
+      `server_secret_keys_test.go` (2), `daemon_flags_test.go` (2) and `setup_script_etcd_test.go` got the new last
+      argument `agentStorageConfiguration{}` (4.2, signature only; no assertion touched).
+    - `TestAgentRefusesStartWhenVolumeMountPathUnresolved` (both subcases): the `pending` check became an exact check
+      `state == pulling`, through the new `assertNoStartAndState(…, wantState)`. The zero-start and the reason (names the
+      volume) checks are kept. Reason: the host path is known only after attach, which follows the image pull, so the
+      state is already `pulling` at that refusal. User decision B, 2026-12-16, design.md "Decisions recorded". Every
+      other refusal test still asserts `pending` through `assertNoStartAndStatePending`, which now calls the new helper
+      with `pending`.
   - Main-session check and decision (2026-12-16, on 6385432f, whose code equals 84b880c8):
     - Re-ran every test above. Each FAIL and PASS was reproduced as recorded. The commands were the
       `go test ./agent/ -run '^(…)$' -v` and `go test ./cmd/cca/ -run '^(…)$' -v` groups of the names above.
@@ -165,19 +175,15 @@ calls for the instance and asserts zero. A test that checks only that the state 
   - Verify: `go build ./...`.
   - Evidence (lead-developer): commit 59b043f3; `go build ./...` ok. `TestLookupVolumeHostMountPathPrefersOwnAttachment`
     adapted for the new signature only (`hostMountPath, _ :=`), assertions unchanged (accepted in 1.8).
-- [ ] 2.2 The gate in `reconcileDesiredInstance`, after the config hash and before secrets (D1):
+- [x] 2.2 The gate in `reconcileDesiredInstance`, after the config hash and before secrets (D1):
   - `refuseVolumeStart`, with the `volumeStartRefusals` map, its cleanup, and the exact reason texts of D2;
   - the declarations map passed to `ensureVolumesAttachedForInstance` and `resolveVolumeMountsForSpec`;
   - `resolveVolumeMountsForSpec` returns an error; the Warn + `continue` goes.
   - Every function stays within 80 lines (CLAUDE.md); the gate is its own function.
   - Verify: the tests of 1.2–1.4 pass, and `go test ./agent/ -count=1` passes.
-  - NOT ticked (lead-developer): implemented in commit 59b043f3 (gate in `agent/volume_gate.go`), and every test of
-    1.2–1.4 passes except `TestAgentRefusesStartWhenVolumeMountPathUnresolved` (both subcases), which fails at
-    volume_gate_test.go:345: `state = "pulling", want "pending"`. The test's `assertNoStartAndStatePending` is too
-    strict for this case: the mount path is known only after attach, which comes after the image pull, so the state
-    is already `pulling` when the refusal happens (zero starts holds; the state is not running, failed or stopped,
-    as the spec scenario says). Fixing it means changing a test after 1.8; the permission system denied that edit to
-    me. It needs the user's or the main session's decision (see the report).
+  - Evidence (lead-developer): gate in commit 59b043f3 (`agent/volume_gate.go`); the mount-path test change (user
+    decision B, see 1.8) in the commit after it. `go test ./agent/ ./cmd/cca/ -count=1` and
+    `go test -race ./agent/ -count=1` results are in the report and the scratchpad `m316-lead-dev.md`.
   - Deviation from design.md D1/D2 (lead-developer, for the main session to judge): the `volumeStartRefusals` entry
     is deleted when the start proceeds (just before `startInstanceAndPublishState`), not when the gate passes. A gate
     pass deletes nothing, because the mount-path refusal comes after the gate and would otherwise log a warning on
