@@ -58,6 +58,8 @@ type initCommandConfig struct {
 	existingGateHTTPSCAKeyPath string
 	// etcdClientNetworks are the networks setup.sh opens the etcd client port to (D5).
 	etcdClientNetworks []*net.IPNet
+	// agentStorage is the storage pair the agent unit in setup.sh passes; empty means no storage flags (M316).
+	agentStorage agentStorageConfiguration
 }
 
 // parseInitCommandArgs parses the flags following "init". An unknown flag, a
@@ -74,6 +76,7 @@ func parseInitCommandArgs(args []string) (initCommandConfig, error) {
 	flagSet.StringVar(&parsedConfig.nodeID, "node-id", "", "node name for the certificate (default: hostname)")
 	flagSet.StringVar(&parsedConfig.outputDirectory, "output", "", "directory for the generated PKI and setup script")
 	flagSet.StringVar(&parsedConfig.outputDirectory, "o", "", "short for --output")
+	registerInitStorageFlags(flagSet, &parsedConfig.agentStorage)
 	flagSet.Func("san", "extra DNS name or IP address for the certificate (repeatable)", func(flagValue string) error {
 		parsedConfig.extraSANs = append(parsedConfig.extraSANs, flagValue)
 		return nil
@@ -98,6 +101,9 @@ func parseInitCommandArgs(args []string) (initCommandConfig, error) {
 	}
 	if caFlagsError := checkInitExistingCAFlags(parsedConfig); caFlagsError != nil {
 		return parsedConfig, caFlagsError
+	}
+	if storageError := validateAgentStorageConfiguration(parsedConfig.agentStorage); storageError != nil {
+		return parsedConfig, storageError
 	}
 	if etcdClientNetworksCoverFamily(parsedConfig.etcdClientNetworks) {
 		networkTexts := make([]string, 0, len(parsedConfig.etcdClientNetworks))
@@ -302,7 +308,7 @@ func executeInitCommand(parsedConfig initCommandConfig) {
 	}
 
 	setupScript := buildSetupScript(parsedConfig.advertiseAddress, parsedConfig.nodeID, outputDirectory,
-		parsedConfig.clusterCIDR, parsedConfig.vipCIDR, parsedConfig.etcdClientNetworks, pkiLayout)
+		parsedConfig.clusterCIDR, parsedConfig.vipCIDR, parsedConfig.etcdClientNetworks, pkiLayout, parsedConfig.agentStorage)
 	writeInitFile(outputDirectory, "setup.sh", []byte(setupScript), 0755)
 
 	printInitSummary(outputDirectory, pkiLayout)
@@ -592,7 +598,7 @@ func writeInitFile(outputDirectory string, fileName string, data []byte, permiss
 // exceeds 80 lines because it is predominantly shell template text assembled
 // via WriteString calls with no meaningful logic boundaries to extract.
 func buildSetupScript(advertiseAddress string, nodeID string, sourceDirectory string, clusterCIDR string, vipCIDR string,
-	etcdClientNetworks []*net.IPNet, layout clusterPKILayout) string {
+	etcdClientNetworks []*net.IPNet, layout clusterPKILayout, agentStorage agentStorageConfiguration) string {
 	var scriptBuilder strings.Builder
 
 	scriptBuilder.WriteString("#!/bin/sh\n")
@@ -688,6 +694,7 @@ func buildSetupScript(advertiseAddress string, nodeID string, sourceDirectory st
 		fmt.Fprintf(&scriptBuilder, "  --cluster-cidr %s \\\n", clusterCIDR)
 	}
 	fmt.Fprintf(&scriptBuilder, "  --dns-upstream %s:15353 \\\n", advertiseAddress)
+	writeSetupScriptAgentStorageFlags(&scriptBuilder, agentStorage)
 	fmt.Fprintf(&scriptBuilder, "  --etcd-ca %s\n", installedPKIPath(layout.etcdCAFileName))
 	scriptBuilder.WriteString("Restart=on-failure\n")
 	scriptBuilder.WriteString("RestartSec=5\n")

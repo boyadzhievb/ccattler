@@ -582,7 +582,7 @@ func TestSetupScriptEtcdRulesNeverCoverEveryAddress(t *testing.T) {
 			if parseError != nil {
 				return // refused: no setup.sh is written
 			}
-			setupScript := buildSetupScript("192.0.2.10", "ctrl", "/tmp/cca-init", "", "", parsedConfig.etcdClientNetworks, threeCAClusterPKILayout)
+			setupScript := buildSetupScript("192.0.2.10", "ctrl", "/tmp/cca-init", "", "", parsedConfig.etcdClientNetworks, threeCAClusterPKILayout, agentStorageConfiguration{})
 			printedCommands := printedFirewallCommandBlocks(setupScript)
 			for _, rulePattern := range setupScriptEtcdRulePatterns {
 				var rulePrefixes []netip.Prefix

@@ -46,7 +46,7 @@ func serverConfigFromSetupScript(t *testing.T, outputDirectory string, advertise
 // cca-server unit, with the PKI directory mapped to outputDirectory.
 func serverArgsFromSetupScript(t *testing.T, outputDirectory string, advertiseAddress string, nodeID string) []string {
 	t.Helper()
-	setupScript := buildSetupScript(advertiseAddress, nodeID, outputDirectory, "", "", nil, threeCAClusterPKILayout)
+	setupScript := buildSetupScript(advertiseAddress, nodeID, outputDirectory, "", "", nil, threeCAClusterPKILayout, agentStorageConfiguration{})
 	unitText := setupScriptUnitText(t, setupScript, "/etc/systemd/system/cca-server.service")
 	_, execStart, found := strings.Cut(unitText, "ExecStart=/usr/local/bin/cca server ")
 	if !found {

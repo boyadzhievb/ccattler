@@ -103,7 +103,7 @@ func registerAgentNodeFlags(flagSet *flag.FlagSet, parsedConfig *agentCommandCon
 	flagSet.StringVar(&parsedConfig.clusterCIDR, "cluster-cidr", "", "overlay network CIDR for container IPs")
 	flagSet.StringVar(&parsedConfig.networkMode, "network-mode", "", "overlay networking: local or vxlan")
 	flagSet.StringVar(&parsedConfig.dnsUpstream, "dns-upstream", "", "control-plane DNS address for cca.local names")
-	flagSet.StringVar(&parsedConfig.storageBackend, "storage-backend", "", "volume storage: local or nfs")
+	flagSet.StringVar(&parsedConfig.storageBackend, "storage-backend", "", "volume storage: local or nfs (without it, instances whose service declares a volume do not start)")
 	flagSet.StringVar(&parsedConfig.storageDirectory, "storage-dir", "", "base directory for volumes (with --storage-backend)")
 }
 
@@ -147,10 +147,13 @@ func validateAgentCommandConfig(parsedConfig agentCommandConfig) error {
 	}
 	knownStorageBackends := map[string]bool{"": true, "local": true, "nfs": true}
 	if !knownStorageBackends[parsedConfig.storageBackend] {
-		return fmt.Errorf("unknown storage-backend %q (must be \"local\" or \"nfs\")", parsedConfig.storageBackend)
+		return fmt.Errorf("unknown --storage-backend %q (must be \"local\" or \"nfs\")", parsedConfig.storageBackend)
 	}
 	if parsedConfig.storageBackend != "" && parsedConfig.storageDirectory == "" {
 		return errors.New("--storage-dir is required when --storage-backend is set")
+	}
+	if parsedConfig.storageBackend == "" && parsedConfig.storageDirectory != "" {
+		return errors.New("--storage-backend is required when --storage-dir is set")
 	}
 
 	tlsFlagCount := 0
@@ -597,10 +600,13 @@ func resolveAgentAPIServerAddress(parsedConfig agentCommandConfig) string {
 }
 
 // configureAgentStorageProvider sets up the agent's storage provider based on
-// the --storage-backend and --storage-dir flags. When not set, the agent runs
-// without persistent volume support (volumes declared in .cca files are ignored).
+// the --storage-backend and --storage-dir flags. When not set, the agent has no
+// storage backend: it prints one line saying that instances whose service
+// declares a volume do not start on this node (M316).
 func configureAgentStorageProvider(nodeAgent *agent.Agent, parsedConfig agentCommandConfig) {
 	if parsedConfig.storageBackend == "" {
+		fmt.Printf("Agent %s: no storage backend: instances whose service declares a volume do not start on this node "+
+			"(set --storage-backend and --storage-dir)\n", parsedConfig.nodeID)
 		return
 	}
 

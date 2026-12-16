@@ -130,6 +130,25 @@ cca agent --node-id worker-1 --advertise-address 192.168.1.11
 | `--cert` | | Path to PEM client certificate |
 | `--key` | | Path to PEM client private key |
 | `--ca` | | Path to PEM CA certificate |
+| `--storage-backend` | none | Volume storage: `local` or `nfs`. Needs `--storage-dir`. Without a backend, instances whose service declares a volume do not start on this node; their status reason names both flags. |
+| `--storage-dir` | | Base directory for volumes. Needs `--storage-backend`. |
+
+### `cca init`
+
+Create the PKI and a `setup.sh` that installs the control-plane and agent units on this host.
+
+```bash
+cca init --advertise-address 192.168.1.10 --node-id ctrl -o ~/cca-init
+cca init --advertise-address 192.168.1.10 --node-id ctrl -o ~/cca-init \
+  --storage-backend local --storage-dir /var/lib/cca/volumes
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--storage-backend` | none | `local` or `nfs`. The agent unit in `setup.sh` passes it. Needs `--storage-dir`. |
+| `--storage-dir` | | Absolute path (letters, digits, `.`, `_`, `-`, `/`). The agent unit passes it. Needs `--storage-backend`. |
+
+Without the storage flags the agent unit has none, and instances whose service declares a volume do not start on this node.
 
 ## Node enrollment
 

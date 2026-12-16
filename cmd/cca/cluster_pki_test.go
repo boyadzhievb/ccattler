@@ -441,7 +441,7 @@ func TestInitRefusesPartialExistingCAFlags(t *testing.T) {
 // and gives cca server and cca agent each their own etcd client certificate
 // and the API identities of D1a.
 func TestSetupScriptUsesEtcdCA(t *testing.T) {
-	setupScript := buildSetupScript("192.0.2.10", "node-1", "/tmp/cca-init", "10.100.0.0/16", "10.200.0.0/24", nil, threeCAClusterPKILayout)
+	setupScript := buildSetupScript("192.0.2.10", "node-1", "/tmp/cca-init", "10.100.0.0/16", "10.200.0.0/24", nil, threeCAClusterPKILayout, agentStorageConfiguration{})
 	for _, wantLine := range []string{
 		`Environment="ETCD_TRUSTED_CA_FILE=/etc/ccattler/pki/etcd-access-ca.pem"`,
 		`Environment="ETCD_CERT_FILE=/etc/ccattler/pki/etcd-serving-certificate.pem"`,

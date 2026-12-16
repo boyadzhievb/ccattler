@@ -12,13 +12,16 @@ cca apply [--simulate] <file> # send config to POST /api/apply (+ referenced fil
 cca run [--watch] <file>      # start real OS processes
 cca run-container [--watch] <file>  # start real Docker containers
 cca server [flags]            # start control plane (--secret-root-key <file> | --root-key-provider aws-kms|gcp-kms --root-key-id <id>; --keyring-retire-grace <duration>, default 168h, minimum 1h; --token-issuer-url <url>, stored at the first start; --max-user-token-ttl <duration>, default 24h, minimum 8h)
-cca agent --node-id <id>      # start node agent (--storage-backend local|nfs --storage-dir <path>)
+cca agent --node-id <id>      # start node agent (--storage-backend local|nfs --storage-dir <path>, a pair; without them instances with volumes are refused, M316)
 cca token create/list/revoke  # join tokens via /api/node/join-token (cluster.admin)
 cca join <server> <token>     # join node to cluster
 cca init [flags]              # initialize cluster
                               # --etcd-client-cidr <cidr>[,<cidr>] (repeatable): networks for the 2379/tcp rule
                               # setup.sh prints; setup.sh prints firewalld/ufw commands and runs none (M286,
                               # supersedes M279's opening of ports)
+                              # --storage-backend local|nfs --storage-dir <absolute path> (a pair, no default):
+                              # the agent unit in setup.sh passes both; without them instances with volumes
+                              # do not start on that node (M316)
                               # server, agent and init: --help lists every flag; an unknown flag, a flag
                               # without its value or a stray argument stops the command with an error (M227)
 

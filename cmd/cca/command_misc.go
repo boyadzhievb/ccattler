@@ -259,12 +259,15 @@ func executeJoinCommand(parsedConfig joinCommandConfig) {
 	printJoinedAgentStartInstructions(parsedConfig.nodeID, credentialPaths)
 }
 
-// printJoinedAgentStartInstructions prints the blank line, the heading and the
-// agent start command that cca join shows after a successful enrolment.
+// printJoinedAgentStartInstructions prints the blank line, the heading, the
+// agent start command that cca join shows after a successful enrolment, and
+// the note on the storage flags for nodes that run services with volumes.
 func printJoinedAgentStartInstructions(nodeID string, credentialPaths joinedCredentialPaths) {
 	fmt.Println()
 	fmt.Println("Start the agent with:")
 	fmt.Printf("  %s\n", buildJoinedAgentStartCommand(nodeID, credentialPaths))
+	fmt.Printf("For services with volumes, add %s local|nfs %s <path> (see the installation guide)\n",
+		storageBackendFlagName, storageDirectoryFlagName)
 }
 
 // buildJoinEnrollmentRequest generates the node identity key and, separately,
