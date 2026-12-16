@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"maps"
 	"sort"
 	"strings"
 
@@ -56,11 +57,10 @@ func (nodeAgent *Agent) refuseVolumeStart(ctx context.Context, instanceInfo plac
 	return false
 }
 
-// publishRefusalReason writes the refusal's reason. When the state recorded now
-// is running or starting, the instance has no running container, so the state
-// becomes pending in the same transaction, through the state-revision CAS that
-// never overwrites a concurrent stopped (M241 2i.1). Any other state stays and
-// only the reason is written (M316 2.4). One store read to look at the state.
+// publishRefusalReason writes the refusal's reason. A recorded running or
+// starting state becomes pending in the same CAS write that never overwrites a
+// concurrent stopped (M241 2i.1); any other state stays, only the reason is
+// written (M316 2.4).
 func (nodeAgent *Agent) publishRefusalReason(ctx context.Context, instanceInfo placedInstanceInfo, reason string) bool {
 	stateFact, readError := nodeAgent.store.Get(ctx, types.KeyObservedInstanceState(instanceInfo.id))
 	if readError == nil {
@@ -107,16 +107,12 @@ func (nodeAgent *Agent) warnRunningInstanceWithoutStorage(ctx context.Context, i
 // cleanupStaleVolumeGateState drops the per-instance volume gate entries of
 // instances no longer placed on this node.
 func (nodeAgent *Agent) cleanupStaleVolumeGateState(desiredByID map[string]bool) {
-	for instanceID := range nodeAgent.volumeStartRefusals {
-		if !desiredByID[instanceID] {
-			delete(nodeAgent.volumeStartRefusals, instanceID)
-		}
-	}
-	for instanceID := range nodeAgent.volumeWarningsChecked {
-		if !desiredByID[instanceID] {
-			delete(nodeAgent.volumeWarningsChecked, instanceID)
-		}
-	}
+	maps.DeleteFunc(nodeAgent.volumeStartRefusals, func(instanceID string, _ string) bool {
+		return !desiredByID[instanceID]
+	})
+	maps.DeleteFunc(nodeAgent.volumeWarningsChecked, func(instanceID string, _ bool) bool {
+		return !desiredByID[instanceID]
+	})
 }
 
 // sortedVolumeNames returns the volume names of a declaration map in sorted order.

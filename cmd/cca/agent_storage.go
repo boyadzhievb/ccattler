@@ -20,6 +20,29 @@ const (
 	storageDirectoryAllowedPunctuation = "._-/"
 )
 
+// storageBackendName is a volume storage backend an agent can be given.
+type storageBackendName string
+
+const (
+	storageBackendLocal storageBackendName = "local" // storageBackendLocal is the local-path backend.
+	storageBackendNFS   storageBackendName = "nfs"   // storageBackendNFS is the NFS backend.
+)
+
+// supportedStorageBackends is the set of backends --storage-backend accepts.
+var supportedStorageBackends = map[storageBackendName]bool{storageBackendLocal: true, storageBackendNFS: true}
+
+// validateStorageFlagPair accepts both storage flags or neither; it is the
+// one check of `cca init` and `cca agent`.
+func validateStorageFlagPair(backend string, directory string) error {
+	switch {
+	case backend != "" && directory == "":
+		return errors.New(storageDirectoryFlagName + " is required when " + storageBackendFlagName + " is set")
+	case backend == "" && directory != "":
+		return errors.New(storageBackendFlagName + " is required when " + storageDirectoryFlagName + " is set")
+	}
+	return nil
+}
+
 // agentStorageConfiguration is the storage pair `cca init` writes into the
 // agent unit of its setup.sh; both fields empty means no storage flags.
 type agentStorageConfiguration struct {
@@ -37,14 +60,13 @@ func registerInitStorageFlags(flagSet *flag.FlagSet, agentStorage *agentStorageC
 // backend and a safe absolute directory: it goes into a root-run script and a
 // systemd unit line, so only letters, digits and "._-/" are allowed (M316 D5).
 func validateAgentStorageConfiguration(agentStorage agentStorageConfiguration) error {
+	if pairError := validateStorageFlagPair(agentStorage.backend, agentStorage.directory); pairError != nil {
+		return pairError
+	}
 	switch {
-	case agentStorage.backend == "" && agentStorage.directory == "":
-		return nil
-	case agentStorage.directory == "":
-		return errors.New(storageDirectoryFlagName + " is required when " + storageBackendFlagName + " is set")
 	case agentStorage.backend == "":
-		return errors.New(storageBackendFlagName + " is required when " + storageDirectoryFlagName + " is set")
-	case agentStorage.backend != "local" && agentStorage.backend != "nfs":
+		return nil
+	case !supportedStorageBackends[storageBackendName(agentStorage.backend)]:
 		return fmt.Errorf("%s %q is not supported (use \"local\" or \"nfs\")", storageBackendFlagName, agentStorage.backend)
 	case !strings.HasPrefix(agentStorage.directory, "/"):
 		return fmt.Errorf("%s %q must be an absolute path", storageDirectoryFlagName, agentStorage.directory)

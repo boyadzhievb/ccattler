@@ -145,15 +145,11 @@ func validateAgentCommandConfig(parsedConfig agentCommandConfig) error {
 	if !knownNetworkModes[parsedConfig.networkMode] {
 		return fmt.Errorf("unknown network-mode %q (must be \"local\" or \"vxlan\")", parsedConfig.networkMode)
 	}
-	knownStorageBackends := map[string]bool{"": true, "local": true, "nfs": true}
-	if !knownStorageBackends[parsedConfig.storageBackend] {
+	if parsedConfig.storageBackend != "" && !supportedStorageBackends[storageBackendName(parsedConfig.storageBackend)] {
 		return fmt.Errorf("unknown --storage-backend %q (must be \"local\" or \"nfs\")", parsedConfig.storageBackend)
 	}
-	if parsedConfig.storageBackend != "" && parsedConfig.storageDirectory == "" {
-		return errors.New("--storage-dir is required when --storage-backend is set")
-	}
-	if parsedConfig.storageBackend == "" && parsedConfig.storageDirectory != "" {
-		return errors.New("--storage-backend is required when --storage-dir is set")
+	if pairError := validateStorageFlagPair(parsedConfig.storageBackend, parsedConfig.storageDirectory); pairError != nil {
+		return pairError
 	}
 
 	tlsFlagCount := 0
@@ -610,8 +606,8 @@ func configureAgentStorageProvider(nodeAgent *agent.Agent, parsedConfig agentCom
 		return
 	}
 
-	switch parsedConfig.storageBackend {
-	case "local":
+	switch storageBackendName(parsedConfig.storageBackend) {
+	case storageBackendLocal:
 		localStorageProvider, createError := storage.NewLocalPathStorageProvider(parsedConfig.storageDirectory)
 		if createError != nil {
 			fmt.Fprintf(os.Stderr, "error: create local storage provider: %v\n", createError)
@@ -620,7 +616,7 @@ func configureAgentStorageProvider(nodeAgent *agent.Agent, parsedConfig agentCom
 		nodeAgent.SetStorageProvider(localStorageProvider)
 		fmt.Printf("Agent %s: storage enabled (local-path: %s)\n",
 			parsedConfig.nodeID, parsedConfig.storageDirectory)
-	case "nfs":
+	case storageBackendNFS:
 		nfsStorageProvider, createError := storage.NewNFSStorageProvider(parsedConfig.storageDirectory)
 		if createError != nil {
 			fmt.Fprintf(os.Stderr, "error: create NFS storage provider: %v\n", createError)

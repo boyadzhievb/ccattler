@@ -1926,12 +1926,10 @@ func (nodeAgent *Agent) storageProviderForVolume(ctx context.Context, volumeName
 	return nodeAgent.storageProvider
 }
 
-// ensureVolumesAttachedForInstance checks whether all volumes required by the
-// instance's service are available, and attaches them to this node if so.
-// Returns (true, nil) when all volumes are ready. Returns (false, nil) when an
-// exclusive volume is attached to a different node (the instance should wait);
-// shared volumes never wait (Flow 14). Returns (false, error) on failures.
-// declaredVolumes is the service's declaration list, read once by the gate.
+// ensureVolumesAttachedForInstance attaches the declared volumes to this node.
+// (true, nil): all ready; (false, nil): an exclusive volume is on another node,
+// wait (shared never waits, Flow 14); (false, error): failure. declaredVolumes
+// is read once by the gate.
 func (nodeAgent *Agent) ensureVolumesAttachedForInstance(ctx context.Context, instanceInfo placedInstanceInfo, declaredVolumes map[string]string) (bool, error) {
 	for volumeName := range declaredVolumes {
 		volumeStateFact, err := nodeAgent.store.Get(ctx, types.KeyObservedVolumeState(volumeName))
@@ -2071,11 +2069,9 @@ func (nodeAgent *Agent) attachSharedVolumeForInstance(ctx context.Context, volum
 	return nil
 }
 
-// resolveVolumeMountsForSpec reads the attached volume mount paths from the
-// store and populates the runtime spec's VolumeMounts map: a host path (from
-// the storage provider) to the container path of the declaration. The first
-// volume without a readable host path is an error, so no container starts
-// with only some of its volumes (M316 D3).
+// resolveVolumeMountsForSpec fills the spec's VolumeMounts (host path to
+// container path) from the store. The first volume without a readable host
+// path is an error, so no container starts with only some volumes (M316 D3).
 func (nodeAgent *Agent) resolveVolumeMountsForSpec(ctx context.Context, instanceInfo placedInstanceInfo, declaredVolumes map[string]string, runtimeSpec *runtime.Spec) error {
 	if len(declaredVolumes) == 0 {
 		return nil

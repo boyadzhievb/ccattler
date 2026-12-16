@@ -869,10 +869,9 @@ func TestAgentStartsWithSharedVolumeAttachedElsewhere(t *testing.T) {
 	})
 }
 
-// TestAgentWithoutStorageBackendStartsServiceWithoutVolumes verifies that an
-// agent without a StorageProvider starts an instance of a service that
-// declares no volume (spec persistent-volumes, "No backend, no volumes"). The
-// test never declared a volume; the instance with a volume is refused in
+// TestAgentWithoutStorageBackendStartsServiceWithoutVolumes: an agent without
+// a StorageProvider starts an instance whose service declares no volume (spec
+// persistent-volumes, "No backend, no volumes"); the volume case is in
 // TestAgentRefusesVolumeInstanceWithoutStorageBackend.
 func TestAgentWithoutStorageBackendStartsServiceWithoutVolumes(t *testing.T) {
 	factStore := store.NewMemoryStore()

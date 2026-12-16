@@ -520,11 +520,10 @@ func TestAgentWarnsOnceForRunningVolumeInstanceWithoutBackend(t *testing.T) {
 	}
 }
 
-// TestAgentRefusalTurnsRecordedRunningIntoPending: spec persistent-volumes, "A
-// refused start never shows the instance as running", scenario "Agent restarted
-// without a backend after its containers were stopped". The recorded state
-// running (or starting) has no container, so the refusal sets it to pending,
-// once, in the write of the reason.
+// TestAgentRefusalTurnsRecordedRunningIntoPending: spec persistent-volumes,
+// scenario "Agent restarted without a backend after its containers were
+// stopped". A recorded running or starting state has no container, so the
+// refusal sets it to pending, once, in the write of the reason.
 func TestAgentRefusalTurnsRecordedRunningIntoPending(t *testing.T) {
 	for _, recordedState := range []types.InstanceState{types.InstanceRunning, types.InstanceStarting} {
 		t.Run(string(recordedState), func(t *testing.T) {
@@ -573,12 +572,10 @@ func TestAgentMountRefusalAfterPullKeepsPulling(t *testing.T) {
 	assertNoStartAndState(t, memoryStore, gateRuntime, types.InstancePulling)
 }
 
-// TestAgentRefusalNeverOverwritesConcurrentStop: spec service-rollout, "A stop
-// survives the agent's publish and a surplus instance is never placed" (M241
-// 2i.1, as TestAgentNeverOverwritesConcurrentStop), for the refusal of M316
-// task 2.4 (main-session verification 6.2). Another component's stopped lands
-// after the refusal read the recorded running and before its write; the write
-// compares the state revision, so the stop stays.
+// TestAgentRefusalNeverOverwritesConcurrentStop: spec service-rollout (M241
+// 2i.1) for the refusal of M316 task 2.4. A stopped landing between the
+// refusal's read of running and its write stays, as the write compares the
+// state revision.
 func TestAgentRefusalNeverOverwritesConcurrentStop(t *testing.T) {
 	memoryStore := store.NewMemoryStore()
 	defer memoryStore.Close()
