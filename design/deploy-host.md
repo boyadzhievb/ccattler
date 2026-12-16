@@ -46,6 +46,22 @@ Register the GitHub Actions runner on the host with the label `deploy`
 (`.github/workflows/deploy-testbed.yml` runs on `[self-hosted, deploy]`).
 Remove the label from any old deploy host so jobs do not split between hosts.
 
+The service that `svc.sh` creates has no `Restart=` line. A runner whose listener exits with code 0 therefore
+stays dead; this happened on testbed-100.77 on 2026-12-15, after "Get next message failed with non-retryable
+error". Add a drop-in so systemd restarts it. It was applied on m4800 on 2026-12-16; the running runner is not
+restarted by these steps.
+
+```bash
+unit=actions.runner.boyadzhievb-ccattler.m4800.service
+sudo mkdir -p "/etc/systemd/system/$unit.d"
+printf '[Service]\nRestart=always\nRestartSec=60\n' | sudo tee "/etc/systemd/system/$unit.d/restart.conf"
+sudo systemctl daemon-reload
+systemctl show -p Restart -p RestartUSec "$unit"   # Restart=always, RestartUSec=1min
+```
+
+`svc.sh uninstall` removes the unit but leaves the drop-in directory, so a runner installed again under the same
+name gets the override back.
+
 ## Host-independent addresses
 
 | Setting | Value | File |
@@ -109,6 +125,7 @@ Things to know when checking by hand:
 | Registry address was the old host's LAN IP | `192.168.124.1:5000` |
 | NFS export path was specific to the old host's disk layout | `/srv/exports/cca-volumes` |
 | New group membership does not reach a running GitHub runner | restart the runner service after setup |
+| The runner service from `svc.sh` never restarts a runner that exits | `Restart=always` drop-in (see "Runner") |
 | A separate `m4800.yml` workflow duplicated `deploy-testbed.yml` | removed; the host gets the `deploy` label instead |
 | No CLI to read one fact | documented the state API call above (candidate for a `cca` command) |
 | CNI chain cleanup "failed and was ignored" on every fresh VM (`[ERROR]` on newer Ansible) | task only touches existing chains |

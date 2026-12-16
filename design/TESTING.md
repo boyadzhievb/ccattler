@@ -143,7 +143,7 @@ The cluster's volumes are on testbed-100.77's NFS export (`/srv/exports/cca-volu
 
   The tags float on Docker Hub. The registry keeps this copy until the steps are run again.
 - **NFS export for the volumes (M312, by hand, 2026-12-14).** On testbed-100.77, as the user with sudo.
-  `nfs-kernel-server` was already installed and serving the older export below.
+  `nfs-kernel-server` was already installed for an older export, which was removed on 2026-12-16.
 
   ```bash
   sudo apt-get install -y nfs-kernel-server
@@ -172,6 +172,22 @@ The cluster's volumes are on testbed-100.77's NFS export (`/srv/exports/cca-volu
     `~/.cca-test/wordpress-secrets.env`, which is in the runner user's home on testbed-100.77. Keep that file. If it
     is lost, reset the database while no run is in progress: on testbed-100.77, run
     `sudo rm -r /srv/exports/cca-volumes/wordpress-db`. The next run creates new passwords and a new database.
+- **The runner service restarts on its own.** The service that `svc.sh` creates has no `Restart=` line. On
+  2026-12-15 the runner's listener stopped after "Get next message failed with non-retryable error" and exited
+  with code 0, so systemd left it dead until it was started by hand (M312 task 7.2). On testbed-100.77, as the
+  user with sudo:
+
+  ```bash
+  unit=actions.runner.boyadzhievb-ccattler.y510p.service
+  sudo mkdir -p "/etc/systemd/system/$unit.d"
+  printf '[Service]\nRestart=always\nRestartSec=60\n' | sudo tee "/etc/systemd/system/$unit.d/restart.conf"
+  sudo systemctl daemon-reload
+  ```
+
+  - **Check:** `systemctl show -p Restart -p RestartUSec "$unit"` prints `Restart=always` and `RestartUSec=1min`.
+    These steps do not restart the running runner.
+  - `svc.sh uninstall` leaves the drop-in directory, so a runner installed again under the same name keeps it.
+  - The deploy host's runner has the same override: design/deploy-host.md, "Runner".
 - VMs stay running after a run (failed runs keep them for inspection); destroy with `cd test/e2e/vm-lan && vmherd destroy`.
 
 Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; runs on every code push and by hand; every run runs the cluster test; a push deploys `whoami,wordpress` (M312, user decision 2026-12-14; the manual `workload` menu offers the same choice), and WordPress's volumes are on the NFS export of testbed-100.77. WordPress's checks in `wordpress_checks.sh` send every request, the VIP one and the gate one, from the first node with an active agent, because the LAN control node runs no agent)
