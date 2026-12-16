@@ -422,8 +422,9 @@ Found on 2026-12-16 in the "Test" workflow of the v1.116.0-beta release, run 497
 - **Recorded only, not in scope:** whether any production reader of `observed/volume/{name}/` acts wrongly
   during the window between `state` and `instance` (the write above). No such reader has been found.
 
-User decision 2026-12-16 ("Decision: approved"): filed as a test-only bug milestone. To be proposed as an OpenSpec
-change.
+User decision 2026-12-16 ("Decision: approved"): filed as a test-only bug milestone. User decision 2026-12-16
+("Decision: M293 + M297 + M315 in bundle 10"): it ships in bug bundle 10, with its own scope unchanged. To be
+proposed as an OpenSpec change.
 
 ### Phase 299 — The Tenant Garbage Collector Is Documented but Never Runs (M299, bug)
 
@@ -1432,7 +1433,11 @@ changelog bullet per milestone from its own row. Open design questions stay with
 8. M256 + M257 + M258: placement and autoscaling algorithms (the data-structures and M243 reviews).
 9. M289 + M290 + M295: multi-node networking (open: `vxlan` as the default; whether `cca init` offers a free
    range); one two-node check by hand covers all three.
-10. M293 + M297: tests that fail without a code change (reproduce first, then decide test or product).
+10. M293 + M297 + M315: tests that fail without a code change (reproduce first, then decide test or product).
+    M315 joined on 2026-12-16 (user decision). Before the bundle's scope is final, M293 and M297 are classified;
+    a stateful-controller defect (M293) or a real key leak (M297) is split out as its own prioritized bug. M315
+    stays test-only and needs no reproduction runs; if its corrected wait never converges, work stops for a
+    possible storage-controller defect.
 11. M299 alone: wire the tenant garbage collector into tenant deletion, or remove it (the user's decision).
 
 After the bundles: M264, M302, M300, then M281.
