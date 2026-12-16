@@ -142,7 +142,7 @@ reconcileDesiredInstance(instanceInfo)
 │       └── ensureVolumesAttachedForInstance(ctx, instanceInfo, declaredVolumes)  :1935
 │       ├── store.Get(observed/volume/{name}/state)  [missing → wait (BAIL)]
 │       ├── storageProviderForVolume  :1635   [route local vs NFS by type fact]
-│       ├── provider shared (Flow 14) → attachSharedVolumeForInstance :1731
+│       ├── provider shared (Flow 14) → attachSharedVolumeForInstance :2057
 │       │   ├── provider.CreateVolume + AttachVolume(this node) → mountPath
 │       │   ├── PUT observed/volume/{name}/access = shared
 │       │   └── PUT observed/volume/{name}/attachment/{node}/{instance} = mountPath
@@ -165,8 +165,8 @@ reconcileDesiredInstance(instanceInfo)
 │
 ├── publishStatusReason("starting")
 ├── buildRuntimeSpecForInstance
-├── resolveVolumeMountsForSpec(…, declaredVolumes, &spec) :2077  [→ Spec.VolumeMounts; returns error]
-│   ├── lookupVolumeHostMountPath :2098 → (string, error)  [own attachment/{node}/{instance}, else mount_path;
+├── resolveVolumeMountsForSpec(…, declaredVolumes, &spec) :2079  [→ Spec.VolumeMounts; returns error]
+│   ├── lookupVolumeHostMountPath :2100 → (string, error)  [own attachment/{node}/{instance}, else mount_path;
 │   │   not found → "no host path recorded for volume X on this node"; read error → "cannot read the host path of volume X: …"]
 │   └── error → revoke token, refuseVolumeStart("waiting for volumes: " + error) → BAIL (no start)
 ├── delete volumeStartRefusals[id]
