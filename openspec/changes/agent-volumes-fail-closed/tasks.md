@@ -254,7 +254,7 @@ calls for the instance and asserts zero. A test that checks only that the state 
     (`ansible-playbook --syntax-check` or `yq`).
   - Evidence (lead-developer): commit 8fd1ca65; `go test ./cmd/cca/ -run TestShippedUnitFilesPassOnlyKnownFlags` ok;
     `yq '.' deploy/lima/lima-deploy.yml` ok; `ansible-playbook --syntax-check -i localhost, ...` prints the playbook name, no error.
-- [x] 5.2 `website/installation.md`:
+- [ ] 5.2 `website/installation.md`:
   - the worker unit stays without storage flags;
   - a new "Persistent volumes on this worker" step follows it: the `local` and `nfs` two-line snippets, the
     mounted-share prerequisite for nfs, and what happens without them;
@@ -262,6 +262,14 @@ calls for the instance and asserts zero. A test that checks only that the state 
   - Verify: `TestShippedUnitFilesPassOnlyKnownFlags` passes, and the step's flags match `cca agent --help`.
   - Evidence (lead-developer): commit 8fd1ca65; the test passes; the step uses `--storage-backend local|nfs` and
     `--storage-dir`, as `cca agent --help` lists. Also added to the `cca init` section (the unit then passes both flags).
+  - Reopened 2026-12-16 after 7.1 (main session), two guide fixes:
+    1. "Persistent volumes on this worker": `cca get instances` shows the instance as `pending` with the start of
+       the reason (the column is cut); `cca describe instance` shows the whole reason, which names both flags.
+    2. "Services with volumes on this host?": the `cca init` flags are for the first setup. On a control-plane
+       host already set up, add the same two lines to `/etc/systemd/system/cca-agent.service` as in "Persistent
+       volumes on this worker", then `sudo systemctl daemon-reload && sudo systemctl restart cca-agent`; do not
+       run `cca init` again (it refuses an existing output directory, and a new one means new CAs).
+    - Verify: the main session runs the documented commands on `cca-docs`.
 - [x] 5.3 `website/reference/dsl.md` `### volume`: the agent needs a storage backend, and without one the instance
   waits with a reason. `design/storage.md`:
   - the no-backend behaviour, linking Flow 40;
@@ -342,6 +350,57 @@ calls for the instance and asserts zero. A test that checks only that the state 
      the host.
   - Record each command and its output, and every step where the guide was wrong or missing. Fix such a step in
     5.2.
+  - Main session, 2026-12-16, binary built from 9c6b67c6 with the release flags (`cca version` → `cca
+    9c6b67c6-m316`). Full log: `/tmp/claude-1000/s/059238564573/scratchpad/m316-g7/log.txt` (scratchpad).
+    - **Host:** .103 unreachable (No route to host) and not fresh (v1.95 cluster). At the user's request a new
+      vmherd VM `cca-docs` on m4800: Debian 13 cloud image, 2 CPUs, 4 GB, 192.168.125.10 on its own network
+      `cca-docs`, project `~bojan/vmherd/cca-docs`.
+    - **Prepare a fresh host (Debian) and Quick install:** run as written; containerd active, `/usr/sbin/nft`,
+      `/opt/cni/bin/bridge`, `/usr/bin/etcd` present. One substitution: the unreleased binary installed with the
+      guide's own `sudo install -o root -g root -m 0755 cca /usr/local/bin/cca` instead of the download.
+    - **Step 1:** `cca init --advertise-address 192.168.125.10 --node-id ctrl -o ~/cca-init`, `sudo
+      ~/cca-init/setup.sh` (exit 0), `sudo systemctl enable --now cca-server cca-agent`; `sudo cca status`: node
+      `ctrl` alive. The unit has no storage flag. Agent journal line 10: `Agent ctrl: no storage backend:
+      instances whose service declares a volume do not start on this node (set --storage-backend and
+      --storage-dir)`.
+    - **Steps 2–3:** two busybox services, `withvolume` (`volume data /data`, writes `date` to
+      `/data/written-by-withvolume.txt`) and `novolume`, `instances 1` each (my first apply lacked `instances`:
+      desired 0, my error). After 60 s:
+      - `cca get instances`: `novolume-73fb4d78df 1/1 running`; `withvolume-c7807d876f 0/1 pending`, REASON
+        `waiting for storage: this node's agent has no storage backend (start cca agent...` (column cut).
+      - `cca describe instance withvolume-c7807d876f`: `State: pending`, `Reason: waiting for storage: this node's
+        agent has no storage backend (start cca agent with --storage-backend and --storage-dir)`.
+      - Journal: exactly one line for the instance at WARN: `instance not started: its volumes cannot be mounted
+        ... volumes=data reason="waiting for storage: ..."` (count 1 after 90 s). Alongside it, the INFO line
+        `starting instance` every second (72 in 72 s), from `agent/crash_loop_backoff.go:57`, which M316 does not
+        change.
+    - **Step 4 as written fails:** `cca init ... -o ~/cca-init --storage-backend local --storage-dir
+      /var/lib/cca/volumes` exits 1: `error: secret root key /home/vmherd/cca-init/secret-root.key already
+      exists; it is never overwritten`. Before refusing, it had rewritten every CA and certificate in `~/cca-init`
+      (all 16:45:19; `setup.sh` and the key 16:41:35). My script then ran the old `setup.sh` anyway (not chained
+      with `&&`, my error): it installed the new PKI under the running server, the CLI got `bad certificate`, the
+      node was marked unreachable after 1m38s and both instances were replaced (new IDs). Expected behaviour after
+      that error.
+    - **Step 4, as a user who deleted `~/cca-init` (as the guide advises):** the half-written directory moved
+      aside, `cca init` into a fresh `~/cca-init` with both flags: `setup.sh` lines 256–257 carry
+      `--storage-backend local` and `--storage-dir /var/lib/cca/volumes`; `setup.sh` exit 0; the guide's
+      `systemctl enable --now cca-server cca-agent` restarts nothing (both processes still from 16:41:39). After
+      `sudo systemctl restart cca-server cca-agent`: journal `Agent ctrl: storage enabled (local-path:
+      /var/lib/cca/volumes)`.
+    - **Step 5:** `withvolume` stayed `pending`, `waiting for volumes`, `cca get volumes` → `No volumes found`:
+      my config lacked the top-level `volume data { size 1Gi  persistent true }` that dsl.md requires (my error;
+      `cca apply` accepted the undeclared mount). With it added: `withvolume-8864350093 1/1 running`,
+      `cca get volumes` → `data 1Gi exclusive attached ctrl 8864350093 /var/lib/cca/volumes/data`, and
+      `/var/lib/cca/volumes/data/written-by-withvolume.txt` holds `Wed Dec 16 16:49:07 UTC 2026`.
+    - **Guide wrong or missing (to fix in 5.2):**
+      1. "Persistent volumes on this worker" says the status reason in `cca get instances` names both flags: that
+         column is cut before them; only `cca describe instance` shows them.
+      2. "Services with volumes on this host?" tells only how to set storage at the first `cca init`. On a host
+         already set up there is no working path: `cca init` again into the same directory refuses (above), into a
+         new one it creates new CAs, and `systemctl enable --now` does not restart running services.
+    - **Seen, not caused by M316's diff, for the user to decide (not fixed here):** the failed `cca init` rewriting
+      CAs before refusing; `cca apply` accepting a mount of an undeclared volume that then waits forever with a bare
+      `waiting for volumes`; the per-second INFO `starting instance` line for an instance that does not start.
 
 ## 8. Closing checks
 
