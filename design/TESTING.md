@@ -174,8 +174,8 @@ The cluster's volumes are on testbed-100.77's NFS export (`/srv/exports/cca-volu
     `sudo rm -r /srv/exports/cca-volumes/wordpress-db`. The next run creates new passwords and a new database.
 - **The runner service restarts on its own.** The service that `svc.sh` creates has no `Restart=` line. On
   2026-12-15 the runner's listener stopped after "Get next message failed with non-retryable error" and exited
-  with code 0, so systemd left it dead until it was started by hand (M312 task 7.2). On testbed-100.77, as the
-  user with sudo:
+  with code 0, so systemd left it dead until it was started by hand (M312 task 7.2). Applied on 2026-12-16. On
+  testbed-100.77, as the user with sudo:
 
   ```bash
   unit=actions.runner.boyadzhievb-ccattler.y510p.service
