@@ -274,7 +274,7 @@ calls for the instance and asserts zero. A test that checks only that the state 
 
 ## 6. Main-session verification after the hand-back (CLAUDE.md, user decision 2026-12-13)
 
-- [ ] 6.1 The main session itself:
+- [x] 6.1 The main session itself:
   - re-runs `go test ./agent/ ./cmd/cca/ -count=1`, `gofmt -l` on the changed packages and `golangci-lint run` on
     `./agent/...` and `./cmd/cca/...`;
   - checks out the 1.8 commit and confirms that the tests recorded failing fail there;
@@ -286,6 +286,47 @@ calls for the instance and asserts zero. A test that checks only that the state 
     - a reason that changes between two refusal causes;
     - every `runtime.Start` call site, still only `startInstanceAndPublishState`.
   - Record the findings here, each fixed (by the lead-developer) or rejected with one line of reasoning.
+  - Main session, 2026-12-16, on ed057acb:
+    - Commands:
+      - `go test ./agent/ ./cmd/cca/ -count=1` → both ok.
+      - `go test -race ./agent/ -count=1` → ok, no data race.
+      - `gofmt -l agent/ cmd/cca/` → empty. `golangci-lint run ./agent/... ./cmd/cca/...` → 0 issues.
+      - `go test ./... -run 'TestDocCrossCheck|TestInstanceWrite'` → no FAIL.
+    - The tests recorded failing were re-run on 6385432f, whose code equals 84b880c8 (only tasks.md differs). Each
+      fails as recorded in 1.8.
+    - Diff read against both spec files and D1–D5:
+      - reason texts exact;
+      - the secret API token revoked on a mount refusal;
+      - a declaration read error during detach logged and not detached (design "Risks");
+      - startup line, pair rule both ways, `--storage-backend` named in the unknown-backend error;
+      - `cca init` checks an absolute, `filepath.Clean`-stable path with safe characters before writing anything;
+      - join note;
+      - docs claims checked in code: NFS fails at start without the directory (storage/nfs.go:36), local creates
+        it (storage/local.go:38).
+    - Cases:
+      - `nfs` plus the local fallback: a `local` volume goes to `/var/lib/cca/volumes` and is mounted. If the
+        fallback fails to create, a `local` volume lands on NFS. That predates M316 and is not in the diff
+        (command_agent.go:633). Rejected for M316: the volume is still mounted.
+      - Instance moved off the node while refused: `cleanupStaleVolumeGateState` drops both map entries. The new
+        node's agent writes its own reason. No finding.
+      - Reason changing between two causes (read error, then mount path): the map differs, so one new warning and
+        one write. No finding.
+      - `runtime.Start`: only agent.go:957, in `startInstanceAndPublishState`. No finding.
+    - Deviations of 2.2 accepted. They change no spec behaviour:
+      - Clearing the refusal entry when the start proceeds is the only point after every volume check. Clearing at
+        the gate would log the mount warning every cycle.
+      - Writing the reason on every refusal keeps the visible reason right after the cycle's "starting" write.
+    - Write churn, confirmed by a probe and not fixed. The probe was a scratch test in a separate worktree, not
+      committed.
+      - With a backend, a mount-path refusal writes `status_reason` 3 times every cycle: "waiting for volumes",
+        then "starting", then the refusal. That was 30 writes in 10 steady cycles, against design "Output per
+        cycle". The warning stays at one.
+      - Rejected as a fix, because no supported path holds the state. The attach writes state, node and mount path
+        in one write (types/codec.go:503), and the storage controller deletes the mount path only together with the
+        node. A failing store fails the writes too.
+      - Named for the code-reviewer to try to break.
+    - Function length: `executeReconciliationCycle` goes from 112 to 116 lines, already over the 80-line limit
+      before M316. Left to the patterns review (8.x). `reconcileDesiredInstance` goes from 72 to 74.
 
 ## 7. Real-user check on the docs test host (main session; check `install-host:volume-refusal`)
 
