@@ -151,11 +151,11 @@ reconcileDesiredInstance(instanceInfo)
 │           ├── isNodeLocalVolumeHomeOrUnset  [Flow 26: NodeLocal() and
 │           │   observed/volume/{name}/home_node is another node → wait (BAIL);
 │           │   store error → wait]
-│           ├── state attached + isExclusiveVolumeOnThisNode :2132 + mount_path recorded → ready
+│           ├── state attached + isExclusiveVolumeOnThisNode :2128 + mount_path recorded → ready
 │           │   (isExclusiveVolumeHostPathMissing :2118: mount_path missing/empty = interrupted attach, M316 2.5
 │           │    → attachExclusiveVolumeForInstance again; a read error of it is not "missing", resolveVolumeMountsForSpec refuses)
 │           ├── state attached to another node → wait (BAIL)
-│           └── state available / migrating / attached here without path → attachExclusiveVolumeForInstance :1976
+│           └── state available / migrating / attached here without path → attachExclusiveVolumeForInstance :1974
 │               (returns the WriteObservedVolume error: volumes not ready, start waits, retried next cycle)
 │               ├── provider.CreateVolume            [ensure directory exists, 0777]
 │               ├── provider.AttachVolume            [bind to node, return path]
