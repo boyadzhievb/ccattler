@@ -223,6 +223,17 @@ calls for the instance and asserts zero. A test that checks only that the state 
     After the fix: `go test ./agent/ -count=1` ok, `go test -race ./agent/ -count=1` ok, gofmt clean,
     `golangci-lint run ./agent/... ./cmd/cca/...` 0 issues. Graphs (CALL_GRAPH, INSTANCE_LIFECYCLE_GRAPH, with the
     line numbers of volume_gate.go corrected) and Flow 40 updated.
+  - Rework after verification 6.2 (lead-developer, not ticked): `TestAgentRefusalNeverOverwritesConcurrentStop`
+    (commit 1a13661e) FAILS on 22b47246: `state = "pending", want "stopped": the refusal overwrote another
+    component's stop`. Fix (next commit): `publishRefusalReason` reads the state (1 Get); a recorded running or
+    starting goes through `publishInstanceStateUnlessStopped(pending, [reason])` (CAS on the state revision plus
+    placementGuard), any other state writes the reason alone through `publishStatusReason`. The variadic
+    `extraChanges` of `publishStatusReason` and `pendingStateChangeForRefusal` are gone. Store reads per refused
+    cycle added: 1 Get (steady state, state `pending`); the first refusal of a running/starting instance also pays
+    the Gets of the CAS publish (state, node). After the fix: `go test ./agent/ -count=1` ok, `go test -race
+    ./agent/ -count=1` ok, gofmt clean, golangci-lint 0 issues (one staticcheck QF1008 in the test helper of
+    1a13661e fixed in the same commit, a selector only). Graphs and Flow 40 updated; the guide's "4. Upgrade" note
+    now comes before the commands, and the worker section's "no storage flags" sentence is reworded.
 
 ## 3. Agent: running instances and the startup line (lead-developer; design.md D4)
 
@@ -386,6 +397,28 @@ calls for the instance and asserts zero. A test that checks only that the state 
   reachable cases at least: an exited container with a recorded `running`; the recorded state changed by another
   writer between the cycle's scan and the refusal; pull policy `always` with a mount refusal (no churn). Then
   `go test ./... -count=1` again (8.1 is on 05e21e47).
+  - Run by the main session on 22b47246 (2026-12-16):
+    - In a worktree at f4e638c1 (tests only, pre-fix code): `TestAgentRefusalTurnsRecordedRunningIntoPending` FAILS in
+      both cases (`state = "running"` / `"starting"`, want `pending`; state written 0 times, want 1).
+      `TestAgentMountRefusalAfterPullKeepsPulling` passes there, as reported: a guard against comparing the state read
+      at the scan, not a failing test.
+    - On 22b47246: `go test ./agent/ -count=1` ok (34.6s), `go test -race ./agent/ -count=1` ok, `gofmt -l agent/ cmd/`
+      empty, `golangci-lint run ./agent/... ./cmd/cca/...` 0 issues.
+    - Exited container with a recorded `running`: after an agent restart there is no back-off entry, so
+      `isExitedInstanceDueForRestart` restarts once, the gate refuses, and the state becomes `pending`
+      (INSTANCE_LIFECYCLE_GRAPH.md §12b). No finding.
+    - Pull policy `always`: the no-backend refusal runs before the pull; the mount refusal after a pull sees `pulling`
+      and writes no state. No churn. No finding.
+    - **Finding, sent back to the lead-developer: the refusal's `pending` can overwrite a concurrent `stopped`.**
+      `pendingStateChangeForRefusal` reads the state, and the put goes through `writeGuarded`, which compares only the
+      placement. The rollout's stop writes only `observed/instance/{id}/state = stopped` (controllers/rollout.go:330),
+      not the placement. A stop that lands between the read and the transaction is overwritten with `pending`. The
+      service-rollout spec ("A stop survives the agent's publish…", `TestAgentNeverOverwritesConcurrentStop`, M241
+      2i.1) requires that no agent publish overwrite `stopped`. Both other agent writers of the state
+      (`publishInstanceStateUnlessStopped`, `markMovedInstancePending`) compare the state revision. Entry point: the
+      agent's cycle after a restart without a backend; trigger: a rollout of the volume service stopping that
+      instance in the same cycle; window: one cycle per instance (once `pending`, nothing is written). Fix: write
+      the state through the CAS publish, with the reason in the same transaction.
 
 ## 7. Real-user check on the docs test host (main session; checks `install-host:volume-refusal` and `install-host:volume-restart-refusal`)
 

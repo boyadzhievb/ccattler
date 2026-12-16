@@ -524,10 +524,12 @@ sudo cca status        # on the control-plane host
 An agent has no storage backend unless you give it one. Without `--storage-backend` and `--storage-dir`, an instance
 whose service declares a `volume` does not start on this worker: it waits. `cca get instances` shows it as `pending`
 with the start of its reason, and `cca describe instance` shows the whole reason, which names both flags. The agent
-logs one warning for it, and instances without volumes run as before.
+logs one warning for it, and instances without volumes run as before. The unit above carries no storage flags, so
+add them yourself.
 
 An agent that already runs volume instances needs the flags too: its next restart ends its containers, and without
-a backend they stay `pending` instead of starting again. The unit above carries no storage flags for that reason.
+a backend they stay `pending` instead of starting again.
+
 To run services with volumes here, add one of these pairs to the unit's `ExecStart` (before `--dns-upstream`, each
 line ending in `\`), then `sudo systemctl daemon-reload && sudo systemctl restart cca-agent`:
 
@@ -579,7 +581,12 @@ in `~/.bashrc`.
 
 ### 4. Upgrade
 
-Install the new binary on every host, then restart the services, the control plane first:
+**Hosts that run services with volumes.** Before you restart the agent of such a host, put `--storage-backend` and
+`--storage-dir` in its unit (see [Persistent volumes on this worker](#persistent-volumes-on-this-worker)). A restart
+ends the host's containers, and an agent without a backend does not start them again: they show as `pending` with
+the storage reason.
+
+Then install the new binary on every host and restart the services, the control plane first:
 
 ```bash
 curl -fsSL https://github.com/boyadzhievb/ccattler/releases/latest/download/install.sh | bash
@@ -590,11 +597,6 @@ sudo cca status                               # every node alive again
 
 The running services keep the old binary until they restart. Read the [changelog](/changelog) for **BREAKING**
 entries before upgrading.
-
-**Hosts that run services with volumes.** Before you restart the agent of such a host, put `--storage-backend` and
-`--storage-dir` in its unit (see [Persistent volumes on this worker](#persistent-volumes-on-this-worker)). A restart
-ends the host's containers, and an agent without a backend does not start them again: they show as `pending` with
-the storage reason.
 
 ### Using external certificates
 

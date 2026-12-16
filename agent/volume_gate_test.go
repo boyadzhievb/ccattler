@@ -174,7 +174,7 @@ func (faultStore *volumeFaultStore) Transaction(ctx context.Context, compares []
 	}
 	faultStore.mutex.Unlock()
 	if injectStop {
-		_, _ = faultStore.StateStore.Put(ctx, stopKey, []byte(types.InstanceStopped))
+		_, _ = faultStore.Put(ctx, stopKey, []byte(types.InstanceStopped))
 	}
 	return faultStore.StateStore.Transaction(ctx, compares, onSuccess, onFailure)
 }

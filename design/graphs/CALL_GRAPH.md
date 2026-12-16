@@ -90,7 +90,7 @@ reconcileDesiredInstance(instanceInfo)
 │   ├── lookupServiceVolumeMountsFromStore  :1892 → (map, error)   [Scan desired/service/{svc}/volume/, read once]
 │   ├── read error → refuseVolumeStart :47 ("waiting for volumes: cannot read the service's volume declarations: …") → BAIL
 │   ├── volumes declared + storageProvider == nil → refuseVolumeStart (noStorageBackendReason) → BAIL
-│   │   └── refuseVolumeStart: Warn once per changed reason (volumeStartRefusals), publishStatusReason (guarded; M316 2.4: a recorded running/starting → pending in the same write, via pendingStateChangeForRefusal :63, one store.Get; other states, e.g. a pulling of this cycle, stay)
+│   │   └── refuseVolumeStart: Warn once per changed reason (volumeStartRefusals), publishRefusalReason :64 (M316 2.4; one store.Get of the state: recorded running/starting → publishInstanceStateUnlessStopped(pending, reason): CAS on the state revision, never over a concurrent stopped; any other state, e.g. a pulling of this cycle, stays → publishStatusReason alone)
 │   └── returns declaredVolumes for the attach and mount steps
 │
 ├── prepareInstanceSecretMaterial                [M174, Flow 27; BAIL → waiting-for-secrets]
@@ -270,7 +270,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 
 | Key Pattern | Where Written |
 |---|---|
-| `observed/instance/{id}/state` | publishInstanceStateToStore (by CAS via publishInstanceStateUnlessStopped, M241 2i.1; only when the read value differs, M266 D1); `stopped` by publishRemovedInstanceState, `pending` by markMovedInstancePending |
+| `observed/instance/{id}/state` | publishInstanceStateToStore (by CAS via publishInstanceStateUnlessStopped, M241 2i.1; only when the read value differs, M266 D1; also `pending` with the reason by publishRefusalReason when a refused start finds running/starting, M316 2.4); `stopped` by publishRemovedInstanceState, `pending` by markMovedInstancePending |
 | `observed/instance/{id}/service`, `/ip`, marker | publishInstanceStateWithIPHandling (guarded publish transaction, when changed, M267 3c.6; `ip` DELETE only right after a start without an IP, M278) |
 | `observed/instance/{id}/node` | publishInstanceStateUnlessStopped (same transaction as the state, M267 D4; only when the stored node differs, M266 D1); read by markMovedInstancePending |
 | `observed/instance/{id}/created-at` | createInstanceCreatedAtOnce (create-only, placementGuard) |
@@ -281,7 +281,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `observed/instance/{id}/probe/readiness` | DELETE in the start publish (M241 B4) and by markMovedInstancePending (M267 D4); PUT by the probe scheduler through writeInstanceFact (guarded, M267 R3-S1) |
 | `observed/instance/{id}/last_exit`, `/exit-reason` | crash-loop publish of beginCrashLoopWait (exitReasonChanges / exitReasonChange); exit-reason DELETE in the running-path publish |
 | `observed/instance/{id}/restarts` | incrementRestartCountInStore → instanceFacts.writeGuarded |
-| `observed/instance/{id}/status_reason` | statusReasonChange in the publishes; publishStatusReason → instanceFacts.writeGuarded ("waiting for volumes", "starting") |
+| `observed/instance/{id}/status_reason` | statusReasonChange in the publishes; publishStatusReason → instanceFacts.writeGuarded ("waiting for volumes", "starting"); publishRefusalReason (M316) in the same CAS transaction as the pending state, when the refusal changes it |
 | `observed/instance/{id}/pull_status` | pull-backoff publish of recordImagePullFailure; DELETE clearPullStatusFromStore (guarded) or instanceFactWriter.deleteUnlessPlacedElsewhere (cleanup) |
 | `observed/instance/{id}/secret-wait` | waiting-for-secrets publish of recordSecretDeliveryWait; DELETE clearSecretDeliveryWait (guarded) / clearLeftSecretDeliveryWait (cleanup) |
 | `observed/instance/{id}/init/{step}/state`, `/reason`, `init_progress` | executeInitStep, executeInitializationSteps, publishInitProgress, clearInitProgress → instanceFacts.writeGuarded |
@@ -308,7 +308,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `startInstanceAndPublishState` | `reconcileDesiredInstance` |
 | `publishInstanceStateToStore` | (keepUnresolvedIP → publishInstanceStateWithIPHandling, M278) `handleInstanceStartError`, `beginCrashLoopWait`, `recordSecretDeliveryWait`, pull paths; returns true when committed, and the status reason, last exit and secret-wait status follow only then (M267 R3-S2) |
 | `publishInstanceStateWithIPHandling` | `publishInstanceStateToStore` (keepUnresolvedIP), `startInstanceAndPublishState` (clearUnresolvedIP: just started here, so no resolved IP deletes ip and allocation, M278), `publishRunningInstance` from `executeReconciliationCycle` (if running; clearUnresolvedIP while `uncommittedStartFacts[id]` exists, else keepUnresolvedIP, M278 R2.2) |
-| `publishInstanceStateUnlessStopped` | `publishInstanceStateWithIPHandling` (CAS on the state and on the scanned `placement/node/{self}/{id}` revision, node in the same transaction; never over another component's stopped, M241 2i.1, M267 D4, R2-1; state and node only when changed, no transaction when nothing differs, M266 D1) |
+| `publishInstanceStateUnlessStopped` | `publishInstanceStateWithIPHandling`, `publishRefusalReason` (M316 2.4) (CAS on the state and on the scanned `placement/node/{self}/{id}` revision, node in the same transaction; never over another component's stopped, M241 2i.1, M267 D4, R2-1; state and node only when changed, no transaction when nothing differs, M266 D1) |
 | `resolvePublishedContainerIP` | `publishInstanceStateWithIPHandling` (before any write, M267 3c.6) |
 | `placementGuard` | `publishInstanceStateUnlessStopped`, `instanceFactWriter.writeGuarded`, `createInstanceCreatedAtOnce` (placement_guard.go; M267 R2-1, R3-S1, 3e) |
 | `instanceFactWriter.writeGuarded` | every agent write of observed/instance/{id}/* outside a publish: `Agent.instanceFacts`, `ProbeScheduler.instanceFacts` (probe states, health, progress put and delete), `NodeReporter.instanceFacts` (telemetry); split into transactions of at most `maxInstanceFactChangesPerTransaction` (100); `preparePublishChangesWithHostPorts` (host ports beyond the publish's room, 3g R6-1); returns whether every chunk committed |

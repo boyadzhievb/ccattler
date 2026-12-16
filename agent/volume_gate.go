@@ -50,26 +50,27 @@ func (nodeAgent *Agent) refuseVolumeStart(ctx context.Context, instanceInfo plac
 			"agent", nodeAgent.nodeID, "instance", instanceInfo.id, "service", instanceInfo.service,
 			"volumes", strings.Join(sortedVolumeNames(declaredVolumes), ","), "reason", reason)
 	}
-	if nodeAgent.publishStatusReason(ctx, instanceInfo, reason, nodeAgent.pendingStateChangeForRefusal(ctx, instanceInfo)...) {
+	if nodeAgent.publishRefusalReason(ctx, instanceInfo, reason) {
 		nodeAgent.volumeStartRefusals[instanceInfo.id] = reason
 	}
 	return false
 }
 
-// pendingStateChangeForRefusal returns the put that sets the state to pending
-// when the state recorded now is running or starting: a refused instance has no
-// running container, so it must not look routable (M316 2.4). Any other state,
-// such as a pulling written earlier in this cycle, stays. One store read.
-func (nodeAgent *Agent) pendingStateChangeForRefusal(ctx context.Context, instanceInfo placedInstanceInfo) []store.Op {
-	stateKey := types.KeyObservedInstanceState(instanceInfo.id)
-	stateFact, readError := nodeAgent.store.Get(ctx, stateKey)
-	if readError != nil {
-		return nil
+// publishRefusalReason writes the refusal's reason. When the state recorded now
+// is running or starting, the instance has no running container, so the state
+// becomes pending in the same transaction, through the state-revision CAS that
+// never overwrites a concurrent stopped (M241 2i.1). Any other state stays and
+// only the reason is written (M316 2.4). One store read to look at the state.
+func (nodeAgent *Agent) publishRefusalReason(ctx context.Context, instanceInfo placedInstanceInfo, reason string) bool {
+	stateFact, readError := nodeAgent.store.Get(ctx, types.KeyObservedInstanceState(instanceInfo.id))
+	if readError == nil {
+		recordedState := types.InstanceState(stateFact.Value)
+		if recordedState == types.InstanceRunning || recordedState == types.InstanceStarting {
+			return nodeAgent.publishInstanceStateUnlessStopped(ctx, instanceInfo, types.InstancePending,
+				[]store.Op{statusReasonChange(instanceInfo.id, reason)})
+		}
 	}
-	if recordedState := types.InstanceState(stateFact.Value); recordedState != types.InstanceRunning && recordedState != types.InstanceStarting {
-		return nil
-	}
-	return []store.Op{{Type: store.OpPut, Key: stateKey, Value: []byte(types.InstancePending)}}
+	return nodeAgent.publishStatusReason(ctx, instanceInfo, reason)
 }
 
 // ensureVolumesReadyForStart publishes "waiting for volumes" and attaches the

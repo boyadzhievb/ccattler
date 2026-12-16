@@ -175,7 +175,7 @@ reconcileDesiredInstance(instanceInfo)                        :752
 │   ├── lookupServiceVolumeMountsFromStore                   :1892 → (declaredVolumes, error); Scan desired/service/{svc}/volume/
 │   ├── error → refuseVolumeStart :47 "waiting for volumes: cannot read the service's volume declarations: …" → BAIL
 │   ├── volumes declared, storageProvider == nil → refuseVolumeStart "waiting for storage: … --storage-backend … --storage-dir …" → BAIL
-│   └── refuseVolumeStart: publishStatusReason (guarded; identical value dropped) plus, when the state recorded now is running or starting, state=pending in the same write (pendingStateChangeForRefusal :63, 1 Get; M316 2.4; pulling and other states stay); one Warn when the reason
+│   └── refuseVolumeStart: publishRefusalReason :64 (M316 2.4; 1 Get of the state): recorded running/starting → publishInstanceStateUnlessStopped(pending, reason) (CAS on the state revision, never over a concurrent stopped; identical value dropped); other states (pulling, pending, …) stay, reason alone through publishStatusReason; one Warn when the reason
 │       differs from volumeStartRefusals[id]; false → no start, no restart counted (section 12)
 │
 ├── prepareInstanceSecretMaterial(ctx, instanceInfo)          [agent/secret_delivery.go, M174]
