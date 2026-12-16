@@ -397,6 +397,34 @@ Found on 2026-12-07 during M230 task 11.4 (tasks.md 11.4 note).
 
 User decision 2026-12-07 (go on M230 round 2): filed like M293. To be proposed as an OpenSpec change.
 
+### Phase 315 — Two-Volume Storage Test Compares Instances Outside Its Wait (M315, test bug)
+
+Found on 2026-12-16 in the "Test" workflow of the v1.116.0-beta release, run 49773185547 on 4171bc83.
+- **Seen:** `TestMultipleServicesIndependentVolumes` (integration/storage_test.go:295) failed with "volumes should
+  be attached to different instances". No Go file changed since e885d552, whose Test run 49369745976 passed, so by
+  the CLAUDE.md rule it is a test bug: recorded, not rerun.
+- **Seen before, never filed:** Test runs 41054779803 and 41086262726 (2026-10-30) and 43901620174 (2026-11-16),
+  with the same message.
+- **Defect in the test:** the `waitFor` at :283 waits only until both volumes read `attached`. The test then reads
+  both volumes again and compares `Instance` outside the wait (:291–:295). This breaks the CLAUDE.md rule
+  "Integration test assertions must be inside `waitFor`" and design/Anti-pattern.md.
+- **Why there is a window (likely, not verified):** `types.WriteObservedVolume` (types/codec.go:490) writes a
+  volume's keys one `Put` at a time, `state` before `node` and `instance`. A reader can see `attached` before the
+  instance is written, so the two equal values were probably both empty.
+- **Wanted (scope approved by the user 2026-12-16):**
+  - Test-only: no production storage-controller change.
+  - One `waitFor` condition holds all three: both volumes `attached`, both `Instance` values non-empty, and the
+    two values different.
+  - Both volumes read from one store revision where possible (`ScanPrefixesAtOneRevision`, store/store.go:149).
+  - The corrected test passes against today's production code. If the full condition never converges, stop and
+    investigate a possible product defect; never weaken the assertion.
+  - The old test is not rerun hoping for green.
+- **Recorded only, not in scope:** whether any production reader of `observed/volume/{name}/` acts wrongly
+  during the window between `state` and `instance` (the write above). No such reader has been found.
+
+User decision 2026-12-16 ("Decision: approved"): filed as a test-only bug milestone. To be proposed as an OpenSpec
+change.
+
 ### Phase 299 — The Tenant Garbage Collector Is Documented but Never Runs (M299, bug)
 
 Found on 2026-12-08 during M296 task 5.1; verified in the code.
@@ -1438,6 +1466,7 @@ After the bundles: M264, M302, M300, then M281.
 | M295 — Stateful Per-Ordinal DNS Names Never Resolve | 295 | Bug fix (found 2026-12-02 during M230): stateful services' per-ordinal names like `db-0.cca.local` were written to the store but never served, so they answered NXDOMAIN. The fix is decided with the user in the proposal. |
 | M293 — Stateful Ordered-Startup Test Times Out Without a Code Change | 293 | Test bug (found 2026-12-02): `TestStatefulServiceThreeInstancesOrderedStartup` timed out waiting for the first stateful instance in a race run, on code that had just passed. The cause (the test or the stateful controller) is found and fixed. |
 | M297 — Token Signing Key Test Fails Without a Code Change | 297 | Test bug (found 2026-12-07 during M230): `TestTokenSigningKeyNeverExposed` failed once in a race run of the api package, on code that then passed. The cause (the test or a real key leak) is found and fixed. |
+| M315 — Two-Volume Storage Test Compares Instances Outside Its Wait | 315 | Test bug (found 2026-12-16 in the v1.116.0-beta release run, seen 4 times since 2026-10-30): `TestMultipleServicesIndependentVolumes` compared the two volumes' instances after a wait that checked only their state, so it could fail on correct code. The wait now requires both volumes attached to different, non-empty instances; no product code changes. |
 | M299 — The Tenant Garbage Collector Is Documented but Never Runs | 299 | Bug fix (found 2026-12-08 during M296): `tenant.GarbageCollector` has no production caller, while design/multi-tenancy.md describes tenant garbage collection as running. It is either wired into tenant deletion or removed, with the docs matching. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
 | M302 — Tenant Isolation Test Suite | 302 | Tests (requested 2026-12-08): isolation between teams is proven on a real cluster. A two-team replay suite with canary names runs in every full Deploy Testbed run; data-plane tests show one team's service can't reach another's without a network policy and can't receive its secrets; quotas are checked through the API, not by writing etcd. A write matrix follows M301. |
