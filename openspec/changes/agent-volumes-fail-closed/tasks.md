@@ -234,7 +234,7 @@ calls for the instance and asserts zero. A test that checks only that the state 
     ./agent/ -count=1` ok, gofmt clean, golangci-lint 0 issues (one staticcheck QF1008 in the test helper of
     1a13661e fixed in the same commit, a selector only). Graphs and Flow 40 updated; the guide's "4. Upgrade" note
     now comes before the commands, and the worker section's "no storage flags" sentence is reworded.
-- [ ] 2.5 An interrupted exclusive attach is repaired. Source: finding M1 of review round 1, user decision option A
+- [x] 2.5 An interrupted exclusive attach is repaired. Source: finding M1 of review round 1, user decision option A
   of 2026-12-16 (design.md "Decisions recorded"); the spec requirement of the same name.
   - Measure first, on b76c08f4 (agent code unchanged since e28369c9). In the half-written state, count the durable
     writes of `observed/instance/{id}/status_reason` per cycle over 10 cycles: the key's revision changes, not the
@@ -500,7 +500,7 @@ calls for the instance and asserts zero. A test that checks only that the state 
       names the restart as its reason.
     - Seen, not a finding: a `pending` instance keeps its last IP in `cca get instances` (7.2). Nothing routes to it
       (the endpoint controller takes only `running`), and before 2.4 the same IP showed as `running`.
-- [ ] 6.3 The main session itself, after the hand-back of 2.5:
+- [x] 6.3 The main session itself, after the hand-back of 2.5:
   - the tests recorded failing fail on b76c08f4;
   - lint and the full `go test ./... -count=1`;
   - the diff read against the new requirement and the decision;
@@ -510,6 +510,49 @@ calls for the instance and asserts zero. A test that checks only that the state 
     - a node-local volume whose home node is another node;
     - an exclusive volume attached here for another instance of the same service;
     - the migration path that also calls `WriteObservedVolume` (agent/agent.go:2156).
+  - Result (main session, 2026-12-16):
+    - Base failures: run by me in a worktree at 46d46f3a, whose agent and storage code is that of b76c08f4. First
+      with the test files of 253ff64f, then with those of 2f216ff1. The three agent tests fail as recorded in 2.5.
+      The two provider guard tests pass there, as guards of unchanged code should.
+    - On 84dd5916: gofmt clean, `golangci-lint run ./...` 0 issues, `go test ./... -count=1` ok.
+    - On e6ef615d: `go test ./agent/ ./storage/ -count=1` ok, `go test -race ./agent/ -count=1` ok, lint 0 issues.
+    - Read against the requirement:
+      - The re-attach is at agent/agent.go:1956–1964.
+      - The write error is returned at agent/agent.go:2005.
+      - `WriteObservedVolume` is untouched (not option B).
+      - The final gate before the start, `lookupVolumeHostMountPath`, is unchanged, so no start happens without a
+        recorded path.
+    - Rework (sent back, done in 2f216ff1/e6ef615d):
+      - The tests used the simulator provider. The user asked for "an exclusive local volume", and the repeat attach
+        was approved "provided the operation is idempotent".
+      - Now the agent tests run on the local-path provider, with a marker file kept through the repair.
+      - Guard tests show the repeat attach is idempotent on both providers.
+    - Deviation ACCEPTED by the main session (2026-12-16; supersedes 2.5's "returns the error (D3)" for reads):
+      - A `mount_path` read error is not returned by the attach. The start's own lookup refuses on it and names the
+        volume (D3, `TestAgentRefusesStartWhenVolumeMountPathUnresolved/read_error`). The instance stays fail-closed.
+      - Returning it would change the visible reason to "waiting for volumes". Reported to the user.
+    - Reason writes, checked in the code:
+      - A waiting or failed attach returns at agent/agent.go:795 after "waiting for volumes" alone. The same value
+        every cycle is dropped as a no-op.
+      - Only a lookup that fails after a good attach alternates the reasons: a forced fault on every `mount_path`
+        read, 3 writes per cycle. Reported, not fixed (design.md decision).
+    - Reachable cases:
+      - A storage-controller migration racing the re-attach: on the base the agent already attaches from
+        `migrating` (agent/agent.go:1962), so the re-attach adds no new state.
+      - A node-local volume homed on another node: it waits, filtered before the attached branch
+        (agent/agent.go:1951).
+      - A volume attached here for another instance: mounted on the base too when its path is present. The repair
+        runs only when the path is missing.
+      - The detach path (agent/agent.go:2171): writes `available` only, its error still logged; outside the
+        requirement. A failed write there leaves the volume attached here with its path. Not a finding.
+      - OPEN, for the user: the cut after `state=attached` but before `node`. The size or node Put fails, or the agent
+        dies between them, on a fresh or migrated volume, whose node fact is absent.
+        - `ensureVolumesAttachedForInstance` then returns (false, nil) every cycle ("waiting for volumes").
+        - The storage controller skips an attached volume without a node (controllers/storage.go:324), so the
+          volume is never usable again without manual repair.
+        - It fails closed (no start without a mount). It was the same on the base, and it lies outside the approved
+          requirement ("attached to this node"). It is the same class as M1. Extend the repair in M316 or file a
+          bug: the user's decision.
 
 ## 7. Real-user check on the docs test host (main session; checks `install-host:volume-refusal` and `install-host:volume-restart-refusal`)
 
