@@ -112,6 +112,7 @@ type volumeFaultStore struct {
 	hiddenGetKey     string     // hiddenGetKey makes every Get of it report the key as missing; empty means none.
 	countedWriteKey  string     // countedWriteKey is the key whose put operations are counted.
 	countedWrites    int        // countedWrites counts the put operations on countedWriteKey.
+	stopBeforeWrite  string     // stopBeforeWrite is a state key; once, just before the first transaction that puts it, "stopped" is stored there (another component's stop).
 }
 
 // setFaults sets the read faults; empty values switch a fault off.
@@ -154,15 +155,27 @@ func (faultStore *volumeFaultStore) Get(ctx context.Context, key string) (*store
 	return faultStore.StateStore.Get(ctx, key)
 }
 
-// Transaction counts the put operations on countedWriteKey, then runs the transaction.
+// Transaction counts the put operations on countedWriteKey, stores the
+// concurrent stop once when armed, then runs the transaction.
 func (faultStore *volumeFaultStore) Transaction(ctx context.Context, compares []store.Compare, onSuccess []store.Op, onFailure []store.Op) (bool, error) {
 	faultStore.mutex.Lock()
+	injectStop := false
 	for _, operation := range onSuccess {
 		if operation.Type == store.OpPut && operation.Key == faultStore.countedWriteKey {
 			faultStore.countedWrites++
 		}
+		if operation.Type == store.OpPut && faultStore.stopBeforeWrite != "" && operation.Key == faultStore.stopBeforeWrite {
+			injectStop = true
+		}
+	}
+	stopKey := faultStore.stopBeforeWrite
+	if injectStop {
+		faultStore.stopBeforeWrite = ""
 	}
 	faultStore.mutex.Unlock()
+	if injectStop {
+		_, _ = faultStore.StateStore.Put(ctx, stopKey, []byte(types.InstanceStopped))
+	}
 	return faultStore.StateStore.Transaction(ctx, compares, onSuccess, onFailure)
 }
 
@@ -524,4 +537,31 @@ func TestAgentMountRefusalAfterPullKeepsPulling(t *testing.T) {
 	runVolumeGateCycles(t, newVolumeGateAgent(faultStore, gateRuntime, true), 3)
 
 	assertNoStartAndState(t, memoryStore, gateRuntime, types.InstancePulling)
+}
+
+// TestAgentRefusalNeverOverwritesConcurrentStop: spec service-rollout, "A stop
+// survives the agent's publish and a surplus instance is never placed" (M241
+// 2i.1, as TestAgentNeverOverwritesConcurrentStop), for the refusal of M316
+// task 2.4 (main-session verification 6.2). Another component's stopped lands
+// after the refusal read the recorded running and before its write; the write
+// compares the state revision, so the stop stays.
+func TestAgentRefusalNeverOverwritesConcurrentStop(t *testing.T) {
+	memoryStore := store.NewMemoryStore()
+	defer memoryStore.Close()
+	stateKey := types.KeyObservedInstanceState(volumeGateInstanceID)
+	faultStore := &volumeFaultStore{StateStore: memoryStore, stopBeforeWrite: stateKey}
+	gateRuntime := newVolumeGateRuntime()
+	seedVolumeGateInstance(t, memoryStore, "data")
+	if _, putError := memoryStore.Put(context.Background(), stateKey, []byte(types.InstanceRunning)); putError != nil {
+		t.Fatal(putError)
+	}
+
+	runVolumeGateCycles(t, newVolumeGateAgent(faultStore, gateRuntime, false), 3)
+
+	if starts := gateRuntime.startCount(volumeGateInstanceID); starts != 0 {
+		t.Errorf("runtime Start called %d times for a refused instance, want 0", starts)
+	}
+	if state := readFactValue(context.Background(), memoryStore, stateKey); state != string(types.InstanceStopped) {
+		t.Errorf("state = %q, want %q: the refusal overwrote another component's stop", state, types.InstanceStopped)
+	}
 }
