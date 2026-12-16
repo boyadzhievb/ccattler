@@ -151,9 +151,12 @@ reconcileDesiredInstance(instanceInfo)
 │           ├── isNodeLocalVolumeHomeOrUnset  [Flow 26: NodeLocal() and
 │           │   observed/volume/{name}/home_node is another node → wait (BAIL);
 │           │   store error → wait]
-│           ├── state attached + isExclusiveVolumeOnThisNode :1790 → ready
+│           ├── state attached + isExclusiveVolumeOnThisNode :2132 + mount_path recorded → ready
+│           │   (isExclusiveVolumeHostPathMissing :2122: mount_path missing/empty = interrupted attach, M316 2.5
+│           │    → attachExclusiveVolumeForInstance again; a read error of it is not "missing", resolveVolumeMountsForSpec refuses)
 │           ├── state attached to another node → wait (BAIL)
-│           └── state available / migrating → attachExclusiveVolumeForInstance :1690
+│           └── state available / migrating / attached here without path → attachExclusiveVolumeForInstance :1976
+│               (returns the WriteObservedVolume error: volumes not ready, start waits, retried next cycle)
 │               ├── provider.CreateVolume            [ensure directory exists, 0777]
 │               ├── provider.AttachVolume            [bind to node, return path]
 │               ├── WriteObservedVolume(attached, node, instance, mount_path)
@@ -352,8 +355,9 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `lookupServiceVolumeMountsFromStore` | `checkVolumeStartGate`, `warnRunningInstanceWithoutStorage`, `detachVolumesForInstance` (returns an error since M316; a read error is no longer "no volumes") |
 | `ensureVolumesAttachedForInstance` | `ensureVolumesReadyForStart` |
 | `attachSharedVolumeForInstance` | `ensureVolumesAttachedForInstance` (provider supports shared attach) |
-| `attachExclusiveVolumeForInstance` | `ensureVolumesAttachedForInstance` (exclusive volume available or migrating) |
+| `attachExclusiveVolumeForInstance` | `ensureVolumesAttachedForInstance` (exclusive volume available, migrating, or attached here without a host path) |
 | `isExclusiveVolumeOnThisNode` | `ensureVolumesAttachedForInstance` |
+| `isExclusiveVolumeHostPathMissing` | `ensureVolumesAttachedForInstance` (volume attached to this node; missing path = interrupted attach, M316 2.5) |
 | `isNodeLocalVolumeHomeOrUnset` | `ensureVolumesAttachedForInstance` (exclusive provider, Flow 26) |
 | `recordVolumeHomeNode` | `attachExclusiveVolumeForInstance` (node-local provider) |
 | `detachVolumesForInstance` | instance stop path; exclusive → DetachVolume + state=available, shared → `detachSharedVolumeForInstance` |

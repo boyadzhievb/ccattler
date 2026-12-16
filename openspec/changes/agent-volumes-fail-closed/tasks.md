@@ -278,6 +278,19 @@ calls for the instance and asserts zero. A test that checks only that the state 
     `design/runtime-invariant-flows.md` where they describe the exclusive attach.
   - Verify: `go test ./agent/ -count=1`, `go test -race ./agent/ -count=1`, `gofmt -l agent/ types/`,
     `golangci-lint run ./...`.
+  - Evidence (lead-developer, not ticked): base 46d46f3a, half-written state: 30 durable reason writes over 10
+    cycles (3 per cycle: "waiting for volumes", "starting", the refusal). Tests commit 253ff64f, each fails on the base
+    (Retries: not started in 10 cycles; Repairs: Start 0 times; WriteError: (true, nil) in the state, node and host
+    path subcases). Fix commit: `ensureVolumesAttachedForInstance` repeats the attach for "attached here, no/empty
+    mount_path" (`isExclusiveVolumeHostPathMissing`); `attachExclusiveVolumeForInstance` returns the write error.
+    Idempotency: the retry and repair tests attach twice on the simulator provider (idempotent for the same node);
+    storage/local.go and storage/nfs.go document the same contract. A mount_path read error is NOT returned by the
+    attach: it is left to `lookupVolumeHostMountPath`, which refuses with the volume named (returning it from the
+    attach would change the user-visible reason from "...cannot read the host path of volume X" to "waiting for
+    volumes" and break `TestAgentRefusesStartWhenVolumeMountPathUnresolved/read_error`; decision for the main session).
+    Reason writes per 10 steady cycles after the fix: no backend 0; unreadable declaration 0; state missing 0;
+    attached to another node 0; provider attach error 0; save error (mount_path, state) 0; forced fault on every
+    mount_path read 30 (3 per cycle, forced-fault-only, not fixed). Logs: scratchpad m316-2.5/.
 
 ## 3. Agent: running instances and the startup line (lead-developer; design.md D4)
 

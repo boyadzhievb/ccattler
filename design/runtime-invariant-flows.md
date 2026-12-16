@@ -2223,6 +2223,8 @@ reconcileDesiredInstance (after the config hash, before secrets, pull and init s
     read error                          → refuse "waiting for volumes: cannot read the service's volume declarations: ..."
     volumes declared, no storage backend → refuse "waiting for storage: this node's agent has no storage backend
                                                    (start cca agent with --storage-backend and --storage-dir)"
+  attach (Flow 14; an exclusive volume recorded attached to this node WITHOUT a mount_path is attached again and
+         its path saved, M316 2.5; a failed save of the attachment is returned, the start waits and retries next cycle)
   attach (Flow 14) → resolve each host path (attachment fact, else mount_path)
     no path recorded / read error       → refuse "waiting for volumes: no host path recorded for volume X on this node"
                                                   / "waiting for volumes: cannot read the host path of volume X: ..."
@@ -2240,6 +2242,9 @@ running branch, no backend: one Warn per running instance whose service declares
   every cycle and never `failed` (the instance controller would replace it) or `stopped`.
 - **What must NOT happen:** a container started with some or none of its declared volumes; a refused restart counted as
   a restart; a reason or warning repeated every cycle.
+- **Interrupted attach (M316 2.5):** the attach saves the volume as separate writes (state, node, then mount_path), so
+  a failure or an agent death between them leaves "attached here, no path". The next cycle repeats the attach (both
+  providers are idempotent for the same node), saves the path and starts once.
 - **Recovery:** an agent restarted with `--storage-backend` and `--storage-dir` passes the gate; the reason becomes
   "waiting for volumes", then "starting". Instances without volumes start as before; a failed declaration read
   delays them too, because they cannot be told apart from instances with volumes.
