@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.115.0-beta <Badge type="tip" text="latest" /> {#v1-115-0-beta}
+## v1.116.0-beta <Badge type="tip" text="latest" /> {#v1-116-0-beta}
+
+**2026-12-16** — The Push Run Deploys No Real Application.
+
+- **The Push Run Deploys No Real Application** (M312) — Testbed (filed 2026-12-12): the E2E push run deployed only whoami, so no real application ran on push; WordPress (MariaDB, WordPress, nginx through the VIP and the TLS gate) now runs with whoami on the push cluster, and the hourly cluster health check watches that cluster.
+
+---
+
+## v1.115.0-beta {#v1-115-0-beta}
 
 **2026-12-14** — Team Members Cannot Exec Into or Read Logs of Their Own Instances.
 
