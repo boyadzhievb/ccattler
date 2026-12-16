@@ -303,6 +303,81 @@ User decision 2026-12-16 ("File the stale `pulling` state as a separate mileston
 milestone. M316 does not change the start order (design.md of `agent-volumes-fail-closed`). The user named M318,
 which bundle 7 already holds. To be proposed as an OpenSpec change.
 
+### Phase 320 — A Volume Recorded as Attached to No Node Is Never Usable Again (M320, bug)
+
+Found on 2026-12-16 in the main session's check of M316 task 2.5. Verified in the code, not reproduced.
+- **Seen:** `types.WriteObservedVolume` saves an exclusive attach as separate writes, with the state before the node
+  (types/codec.go:492–497). If `attached` is saved and the node write then fails, or the agent stops between the
+  two, the volume reads `attached` with no node.
+  - The agent waits: a volume attached to no node counts as attached elsewhere (`isExclusiveVolumeOnThisNode`,
+    agent/agent.go:2132), so `ensureVolumesAttachedForInstance` returns "not ready" (:1956–1958).
+  - The storage controller skips it: its migration handles only attached volumes that have a node
+    (controllers/storage.go:324).
+  - The instance stays `pending` with `waiting for volumes` indefinitely. Only a manual store repair frees the
+    volume.
+- **Who is affected:** exclusive volumes on the local-path backend, when the volume is new or a migration has cleared
+  its node. NFS volumes are shared and go through another path.
+- **Not covered by M316:** M316 repairs a volume attached to this node without a host path (spec "An interrupted
+  exclusive attach is repaired"). Its recovery condition requires the node to be this one.
+- **Wanted (user decision 2026-12-16, option A):** automatic recovery, without a manual store repair. A regression
+  test reproduces the interrupted write (state saved, then the node write fails or the agent stops) and shows the
+  volume attaching and the instance starting with its mount. The test does not assume M316's repair covers this
+  sequence.
+
+User decision 2026-12-16 ("Approved on all four decisions … do not reopen it for the additional recovery case"):
+its own milestone, kept separate from M316. To be proposed as an OpenSpec change.
+
+### Phase 321 — The Ansible Control-Plane Roles Run a Root Script From a Shared Temporary Path (M321, security bug)
+
+Found on 2026-12-16 by M316's round-2 security audit (Opus high), and confirmed in the code by the main session.
+It is not in M316's diff. Report: `/home/bozhan/ccattler-handoff/m316/m316-review-r2-security.md`.
+- **Seen:** the `controlplane` and `ha-controlplane` roles run `cca init ... -o /tmp/cca-init` with
+  `creates: /tmp/cca-init/setup.sh`, then run `/tmp/cca-init/setup.sh` as root
+  (deploy/ansible/roles/controlplane/tasks/main.yml:5–17; ha-controlplane/tasks/main.yml:20–31 and 180–189).
+- **What an unprivileged local user can do by creating `/tmp/cca-init` before the deploy:**
+  - Plant `setup.sh`: Ansible skips `cca init` (`creates:`) and runs the planted script as root. This path is a
+    code-path argument from the roles.
+  - Own the directory, or plant files and symlinks in it:
+    - `resolveInitOutputDirectory` keeps an existing directory's owner and mode (`os.MkdirAll`,
+      cmd/cca/command_init.go:328).
+    - `writeInitFile` (:586) uses `os.WriteFile`, which follows symlinks and keeps an existing file's mode.
+    - The CA private keys and `secret-root.key` land in files the user can read, and the user can swap `setup.sh`
+      or a key before it is installed.
+    - The auditor reproduced this without root: a `setup.sh` symlink rewrote the victim file, and a planted 0644 key
+      file ended up holding the CA private key.
+- **Impact:** root code execution on the control-plane host, and disclosure or substitution of the cluster CA keys
+  and the secret root key.
+- **Until it is fixed (user, 2026-12-16):** do not run the Ansible control-plane deploy on a host where untrusted
+  local users can create or change `/tmp/cca-init`.
+- **Wanted (user decision 2026-12-16):**
+  - the output directory is created safely;
+  - its owner and permissions are checked;
+  - a file left there beforehand is never executed when someone else controls it.
+  - It stays separately identifiable from M322, even if they share a fix.
+
+User decision 2026-12-16: a deployment security priority, queued together with M322. To be proposed as an OpenSpec
+change, with a security audit.
+
+### Phase 322 — A Refused `cca init` Has Already Rewritten the CAs (M322, bug, investigation)
+
+Found on 2026-12-16 during M316 task 7.2 on the docs test host (`tasks.md` of `agent-volumes-fail-closed`).
+- **Seen:**
+  - `cca init ... -o ~/cca-init`, into a directory from an earlier init, exited 1 with `secret root key
+    .../secret-root.key already exists; it is never overwritten` (security/root_key.go:55).
+  - Before that check it had rewritten every CA, key and certificate in the directory. `setup.sh` and the root key
+    kept their old times.
+  - `executeInitCommand` writes the CA and leaf files first and the secret keys after them
+    (cmd/cca/command_init.go:297–308).
+- **Consequence seen:** the old `setup.sh`, run afterwards by mistake, installed the new PKI under the running
+  server. The CLI got `bad certificate`, the node became unreachable and its instances were replaced.
+- **Wanted (user decision 2026-12-16):** a priority investigation with a security review that settles:
+  - which files and keys a failed init changes;
+  - the impact on running agents and clients;
+  - recovery.
+- It is queued with M321 and stays separately identifiable from it.
+
+To be proposed as an OpenSpec change.
+
 ### Phase 313 — A Stateful Service Can Get Random Instance IDs (M313, bug)
 
 Filed 2026-12-12 (user decision), from M311's replay base run on the deploy cluster (`dev` build of 8e96d3b).
@@ -534,6 +609,45 @@ Found on 2026-12-08 during M296 task 5.1; verified in the code.
 
 User decision 2026-12-08: separate from M296; `CollectTenantResources` is kept until then. To be proposed as an
 OpenSpec change.
+
+### Phase 323 — Init Steps Run Without the Service's Volumes (M323, bug)
+
+Found on 2026-12-16 during M316's discovery, and verified in the code.
+- **Seen:**
+  - `ExecSpec` has no volume mounts (runtime/runtime.go:189).
+  - The init spec is built without them (agent/init.go:221).
+  - Init steps run before the volume attach (agent/agent.go:784; the attach is at :795).
+- **Consequence:** an init step that prepares data on a volume path, such as a schema migration, writes it to a
+  throwaway location instead of the volume. This breaks architectural rule 6 (init containers match main
+  containers).
+- **Wanted (user decision 2026-12-16):** a bug milestone of its own. Its tests show that init steps get the same
+  volume mounts as the main container.
+
+To be proposed as an OpenSpec change; priority still open.
+
+### Phase 324 — `cca apply` Accepts a Mount of an Undeclared Volume (M324, bug)
+
+Found on 2026-12-16 during M316 task 7.2 on the docs test host.
+- **Seen:**
+  - Apply accepts a service that mounts a volume with no top-level `volume` declaration.
+  - `compileServiceVolumeMountFacts` (lang/compiler.go:570) writes the mount without checking that the volume is
+    declared.
+  - On M316's code, the instance then waits indefinitely with a bare `waiting for volumes`, while
+    `cca get volumes` shows nothing.
+- **Wanted (user decision 2026-12-16):** apply rejects such a mount, with an error that names the volume.
+- **Separate from M323.**
+
+To be proposed as an OpenSpec change; priority still open.
+
+### Phase 325 — An Instance That Cannot Start Logs `starting instance` Every Second (M325, bug, observability)
+
+Found on 2026-12-16 during M316 task 7.2.
+- **Seen:** `agent/crash_loop_backoff.go:57` logs `starting instance` at INFO on every attempt. An instance held by
+  M316's storage refusal logged it 72 times in 72 s, next to its single refusal warning.
+- **Wanted (user decision 2026-12-16):** low priority, after M323 and M324. The line is logged when the state
+  changes, not on every attempt.
+
+To be proposed as an OpenSpec change.
 
 ### Phase 300 — Guide: Teams on One Cluster (M300, docs)
 
@@ -1525,7 +1639,12 @@ M311 before M312"). **M313 goes after M249 and M250, before M306–M309** (user 
 bug-bundle order. **M314 goes after bug bundle 3 (M249, M250), before M306–M309** (user decision 2026-12-14).
 **M316 goes next, before bug bundle 3** (user decision 2026-12-16: a confirmed data-loss path, its own change, not
 in bundle 10). **M317 goes directly after M316** (user decision 2026-12-16: the testbed evidence that closes
-milestones). **M319 goes after M317** (user decision 2026-12-16).
+milestones). **M319 goes after M317** (user decision 2026-12-16). **M320 goes right after M316** (user decision
+2026-12-16, approving option A as offered: "a separate bug milestone, queued right after M316"), so M317 follows
+M320. **M321 and M322 go together after M319, before bug bundle 3** (user decision 2026-12-16: a deployment security
+priority, the two kept separately identifiable; the exact position was proposed by the main session and awaits the
+user's confirmation). M323, M324 and M325 were filed on 2026-12-16 (user decisions after M316's review round 1). They
+go after bundle 11 until the user sets their priority; M325 is low priority, after M323 and M324.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
@@ -1553,7 +1672,7 @@ changelog bullet per milestone from its own row. Open design questions stay with
     possible storage-controller defect.
 11. M299 alone: wire the tenant garbage collector into tenant deletion, or remove it (the user's decision).
 
-After the bundles: M264, M302, M300, then M281.
+After the bundles: M323, M324 and M325 (priority open), then M264, M302, M300, then M281.
 
 | Milestone | Phases | Demo |
 |-----------|--------|------|
@@ -1563,8 +1682,11 @@ After the bundles: M264, M302, M300, then M281.
 | M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
 | M316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes | 316 | Bug fix (found 2026-12-14 during M312): an agent started without `--storage-backend` started instances that declare a volume with nothing mounted and no warning, so their data was lost when the container was recreated. **BREAKING:** such an instance now does not start on that agent. Its status reason names the missing flags, the agent logs it, and it starts once the agent has a backend. The start also waits, instead of running without the mount, when the volume declarations cannot be read or a volume's host path cannot be resolved. Instances without volumes run as before. Migration: give the agent `--storage-backend` (`local` or `nfs`) and `--storage-dir <path>`, either through the new `cca init` flags of the same names (a pair, no default) or in the agent unit you manage. Configure storage before restarting the agent: an orderly agent stop ends its containers, and without a backend the instances with volumes do not start again and show `pending` with that reason. A container that survived an unclean agent failure keeps running, and the agent logs a warning naming it. Data written so far is in the container, not in the volume. `cca agent --storage-dir` without `--storage-backend` is now refused. |
+| M320 — A Volume Recorded as Attached to No Node Is Never Usable Again | 320 | Bug fix (found 2026-12-16 during M316): when the agent's attach of an exclusive volume stopped after saving the state `attached` but before saving its node (a failed store write or an agent crash), the volume read as attached to no node. The agent waited for it and the storage controller skipped it, so its instance stayed `pending` until the store was repaired by hand. The agent now recovers such a volume by itself. |
 | M317 — SSH Calls Inside Test Loops Skip Services | 317 | Testbed bug (found 2026-12-16): the health check's endpoint check and the cluster test's VIP, DNS and HTTP checks called SSH inside a loop that read its service list from stdin, so the first SSH call swallowed the list and only the first service was checked, while the run reported every service verified. Every service in each loop is now checked, with a test that proves it. |
 | M319 — An Instance Shows `pulling` Long After Its Image Pull | 319 | Bug fix (found 2026-12-16 during M316): after a successful image pull, an instance held by a later step (init steps, the volume attach, a secret-mount error, a refused volume mount) kept the state `pulling` until it started, while its status reason named the real cause. The state now reflects the step that holds the start. |
+| M321 — The Ansible Control-Plane Roles Run a Root Script From a Shared Temporary Path | 321 | Security fix (found by the M316 security audit, 2026-12-16): the Ansible control-plane roles ran `cca init -o /tmp/cca-init` and then ran `/tmp/cca-init/setup.sh` as root, skipping the init when that file already existed. A local user who created that directory first could get a script of their choice run as root, or read or replace the cluster CA keys. The output directory is now created safely, its owner and permissions are checked, and a file someone else left there is never run. |
+| M322 — A Refused `cca init` Has Already Rewritten the CAs | 322 | Bug fix (found 2026-12-16 during M316): `cca init` into a directory from an earlier init refused because the secret root key already existed, but only after it had rewritten every CA and certificate there. Running that directory's `setup.sh` then installed CAs the running cluster did not trust. The fix is decided with the user after the investigation and its security review. |
 | M249 — `cca login --token` Cannot Reach a TLS Server | 249 | Bug fix (found testing the install docs, 2026-11-19): `cca login --token` checked the token with an HTTP client that did not trust the cluster CA, so it always failed against a TLS server, and the error was hidden behind "is the server running?". Login now trusts the cluster CA like the other commands and shows the real connection error. |
 | M250 — Subcommands Read `--help` as an Argument | 250 | Bug fix (found testing the install docs, 2026-11-19): `cca user create --help`, `cca user token --help` and `cca login --help` treated `--help` as a user name or server address and sent it to the API. Every subcommand now prints its usage for `--help` and refuses unknown flags. |
 | M313 — A Stateful Service Can Get Random Instance IDs | 313 | Bug fix (found 2026-12-12 in M311's replay run, first seen in M214): a service declared `stateful` could get random instance IDs instead of `{service}-0`, `{service}-1`, … on its first apply; stateful instances now always get ordinal IDs. |
@@ -1590,6 +1712,9 @@ After the bundles: M264, M302, M300, then M281.
 | M297 — Token Signing Key Test Fails Without a Code Change | 297 | Test bug (found 2026-12-07 during M230): `TestTokenSigningKeyNeverExposed` failed once in a race run of the api package, on code that then passed. The cause (the test or a real key leak) is found and fixed. |
 | M315 — Two-Volume Storage Test Compares Instances Outside Its Wait | 315 | Test bug (found 2026-12-16 in the v1.116.0-beta release run, seen 4 times since 2026-10-30): `TestMultipleServicesIndependentVolumes` compared the two volumes' instances after a wait that checked only their state, so it could fail on correct code. The wait now requires both volumes attached to different, non-empty instances; no product code changes. |
 | M299 — The Tenant Garbage Collector Is Documented but Never Runs | 299 | Bug fix (found 2026-12-08 during M296): `tenant.GarbageCollector` has no production caller, while design/multi-tenancy.md describes tenant garbage collection as running. It is either wired into tenant deletion or removed, with the docs matching. |
+| M323 — Init Steps Run Without the Service's Volumes | 323 | Bug fix (found 2026-12-16 during M316): init steps ran without the service's volumes mounted, and before the volumes were attached, so an init step that prepared data on a volume, such as a schema migration, wrote it outside the volume. Init steps now get the same volume mounts as the main container. |
+| M324 — `cca apply` Accepts a Mount of an Undeclared Volume | 324 | Bug fix (found 2026-12-16 during M316): `cca apply` accepted a service that mounts a volume with no `volume` declaration, and its instances then waited indefinitely. Apply now refuses such a mount and names the volume. |
+| M325 — An Instance That Cannot Start Logs `starting instance` Every Second | 325 | Bug fix (found 2026-12-16 during M316): an agent logged `starting instance` every second for an instance it could not start. It now logs the line when the instance's state changes. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
 | M302 — Tenant Isolation Test Suite | 302 | Tests (requested 2026-12-08): isolation between teams is proven on a real cluster. A two-team replay suite with canary names runs in every full Deploy Testbed run; data-plane tests show one team's service can't reach another's without a network policy and can't receive its secrets; quotas are checked through the API, not by writing etcd. A write matrix follows M301. |
 | M300 — Guide: Teams on One Cluster | 300 | Docs (requested 2026-12-08): a worked guide for two teams sharing a cluster, covering tenants, `owner`, users, direct capability grants at `team/<name>` scope, what each team member sees, and a quota refusal. It states that only cluster-scope principals can apply today. Every command in it is run on the docs test host. |
