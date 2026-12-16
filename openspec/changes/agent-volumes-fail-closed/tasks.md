@@ -760,6 +760,30 @@ calls for the instance and asserts zero. A test that checks only that the state 
         - Two nodes race on a free local volume with no CAS: pre-existing, unchanged by the retry.
 - [ ] 8.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
   references. Record each finding as fixed or rejected.
+  - Run 2026-12-16 (code-reviewer, Opus high, range 4bdd4350..6dc87c7b). Verdict FINDINGS: three rule violations and
+    three advisory points. No architectural drift: the refusal path writes facts and only observed/ keys. Codex:
+    unavailable (usage limit until 2026-12-18), not a failed review. Report:
+    `/home/bozhan/ccattler-handoff/m316/m316-patterns.md`.
+  - Main-session check of each finding in the code (2026-12-16). Every one is confirmed as stated. None is a
+    behaviour defect: the code works today. M316 is closed to code changes except for genuine defects in its scope
+    (user decision 2026-12-16), so each fix waits for the user's decision:
+    - **R1 confirmed** (typed enums, duplication): `cca init`'s new validator spells out its own backend set and
+      flag-pair check (cmd/cca/agent_storage.go:41–48). The agent already has both (cmd/cca/command_agent.go:148–157),
+      and the diff extended the agent's pair check. Today they agree. A backend added to only one of them would let
+      `cca init` write a unit the agent refuses, or the reverse. Fix: one typed backend set and one shared pair check.
+    - **R2 confirmed** (duplication): `cleanupStaleVolumeGateState` (agent/volume_gate.go:109–120) adds two more
+      copies of the "drop entries no longer placed" loop, making five. The same file already uses `maps.DeleteFunc`
+      for this (agent/agent.go:2354). Fix: `maps.DeleteFunc` for both new maps.
+    - **R3 confirmed** (doc comments of at most 4 lines): `publishRefusalReason` (agent/volume_gate.go:58–63, 5
+      lines), `resolveVolumeMountsForSpec` (agent/agent.go:2073–2078, 5), `ensureVolumesAttachedForInstance`
+      (agent.go:1929–1934, 6), and three test comments (agent/volume_gate_test.go:523, :576; agent/agent_test.go:872).
+      Fix: shorten them.
+    - **A2 confirmed, advisory** (duplication): `reconcileDesiredInstance` had three copies of the 3-line token
+      revoke block at base (4bdd4350) and has four now (59b043f3 adds the one at agent.go:815). Fix: one small helper.
+    - **A1 rejected for M316, pre-existing:** `executeReconciliationCycle` was 112 lines at base and is 116 now (the
+      diff adds 4). It was over the 80-line limit before M316. Splitting it refactors cycle logic M316 does not own.
+    - **A3 rejected for M316, pre-existing:** `ensureVolumesAttachedForInstance` attached in map order at base too
+      (`for volumeName := range volumeMounts`, 4bdd4350 agent.go:1926). It still converges.
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`,
   no check group skipped, every replay case. Record its run ID and that the whoami, wordpress (where the workload
   set includes it) and airflow volume instances reach `running` on the NFS backend.
