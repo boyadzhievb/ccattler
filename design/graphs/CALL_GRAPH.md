@@ -47,7 +47,7 @@ executeReconciliationCycle
 │   │       └── reconcileDesiredInstance         [full startup, see below]
 │   │
 │   └── IF running:
-│       ├── warnRunningInstanceWithoutStorage    [M316 D4, agent/volume_gate.go:70; only without a storageProvider; one Warn per instance with volumes, no write]
+│       ├── warnRunningInstanceWithoutStorage    [M316 D4, agent/volume_gate.go:89; only without a storageProvider; one Warn per instance with volumes, no write]
 │       ├── replaceContainerOnAnotherImage       [observed image ≠ recorded → stop; next cycle starts it (M241 2e.1)]
 │       ├── detectConfigChange                   [if changed → stop+restart]
 │       ├── reconcileResourceChanges
@@ -86,11 +86,11 @@ executeReconciliationCycle
 ```
 reconcileDesiredInstance(instanceInfo)
 ├── lookupInstanceImageFromStore                 [M241 D1: derived/instance/{id}/image; missing → lookupServiceImageFromStore (logged once); other read error → "" (B5); BAIL if empty]
-├── checkVolumeStartGate                         [M316, Flow 40; agent/volume_gate.go:30; after the config hash, before secrets]
+├── checkVolumeStartGate                         [M316, Flow 40; agent/volume_gate.go:32; after the config hash, before secrets]
 │   ├── lookupServiceVolumeMountsFromStore  :1892 → (map, error)   [Scan desired/service/{svc}/volume/, read once]
-│   ├── read error → refuseVolumeStart :44 ("waiting for volumes: cannot read the service's volume declarations: …") → BAIL
+│   ├── read error → refuseVolumeStart :47 ("waiting for volumes: cannot read the service's volume declarations: …") → BAIL
 │   ├── volumes declared + storageProvider == nil → refuseVolumeStart (noStorageBackendReason) → BAIL
-│   │   └── refuseVolumeStart: Warn once per changed reason (volumeStartRefusals), publishStatusReason (guarded), state unchanged
+│   │   └── refuseVolumeStart: Warn once per changed reason (volumeStartRefusals), publishStatusReason (guarded; M316 2.4: a recorded running/starting → pending in the same write, via pendingStateChangeForRefusal :63, one store.Get; other states, e.g. a pulling of this cycle, stay)
 │   └── returns declaredVolumes for the attach and mount steps
 │
 ├── prepareInstanceSecretMaterial                [M174, Flow 27; BAIL → waiting-for-secrets]
@@ -137,7 +137,7 @@ reconcileDesiredInstance(instanceInfo)
 │   │   └── clearInitProgress                    [all passed]
 │
 ├── IF len(declaredVolumes) > 0:
-│   └── ensureVolumesReadyForStart  (volume_gate.go:58) [BAIL if false, revoke token]
+│   └── ensureVolumesReadyForStart  (volume_gate.go:77) [BAIL if false, revoke token]
 │       ├── publishStatusReason("waiting for volumes")
 │       └── ensureVolumesAttachedForInstance(ctx, instanceInfo, declaredVolumes)  :1935
 │       ├── store.Get(observed/volume/{name}/state)  [missing → wait (BAIL)]

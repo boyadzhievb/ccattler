@@ -214,6 +214,15 @@ calls for the instance and asserts zero. A test that checks only that the state 
     `design/graphs/INSTANCE_LIFECYCLE_GRAPH.md`, and Flow 40 in `design/runtime-invariant-flows.md`.
   - Verify: `go test ./agent/ -count=1`, `go test -race ./agent/ -count=1`, `gofmt -l agent/`,
     `golangci-lint run ./agent/...`.
+  - Evidence (lead-developer, not ticked): tests in commit f4e638c1, run on the code of d63c802e (agent/ and cmd/
+    unchanged since): `TestAgentRefusalTurnsRecordedRunningIntoPending` FAILS in both cases (`state = "running"` /
+    `"starting"`, want `"pending"`; state written 0 times, want 1). `TestAgentMountRefusalAfterPullKeepsPulling`
+    PASSES on d63c802e: it is a guard for the fix, not a failing test. Fix in the next commit: `refuseVolumeStart`
+    adds `pendingStateChangeForRefusal` (one `store.Get` of the state key per refusal; a put of `pending` only when
+    the state read is running or starting) to the same `publishStatusReason` write, which now takes extra changes.
+    After the fix: `go test ./agent/ -count=1` ok, `go test -race ./agent/ -count=1` ok, gofmt clean,
+    `golangci-lint run ./agent/... ./cmd/cca/...` 0 issues. Graphs (CALL_GRAPH, INSTANCE_LIFECYCLE_GRAPH, with the
+    line numbers of volume_gate.go corrected) and Flow 40 updated.
 
 ## 3. Agent: running instances and the startup line (lead-developer; design.md D4)
 
@@ -303,6 +312,10 @@ calls for the instance and asserts zero. A test that checks only that the state 
        `pending` with the storage reason.
     4. "Persistent volumes on this worker": the same for an agent that already runs volume instances.
     - Verify: the main session runs the upgrade steps on `cca-docs` (7.2).
+    - Evidence (lead-developer, not ticked): items 3 and 4 written in `website/installation.md` ("4. Upgrade", with a
+      link; "Persistent volumes on this worker", in its own paragraph); `go test ./cmd/cca/ -run
+      'TestShippedUnitFilesPassOnlyKnownFlags|TestDocCrossCheck' -count=1` ok; `go test ./... -run TestDocCrossCheck
+      -count=1` ok.
 - [x] 5.3 `website/reference/dsl.md` `### volume`: the agent needs a storage backend, and without one the instance
   waits with a reason. `design/storage.md`:
   - the no-backend behaviour, linking Flow 40;

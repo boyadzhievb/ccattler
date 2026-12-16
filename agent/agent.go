@@ -904,9 +904,10 @@ func (nodeAgent *Agent) recordImagePullFailure(ctx context.Context, instanceInfo
 
 // publishStatusReason writes a human-readable status reason (guarded) so the
 // CLI and API can show why an instance is in its current state.
-// It returns whether the write was applied or was not needed.
-func (nodeAgent *Agent) publishStatusReason(ctx context.Context, instanceInfo placedInstanceInfo, reason string) bool {
-	return nodeAgent.instanceFacts.writeGuarded(ctx, instanceInfo, statusReasonChange(instanceInfo.id, reason))
+// extraChanges are written in the same guarded transaction. It returns whether
+// the write was applied or was not needed.
+func (nodeAgent *Agent) publishStatusReason(ctx context.Context, instanceInfo placedInstanceInfo, reason string, extraChanges ...store.Op) bool {
+	return nodeAgent.instanceFacts.writeGuarded(ctx, instanceInfo, append([]store.Op{statusReasonChange(instanceInfo.id, reason)}, extraChanges...)...)
 }
 
 // clearPullStatusFromStore removes the pull-status fact (guarded) after a

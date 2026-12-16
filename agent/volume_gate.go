@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/boyadzhievb/ccattler/logging"
+	"github.com/boyadzhievb/ccattler/store"
+	"github.com/boyadzhievb/ccattler/types"
 )
 
 const (
@@ -40,17 +42,34 @@ func (nodeAgent *Agent) checkVolumeStartGate(ctx context.Context, instanceInfo p
 
 // refuseVolumeStart keeps the instance's state as it was, writes the reason
 // (guarded; an unchanged reason is dropped) and logs one warning when the
-// reason differs from the last one logged. Always returns false (no start).
+// reason differs from the last one logged. A recorded running or starting state
+// becomes pending in the same write. Always returns false (no start).
 func (nodeAgent *Agent) refuseVolumeStart(ctx context.Context, instanceInfo placedInstanceInfo, declaredVolumes map[string]string, reason string) bool {
 	if nodeAgent.volumeStartRefusals[instanceInfo.id] != reason {
 		logging.Default().Warn("instance not started: its volumes cannot be mounted",
 			"agent", nodeAgent.nodeID, "instance", instanceInfo.id, "service", instanceInfo.service,
 			"volumes", strings.Join(sortedVolumeNames(declaredVolumes), ","), "reason", reason)
 	}
-	if nodeAgent.publishStatusReason(ctx, instanceInfo, reason) {
+	if nodeAgent.publishStatusReason(ctx, instanceInfo, reason, nodeAgent.pendingStateChangeForRefusal(ctx, instanceInfo)...) {
 		nodeAgent.volumeStartRefusals[instanceInfo.id] = reason
 	}
 	return false
+}
+
+// pendingStateChangeForRefusal returns the put that sets the state to pending
+// when the state recorded now is running or starting: a refused instance has no
+// running container, so it must not look routable (M316 2.4). Any other state,
+// such as a pulling written earlier in this cycle, stays. One store read.
+func (nodeAgent *Agent) pendingStateChangeForRefusal(ctx context.Context, instanceInfo placedInstanceInfo) []store.Op {
+	stateKey := types.KeyObservedInstanceState(instanceInfo.id)
+	stateFact, readError := nodeAgent.store.Get(ctx, stateKey)
+	if readError != nil {
+		return nil
+	}
+	if recordedState := types.InstanceState(stateFact.Value); recordedState != types.InstanceRunning && recordedState != types.InstanceStarting {
+		return nil
+	}
+	return []store.Op{{Type: store.OpPut, Key: stateKey, Value: []byte(types.InstancePending)}}
 }
 
 // ensureVolumesReadyForStart publishes "waiting for volumes" and attaches the

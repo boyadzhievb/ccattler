@@ -171,11 +171,11 @@ reconcileDesiredInstance(instanceInfo)                        :752
 ├── dropSecretMaterialIfConfigChanged(ctx, id, hash)         :1334  [M236 review]
 │   └── stored observed/instance/{id}/config-hash != hash → secretMaterialStore.RemoveInstance (re-fetch)
 │
-├── checkVolumeStartGate(ctx, instanceInfo)                  agent/volume_gate.go:30  [M316, Flow 40]
+├── checkVolumeStartGate(ctx, instanceInfo)                  agent/volume_gate.go:32  [M316, Flow 40]
 │   ├── lookupServiceVolumeMountsFromStore                   :1892 → (declaredVolumes, error); Scan desired/service/{svc}/volume/
-│   ├── error → refuseVolumeStart :44 "waiting for volumes: cannot read the service's volume declarations: …" → BAIL
+│   ├── error → refuseVolumeStart :47 "waiting for volumes: cannot read the service's volume declarations: …" → BAIL
 │   ├── volumes declared, storageProvider == nil → refuseVolumeStart "waiting for storage: … --storage-backend … --storage-dir …" → BAIL
-│   └── refuseVolumeStart: state unchanged; publishStatusReason (guarded; identical value dropped); one Warn when the reason
+│   └── refuseVolumeStart: publishStatusReason (guarded; identical value dropped) plus, when the state recorded now is running or starting, state=pending in the same write (pendingStateChangeForRefusal :63, 1 Get; M316 2.4; pulling and other states stay); one Warn when the reason
 │       differs from volumeStartRefusals[id]; false → no start, no restart counted (section 12)
 │
 ├── prepareInstanceSecretMaterial(ctx, instanceInfo)          [agent/secret_delivery.go, M174]
@@ -269,7 +269,7 @@ reconcileDesiredInstance(instanceInfo)                        :752
 │       └── DELETE observed/instance/{id}/init-progress
 │
 ├── IF len(declaredVolumes) > 0:                             [M316; was: IF storageProvider]
-│   └── ensureVolumesReadyForStart(ctx, instanceInfo, declaredVolumes)   volume_gate.go:58
+│   └── ensureVolumesReadyForStart(ctx, instanceInfo, declaredVolumes)   volume_gate.go:77
 │       ├── publishStatusReason(ctx, id, "waiting for volumes")
 │       └── ensureVolumesAttachedForInstance(…, declaredVolumes) :1935
 │       ├── READY → continue

@@ -2226,9 +2226,11 @@ reconcileDesiredInstance (after the config hash, before secrets, pull and init s
   attach (Flow 14) → resolve each host path (attachment fact, else mount_path)
     no path recorded / read error       → refuse "waiting for volumes: no host path recorded for volume X on this node"
                                                   / "waiting for volumes: cannot read the host path of volume X: ..."
-  refuse = state stays as it was (pending; crash-loop-backoff for a restart), status_reason written (guarded; an
-           identical value is dropped), one Warn when the reason differs from the last one logged, return false:
-           no start, no restart counted (Flow 33)
+  refuse = state stays as it was (pending; crash-loop-backoff for a restart; pulling when this cycle pulled),
+           except a recorded running or starting, which becomes pending in the same guarded write (the refusal runs
+           only without a running container; the endpoint controller routes only to running). status_reason written
+           (an identical value is dropped, so no churn), one Warn when the reason differs from the last one logged,
+           return false: no start, no restart counted (Flow 33)
 running branch, no backend: one Warn per running instance whose service declares volumes, nothing stopped
 ```
 
