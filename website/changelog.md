@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.116.0-beta <Badge type="tip" text="latest" /> {#v1-116-0-beta}
+## v1.117.0-beta <Badge type="tip" text="latest" /> {#v1-117-0-beta}
+
+**2026-12-16** — An Agent Without a Storage Backend Silently Ignores Persistent Volumes.
+
+- **An Agent Without a Storage Backend Silently Ignores Persistent Volumes** (M316) — Bug fix (found 2026-12-14 during M312): an agent started without `--storage-backend` started instances that declare a volume with nothing mounted and no warning, so their data was lost when the container was recreated. **BREAKING:** such an instance now does not start on that agent. Its status reason names the missing flags, the agent logs it, and it starts once the agent has a backend. The start also waits, instead of running without the mount, when the volume declarations cannot be read or a volume's host path cannot be resolved. Instances without volumes run as before. Migration: give the agent `--storage-backend` (`local` or `nfs`) and `--storage-dir <path>`, either through the new `cca init` flags of the same names (a pair, no default) or in the agent unit you manage. Configure storage before restarting the agent: an orderly agent stop ends its containers, and without a backend the instances with volumes do not start again and show `pending` with that reason. A container that survived an unclean agent failure keeps running, and the agent logs a warning naming it. Data written so far is in the container, not in the volume. `cca agent --storage-dir` without `--storage-backend` is now refused.
+
+---
+
+## v1.116.0-beta {#v1-116-0-beta}
 
 **2026-12-16** — The Push Run Deploys No Real Application.
 

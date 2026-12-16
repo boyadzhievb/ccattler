@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M312 — The Push Run Deploys No Real Application (v1.116.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes (v1.117.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 
