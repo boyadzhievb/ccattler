@@ -868,6 +868,27 @@ Found in the M243 testbed run (2026-11-23).
 
 Wanted: schema errors answer 400 or 422 with the message, and `cca status`, `cca describe service` and `cca get instances` show each unplaced instance's reason; a pending instance shows its age. To be proposed as an OpenSpec change.
 
+### Phase 318 — Node Status Shows Every Node Empty (M318, bug)
+
+Found on 2026-12-14 during M312; verified in the code on 2026-12-16.
+- **Seen:** `observed/node/{id}/available/cpu` and `available/memory` are written once, when a node registers,
+  with the node's full capacity (cmd/cca/command_agent.go:292, cmd/cca/helpers.go:290; also infra/simulator.go:67
+  and chaos/chaos_cluster.go:172). Nothing updates them afterwards.
+- **Placement is not affected:** the scheduler treats the stored value as total capacity and subtracts the
+  placed instances itself (`buildAliveCandidateNodes`, scheduler/scheduler.go:1505).
+- **What users see is wrong:**
+  - `cca status` shows 0 used CPU and memory on every node (cmd/cca/command_status.go:600).
+  - `cca describe node` and `cca get nodes` show all capacity available (command_status.go:1057, :1677).
+  - The server's status line does the same (cmd/cca/command_server.go:1515).
+- **Where it bit:** in Deploy Testbed run 49372633983 (M312), nginx and WordPress stayed pending on a full
+  cluster, while the CLI showed every node with all its CPU and memory free.
+- **Wanted (decided in the proposal):** the CLI and API show each node's real use. Options: compute use from
+  placements the way the scheduler does, or rename the stored field so it says capacity. Either way the scheduler
+  must not subtract use twice. A failing test first.
+
+User decision 2026-12-16 ("yes, file M318 in bundle 7"): ships in bug bundle 7 with M245, M247 and M261. To be
+proposed as an OpenSpec change.
+
 ### Phase 259 — Code Rules Checked in CI (M259)
 
 Known violation to fix when the linters land (found in M267 rework 3e, 2026-11-23): `executeReconciliationCycle` (`agent/agent.go`) is about 111 lines, over the 80-line limit; it was 114 before M267.
@@ -1492,7 +1513,8 @@ changelog bullet per milestone from its own row. Open design questions stay with
 5. M294 + M253: deployment tooling (the Ansible join token, Lima through `cca init` and `setup.sh`).
 6. M244 + M288: a changed configuration takes full effect; both need the per-field list of a service's
    apply-owned and start-only fields.
-7. M245 + M247 + M261: per-node services and unplaced reasons (open: does a drain evict per-node instances).
+7. M245 + M247 + M261 + M318: per-node services, unplaced reasons and node use shown in the CLI (open: does a
+   drain evict per-node instances). M318 joined on 2026-12-16 (user decision).
 8. M256 + M257 + M258: placement and autoscaling algorithms (the data-structures and M243 reviews).
 9. M289 + M290 + M295: multi-node networking (open: `vxlan` as the default; whether `cca init` offers a free
    range); one two-node check by hand covers all three.
@@ -1528,6 +1550,7 @@ After the bundles: M264, M302, M300, then M281.
 | M245 — A Full Per-Node Service Reads as a Capacity Shortage | 245 | Bug fix (found in M241): when every matching node already ran a per-node service, the scheduler reported `insufficient_capacity`, so the cluster-scale controller asked for a node and rollout reasons named a capacity stall that did not exist. This case now has its own reason, which cluster scaling ignores. |
 | M247 — Drain Ignores the Budget of Per-Node Services | 247 | Bug fix (found in M241): a drain read the configured count, which is 0 for per-node services, so their `max_unavailable` never limited a drain. |
 | M261 — Error Status and Unplaced Reason Shown Wrongly | 261 | Bug fix (found in the M243 testbed run, 2026-11-23): an apply refused for a schema error answered HTTP 403 (forbidden) instead of a bad-request status, and `cca status`, `cca describe service` and `cca get instances` showed no reason for instances the scheduler could not place. Schema errors now answer 400 or 422, and the unplaced reason (for example `insufficient_capacity`) is shown. |
+| M318 — Node Status Shows Every Node Empty | 318 | Bug fix (found 2026-12-14 during M312): `cca status`, `cca describe node` and `cca get nodes` showed every node with all its CPU and memory free, because the stored available values were written once at registration and never updated; placement was not affected. Each node now shows its real use. |
 | M256 — Zone-Spread Placement Picks the Wrong Node | 256 | Bug fix (found in the data-structures review, 2026-11-23): with zone spread, the scheduler took the first node of an allowed zone in the heap's internal order instead of the least-loaded one, and when the allowed zones were full it placed the instance in a zone already over its skew. It now picks the least-loaded node in the allowed zones and otherwise leaves the instance unplaced. |
 | M257 — Vertical Autoscaler Percentile Counts Reconciles, Not Time | 257 | Bug fix (found in the data-structures review, 2026-11-23): the vertical autoscaler added a metric sample on every reconcile, so its 95th percentile followed how busy the cluster was rather than usage over time, and its window grew with the reconcile rate. A sample is now added only when the metric changes. Controller ordering is also made fully deterministic. |
 | M258 — Placement Ignores Priority Order | 258 | Bug fix (found in the M243 review, 2026-11-23): the scheduler placed services in name order, so after a preemption the stopped instance's replacement could take the freed room before the higher-priority instance it was stopped for, which then preempted again. Placement now goes by priority, and preemption for a group checks the group's combined request. |
