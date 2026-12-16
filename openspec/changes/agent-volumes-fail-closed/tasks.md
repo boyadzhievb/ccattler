@@ -811,6 +811,24 @@ calls for the instance and asserts zero. A test that checks only that the state 
         the node still uses the volume.
       - Pre-existing: the skip and the detach are both at base 4bdd4350, and M316 changed neither for this case. Not
         in M316's diff. Reported to the user with options; the check stays uncommitted until the user decides.
+    - The user filed M326 and asked for the lookup by name. The lead developer reworked the lookup: an exclusive
+      volume's recorded node and host path, which must equal the instance's node. Probe 3 resolved the stale record
+      to `cca-deploy-worker-1 /var/lib/cca/volumes/redisdata`.
+    - Run 3, 22:21 (log: `/home/bozhan/ccattler-handoff/m316/volume-check-run3.log`): PASS.
+      - Before: `b4bdb5a1c1` binds the host path. The marker was written and found on the host.
+      - After the restart: replacement `310e7a282f`, on the same node within 5 s, binds the same path and reads the
+        marker back.
+      - Checked by hand afterwards:
+        - only `redis-310e7a282f` exists, and its `/data` is a bind of `/var/lib/cca/volumes/redisdata`;
+        - the marker is removed;
+        - the record reads `attached`, node worker-1, instance `310e7a282f`.
+      - The correct record came from timing (agent log): it was `available` from run 2, so the new instance really
+        attached it. Then the old instance's detach stopped early because its service fact was gone, and wrote
+        nothing. Added to M326.
+    - Main-session reading of the script and of Step 5.19: it follows the five approved steps, every `ssh_vm` call
+      passes one string, and the step runs whenever airflow is in the workload set. The script is not committed:
+      the user's next message asked for a strict instance match, which conflicts with the lookup by name (design.md,
+      "Open, 2026-12-16").
 - [ ] 8.3.3 Main-session verification of 8.3.1 and 8.3.2, then a patterns re-check (`code-reviewer`) of their diff
   only.
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`,

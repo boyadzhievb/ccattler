@@ -345,8 +345,13 @@ Found on 2026-12-16 by M316's new check `deploy-run:volume-survives-recreation`,
   same node before the old one is removed. Start-new-then-stop-old does this by design.
 - **Impact:**
   - `cca get volumes` misreports an in-use volume as available and names a stopped instance.
-  - From the code, not tested: a volume recorded as available can be attached by a second instance on the same node,
-    so two containers would write to one exclusive volume.
+  - Unverified, inferred from the code and not tested (record it as verified only after a test shows it): a volume
+    recorded as available can be attached by a second instance on the same node, so two containers would write to
+    one exclusive volume.
+- **Timing-dependent (M316 run 3, same day):** the record came out correct, `attached` with the new instance
+  `310e7a282f`. It was still `available` from run 2, so the new instance really attached it. Then the old instance's
+  detach stopped early ("failed to look up service for volume detach … key not found") and wrote nothing. Starting
+  from a correct `attached` record, the attach is skipped again and the record keeps the old instance.
 - **Not M316's:** the attach skip and the detach are both at base 4bdd4350, and M316 changed neither for this case.
 - **Wanted:**
   - After a replacement, the record names the running instance and keeps the state `attached`.
@@ -357,6 +362,8 @@ Found on 2026-12-16 by M316's new check `deploy-run:volume-survives-recreation`,
 
 User decision 2026-12-16 ("File M326 and change the check to look up by volume name"): its own milestone. M316's
 check looks the volume up by name until M326 restores the instance match. To be proposed as an OpenSpec change.
+Queue position right after M320 confirmed by the user the same day ("M326 immediately after M320 is approved; the
+rest of the queue remains unchanged").
 
 ### Phase 321 — The Ansible Control-Plane Roles Run a Root Script From a Shared Temporary Path (M321, security bug)
 
@@ -1676,8 +1683,8 @@ M320. **M321 and M322 go together after M319, before bug bundle 3** (user decisi
 priority, the two kept separately identifiable; the position proposed by the main session was confirmed by the user
 the same day). M323, M324 and M325 were filed on 2026-12-16 (user decisions after M316's review round 1). They go
 after bundle 11 until the user sets their priority (order confirmed by the user 2026-12-16); M325 is low priority,
-after M323 and M324. **M326 goes after M320** (filed 2026-12-16 by user decision: a volume bookkeeping bug next to
-M320's; the position was proposed by the main session and awaits the user's confirmation).
+after M323 and M324. **M326 goes right after M320** (filed 2026-12-16 by user decision: a volume bookkeeping bug next
+to M320's; the position proposed by the main session was confirmed by the user the same day).
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows

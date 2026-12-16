@@ -403,4 +403,7 @@ No new keys. No controller changes.
     and M326 restores it in the deploy check.
   - The spec scenario's wording ("a bind mount whose source is the volume's recorded host path") already fits, so
     the spec is unchanged.
-  - M326's queue position (after M320) was proposed by the main session and awaits the user's confirmation.
+  - M326's queue position (right after M320), proposed by the main session, was confirmed by the user the same day.
+- **Open, 2026-12-16 (the user's confirmation of M326):** that message also says the deploy check must require the
+  volume record to name the new instance, and must not accept merely finding an attached volume. This conflicts with
+  the lookup by name decided just before. The script is not committed until the user decides between the two.
