@@ -195,7 +195,7 @@ calls for the instance and asserts zero. A test that checks only that the state 
   Verify: `go test ./agent/ -run 'TestInstanceWrite' -count=1` passes.
   - Evidence (lead-developer): `go test ./agent/ -run 'TestInstanceWrite' -count=1` → ok. `refuseVolumeStart` writes
     through `publishStatusReason` (now returns the `writeGuarded` result); no other writer was added.
-- [ ] 2.4 A refused start never shows the instance as running (user decision 2026-12-16 after 7.1, design.md
+- [x] 2.4 A refused start never shows the instance as running (user decision 2026-12-16 after 7.1, design.md
   "Decisions recorded" and the state rule; spec requirement of the same name):
   - Tests first, in their own commit, each failing on d63c802e (record the failure):
     `TestAgentRefusalTurnsRecordedRunningIntoPending` (recorded `running`, and `starting` as a second case; no
@@ -293,7 +293,7 @@ calls for the instance and asserts zero. A test that checks only that the state 
     (`ansible-playbook --syntax-check` or `yq`).
   - Evidence (lead-developer): commit 8fd1ca65; `go test ./cmd/cca/ -run TestShippedUnitFilesPassOnlyKnownFlags` ok;
     `yq '.' deploy/lima/lima-deploy.yml` ok; `ansible-playbook --syntax-check -i localhost, ...` prints the playbook name, no error.
-- [ ] 5.2 `website/installation.md`:
+- [x] 5.2 `website/installation.md`:
   - the worker unit stays without storage flags;
   - a new "Persistent volumes on this worker" step follows it: the `local` and `nfs` two-line snippets, the
     mounted-share prerequisite for nfs, and what happens without them;
@@ -323,6 +323,9 @@ calls for the instance and asserts zero. A test that checks only that the state 
        `pending` with the storage reason.
     4. "Persistent volumes on this worker": the same for an agent that already runs volume instances.
     - Verify: the main session runs the upgrade steps on `cca-docs` (7.2).
+    - Verified by the main session in 7.2 on f1d77d5a: with the flags in the unit first, the "4. Upgrade" restart
+      brings the volume instance back `running`; without them it shows `pending` with the reason; with the lines
+      added back as the worker section says, it runs with `/data` mounted.
     - Evidence (lead-developer, not ticked): items 3 and 4 written in `website/installation.md` ("4. Upgrade", with a
       link; "Persistent volumes on this worker", in its own paragraph); `go test ./cmd/cca/ -run
       'TestShippedUnitFilesPassOnlyKnownFlags|TestDocCrossCheck' -count=1` ok; `go test ./... -run TestDocCrossCheck
@@ -392,7 +395,7 @@ calls for the instance and asserts zero. A test that checks only that the state 
       - Named for the code-reviewer to try to break.
     - Function length: `executeReconciliationCycle` goes from 112 to 116 lines, already over the 80-line limit
       before M316. Left to the patterns review (8.x). `reconcileDesiredInstance` goes from 72 to 74.
-- [ ] 6.2 The main session itself, after the hand-back of 2.4 and the 5.2 upgrade step: the 6.1 checks on the new
+- [x] 6.2 The main session itself, after the hand-back of 2.4 and the 5.2 upgrade step: the 6.1 checks on the new
   commits (tests recorded failing fail on d63c802e; lint; the diff against the new requirement and the decision);
   reachable cases at least: an exited container with a recorded `running`; the recorded state changed by another
   writer between the cycle's scan and the refusal; pull policy `always` with a mount refusal (no churn). Then
@@ -419,10 +422,25 @@ calls for the instance and asserts zero. A test that checks only that the state 
       agent's cycle after a restart without a backend; trigger: a rollout of the volume service stopping that
       instance in the same cycle; window: one cycle per instance (once `pending`, nothing is written). Fix: write
       the state through the CAS publish, with the reason in the same transaction.
+  - Rework verified by the main session on f1d77d5a (2026-12-16):
+    - `TestAgentRefusalNeverOverwritesConcurrentStop` FAILS in a worktree at 1a13661e (test only): `state =
+      "pending", want "stopped": the refusal overwrote another component's stop`. Fixed.
+    - Code read: `publishRefusalReason` (volume_gate.go:64) sends a recorded `running`/`starting` through
+      `publishInstanceStateUnlessStopped(pending, [reason])` (CAS on the state revision, placementGuard, never over
+      `stopped`); any other state, a read error or a missing key writes the reason alone, as before.
+    - Move case: a target agent refusing an instance whose recorded node is still the source sets `pending` and its
+      own node; the source's `markMovedInstancePending` then sees another node and leaves the state. `pending`
+      either way, as before the fix. No finding.
+    - `gofmt -l agent/ cmd/` empty; `golangci-lint run ./...` 0 issues; `go test ./... -count=1` exit 0 (output:
+      `/tmp/claude-1000/s/059238564573/scratchpad/m316-full-tests.txt`).
+    - Guide rework read: the "4. Upgrade" note comes before the commands; the worker section's sentence no longer
+      names the restart as its reason.
+    - Seen, not a finding: a `pending` instance keeps its last IP in `cca get instances` (7.2). Nothing routes to it
+      (the endpoint controller takes only `running`), and before 2.4 the same IP showed as `running`.
 
 ## 7. Real-user check on the docs test host (main session; checks `install-host:volume-refusal` and `install-host:volume-restart-refusal`)
 
-- [ ] 7.1 On the fresh Debian 13 VM 192.168.100.103, following the installation guide as written:
+- [x] 7.1 On the fresh Debian 13 VM 192.168.100.103, following the installation guide as written:
   1. `cca init` without storage flags, then `setup.sh`;
   2. apply a configuration with one service that declares `volume data /data` and one without volumes;
   3. record:
@@ -491,10 +509,27 @@ calls for the instance and asserts zero. A test that checks only that the state 
       started `novolume` again and refused `withvolume` (one WARN, the storage reason). `cca describe instance`
       showed `State: running`, IP 10.100.0.4, and `ctr tasks ls` had no task for it. That contradicted migration
       step 3; the user chose A (design.md "Decisions recorded", task 2.4). Rechecked after 2.4 in 7.2.
-- [ ] 7.2 Check `install-host:volume-restart-refusal` on `cca-docs` with a binary built from 2.4's fix: with
+- [x] 7.2 Check `install-host:volume-restart-refusal` on `cca-docs` with a binary built from 2.4's fix: with
   `withvolume` running on its volume, remove the storage lines from the agent unit and restart the agent; record
   `cca get instances`, `cca describe instance` (`pending`, the storage reason) and `ctr tasks ls` (no task). Put the
   lines back as the guide's upgrade step says, restart; record the instance `running` with `/data` mounted.
+  - Main session, 2026-12-16, binary built from f1d77d5a with the release flags (`cca version` → `cca
+    f1d77d5a-m316`). Script `/tmp/claude-1000/s/059238564573/scratchpad/m316-g7/restart-check.sh`, output appended
+    to `/tmp/claude-1000/s/059238564573/scratchpad/m316-g7/log.txt` (scratchpad).
+    - **Phase 1, "4. Upgrade" with storage first:** the unit holds both storage lines; binary installed, `sudo
+      systemctl restart cca-server cca-agent`: both instances `1/1 running` again (`withvolume` IP 10.100.0.9),
+      two tasks RUNNING.
+    - **Phase 2, storage lines removed, `daemon-reload`, `restart cca-agent`, 30 s:** journal `no storage backend…`
+      and one WARN `instance not started: its volumes cannot be mounted … volumes=data reason="waiting for
+      storage…"` (17:40:22.206). `cca get instances`: `withvolume-8864350093 0/1 pending … waiting for storage:
+      this node's agent has no storage backend (start cca agent...`. `cca describe instance`: `State: pending`,
+      `Reason: … (start cca agent with --storage-backend and --storage-dir)`. `ctr tasks ls`: only `novolume`.
+      Before 2.4 the same steps showed `State: running` (7.1).
+    - **Phase 3, the two lines back before `--dns-upstream` as "Persistent volumes on this worker" says,
+      `daemon-reload`, restart:** `Agent ctrl: storage enabled (local-path: /var/lib/cca/volumes)`;
+      `withvolume-8864350093 1/1 running` (IP 10.100.0.12), task RUNNING, bind mount `/data` ←
+      `/var/lib/cca/volumes/data`, `written-by-withvolume.txt` rewritten at 17:40.
+    - Still seen: the per-second INFO `starting instance` line (7.1, for the user to decide).
 
 ## 8. Closing checks
 
