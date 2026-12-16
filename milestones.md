@@ -1642,9 +1642,10 @@ in bundle 10). **M317 goes directly after M316** (user decision 2026-12-16: the 
 milestones). **M319 goes after M317** (user decision 2026-12-16). **M320 goes right after M316** (user decision
 2026-12-16, approving option A as offered: "a separate bug milestone, queued right after M316"), so M317 follows
 M320. **M321 and M322 go together after M319, before bug bundle 3** (user decision 2026-12-16: a deployment security
-priority, the two kept separately identifiable; the exact position was proposed by the main session and awaits the
-user's confirmation). M323, M324 and M325 were filed on 2026-12-16 (user decisions after M316's review round 1). They
-go after bundle 11 until the user sets their priority; M325 is low priority, after M323 and M324.
+priority, the two kept separately identifiable; the position proposed by the main session was confirmed by the user
+the same day). M323, M324 and M325 were filed on 2026-12-16 (user decisions after M316's review round 1). They go
+after bundle 11 until the user sets their priority (order confirmed by the user 2026-12-16); M325 is low priority,
+after M323 and M324.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows

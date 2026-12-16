@@ -360,3 +360,32 @@ No new keys. No controller changes.
       round 1 is not repeated.
     - Codex is recorded as unavailable (usage limit), not as a failed review.
     - After round 2 the main session stops. No push and no release.
+- **2026-12-16, the user, after the patterns review (tasks.md 8.3; "Approve the R1–R3 fixes, the queue order and
+  the Redis volume check"):**
+  - R1, R2 and R3 are fixed in M316. They are rule violations in M316's own new code, with no behaviour change.
+    - R1: one typed backend set and one shared flag-pair check, used by `cca init` and `cca agent`.
+    - R2: `maps.DeleteFunc` for the two new cleanup loops.
+    - R3: doc comments of at most 4 lines.
+  - A2 (the fourth token-revoke copy) was not included: it stays a recorded advisory.
+  - The fixes get a patterns re-check of their diff only. That is not a third correctness round.
+  - Queue order confirmed: M320 right after M316, M321 and M322 after M319, M323–M325 after bundle 11.
+  - The closing evidence gains the check `deploy-run:volume-survives-recreation`. It runs on airflow's `redisdata`
+    (`type local`: exclusive, on the local-path backend, the path this change gates), mounted at `/data`:
+    1. `cca get volumes` gives the volume's node and recorded host path.
+    2. On that node, the container's spec shows a bind mount at `/data` whose source is exactly that host path.
+    3. A marker written through `cca exec` into `/data` is found in the host path.
+    4. `cca restart` on the instance. The service must come back `running` in a different container.
+    5. The bind mount is checked again, and the new container reads the marker back. The marker is then removed.
+    - Instance status or an application response alone does not pass it (user requirement for 8.4).
+    - Any failed step fails the run. The check is never skipped as a pass.
+  - Main-session choices, within the approved plan:
+    - The check runs whenever airflow is in the workload set, like the WordPress step (5.18). Airflow is a
+      default workload, so every full run has it. It is not a new skippable group, so the Deploy Testbed form and
+      `select_deploy_checks.sh` stay unchanged.
+    - The scenario "On the deploy cluster, the bind mount and data survive recreation" is added to "An instance
+      with volumes starts only with every volume mounted". It names the check.
+  - Not added: the whoami NFS mount check, which the user did not approve.
+  - If `cca restart` does not yield a different container, the check fails, and the main session goes back to the
+    user before choosing another trigger.
+  - Correction: task 8.4 said the airflow volumes are on the NFS backend. They are `type local`. whoami's and
+    wordpress's volumes use the NFS backend.

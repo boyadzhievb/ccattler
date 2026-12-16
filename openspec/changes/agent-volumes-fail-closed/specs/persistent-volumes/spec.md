@@ -47,6 +47,14 @@ and a declared volume SHALL never be left out of the container.
 - **THEN** the container is started once, and its spec mounts the volume's host path at the declared path
 - Test: `TestAgentAttachesVolumeBeforeStart`; `TestAgentSharedVolumePerInstanceAttachments` (shared volume)
 
+#### Scenario: On the deploy cluster, the bind mount and data survive recreation
+- **GIVEN** airflow's `redis` instance on the deploy cluster, whose exclusive local volume `redisdata` is mounted at
+  `/data`
+- **WHEN** a marker file is written into `/data` and the user runs `cca restart` on the instance
+- **THEN** before and after the restart, the container's `/data` is a bind mount whose source is the volume's
+  recorded host path; afterwards a different container runs the service, and it reads the marker back
+- Check: `deploy-run:volume-survives-recreation`
+
 #### Scenario: The restart of an exited container is refused
 - **GIVEN** an agent without a storage backend, and a running container of an instance whose service declares a
   volume (started before the upgrade)

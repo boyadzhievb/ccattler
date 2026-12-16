@@ -784,9 +784,20 @@ calls for the instance and asserts zero. A test that checks only that the state 
       diff adds 4). It was over the 80-line limit before M316. Splitting it refactors cycle logic M316 does not own.
     - **A3 rejected for M316, pre-existing:** `ensureVolumesAttachedForInstance` attached in map order at base too
       (`for volumeName := range volumeMounts`, 4bdd4350 agent.go:1926). It still converges.
+  - User decision 2026-12-16 (design.md "Decisions recorded"): R1–R3 are fixed in M316, A2 stays advisory, and
+    the closing evidence gains `deploy-run:volume-survives-recreation`.
+- [ ] 8.3.1 Fix R1, R2 and R3 as recorded above, with no behaviour change. Unit tests, gofmt and golangci-lint pass.
+- [ ] 8.3.2 Add the check `deploy-run:volume-survives-recreation` (design.md, decision after the patterns review):
+  a sourced script under `test/e2e/`, called from `cluster_test.sh` whenever airflow is in the workload set, plus
+  its entry in design/TESTING.md and in any graph that lists the deploy steps. Run it on the deploy VMs before it
+  is committed, and record the result.
+- [ ] 8.3.3 Main-session verification of 8.3.1 and 8.3.2, then a patterns re-check (`code-reviewer`) of their diff
+  only.
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`,
-  no check group skipped, every replay case. Record its run ID and that the whoami, wordpress (where the workload
-  set includes it) and airflow volume instances reach `running` on the NFS backend.
+  no check group skipped, every replay case. Record its run ID, that the whoami, wordpress (where the workload set
+  includes it) and airflow volume instances reach `running`, and that `deploy-run:volume-survives-recreation`
+  passed. Correction (2026-12-16): airflow's volumes are `type local` (the local-path backend). Only whoami's and
+  wordpress's volumes are on the NFS backend.
 
 ## Workflow follow-up
 
