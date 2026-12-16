@@ -2868,6 +2868,86 @@ two.
   - Push runs on adecb5a passed: Test 49281816573, CodeQL, Trivy and Pages. E2E did not run: every file changed
     since 0c9d44c is in its ignored paths.
 
+### Phase 312 — The Push Run Deploys No Real Application (M312, testbed)
+
+Filed 2026-12-12 (user decision: a testbed milestone after M311). The E2E push run (`e2e.yml`, LAN cluster) deploys
+only whoami, 3–4 minutes in recent runs. The real applications run only in the manual Deploy Testbed: Airflow by
+default, WordPress as an option.
+- **Already there:** `cluster_test.sh` deploys and checks WordPress (step 5.18, `test/e2e/wordpress_checks.sh`,
+  M231): MariaDB, WordPress and nginx, with file-mounted secrets, through the VIP and the TLS gate.
+- **Missing:**
+  - The LAN registry `192.168.100.77:5000` (`test/e2e/e2e-lan.ccv`) holds `nginx:1.27` but not `mariadb:11` or
+    `wordpress:6-apache` (checked 2026-12-12).
+  - `e2e.yml` offers no WordPress choice.
+- **Wanted:**
+  - Seed the two images by hand, step by step, and document each step (manual first).
+  - Run one manual E2E with `whoami,wordpress` and record its time.
+  - If the time is acceptable, make `whoami,wordpress` the push default and a menu choice in `e2e.yml`. Update
+    `design/graphs/CI_GRAPH.md` and `design/TESTING.md`.
+- **Estimate, not measured:** 2–4 more minutes per push run. The checks give the three services 5 minutes to
+  answer, and the job timeout is 45 minutes.
+- **The hourly health check follows** (user idea, 2026-12-12: "point test cluster check CI to y510p testbed"). My
+  reading: `health-check.yml` (hourly, runner `deploy`, the m4800 deploy cluster) moves to `y510p`, the push
+  cluster that will run WordPress. To settle at the proposal:
+  - y510p runs the LAN cluster or the HA set, never both. During HA runs the check must skip, not fail.
+  - The check shares the single y510p runner with push runs, so it queues behind them.
+  - Whether the m4800 deploy cluster still needs its own check between manual runs.
+- **Out of scope:** Airflow on push, and the Deploy Testbed workloads.
+
+Change: [`push-run-real-application`](openspec/changes/archive/2026-12-16-push-run-real-application/), proposed
+2026-12-14 after a discovery plan the user approved that day. User decisions (2026-12-14), in the change's design.md:
+- D1 = C (changed during apply, 2026-12-14; first A): NFS from y510p. Measured run 49319514648 showed that the LAN
+  cluster had no storage backend at all, so A rested on a wrong finding.
+- D2 = A: the hourly health check moves to y510p only. All LAN VMs stopped means a successful skip with a
+  job-summary line; only some stopped means failure. Its concurrency group is independent of the E2E runs.
+- **Checkpoint:** a measured manual run with `whoami,wordpress` comes first. The user then decides whether the push
+  default changes and the health check is built.
+
+Approved scope: part 1 (user's go 2026-12-14), the NFS export with the LAN inventory change (D1 = C), and part 2
+(user's "yes" at checkpoint 4.2, 2026-12-14: about 7½–8 minutes per push run is acceptable).
+
+Implemented 2026-12-14 by the `lead-developer` subagent (groups 3 and 6). The user seeded the registry and set up
+the NFS export.
+- The LAN registry holds `mariadb:11` and `wordpress:6-apache`, seeded by hand as documented in
+  `design/TESTING.md`.
+- y510p exports `/srv/exports/cca-volumes` over NFS, and the LAN inventory gives the agents that storage backend.
+- `wordpress_checks.sh` sends the VIP and gate requests from the first node with an agent (D4).
+- `e2e.yml` offers `whoami,wordpress`, which is also the push default.
+- `health_check.sh --env lan` checks the LAN cluster. `health-check.yml` runs it hourly on the `e2e` runner in its
+  own concurrency group `health-check-lan`. When every LAN VM is stopped it skips successfully; when only some are
+  stopped it fails.
+
+**Released as v1.116.0-beta (2026-12-16).**
+- **User decisions during the work:**
+  - D1 changed from A to C (NFS).
+  - Checkpoint 4.2 "yes". Measured on NFS: 7m21s (49324745573) and 7m57s (49330715410), against 3m35s–3m43s for
+    whoami alone.
+  - 8.4 "B" (2026-12-16): the closing run is the full default run, without `wordpress`. The deploy VMs (2 CPUs,
+    4096 MB each) have no room for WordPress next to the default workloads (run 49372633983). The WordPress checks
+    on a cluster whose control node runs an agent are not covered.
+- **Reviews:** 1 round, Opus, effort high. Codex was unavailable (usage limit until 2026-12-18). No
+  `security-audit`: no auth, secrets, enrollment or network-facing product change.
+  - Correctness: approved with no findings; the new tests fail on the base 421dc29.
+  - Patterns: three test-only findings in `integration/e2e_workflow_test.go`. Finding 1 (a parse block repeated
+    four times) was fixed in 8383861a; findings 2 and 3 are recorded.
+- **Specs:** `deploy-test-runs`: 2 modified, 2 added. 25 of 25 specs pass strict validation.
+- **Push runs with WordPress:**
+  - E2E 49342202264 (d71575e3): 10m25s, WordPress answers 200 through the VIP and the gate.
+  - E2E 49366563976 (eb7cddd9): 8m11s.
+- **Health check:**
+  - Scheduled run 49542785645 passed on y510p (2026-12-16).
+  - The user's hand run with a worker's agent stopped failed and named that worker (7.3).
+- **Closing run:** Deploy Testbed 49369796679 (full run on e885d552; replay 51 passed, 0 failed, 0 skipped).
+- **Push runs on e885d552:** Test 49369745976, CodeQL, Trivy and Pages passed. Test 49366563811 on eb7cddd9 failed
+  on the known intermittent M293 test. It is recorded in Phase 293 and was not rerun.
+- **Open, not in scope** (recorded, waiting for the user's decision):
+  - An agent without a storage backend silently ignores a service's persistent volumes.
+  - `cca get nodes` and `cca status` show available CPU and memory equal to capacity. On the deploy cluster the
+    scheduler counts 72–100 % allocated.
+  - Check 9 of the health check probes only the services listed in `.networking`.
+  - The y510p runner stays down after a non-retryable GitHub error (2026-12-15, 21 hours).
+  - The old export `/mnt/disk2/exports/cca-volumes` on y510p.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
@@ -3088,5 +3168,6 @@ two.
 | M305 — An Idle Store Never Reports Lost Watch Events | 305 | Bug fix (found in M298, 2026-12-10): a watcher whose last event was dropped learned of the drop only when another write arrived under its prefix, so on an idle store it never did; the overflow marker now reaches the watcher within a bounded time on both stores, one marker per gap. etcd watches hold 256 events like the memory store, so one transaction at the 128-operation limit reaches a caught-up watcher whole. The gate key syncer now runs a full key sync on a missed-events marker instead of waiting up to 5 minutes. Every production watch consumer is classified (incremental, trigger-only or API stream) by a test that fails on an unlisted one, and the unused `store.ChangeStream` is removed. |
 | M310 — API Watch Streams Hide Missed Events | 310 | Bug fix (found proposing M305, 2026-12-11): the API watch multiplexer sent its missed-events signal only with the next event, and cluster-scope `/api/watch` and `/api/events?follow` dropped the signal, so `cca watch` and event followers continued silently after losing events; the API streams now report the gap to the client. |
 | M311 — Team Members Cannot Exec Into or Read Logs of Their Own Instances | 311 | Bug fix (filed 2026-12-11): the node debug proxy checked every capability at cluster scope, so `workload.exec` and `workload.read` granted to a team did nothing for `cca exec` and `cca logs`; exec and logs are now checked at the instance's team scope, and node-level debug endpoints stay cluster-only.<br><br>`cca exec` now caps combined stdout and stderr output at 4 MiB. When output exceeds the limit, the agent attempts bounded cleanup of the exec command and processes it can safely attribute to that exec. The CLI reports truncation and the cleanup outcome, then exits 1. Exec probe output is bounded too, without changing probe success semantics: the result still follows the command's exit status. |
+| M312 — The Push Run Deploys No Real Application | 312 | Testbed (filed 2026-12-12): the E2E push run deployed only whoami, so no real application ran on push; WordPress (MariaDB, WordPress, nginx through the VIP and the TLS gate) now runs with whoami on the push cluster, and the hourly cluster health check watches that cluster. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.
