@@ -55,7 +55,8 @@ and a declared volume SHALL never be left out of the container.
 - Test: `TestAgentRefusedVolumeRestartIsNotCounted`
 
 ### Requirement: A refused start is retryable and says why
-A refused start SHALL leave the instance's state as it was, never `failed` or `stopped`, so it is not replaced. It
+A refused start SHALL never set the instance's state to `failed` or `stopped`, so it is not replaced, and SHALL
+leave the state as it was, except a recorded `running` or `starting` (next requirement). It
 SHALL set `observed/instance/{id}/status_reason` to the cause. The no-backend reason SHALL name `--storage-backend`
 and `--storage-dir`, and a mount reason SHALL name the volume. The agent SHALL log a warning, and write the reason,
 only when the reason changes. Every cycle SHALL try again.
@@ -81,6 +82,42 @@ only when the reason changes. Every cycle SHALL try again.
 - **THEN** `cca get instances` shows the instance with a volume as not running, with the reason
 - **AND** the agent's journal shows the warning, and the service without volumes is `running`
 - Check: `install-host:volume-refusal` (by hand, on the docs test host)
+
+### Requirement: A refused start never shows the instance as running
+A start is refused only for an instance without a running container. When the state recorded at the refusal is
+`running` or `starting`, the agent SHALL set it to `pending`, in the same guarded write as the reason. Any other
+recorded state SHALL stay, including a `pulling` written earlier in the same cycle. A container that is still
+running SHALL keep the state `running` (requirement "Running instances keep running and are named").
+
+#### Scenario: Agent restarted without a backend after its containers were stopped
+- **GIVEN** an agent without a storage backend, an instance placed on it whose service declares a volume, its
+  recorded state `running` (and, as a second case, `starting`), and no container of it
+- **WHEN** the agent runs ten reconciliation cycles
+- **THEN** the runtime's start is called zero times
+- **AND** the state is `pending`, and the status reason names `--storage-backend` and `--storage-dir`
+- **AND** the state was written exactly once
+- Test: `TestAgentRefusalTurnsRecordedRunningIntoPending`
+
+#### Scenario: A pull earlier in the same cycle
+- **GIVEN** an agent with a storage backend, an instance with the recorded state `running` and no container, an
+  image the cycle pulls (which writes `pulling`), and a declared volume whose host path cannot be resolved
+- **WHEN** the agent runs a reconciliation cycle
+- **THEN** the runtime's start is called zero times, and the state stays `pulling`
+- Test: `TestAgentMountRefusalAfterPullKeepsPulling`
+
+#### Scenario: A container that is still running
+- **GIVEN** an agent without a storage backend, and a running container of an instance whose service declares a
+  volume
+- **WHEN** the agent runs ten reconciliation cycles
+- **THEN** the instance's state stays `running`
+- Test: `TestAgentWarnsOnceForRunningVolumeInstanceWithoutBackend`
+
+#### Scenario: Seen by an operator after an agent restart
+- **GIVEN** a host whose volume instance runs with storage configured
+- **WHEN** the storage flags are removed from the agent unit and the agent is restarted
+- **THEN** `cca get instances` shows the instance as `pending` with the storage reason, and no container of it runs
+- **AND** after the flags are put back and the agent is restarted, the instance runs with its volume mounted
+- Check: `install-host:volume-restart-refusal` (by hand, on the docs test host)
 
 ### Requirement: Instances without volumes are unaffected
 An instance whose service declares no volume SHALL start on an agent without a storage backend, and a failed read of

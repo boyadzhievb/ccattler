@@ -40,6 +40,9 @@ has been resolved and its mounts are ready.**
   - On an agent without a backend, each running instance whose service declares a volume gets one warning that
     names the instance, its service and the volumes. Its state stays `running`.
   - It is refused at its next start or recreation: a crash restart, a config change or a new image.
+  - An orderly agent stop ends its containers (pre-existing), so after an agent restart without a backend these
+    instances do not start again: a recorded `running` or `starting` becomes `pending` (user decision 2026-12-16
+    after the real-user check, design.md "Decisions recorded").
   - At startup, an agent without a backend prints one line saying that instances with volumes will not start on
     this node.
 - **`cca init --storage-backend local|nfs --storage-dir <path>`** (D2, option A).
@@ -72,7 +75,9 @@ has been resolved and its mounts are ready.**
   - A service with a volume that runs today, unpersisted, on an agent without a backend no longer starts there.
   - Migration: give the agent `--storage-backend` and `--storage-dir`, through `cca init` or in the hand-managed
     unit.
-  - Running instances are not stopped, but their next start is refused until storage is configured.
+  - Configure storage before restarting the agent: its orderly stop ends its containers, and without a backend the
+    instances with volumes then show `pending` and wait. A container that survived an unclean agent failure keeps
+    running until its next start, which is refused until storage is configured.
   - `cca run` and `cca run-container` have no storage backend, so a configuration with volumes waits there with
     the same reason.
 

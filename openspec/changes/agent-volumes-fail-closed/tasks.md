@@ -195,6 +195,25 @@ calls for the instance and asserts zero. A test that checks only that the state 
   Verify: `go test ./agent/ -run 'TestInstanceWrite' -count=1` passes.
   - Evidence (lead-developer): `go test ./agent/ -run 'TestInstanceWrite' -count=1` → ok. `refuseVolumeStart` writes
     through `publishStatusReason` (now returns the `writeGuarded` result); no other writer was added.
+- [ ] 2.4 A refused start never shows the instance as running (user decision 2026-12-16 after 7.1, design.md
+  "Decisions recorded" and the state rule; spec requirement of the same name):
+  - Tests first, in their own commit, each failing on d63c802e (record the failure):
+    `TestAgentRefusalTurnsRecordedRunningIntoPending` (recorded `running`, and `starting` as a second case; no
+    container; no backend; ten cycles: start called zero times, state `pending`, the storage reason, the state
+    written exactly once) and `TestAgentMountRefusalAfterPullKeepsPulling` (with a backend; recorded `running`; the
+    cycle pulls and writes `pulling`; a mount path that cannot be resolved: start called zero times, state stays
+    `pulling`). If the second one passes on d63c802e, say so; it is then a guard for the fix, not a failing test.
+  - Then the fix in `refuseVolumeStart`: a recorded `running` or `starting` becomes `pending` in the same guarded
+    write as the reason (M267: only through the guarded writer). The state compared is the one recorded at the
+    refusal, not the one read at the start of the cycle. No state churn. Report the store reads it adds per
+    refused cycle.
+  - Unchanged and passing: `TestAgentRefusesStartWhenVolumeMountPathUnresolved` (state exactly `pulling`), the
+    no-backend tests (`pending`), `TestAgentWarnsOnceForRunningVolumeInstanceWithoutBackend` (a running container
+    stays `running`). No existing assertion is loosened.
+  - Graphs and flows: the `refuseVolumeStart` entries in `design/graphs/CALL_GRAPH.md` and
+    `design/graphs/INSTANCE_LIFECYCLE_GRAPH.md`, and Flow 40 in `design/runtime-invariant-flows.md`.
+  - Verify: `go test ./agent/ -count=1`, `go test -race ./agent/ -count=1`, `gofmt -l agent/`,
+    `golangci-lint run ./agent/...`.
 
 ## 3. Agent: running instances and the startup line (lead-developer; design.md D4)
 
@@ -273,6 +292,17 @@ calls for the instance and asserts zero. A test that checks only that the state 
     - Evidence (lead-developer): both fixes made in `website/installation.md` (commit "M316: installation guide fixes
       from the real-user check (task 5.2)"); `go test ./cmd/cca/ -run 'TestShippedUnitFilesPassOnlyKnownFlags|TestDocCrossCheck'
       -count=1` and `go test ./... -run TestDocCrossCheck -count=1` results are in the commit report. Not ticked.
+    - Verified by the main session on `cca-docs`, 2026-12-16: storage lines removed from the unit, then added back as
+      the new control-plane paragraph says (two lines before `--dns-upstream`), `sudo systemctl daemon-reload &&
+      sudo systemctl restart cca-agent`: journal `Agent ctrl: storage enabled (local-path: /var/lib/cca/volumes)`,
+      `withvolume-8864350093 1/1 running`, `ctr` shows its task RUNNING with the bind mount `/data` ←
+      `/var/lib/cca/volumes/data`, and the file holds `Wed Dec 16 16:55:36 UTC 2026`.
+  - Reopened again 2026-12-16 (user decision A after 7.1, design.md "Decisions recorded"):
+    3. "4. Upgrade": before restarting the agent of a host that runs instances with volumes, put the storage flags
+       in its unit. An orderly agent stop ends its containers; without the flags they do not start again and show
+       `pending` with the storage reason.
+    4. "Persistent volumes on this worker": the same for an agent that already runs volume instances.
+    - Verify: the main session runs the upgrade steps on `cca-docs` (7.2).
 - [x] 5.3 `website/reference/dsl.md` `### volume`: the agent needs a storage backend, and without one the instance
   waits with a reason. `design/storage.md`:
   - the no-backend behaviour, linking Flow 40;
@@ -338,8 +368,13 @@ calls for the instance and asserts zero. A test that checks only that the state 
       - Named for the code-reviewer to try to break.
     - Function length: `executeReconciliationCycle` goes from 112 to 116 lines, already over the 80-line limit
       before M316. Left to the patterns review (8.x). `reconcileDesiredInstance` goes from 72 to 74.
+- [ ] 6.2 The main session itself, after the hand-back of 2.4 and the 5.2 upgrade step: the 6.1 checks on the new
+  commits (tests recorded failing fail on d63c802e; lint; the diff against the new requirement and the decision);
+  reachable cases at least: an exited container with a recorded `running`; the recorded state changed by another
+  writer between the cycle's scan and the refusal; pull policy `always` with a mount refusal (no churn). Then
+  `go test ./... -count=1` again (8.1 is on 05e21e47).
 
-## 7. Real-user check on the docs test host (main session; check `install-host:volume-refusal`)
+## 7. Real-user check on the docs test host (main session; checks `install-host:volume-refusal` and `install-host:volume-restart-refusal`)
 
 - [ ] 7.1 On the fresh Debian 13 VM 192.168.100.103, following the installation guide as written:
   1. `cca init` without storage flags, then `setup.sh`;
@@ -404,6 +439,16 @@ calls for the instance and asserts zero. A test that checks only that the state 
     - **Seen, not caused by M316's diff, for the user to decide (not fixed here):** the failed `cca init` rewriting
       CAs before refusing; `cca apply` accepting a mount of an undeclared volume that then waits forever with a bare
       `waiting for volumes`; the per-second INFO `starting instance` line for an instance that does not start.
+    - **Agent restart without storage (main session, 2026-12-16, during the 5.2 check):** with `withvolume` running
+      on its volume, the storage lines removed from the unit and the agent restarted. The stop ended both
+      containers (containerd `shim disconnected` 16:52:20.78 and .98, `performAgentShutdownCleanup`). The new agent
+      started `novolume` again and refused `withvolume` (one WARN, the storage reason). `cca describe instance`
+      showed `State: running`, IP 10.100.0.4, and `ctr tasks ls` had no task for it. That contradicted migration
+      step 3; the user chose A (design.md "Decisions recorded", task 2.4). Rechecked after 2.4 in 7.2.
+- [ ] 7.2 Check `install-host:volume-restart-refusal` on `cca-docs` with a binary built from 2.4's fix: with
+  `withvolume` running on its volume, remove the storage lines from the agent unit and restart the agent; record
+  `cca get instances`, `cca describe instance` (`pending`, the storage reason) and `ctr tasks ls` (no task). Put the
+  lines back as the guide's upgrade step says, restart; record the instance `running` with `/data` mounted.
 
 ## 8. Closing checks
 

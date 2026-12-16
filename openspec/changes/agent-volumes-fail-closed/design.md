@@ -83,6 +83,12 @@ cleanup, next to `imagePullBackoffs` and `initStepBackoffs`.
 - **State stays as it was**, which is `pending` for a new instance and `crash-loop-backoff` for a refused restart.
   `failed` would make the instance controller replace it (spec: "A refused start is retryable"). `stopped` would make
   `findInstancesPlacedOnThisNode` skip it forever.
+- **Except a recorded `running` or `starting`** (user decision 2026-12-16 after 7.1, "Decisions recorded"): the
+  refusal runs only when the instance has no running container, so these two states are false. The refusal sets
+  the state to `pending`, with the reason, in the same guarded write. The state compared is the one recorded when
+  the refusal is made, not the one read at the start of the cycle: a `pulling` written earlier in the same cycle is
+  kept. Once `pending`, the next refusals write nothing (`dropNoOpChanges`), so there is no state churn. A container
+  that is still running never reaches the refusal: it stays `running` and gets the D4 warning.
 - **Alternative: a new state `waiting-for-volumes`,** like `waiting-for-secrets`. Rejected for this bug. A typed
   state reaches the CLI, the API, readiness and the rollout and instance controllers. The user asked for visibility
   through the status reason (D3).
@@ -168,7 +174,7 @@ to Flow 40.
 
 | Case | What happens |
 |---|---|
-| No backend, service declares volumes | Refused before secrets and pull. Reason names both flags. One Warn per change. State unchanged. |
+| No backend, service declares volumes | Refused before secrets and pull. Reason names both flags. One Warn per change. State unchanged, except a recorded `running` or `starting`, which becomes `pending`. |
 | No backend, no volumes | Starts as today. |
 | Declaration Scan fails | Refused for every instance, with or without volumes (spec: they cannot be told apart). Retried every cycle. |
 | Image or config change of a running volume instance, no backend | The old container is replaced as today, which means stopped. The new start is refused (user decision D4: refused at the next start or recreation). The status reason says why. |
@@ -179,6 +185,8 @@ to Flow 40.
 | Status reason write fails (store down) | The entry is not recorded, so the next cycle logs and tries again. |
 | Instance moved off the node during a refusal | The guarded write is not applied. The next cycle no longer sees the instance, and cleanup drops the entry. |
 | Agent restarted | Maps are empty. The gate decides again. An identical reason is dropped by `dropNoOpChanges` (no write). One new Warn per still-refused instance. |
+| Agent stopped in order, restarted without a backend | The stop ends every container (`performAgentShutdownCleanup`, cmd/cca/command_agent.go:548, pre-existing). The volume instance's recorded state is still `running`. The refusal sets it to `pending` with the reason, so `cca get instances` and the endpoint controller (which routes only to `running` instances) no longer treat it as running. Seen on `cca-docs` in 7.1. |
+| Agent crashed, its volume container still running, restarted without a backend | The running branch: the container keeps running, the state stays `running`, one D4 warning. |
 | Agent restarted with a backend | The gate passes. The reason becomes "waiting for volumes", then "starting". The instance starts with its mounts. |
 | `--storage-backend nfs` with the share not mounted | Unchanged: `NewNFSStorageProvider` fails, the agent exits non-zero, systemd restarts it. Documented. |
 | `cca init` with an incomplete or invalid pair | Error naming the flag. No file written. |
@@ -225,12 +233,19 @@ No new keys. No controller changes.
 
 1. Before upgrading the agents of a cluster that runs services with volumes, check that each agent unit carries
    `--storage-backend` and `--storage-dir`:
-   - `cca init` hosts: run `cca init` again with the flags, or edit `/etc/systemd/system/cca-agent.service`;
+   - `cca init` hosts: add both lines to the `ExecStart` of `/etc/systemd/system/cca-agent.service` (running
+     `cca init` again refuses the existing output directory, and a new one means new CAs; found in 7.1);
    - hand-written workers: the installation guide's step;
    - Ansible: `storage_backend` and `storage_directory` in the inventory.
 2. Data a running instance wrote so far is in its container, not in a volume. Copy it out before the container is
    recreated, or accept the loss it already faced.
-3. Upgrade. Running instances keep running; the agent log names each affected one.
+3. Upgrade, storage first. An orderly agent stop ends its containers (pre-existing), so the volume instances stop
+   with it:
+   - with the flags in the unit before the restart, they start again with their volumes mounted;
+   - without them, they do not start again: their state becomes `pending`, and the reason names both flags;
+   - a container that survived an unclean agent failure is a separate case: it keeps running, and the agent log
+     names it (D4).
+   (Corrected 2026-12-16 after 7.1: this step said "Running instances keep running".)
 4. **Rollback:** the previous agent accepts the same flags. Without them it starts such instances without mounts,
   as before.
 
@@ -243,9 +258,10 @@ No new keys. No controller changes.
 > mount, when the volume declarations cannot be read or a volume's host path cannot be resolved. Instances without
 > volumes run as before. Migration: give the agent `--storage-backend` (`local` or `nfs`) and `--storage-dir <path>`,
 > either through the new `cca init` flags of the same names (a pair, no default) or in the agent unit you manage.
-> Running instances are not stopped, and the agent logs a warning naming each one. Their next start is refused until
-> storage is configured, and data they wrote so far is in the container, not in the volume. `cca agent
-> --storage-dir` without `--storage-backend` is now refused.
+> Configure storage before restarting the agent: an orderly agent stop ends its containers, and without a backend
+> the instances with volumes do not start again and show `pending` with that reason. A container that survived an
+> unclean agent failure keeps running, and the agent logs a warning naming it. Data written so far is in the
+> container, not in the volume. `cca agent --storage-dir` without `--storage-backend` is now refused.
 
 ## Decisions recorded
 
@@ -277,3 +293,29 @@ No new keys. No controller changes.
     - C. Attach and resolve the volumes before the pull: it changes the start order of every volume instance.
   - The stale `pulling` state is its own bug, filed as M319 after M317. The user named M318, which bundle 7
     already holds.
+- **2026-12-16, the user, during apply ("Decision: A, with the no-container guard"), after 7.1 on `cca-docs`:**
+  - Found: an orderly agent stop ends every container (`performAgentShutdownCleanup`, pre-existing). After a
+    restart without a backend, the refusal kept the recorded `running`. `cca describe instance` showed
+    `State: running` with its old IP, and no container existed. The endpoint controller routes only to `running`
+    instances. Migration step 3 ("Running instances keep running") was wrong.
+  - Revised state rule, quoted from the user:
+    > When a storage-related start is refused:
+    > - If the container is absent and the recorded state is `running` or `starting`, transition it to `pending`.
+    > - Preserve other states. In particular, keep the previous decision for `pulling`: the refusal itself does not
+    >   reset it.
+    > - Never set the instance to `failed` or `stopped`.
+    > - Keep the refusal reason visible and allow normal reconciliation to retry when storage becomes available.
+  - Guard, from the user: a container that survives an agent crash stays `running` and gets the D4 warning. The
+    correction is for the no-container start path only.
+  - Main-session reading, reported to the user: "the container is absent" means no running container. The refusal
+    is reached only when the instance has no running container, missing or exited; an exited container is not
+    running either.
+  - Tests: the existing refusal tests stay as they are. New: a restarted agent with recorded `running` (and
+    `starting`), no container, no backend: start never called, state `pending`, the storage reason. And a recorded
+    `running` whose pull writes `pulling` in the same cycle before a mount refusal: the state stays `pulling`.
+    `TestAgentWarnsOnceForRunningVolumeInstanceWithoutBackend` keeps the surviving container `running`.
+  - Docs: migration step 3 and the changelog row corrected; the installation guide's upgrade step says to
+    configure storage before restarting an agent that hosts volume instances.
+  - Scope: M316, not M318 or M319.
+  - The decision B entry above stays for `pulling`. Its rejected option A (reset to `pending` on every refusal)
+    stays rejected: this rule writes only when the recorded state is `running` or `starting`.
