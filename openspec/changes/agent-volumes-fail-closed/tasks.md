@@ -660,7 +660,7 @@ calls for the instance and asserts zero. A test that checks only that the state 
     - `go test ./... -count=1` → exit 0: 20 packages ok, 2 without tests, no FAIL.
     - `openspec validate agent-volumes-fail-closed --strict` → valid.
     - To repeat if group 7 or a review changes code.
-- [ ] 8.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against this change's
+- [x] 8.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against this change's
   specs, design and checklist. It runs the new tests on the base commit and confirms they fail there.
   `security-audit` (Opus, effort high) runs too, scoped to:
   - the operator input `cca init` writes into the root-run `setup.sh` and the systemd unit (the allowlist of D5);
@@ -758,8 +758,10 @@ calls for the instance and asserts zero. A test that checks only that the state 
         - The join token is visible in ps and shell history: single-use, TTL.
         - Any node can rewrite another volume's facts (security/rbac.go:154, until M181).
         - Two nodes race on a free local volume with no CAS: pre-existing, unchanged by the retry.
-- [ ] 8.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
+- [x] 8.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
   references. Record each finding as fixed or rejected.
+  - Closed 2026-12-16 (ticked at the closing run, records below): R1–R3 were fixed in 8.3.1 and A1 and A3 rejected
+    as pre-existing. A2 was left out by the user's decision. The re-check of the fix diff (8.3.3) approves.
   - Run 2026-12-16 (code-reviewer, Opus high, range 4bdd4350..6dc87c7b). Verdict FINDINGS: three rule violations and
     three advisory points. No architectural drift: the refusal path writes facts and only observed/ keys. Codex:
     unavailable (usage limit until 2026-12-18), not a failed review. Report:
@@ -856,11 +858,24 @@ calls for the instance and asserts zero. A test that checks only that the state 
     - 8.3.2: `bash -n` passes on both scripts. `shellcheck -x` is clean on the check and adds no warning in
       cluster_test.sh. The three script defects were found by probe 1 and run 1 on the cluster, and run 3 passed.
       Reading the code against the approved steps is recorded under 8.3.2 above.
-- [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`,
+- [x] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`,
   no check group skipped, every replay case. Record its run ID, that the whoami, wordpress (where the workload set
   includes it) and airflow volume instances reach `running`, and that `deploy-run:volume-survives-recreation`
   passed. Correction (2026-12-16): airflow's volumes are `type local` (the local-path backend). Only whoami's and
   wordpress's volumes are on the NFS backend.
+  - Closing run, 2026-12-16: Deploy Testbed run 49897325108 (workflow_dispatch, 20:28–20:41Z), success, on
+    8242fe17. The runner checked out that commit and built the binary from source.
+    - Summary step inputs: `RUN_KIND=full`, deploy and replay both `success`, so the summary reads "Deploy
+      Testbed: full run … it can close a milestone".
+    - Workloads: `airflow,whoami,whoami-multiport,gate-tls`, the workflow default. WordPress is not in the set.
+    - Skipped check groups: none, logged twice. Adversarial replay: all cases, 22 cases, "Results: 51 passed,
+      0 failed, 0 skipped".
+    - Volume instances in the final status: redis (`redisdata`, local) 1/1 running on worker-1, metadata-db
+      (`pgdata`, local) 1/1 running, whoami (NFS) 2/2 running. No "waiting for volumes" or refusal in the log.
+    - `PASS (deploy-run:volume-survives-recreation)`: `redisdata` at `/var/lib/cca/volumes/redisdata` survived the
+      recreation of `6842769445` as `cd5ca0ff1d`.
+    - Commits after the run: 021c552f and 57c52572, CALL_GRAPH line numbers only (the user's request while the run
+      was in progress). No code changed.
 
 ## Workflow follow-up
 
