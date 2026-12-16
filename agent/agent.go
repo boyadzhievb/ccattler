@@ -113,6 +113,8 @@ type Agent struct {
 	secretDeliveryClient     SecretDeliveryClient                 // secretDeliveryClient requests instance secrets from the control plane (Flow 27); nil means delivery is not configured.
 	secretMaterialStore      *SecretMaterialStore                 // secretMaterialStore keeps delivered secrets on tmpfs; nil means no secret support.
 	secretDeliveryWaits      map[string]*secretDeliveryWaitEntry  // secretDeliveryWaits tracks per-instance waiting-for-secrets retry state.
+	volumeStartRefusals      map[string]string                    // volumeStartRefusals maps an instance to the volume refusal reason last logged for it (M316 D2).
+	volumeWarningsChecked    map[string]bool                      // volumeWarningsChecked marks running instances already checked for volumes without a storage backend (M316 D4).
 	legacyKeyFilePath        string                               // legacyKeyFilePath is the old master key file whose presence is reported.
 	advertiseAddress         string                               // advertiseAddress is this node's LAN-routable IP for cross-host data plane.
 	interval                 time.Duration                        // interval is the period between periodic reconciliation cycles.
@@ -161,6 +163,8 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 		imageFallbackLogged:      make(map[string]bool),
 		incarnationLoggedImage:   make(map[string]string),
 		secretDeliveryWaits:      make(map[string]*secretDeliveryWaitEntry),
+		volumeStartRefusals:      make(map[string]string),
+		volumeWarningsChecked:    make(map[string]bool),
 		legacyKeyFilePath:        LegacySecretMasterKeyPath,
 		probeScheduler:           NewProbeScheduler(nodeID, stateStore, runtimeAdapter, defaultAgentReconcileInterval),
 		nodeReporter:             NewNodeReporter(nodeID, stateStore, runtimeAdapter, ""),
@@ -592,9 +596,12 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 		runtimeStatus, exists := runningByID[instanceInfo.id]
 		if !exists || !runtimeStatus.Running {
 			nodeAgent.reconcileInstanceWithoutRunningContainer(ctx, instanceInfo, runtimeStatus, exists)
-		} else if !nodeAgent.replaceContainerOnAnotherImage(ctx, instanceInfo) && !nodeAgent.detectConfigChange(ctx, instanceInfo) {
-			nodeAgent.reconcileResourceChanges(ctx, instanceInfo)
-			nodeAgent.publishRunningInstance(ctx, instanceInfo, runtimeStatus.IP)
+		} else {
+			nodeAgent.warnRunningInstanceWithoutStorage(ctx, instanceInfo)
+			if !nodeAgent.replaceContainerOnAnotherImage(ctx, instanceInfo) && !nodeAgent.detectConfigChange(ctx, instanceInfo) {
+				nodeAgent.reconcileResourceChanges(ctx, instanceInfo)
+				nodeAgent.publishRunningInstance(ctx, instanceInfo, runtimeStatus.IP)
+			}
 		}
 		delete(runningByID, instanceInfo.id)
 	}
@@ -622,6 +629,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 	}
 
 	nodeAgent.cleanupStaleCrashLoopBackoffs(desiredByID)
+	nodeAgent.cleanupStaleVolumeGateState(desiredByID)
 	nodeAgent.cleanupStaleUncommittedStartFacts(desiredByID)
 	nodeAgent.cleanupStaleImageFallbackLogs(desiredByID)
 	nodeAgent.sweepInstanceData(ctx, desiredByID, running)
@@ -756,6 +764,11 @@ func (nodeAgent *Agent) reconcileDesiredInstance(ctx context.Context, instanceIn
 	}
 	nodeAgent.dropSecretMaterialIfConfigChanged(ctx, instanceInfo.id, configHashBeforeBuild)
 
+	declaredVolumes, volumeGatePassed := nodeAgent.checkVolumeStartGate(ctx, instanceInfo)
+	if !volumeGatePassed {
+		return false
+	}
+
 	secretValues, secretsReady := nodeAgent.prepareInstanceSecretMaterial(ctx, instanceInfo)
 	if !secretsReady {
 		return false
@@ -779,18 +792,11 @@ func (nodeAgent *Agent) reconcileDesiredInstance(ctx context.Context, instanceIn
 		}
 	}
 
-	if nodeAgent.storageProvider != nil {
-		nodeAgent.publishStatusReason(ctx, instanceInfo, "waiting for volumes")
-		volumesReady, attachError := nodeAgent.ensureVolumesAttachedForInstance(ctx, instanceInfo)
-		if attachError != nil {
-			logging.Default().Error("volume error", "agent", nodeAgent.nodeID, "instance", instanceInfo.id, "error", attachError.Error())
+	if len(declaredVolumes) > 0 && !nodeAgent.ensureVolumesReadyForStart(ctx, instanceInfo, declaredVolumes) {
+		if secretAPIToken != "" {
+			nodeAgent.secretAPIServer.RevokeInstanceToken(instanceInfo.id)
 		}
-		if !volumesReady {
-			if secretAPIToken != "" {
-				nodeAgent.secretAPIServer.RevokeInstanceToken(instanceInfo.id)
-			}
-			return false
-		}
+		return false
 	}
 
 	nodeAgent.publishStatusReason(ctx, instanceInfo, "starting")
@@ -805,9 +811,13 @@ func (nodeAgent *Agent) reconcileDesiredInstance(ctx context.Context, instanceIn
 	}
 	runtimeSpec.SecretMounts = secretMounts
 	runtimeSpec.ConfigFiles = addSecretHelperIfMounted(runtimeSpec.SecretMounts, runtimeSpec.ConfigFiles)
-	if nodeAgent.storageProvider != nil {
-		nodeAgent.resolveVolumeMountsForSpec(ctx, instanceInfo, &runtimeSpec)
+	if resolveError := nodeAgent.resolveVolumeMountsForSpec(ctx, instanceInfo, declaredVolumes, &runtimeSpec); resolveError != nil {
+		if secretAPIToken != "" {
+			nodeAgent.secretAPIServer.RevokeInstanceToken(instanceInfo.id)
+		}
+		return nodeAgent.refuseVolumeStart(ctx, instanceInfo, declaredVolumes, volumeWaitReasonPrefix+resolveError.Error())
 	}
+	delete(nodeAgent.volumeStartRefusals, instanceInfo.id)
 	if secretAPIToken != "" {
 		nodeAgent.injectSecretAPIIntoSpec(secretAPIToken, secretAPIBaseURL, &runtimeSpec)
 	}
@@ -894,8 +904,9 @@ func (nodeAgent *Agent) recordImagePullFailure(ctx context.Context, instanceInfo
 
 // publishStatusReason writes a human-readable status reason (guarded) so the
 // CLI and API can show why an instance is in its current state.
-func (nodeAgent *Agent) publishStatusReason(ctx context.Context, instanceInfo placedInstanceInfo, reason string) {
-	nodeAgent.instanceFacts.writeGuarded(ctx, instanceInfo, statusReasonChange(instanceInfo.id, reason))
+// It returns whether the write was applied or was not needed.
+func (nodeAgent *Agent) publishStatusReason(ctx context.Context, instanceInfo placedInstanceInfo, reason string) bool {
+	return nodeAgent.instanceFacts.writeGuarded(ctx, instanceInfo, statusReasonChange(instanceInfo.id, reason))
 }
 
 // clearPullStatusFromStore removes the pull-status fact (guarded) after a
@@ -1876,13 +1887,16 @@ func buildConnectionURL(connectionDef connectionDefinition, password string) str
 }
 
 // lookupServiceVolumeMountsFromStore reads the desired volume mounts for a
-// service. Returns a map from volume name to mount path. Returns an empty map
-// if the service has no volume mounts.
-func (nodeAgent *Agent) lookupServiceVolumeMountsFromStore(ctx context.Context, serviceName string) map[string]string {
+// service. Returns a map from volume name to mount path, nil when the service
+// declares none. A failed read is an error, never "no volumes" (M316 D3).
+func (nodeAgent *Agent) lookupServiceVolumeMountsFromStore(ctx context.Context, serviceName string) (map[string]string, error) {
 	prefix := fmt.Sprintf("%s/service/%s/volume/", types.PrefixDesired, serviceName)
 	facts, err := nodeAgent.store.Scan(ctx, prefix)
-	if err != nil || len(facts) == 0 {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if len(facts) == 0 {
+		return nil, nil
 	}
 
 	volumeMounts := make(map[string]string)
@@ -1891,7 +1905,7 @@ func (nodeAgent *Agent) lookupServiceVolumeMountsFromStore(ctx context.Context, 
 		mountPath := string(fact.Value)
 		volumeMounts[volumeName] = mountPath
 	}
-	return volumeMounts
+	return volumeMounts, nil
 }
 
 // storageProviderForVolume returns the appropriate storage provider for a
@@ -1917,13 +1931,9 @@ func (nodeAgent *Agent) storageProviderForVolume(ctx context.Context, volumeName
 // Returns (true, nil) when all volumes are ready. Returns (false, nil) when an
 // exclusive volume is attached to a different node (the instance should wait);
 // shared volumes never wait (Flow 14). Returns (false, error) on failures.
-func (nodeAgent *Agent) ensureVolumesAttachedForInstance(ctx context.Context, instanceInfo placedInstanceInfo) (bool, error) {
-	volumeMounts := nodeAgent.lookupServiceVolumeMountsFromStore(ctx, instanceInfo.service)
-	if len(volumeMounts) == 0 {
-		return true, nil
-	}
-
-	for volumeName := range volumeMounts {
+// declaredVolumes is the service's declaration list, read once by the gate.
+func (nodeAgent *Agent) ensureVolumesAttachedForInstance(ctx context.Context, instanceInfo placedInstanceInfo, declaredVolumes map[string]string) (bool, error) {
+	for volumeName := range declaredVolumes {
 		volumeStateFact, err := nodeAgent.store.Get(ctx, types.KeyObservedVolumeState(volumeName))
 		if err != nil {
 			return false, nil
@@ -2060,42 +2070,47 @@ func (nodeAgent *Agent) attachSharedVolumeForInstance(ctx context.Context, volum
 }
 
 // resolveVolumeMountsForSpec reads the attached volume mount paths from the
-// store and populates the runtime spec's VolumeMounts map. Each entry maps
-// a host path (from the storage provider) to a container mount path (from
-// the DSL volume declaration).
-func (nodeAgent *Agent) resolveVolumeMountsForSpec(ctx context.Context, instanceInfo placedInstanceInfo, runtimeSpec *runtime.Spec) {
-	volumeMounts := nodeAgent.lookupServiceVolumeMountsFromStore(ctx, instanceInfo.service)
-	if len(volumeMounts) == 0 {
-		return
+// store and populates the runtime spec's VolumeMounts map: a host path (from
+// the storage provider) to the container path of the declaration. The first
+// volume without a readable host path is an error, so no container starts
+// with only some of its volumes (M316 D3).
+func (nodeAgent *Agent) resolveVolumeMountsForSpec(ctx context.Context, instanceInfo placedInstanceInfo, declaredVolumes map[string]string, runtimeSpec *runtime.Spec) error {
+	if len(declaredVolumes) == 0 {
+		return nil
 	}
 
-	resolvedMounts := make(map[string]string, len(volumeMounts))
-	for volumeName, containerMountPath := range volumeMounts {
-		hostMountPath := nodeAgent.lookupVolumeHostMountPath(ctx, volumeName, instanceInfo.id)
-		if hostMountPath == "" {
-			logging.Default().Warn("volume mount path not found in store", "volume", volumeName, "instance", instanceInfo.id)
-			continue
+	resolvedMounts := make(map[string]string, len(declaredVolumes))
+	for _, volumeName := range sortedVolumeNames(declaredVolumes) {
+		hostMountPath, lookupError := nodeAgent.lookupVolumeHostMountPath(ctx, volumeName, instanceInfo.id)
+		if lookupError != nil {
+			return lookupError
 		}
-		resolvedMounts[hostMountPath] = containerMountPath
+		resolvedMounts[hostMountPath] = declaredVolumes[volumeName]
 	}
-
-	if len(resolvedMounts) > 0 {
-		runtimeSpec.VolumeMounts = resolvedMounts
-	}
+	runtimeSpec.VolumeMounts = resolvedMounts
+	return nil
 }
 
 // lookupVolumeHostMountPath returns the host path for a volume: this
 // instance's shared attachment fact if present, otherwise the exclusive
-// volume's mount_path fact. Returns "" when neither exists.
-func (nodeAgent *Agent) lookupVolumeHostMountPath(ctx context.Context, volumeName string, instanceID string) string {
-	attachmentKey := types.KeyObservedVolumeAttachment(volumeName, nodeAgent.nodeID, instanceID)
-	if attachmentFact, readError := nodeAgent.store.Get(ctx, attachmentKey); readError == nil && len(attachmentFact.Value) > 0 {
-		return string(attachmentFact.Value)
+// volume's mount_path fact. A missing path and any read error are errors that
+// name the volume (M316 D3).
+func (nodeAgent *Agent) lookupVolumeHostMountPath(ctx context.Context, volumeName string, instanceID string) (string, error) {
+	attachmentFact, attachmentError := nodeAgent.store.Get(ctx, types.KeyObservedVolumeAttachment(volumeName, nodeAgent.nodeID, instanceID))
+	if attachmentError == nil && len(attachmentFact.Value) > 0 {
+		return string(attachmentFact.Value), nil
 	}
-	if mountPathFact, readError := nodeAgent.store.Get(ctx, types.KeyObservedVolumeMountPath(volumeName)); readError == nil {
-		return string(mountPathFact.Value)
+	if attachmentError != nil && !errors.Is(attachmentError, store.ErrKeyNotFound) {
+		return "", fmt.Errorf("cannot read the host path of volume %s: %w", volumeName, attachmentError)
 	}
-	return ""
+	mountPathFact, mountPathError := nodeAgent.store.Get(ctx, types.KeyObservedVolumeMountPath(volumeName))
+	if mountPathError != nil && !errors.Is(mountPathError, store.ErrKeyNotFound) {
+		return "", fmt.Errorf("cannot read the host path of volume %s: %w", volumeName, mountPathError)
+	}
+	if mountPathError != nil || len(mountPathFact.Value) == 0 {
+		return "", fmt.Errorf("no host path recorded for volume %s on this node", volumeName)
+	}
+	return string(mountPathFact.Value), nil
 }
 
 // isExclusiveVolumeOnThisNode reports whether the observed node fact of an
@@ -2116,7 +2131,12 @@ func (nodeAgent *Agent) detachVolumesForInstance(ctx context.Context, instanceID
 	}
 	serviceName := string(serviceFact.Value)
 
-	volumeMounts := nodeAgent.lookupServiceVolumeMountsFromStore(ctx, serviceName)
+	volumeMounts, readError := nodeAgent.lookupServiceVolumeMountsFromStore(ctx, serviceName)
+	if readError != nil {
+		logging.Default().Warn("cannot read the volume declarations, not detaching volumes",
+			"agent", nodeAgent.nodeID, "instance", instanceID, "service", serviceName, "error", readError.Error())
+		return
+	}
 	for volumeName := range volumeMounts {
 		volumeProvider := nodeAgent.storageProviderForVolume(ctx, volumeName)
 		if volumeProvider.SupportsSharedAttach() {

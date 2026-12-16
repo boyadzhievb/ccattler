@@ -809,15 +809,15 @@ func TestLookupVolumeHostMountPathPrefersOwnAttachment(t *testing.T) {
 	ctx := context.Background()
 	nodeAgent := New("node-1", factStore, runtime.NewSimulatorRuntime())
 
-	if hostMountPath := nodeAgent.lookupVolumeHostMountPath(ctx, "data", "inst-1"); hostMountPath != "" {
+	if hostMountPath, _ := nodeAgent.lookupVolumeHostMountPath(ctx, "data", "inst-1"); hostMountPath != "" {
 		t.Errorf("no facts: got %q, want empty", hostMountPath)
 	}
 	factStore.Put(ctx, types.KeyObservedVolumeMountPath("data"), []byte("/mnt/exclusive"))
-	if hostMountPath := nodeAgent.lookupVolumeHostMountPath(ctx, "data", "inst-1"); hostMountPath != "/mnt/exclusive" {
+	if hostMountPath, _ := nodeAgent.lookupVolumeHostMountPath(ctx, "data", "inst-1"); hostMountPath != "/mnt/exclusive" {
 		t.Errorf("exclusive: got %q, want /mnt/exclusive", hostMountPath)
 	}
 	factStore.Put(ctx, types.KeyObservedVolumeAttachment("data", "node-1", "inst-1"), []byte("/mnt/shared"))
-	if hostMountPath := nodeAgent.lookupVolumeHostMountPath(ctx, "data", "inst-1"); hostMountPath != "/mnt/shared" {
+	if hostMountPath, _ := nodeAgent.lookupVolumeHostMountPath(ctx, "data", "inst-1"); hostMountPath != "/mnt/shared" {
 		t.Errorf("shared: got %q, want /mnt/shared", hostMountPath)
 	}
 }
