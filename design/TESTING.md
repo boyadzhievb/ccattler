@@ -172,9 +172,6 @@ The cluster's volumes are on testbed-100.77's NFS export (`/srv/exports/cca-volu
     `~/.cca-test/wordpress-secrets.env`, which is in the runner user's home on testbed-100.77. Keep that file. If it
     is lost, reset the database while no run is in progress: on testbed-100.77, run
     `sudo rm -r /srv/exports/cca-volumes/wordpress-db`. The next run creates new passwords and a new database.
-  - **Older export, not used by the LAN cluster:** `exportfs -v` also lists `/mnt/disk2/exports/cca-volumes`,
-    exported to 192.168.124.0/24 and 192.168.100.0/24. It was set up when this host was testbed-100.49, which ran
-    the deploy cluster then. No inventory in the repo uses it.
 - VMs stay running after a run (failed runs keep them for inspection); destroy with `cd test/e2e/vm-lan && vmherd destroy`.
 
 Run: `./test/e2e/cluster_test.sh --env lan` (workflow `e2e.yml`, runner label `e2e` on the testbed-100.77 runner; runs on every code push and by hand; every run runs the cluster test; a push deploys `whoami,wordpress` (M312, user decision 2026-12-14; the manual `workload` menu offers the same choice), and WordPress's volumes are on the NFS export of testbed-100.77. WordPress's checks in `wordpress_checks.sh` send every request, the VIP one and the gate one, from the first node with an active agent, because the LAN control node runs no agent)
