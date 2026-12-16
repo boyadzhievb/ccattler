@@ -234,6 +234,50 @@ calls for the instance and asserts zero. A test that checks only that the state 
     ./agent/ -count=1` ok, gofmt clean, golangci-lint 0 issues (one staticcheck QF1008 in the test helper of
     1a13661e fixed in the same commit, a selector only). Graphs and Flow 40 updated; the guide's "4. Upgrade" note
     now comes before the commands, and the worker section's "no storage flags" sentence is reworded.
+- [ ] 2.5 An interrupted exclusive attach is repaired. Source: finding M1 of review round 1, user decision option A
+  of 2026-12-16 (design.md "Decisions recorded"); the spec requirement of the same name.
+  - Measure first, on b76c08f4 (agent code unchanged since e28369c9). In the half-written state, count the durable
+    writes of `observed/instance/{id}/status_reason` per cycle over 10 cycles: the key's revision changes, not the
+    calls. Record the number.
+  - Tests first, in their own commit, each failing on b76c08f4 (record each failure):
+    - `TestAgentRetriesExclusiveAttachAfterHostPathWriteFailure`, the user's sequence:
+      1. Begin attaching an exclusive local volume.
+      2. The attachment to this node is saved.
+      3. Saving the host path fails once.
+      4. The instance is not started without its mount.
+      5. The next cycle sees the volume attached here without a host path, attaches again and saves the path.
+      6. The instance starts with the correct mount.
+      Assert: runtime start called exactly once, with the volume at the provider's path; after the start, later
+      cycles write no status reason.
+    - `TestAgentRepairsHalfWrittenExclusiveAttachment`: the store already records the volume as attached to this
+      node without a host path, and the provider's directory exists. The agent attaches again, saves the path and
+      starts the instance with the mount.
+    - `TestAgentAttachReturnsVolumeRecordWriteError`: when a write of the attachment record fails (state, node or
+      host path), the attach returns the error, the volumes are not reported ready, and start is not called.
+  - Then the fix, in its own commit:
+    - In `ensureVolumesAttachedForInstance`, a volume that is `attached` to this node with a missing or empty
+      `mount_path` goes through `attachExclusiveVolumeForInstance` again. A read error of `mount_path` other than
+      not-found returns the error (D3).
+    - `attachExclusiveVolumeForInstance` returns the `WriteObservedVolume` error instead of only logging it.
+    - The attach is repeated only where the provider is idempotent for the same node. Both providers are; say how
+      the tests show it.
+    - Not option B: `WriteObservedVolume` stays as it is (no transaction refactor).
+  - Reason writes, after the fix: count durable writes of the status reason per steady cycle in each lasting
+    refusal state:
+    - no backend;
+    - an unreadable declaration;
+    - an attach that waits (state missing, attached to another node);
+    - an attach that fails every cycle (provider error, save error);
+    - a forced fault on every read of `mount_path`.
+    - Any state reachable through supported paths that still writes an unchanged reason durably every cycle:
+      fix it in this task, with a test.
+    - A state reachable only by a forced fault: report it with its count, do not fix it on your own.
+    - If a fix would change which reason a user sees at the end of a cycle, stop and report instead.
+  - Graphs and flows: `ensureVolumesAttachedForInstance` and `attachExclusiveVolumeForInstance` in
+    `design/graphs/CALL_GRAPH.md` (and INSTANCE_LIFECYCLE_GRAPH if it shows the attach), and Flow 40 or Flow 14 in
+    `design/runtime-invariant-flows.md` where they describe the exclusive attach.
+  - Verify: `go test ./agent/ -count=1`, `go test -race ./agent/ -count=1`, `gofmt -l agent/ types/`,
+    `golangci-lint run ./...`.
 
 ## 3. Agent: running instances and the startup line (lead-developer; design.md D4)
 
@@ -437,6 +481,16 @@ calls for the instance and asserts zero. A test that checks only that the state 
       names the restart as its reason.
     - Seen, not a finding: a `pending` instance keeps its last IP in `cca get instances` (7.2). Nothing routes to it
       (the endpoint controller takes only `running`), and before 2.4 the same IP showed as `running`.
+- [ ] 6.3 The main session itself, after the hand-back of 2.5:
+  - the tests recorded failing fail on b76c08f4;
+  - lint and the full `go test ./... -count=1`;
+  - the diff read against the new requirement and the decision;
+  - the reason-write counts checked in the code;
+  - reachable cases, at least:
+    - a re-attach while the storage controller is detaching the volume;
+    - a node-local volume whose home node is another node;
+    - an exclusive volume attached here for another instance of the same service;
+    - the migration path that also calls `WriteObservedVolume` (agent/agent.go:2156).
 
 ## 7. Real-user check on the docs test host (main session; checks `install-host:volume-refusal` and `install-host:volume-restart-refusal`)
 
@@ -587,6 +641,18 @@ calls for the instance and asserts zero. A test that checks only that the state 
       - The 6.1 rejection of the churn was WRONG: it stated that the attach writes state, node and mount path in
         one write, and it does not.
       - Fix: waits for the user's go.
+      - User decision 2026-12-16: option A, plus the reason-write measurement → task 2.5.
+  - Round 2, scope set by the user on 2026-12-16 (design.md "Decisions recorded"), after 2.5 and 6.3:
+    - `code-reviewer`: only the attachment-retry fix and its tests. It checks the recovery path, idempotency,
+      error propagation, and that the instance cannot start before the host path and mount are valid.
+    - `security-audit` covers three areas:
+      - the retry and its error handling;
+      - `cca init`'s input into the root-run `setup.sh` and the systemd unit: quoting, injection boundaries, file
+        permissions, supplied values;
+      - the `cca join` output: credentials, private keys, tokens.
+      It separates exploitable findings from theoretical concerns.
+    - Codex: record it as unavailable (usage limit), not as a failed review.
+    - Then stop. No push, no release.
 - [ ] 8.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
   references. Record each finding as fixed or rejected.
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`,

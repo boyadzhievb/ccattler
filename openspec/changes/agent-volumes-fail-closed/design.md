@@ -319,3 +319,44 @@ No new keys. No controller changes.
   - Scope: M316, not M318 or M319.
   - The decision B entry above stays for `pulling`. Its rejected option A (reset to `pending` on every refusal)
     stays rejected: this rule writes only when the recorded state is `running` or `starting`.
+- **2026-12-16, the user, after review round 1 ("Decision: option A, with the additional reason-write
+  verification; expand the security audit to cover the two omitted checklist items"):**
+  - Finding M1 (code-reviewer, confirmed by the main session; tasks.md 8.2):
+    - An exclusive attach is saved as separate Puts (`WriteObservedVolume`, types/codec.go:521), with node before
+      `mount_path`.
+    - `attachExclusiveVolumeForInstance` only logs a failure of that write.
+    - Once the volume is `attached` to this node, the attach is skipped.
+    - So one failed `mount_path` Put, or an agent that dies between the Puts, refuses the instance for good. Each
+      cycle then writes "waiting for volumes", "starting" and the refusal.
+    - Only the local-path backend is affected. Before M316 the same state started the container without the mount.
+    - The earlier assumption (tasks.md 6.1) that the attach is saved in one write was wrong.
+  - Decided:
+    - An exclusive volume recorded as attached to this node without a recorded host path is attached again, and
+      its host path is recorded before the start. The user approved repeating the attach on both backends,
+      provided the operation is idempotent. Both providers return the same path for the same node
+      (storage/local.go, storage/nfs.go).
+    - The repair covers a record that is already half-written, from an agent that died between the Puts or from
+      before the upgrade.
+    - An error saving the attachment is returned to the caller (D3), not only logged. The start waits and tries
+      again in the next cycle.
+    - The instance never starts before every declared volume has a recorded host path and is mounted.
+  - Reason writes: the lead-developer measures how many of the reported 153 reason writes (51 cycles) are durable
+    store writes, before the fix in the half-written state and after it in each lasting refusal state.
+    - Unchanged refusal reasons must not produce repeated durable writes; this is already the spec rule "write the
+      reason only when the reason changes".
+    - If the measurement shows repeated writes in a state reachable through supported paths, that is fixed in the
+      same task.
+    - A state reachable only by a forced fault is reported to the user with its count, not fixed on its own.
+  - Rejected: B (one transaction for `WriteObservedVolume`, the broader refactor), and C (record only).
+  - Round 2:
+    - Code review limited to the attachment-retry fix and its tests: the recovery path, idempotency, error
+      propagation, and that the instance cannot start before the host path and mount are valid.
+    - Security audit of three areas:
+      - the new retry and its error handling;
+      - what `cca init` writes into the root-run `setup.sh` and the systemd unit (quoting, injection boundaries,
+        file permissions, supplied values);
+      - the `cca join` output (credentials, private keys, tokens or other sensitive material).
+      The audit separates exploitable findings from theoretical concerns. The unchanged storage-refusal audit of
+      round 1 is not repeated.
+    - Codex is recorded as unavailable (usage limit), not as a failed review.
+    - After round 2 the main session stops. No push and no release.

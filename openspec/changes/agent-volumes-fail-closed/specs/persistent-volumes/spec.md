@@ -119,6 +119,34 @@ running SHALL keep the state `running` (requirement "Running instances keep runn
 - **AND** after the flags are put back and the agent is restarted, the instance runs with its volume mounted
 - Check: `install-host:volume-restart-refusal` (by hand, on the docs test host)
 
+### Requirement: An interrupted exclusive attach is repaired
+When an exclusive volume is recorded as attached to this node without a recorded host path, the agent SHALL attach
+it again and record its host path before the start. An error saving the attachment SHALL be returned to the start,
+which waits and tries again in the next cycle. The instance SHALL never start before every declared volume has a
+recorded host path and is mounted.
+
+#### Scenario: The host path write fails once
+- **GIVEN** an agent with the local backend, and an instance whose service declares an exclusive volume
+- **WHEN** the attach records the volume as attached to this node and saving its host path fails once
+- **THEN** the container is not started in that cycle
+- **AND** in a later cycle the agent attaches the volume again, records its host path, and starts the instance with
+  the volume mounted at that path, with the runtime's start called exactly once
+- **AND** after the start, later cycles write no status reason
+- Test: `TestAgentRetriesExclusiveAttachAfterHostPathWriteFailure`
+
+#### Scenario: An attachment already recorded without a host path
+- **GIVEN** a store that records the volume as attached to this node without a host path, left by an agent that
+  died between the writes or by a version before this change
+- **WHEN** the agent reconciles the instance
+- **THEN** it attaches the volume again, records its host path, and starts the instance with the volume mounted
+- Test: `TestAgentRepairsHalfWrittenExclusiveAttachment`
+
+#### Scenario: Saving the attachment fails
+- **GIVEN** an exclusive volume being attached
+- **WHEN** a write of its attachment record fails
+- **THEN** the attach returns the error, the volumes are not reported ready, and the container is not started
+- Test: `TestAgentAttachReturnsVolumeRecordWriteError`
+
 ### Requirement: Instances without volumes are unaffected
 An instance whose service declares no volume SHALL start on an agent without a storage backend, and a failed read of
 volume state facts SHALL NOT delay it. Only the read of the declarations themselves applies to every instance: until
