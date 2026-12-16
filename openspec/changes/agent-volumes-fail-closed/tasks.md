@@ -793,6 +793,24 @@ calls for the instance and asserts zero. A test that checks only that the state 
   a sourced script under `test/e2e/`, called from `cluster_test.sh` whenever airflow is in the workload set, plus
   its entry in design/TESTING.md and in any graph that lists the deploy steps. Run it on the deploy VMs before it
   is committed, and record the result.
+  - Runs on the deploy cluster, 2026-12-16, by the main session. The cluster runs an older `dev` build. The harness
+    copies cluster_test.sh's environment (`/home/bozhan/ccattler-handoff/m316/run_volume_check_on_deploy.sh`):
+    - Probe 1 (read only): two script defects. The containerd ID is `<service>-<id>`, and an exclusive volume's
+      JSON has top-level `node`/`instance`/`mount_path`, not `attachments[]`. Sent back and fixed.
+    - Run 1: `vmherd ssh` quotes each argument on its own, so the two-argument `cca exec` failed with exit 127
+      before the restart. Sent back and fixed (one command string per call).
+    - Run 2 (log: `/home/bozhan/ccattler-handoff/m316/volume-check-run2.log`): the bind check before the restart
+      passed, and the marker was in the host path. `cca restart 20868ddb18` gave replacement `b4bdb5a1c1` on the same
+      node within 5 s. The check then failed with "no redisdata attachment for instance b4bdb5a1c1".
+      - By hand afterwards: the new container `redis-b4bdb5a1c1` binds `/var/lib/cca/volumes/redisdata` at `/data`,
+        and `dump.rdb` is still there. But the volume record says state `available`, instance `20868ddb18`.
+      - Agent log on worker-1: the new instance started at 19:58:46.433. The volume was still recorded as
+        attached to this node with a host path, so the attach was skipped (agent.go:1955–1959) and the record kept
+        the old instance. About 0.4 s later the old container's removal ran `detachVolumesForInstance`
+        (agent.go:2136, called at :1113). That wrote state `available` without checking that another instance on
+        the node still uses the volume.
+      - Pre-existing: the skip and the detach are both at base 4bdd4350, and M316 changed neither for this case. Not
+        in M316's diff. Reported to the user with options; the check stays uncommitted until the user decides.
 - [ ] 8.3.3 Main-session verification of 8.3.1 and 8.3.2, then a patterns re-check (`code-reviewer`) of their diff
   only.
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`,
