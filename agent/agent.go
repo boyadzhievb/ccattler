@@ -1953,12 +1953,14 @@ func (nodeAgent *Agent) ensureVolumesAttachedForInstance(ctx context.Context, in
 
 		volumeState := types.VolumeState(volumeStateFact.Value)
 		if volumeState == types.VolumeAttached {
-			if nodeAgent.isExclusiveVolumeOnThisNode(ctx, volumeName) {
+			if !nodeAgent.isExclusiveVolumeOnThisNode(ctx, volumeName) {
+				return false, nil
+			}
+			if !nodeAgent.isExclusiveVolumeHostPathMissing(ctx, volumeName) {
 				continue
 			}
-			return false, nil
-		}
-		if volumeState != types.VolumeAvailable && volumeState != types.VolumeMigrating {
+			// Attached here without a host path: an interrupted attach (M316 2.5), repeated below.
+		} else if volumeState != types.VolumeAvailable && volumeState != types.VolumeMigrating {
 			return false, nil
 		}
 		if attachError := nodeAgent.attachExclusiveVolumeForInstance(ctx, volumeProvider, volumeName, instanceInfo.id); attachError != nil {
@@ -2000,7 +2002,7 @@ func (nodeAgent *Agent) attachExclusiveVolumeForInstance(ctx context.Context, vo
 		UsedBytes:     usedBytes,
 		CapacityBytes: capacityBytes,
 	}); writeError != nil {
-		logging.Default().Error("failed to write observed volume", "volume", volumeName, "error", writeError.Error())
+		return fmt.Errorf("recording the attachment of volume %s: %w", volumeName, writeError)
 	}
 
 	if volumeProvider.NodeLocal() {
@@ -2111,6 +2113,18 @@ func (nodeAgent *Agent) lookupVolumeHostMountPath(ctx context.Context, volumeNam
 		return "", fmt.Errorf("no host path recorded for volume %s on this node", volumeName)
 	}
 	return string(mountPathFact.Value), nil
+}
+
+// isExclusiveVolumeHostPathMissing reports whether the exclusive volume has no
+// mount_path fact or an empty one: an interrupted attach (M316 2.5). A read error
+// is not "missing": the start's own host path lookup fails closed on it and
+// names the volume (lookupVolumeHostMountPath).
+func (nodeAgent *Agent) isExclusiveVolumeHostPathMissing(ctx context.Context, volumeName string) bool {
+	mountPathFact, readError := nodeAgent.store.Get(ctx, types.KeyObservedVolumeMountPath(volumeName))
+	if errors.Is(readError, store.ErrKeyNotFound) {
+		return true
+	}
+	return readError == nil && len(mountPathFact.Value) == 0
 }
 
 // isExclusiveVolumeOnThisNode reports whether the observed node fact of an
