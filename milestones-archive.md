@@ -2962,6 +2962,61 @@ the NFS export.
     - Likely cause, not verified: the test waits until both volumes are attached, then compares their instances
       outside the `waitFor`, against the CLAUDE.md rule. Filing it as a milestone is the user's decision.
 
+### Phase 316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes (M316, bug)
+
+Found on 2026-12-14 during M312: the push cluster's agents had no `storage_backend`. Verified in the code on
+2026-12-16.
+- **Seen:** an agent started without `--storage-backend` skips every volume step.
+  - `ensureVolumesAttachedForInstance` and `resolveVolumeMountsForSpec` run only when a storage provider is set
+    (agent/agent.go:782, :808).
+  - An instance whose service declares a volume starts with nothing mounted. Its data lives in the container's
+    writable layer and is lost when the container is recreated.
+- **Nobody is told:** no log line, status reason or apply error says so. The only mention is a code comment
+  (cmd/cca/command_agent.go:601: "volumes declared in .cca files are ignored").
+- **Who is affected:** every install path except the Ansible inventories that set `storage_backend`
+  (deploy-inventory.ini:34, lan-e2e-inventory.ini:36; the worker unit template adds the flag only when it is
+  defined). `cca init` sets no backend.
+- **Wanted (the user's direction for the proposal, 2026-12-16): fail closed at the agent.**
+  - An instance that declares a volume does not start on an agent without a storage backend.
+  - Its observed status gives a clear reason, and the agent logs it.
+  - The agent itself is not refused: instances without volumes run as before.
+  - Regression tests prove that no container starts in the unsupported case and that volume mounting still works
+    with a backend.
+  - A status warning alone is not enough. Keeping such instances off nodes without storage (scheduling) may come
+    later, but never instead of the agent-side check.
+- **Open for the proposal:** default installs (`cca init`) have no backend. A service with a volume that runs
+  today, without persistence, will stop starting after the upgrade. Decided with the user in the proposal:
+  - whether the changelog marks this BREAKING;
+  - whether `cca init` offers a backend.
+
+User decision 2026-12-16 ("Yes. File M316 …"): a bug milestone of its own, not part of bundle 10, next in the
+queue.
+
+Change: [`agent-volumes-fail-closed`](openspec/changes/archive/2026-12-16-agent-volumes-fail-closed/), with the
+checklist in its `tasks.md`. User decisions 2026-12-16 (D1–D4 with an addition to D4; the proposal summary
+approved with "Yes"):
+- D1: the changelog marks it BREAKING, with a migration note.
+- D2: `cca init --storage-backend local|nfs --storage-dir <path>`, as a pair, with no default backend.
+- D3: an instance with volumes starts only when every volume is resolved and mounted. Store and mount errors are
+  never turned into "no volumes". A refusal is retryable and visible in the status reason.
+- D4: running instances are not stopped. The agent logs one warning for each one, and their next start is refused.
+- **Reviews:** 2 rounds, Opus, effort high. Codex was unavailable (usage limit until 2026-12-18).
+  - Round 1: `security-audit` passed with no finding. `code-reviewer` found one Medium: a half-written exclusive
+    attach refused the instance for good. Fixed in task 2.5 (user decision: option A).
+  - Round 2: `code-reviewer` passed with no finding. `security-audit` found one Medium, pre-existing and outside
+    the diff: the Ansible control-plane roles run a root script from `/tmp/cca-init`. Filed as M321.
+  - Patterns: R1–R3 fixed in 45d840c9; A1 and A3 rejected as pre-existing; A2 left advisory by the user's
+    decision. The re-check of the fix diff approved.
+- **Real-user checks:** `install-host:volume-refusal` on the fresh Debian 13 VM 192.168.100.103 (7.1), and
+  `install-host:volume-restart-refusal` on `cca-docs` (7.2).
+- **Deploy check:** `deploy-run:volume-survives-recreation` (Step 5.19, 3bef17ec). It finds the volume record by
+  name. The strict form, where the record names the new instance, comes back with M326 (user decision: option A).
+- **Specs:** `persistent-volumes` (new, 8 requirements) and `host-setup` (1 added). 26 of 26 specs pass strict
+  validation.
+- **Closing run:** Deploy Testbed 49897325108 (full run on 8242fe17; replay 51 passed, 0 failed, 0 skipped; the
+  volume instances `running`; `deploy-run:volume-survives-recreation` passed).
+- **Filed during M316:** M326 (a restarted instance leaves its volume marked available while in use) and M321.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)

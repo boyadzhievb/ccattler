@@ -215,45 +215,6 @@ Decision (2026-11-16): kube-apiserver, etcd, Consul and Vault all stop at startu
   - noted, pre-existing — `--listen ""` and non-TLS `--listen 0.0.0.0:…` only warn
 - [x] Unit tests, Deploy Testbed (run 43836945179 on 5a0751c green: servers and agents start through the new parsers, workers enrol with `cca join`)
 
-### Phase 316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes (M316, bug)
-
-Found on 2026-12-14 during M312: the push cluster's agents had no `storage_backend`. Verified in the code on
-2026-12-16.
-- **Seen:** an agent started without `--storage-backend` skips every volume step.
-  - `ensureVolumesAttachedForInstance` and `resolveVolumeMountsForSpec` run only when a storage provider is set
-    (agent/agent.go:782, :808).
-  - An instance whose service declares a volume starts with nothing mounted. Its data lives in the container's
-    writable layer and is lost when the container is recreated.
-- **Nobody is told:** no log line, status reason or apply error says so. The only mention is a code comment
-  (cmd/cca/command_agent.go:601: "volumes declared in .cca files are ignored").
-- **Who is affected:** every install path except the Ansible inventories that set `storage_backend`
-  (deploy-inventory.ini:34, lan-e2e-inventory.ini:36; the worker unit template adds the flag only when it is
-  defined). `cca init` sets no backend.
-- **Wanted (the user's direction for the proposal, 2026-12-16): fail closed at the agent.**
-  - An instance that declares a volume does not start on an agent without a storage backend.
-  - Its observed status gives a clear reason, and the agent logs it.
-  - The agent itself is not refused: instances without volumes run as before.
-  - Regression tests prove that no container starts in the unsupported case and that volume mounting still works
-    with a backend.
-  - A status warning alone is not enough. Keeping such instances off nodes without storage (scheduling) may come
-    later, but never instead of the agent-side check.
-- **Open for the proposal:** default installs (`cca init`) have no backend. A service with a volume that runs
-  today, without persistence, will stop starting after the upgrade. Decided with the user in the proposal:
-  - whether the changelog marks this BREAKING;
-  - whether `cca init` offers a backend.
-
-User decision 2026-12-16 ("Yes. File M316 …"): a bug milestone of its own, not part of bundle 10, next in the
-queue.
-
-OpenSpec change: [openspec/changes/agent-volumes-fail-closed/](openspec/changes/agent-volumes-fail-closed/), with
-the checklist in its `tasks.md`. User decisions 2026-12-16 (D1–D4 with an addition to D4; the proposal summary
-approved with "Yes"):
-- D1: the changelog marks it BREAKING, with a migration note.
-- D2: `cca init --storage-backend local|nfs --storage-dir <path>`, as a pair, with no default backend.
-- D3: an instance with volumes starts only when every volume is resolved and mounted. Store and mount errors are
-  never turned into "no volumes". A refusal is retryable and visible in the status reason.
-- D4: running instances are not stopped. The agent logs one warning for each one, and their next start is refused.
-
 ### Phase 317 — SSH Calls Inside Test Loops Skip Services (M317, testbed bug)
 
 Found on 2026-12-16 while looking into the health check's Check 9; verified on the deploy VMs and in run logs.
