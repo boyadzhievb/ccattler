@@ -345,12 +345,17 @@ calls for the instance and asserts zero. A test that checks only that the state 
 
 ## 8. Closing checks
 
-- [ ] 8.1 Lint and unit tests:
+- [x] 8.1 Lint and unit tests:
   - `gofmt -l agent/ cmd/cca/` prints nothing;
   - `golangci-lint run ./...` reports 0 issues;
   - `go test ./... -count=1` passes;
   - `openspec validate agent-volumes-fail-closed --strict` passes.
   - Record the commit and the results.
+  - Main session, 2026-12-16, on 05e21e47 (code equal to ed057acb):
+    - `gofmt -l agent/ cmd/cca/` → empty. `golangci-lint run ./...` → 0 issues.
+    - `go test ./... -count=1` → exit 0: 20 packages ok, 2 without tests, no FAIL.
+    - `openspec validate agent-volumes-fail-closed --strict` → valid.
+    - To repeat if group 7 or a review changes code.
 - [ ] 8.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against this change's
   specs, design and checklist. It runs the new tests on the base commit and confirms they fail there.
   `security-audit` (Opus, effort high) runs too, scoped to:
