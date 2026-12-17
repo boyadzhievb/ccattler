@@ -504,6 +504,7 @@ RemoveNode(nodeID)                                               [cache.go:94]
 | `desired/service/{svc}/volume/{vol}` | compiler | `extractRebalancePinnedServices` :527 |
 | `observed/volume/{vol}/access` | node agent | `extractSharedVolumeNames` :551 |
 | `observed/volume/{vol}/home_node` | node agent | `applyVolumeHomeNodeConstraints` (Flow 26: hard placement pin; `filterByConstraints`, `countConstraintMatchingNodes`, `placeOneGroup`) |
+| `observed/volume/{vol}/node`, `/migration_source`, `/locality`, `/access` | node agent, storage controller | `applyVolumeHomeNodeConstraints` via `collectVolumePlacementFacts`, `volumePlacementFacts.pinnedNode` (M320: no home_node, not shared, locality ≠ network → pin to `types.VolumeDataNode`: node, else migration_source; a volume with neither is not pinned) |
 | `desired/service/{svc}/probe/startup/method` | compiler | `extractServicesWithStartupProbe` |
 | `observed/instance/{id}/probe/startup` | node agent | `extractInstanceInfoFromFacts` |
 | `derived/instance/{id}/controller_stopped` | instance, failure, scheduler (preemption) | `extractInstanceInfoFromFacts` (counts as stopped, M241 2i.2) |

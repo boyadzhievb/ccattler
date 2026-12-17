@@ -1926,31 +1926,83 @@ func filterByConstraints(candidates []candidateNode, serviceName string, constra
 	return filtered
 }
 
-// volumeHomeNodeKeySuffix is the path of observed/volume/{name}/home_node
-// relative to the volume.
-const volumeHomeNodeKeySuffix = "home_node"
+// volumeFactSuffixes are the observed/volume/{name}/ keys the placement pin reads.
+const (
+	volumeHomeNodeKeySuffix        = "home_node"
+	volumeNodeKeySuffix            = "node"
+	volumeMigrationSourceKeySuffix = "migration_source"
+	volumeLocalityKeySuffix        = "locality"
+	volumeAccessKeySuffix          = "access"
+)
 
-// applyVolumeHomeNodeConstraints adds the home node of every node-local volume
-// a service mounts (observed/volume/{name}/home_node) to that service's
-// placement constraint, creating the constraint when needed (Flow 26).
-func applyVolumeHomeNodeConstraints(constraints map[string]*servicePlacementConstraint, facts []store.Fact) {
-	volumeHomeNodes := make(map[string]string)
+// volumePlacementFacts are the facts of one observed volume that decide where its instances may run.
+type volumePlacementFacts struct {
+	homeNode        string               // homeNode is the recorded home node; empty when none.
+	attachmentNode  string               // attachmentNode is the node the volume was last recorded attached to.
+	migrationSource string               // migrationSource is the node the volume was force-detached from.
+	locality        types.VolumeLocality // locality is the recorded locality; empty = written before M320, counts as node-local.
+	shared          bool                 // shared is true for ReadWriteMany volumes.
+}
+
+// pinnedNode returns the node that holds the volume's data and so the only node
+// its instances may run on: the home node, else for an exclusive volume that is not
+// on the network the data node of types.VolumeDataNode (M320 decision 6). Empty
+// when the volume is not pinned.
+func (volumeFacts volumePlacementFacts) pinnedNode() string {
+	if volumeFacts.homeNode != "" {
+		return volumeFacts.homeNode
+	}
+	if volumeFacts.shared || types.IsNetworkLocality(volumeFacts.locality) {
+		return ""
+	}
+	return types.VolumeDataNode("", volumeFacts.attachmentNode, volumeFacts.migrationSource)
+}
+
+// collectVolumePlacementFacts reads the placement-relevant facts of every observed volume.
+func collectVolumePlacementFacts(facts []store.Fact) map[string]*volumePlacementFacts {
+	volumes := make(map[string]*volumePlacementFacts)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanObservedVolumes) {
 		parts := strings.SplitN(strings.TrimPrefix(fact.Key, types.ScanObservedVolumes), "/", 2)
-		if len(parts) == 2 && parts[1] == volumeHomeNodeKeySuffix && len(fact.Value) > 0 {
-			volumeHomeNodes[parts[0]] = string(fact.Value)
+		if len(parts) != 2 {
+			continue
+		}
+		volumeFacts := volumes[parts[0]]
+		if volumeFacts == nil {
+			volumeFacts = &volumePlacementFacts{}
+			volumes[parts[0]] = volumeFacts
+		}
+		switch parts[1] {
+		case volumeHomeNodeKeySuffix:
+			volumeFacts.homeNode = string(fact.Value)
+		case volumeNodeKeySuffix:
+			volumeFacts.attachmentNode = string(fact.Value)
+		case volumeMigrationSourceKeySuffix:
+			volumeFacts.migrationSource = string(fact.Value)
+		case volumeLocalityKeySuffix:
+			volumeFacts.locality = types.VolumeLocality(fact.Value)
+		case volumeAccessKeySuffix:
+			volumeFacts.shared = types.VolumeAccessMode(fact.Value) == types.VolumeAccessShared
 		}
 	}
-	if len(volumeHomeNodes) == 0 {
+	return volumes
+}
+
+// applyVolumeHomeNodeConstraints adds the node that holds the data of every
+// node-local volume a service mounts to that service's placement constraint,
+// creating the constraint when needed (Flow 26). The node is the recorded home
+// node, else the volume's attachment node or migration source (M320).
+func applyVolumeHomeNodeConstraints(constraints map[string]*servicePlacementConstraint, facts []store.Fact) {
+	volumes := collectVolumePlacementFacts(facts)
+	if len(volumes) == 0 {
 		return
 	}
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
 		serviceName, volumeName, mountsVolume := splitServiceVolumeKey(fact.Key)
-		if !mountsVolume {
+		if !mountsVolume || volumes[volumeName] == nil {
 			continue
 		}
-		homeNode, isNodeLocal := volumeHomeNodes[volumeName]
-		if !isNodeLocal {
+		homeNode := volumes[volumeName].pinnedNode()
+		if homeNode == "" {
 			continue
 		}
 		constraint := constraints[serviceName]

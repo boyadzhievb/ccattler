@@ -190,9 +190,9 @@ persisted state an older agent leaves, and does not reproduce the interruption.
   - Evidence: `collectObservedVolumes` reads `home_node` and `locality`; `reconcileVolumeMigration` skips a volume with a node, no home node and locality ≠ network; `reconcileVolumeCleanup` deletes `locality`. `go test -count=1 ./controllers/ ./integration/` pass: `TestStorageControllerKeepsVolumeWithoutHomeNodeOnUnreachableNode` and `TestVolumeForceDetachOnUnreachableNode` (unchanged). BACKUP_GRAPH and CONTROLLER_DATA_FLOW_GRAPH updated. Note: `TestStorageControllerNoSnapshotWithoutProvider`, a sixth existing migration test not in the design's list, also needed the one-line `seedNetworkLocality` seed (it describes a volume without a provider that migrates); see the report.
 ## 6. Scheduler (lead-developer; design.md decision 6)
 
-- [ ] 6.1 `applyVolumeHomeNodeConstraints` adds the fallback through the data-node function, skipping shared and
+- [x] 6.1 `applyVolumeHomeNodeConstraints` adds the fallback through the data-node function, skipping shared and
   `network` volumes. Update SCHEDULING_GRAPH. Verify: the 1.6 test and `go test ./scheduler/ -count=1` pass.
-
+  - Evidence: `applyVolumeHomeNodeConstraints` now collects `volumePlacementFacts` and pins through `pinnedNode` (home node, else `types.VolumeDataNode` for a non-shared, non-network volume). `go test -count=1 ./scheduler/ ./integration/` pass, `TestSchedulerPinsToDataNodeWhenHomeNodeMissing` included (all subtests). SCHEDULING_GRAPH updated.
 ## 7. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
 
 - [ ] 7.1 The main session itself:
