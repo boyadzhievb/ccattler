@@ -302,6 +302,22 @@ persisted state an older agent leaves, and does not reproduce the interruption.
   - `security-audit` is not required: there is no auth, secrets, enrollment or network-facing change.
   - At most two rounds. After each round the main session stops and waits for the user's go. Each finding is
     recorded as fixed or rejected, with one line of reasoning.
+  - Round 1, 2026-12-17, on bad80bc0..598ff611: **APPROVE**, with no Critical, High or Medium finding.
+    - Codex was unavailable (usage limit until 2026-12-18), so the review ran without its second opinion.
+    - On the base cc23eb09, the group 1 tests fail as recorded in 1.2–1.6, with no panic. That is 44 FAIL lines,
+      covering the agent tests plain and with the etcd tag, the controller test and the scheduler's
+      `attachment_node` and `migration_source`. On HEAD there are 53 PASS and 0 FAIL.
+      - Outputs: /tmp/claude-1000/s/181440488008/scratchpad/m320-review-base-run.txt and
+        /tmp/claude-1000/s/181440488008/scratchpad/m320-review-head-run.txt.
+    - The integration volume tests (`-run Volume`, 10 simulator tests through real agents) pass.
+    - The review confirms the four corrections in design.md "Recorded during apply".
+    - Checked by the main session: the base and HEAD outputs, the etcd compare (store/etcd.go:441 maps revision 0
+      to `CreateRevision = 0`), and the demo logs below.
+    - Noticed, not caused by M320: `cca` storage demo exits with "Could not determine which node runs postgres". The
+      pre-M320 build bad80bc0 exits the same way.
+      - Logs: /tmp/claude-1000/s/181440488008/scratchpad/m320-storage-demo.txt and
+        /tmp/claude-1000/s/181440488008/scratchpad/m320-storage-demo-base.txt.
+      - It goes to the user (bugs first).
 - [ ] 8.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
   references. Record each finding as fixed or rejected.
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
