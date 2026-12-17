@@ -30,11 +30,15 @@ persisted state an older agent leaves, and does not reproduce the interruption.
 
 ## 1. Tests first, recorded failing (lead-developer)
 
-- [ ] 1.1 Scaffolding so the tests compile on the base, with no behaviour: in `types`, add
+- [x] 1.1 Scaffolding so the tests compile on the base, with no behaviour: in `types`, add
   `KeyObservedVolumeLocality`, the typed enum `VolumeLocality` (`node`, `network`) and the exclusive record key list
   (design.md decision 1). In `agent/volume_gate_test.go`, `volumeFaultStore` gains a Transaction fault and a way to
   hold a transaction at a barrier. Verify: `go build ./... && go vet ./agent/ ./types/` passes.
-- [ ] 1.2 Agent tests for specs/volume-attachment:
+  - Evidence (lead-developer, 2026-12-17): added `types.KeyObservedVolumeLocality`, `types.VolumeLocality`
+    (`node`, `network`) and `types.ExclusiveVolumeRecordKeys` (16 keys); `volumeFaultStore` gained a
+    `beforeTransaction` hook (fault, barrier, concurrent writer), a write log, read faults and a one-revision scan log.
+    `go build ./... && go vet ./agent/ ./types/` passes. Test helpers: `agent/volume_attachment_helpers_test.go`.
+- [x] 1.2 Agent tests for specs/volume-attachment:
   - `TestAgentAttachSavesWholeRecordInOneTransaction` (`node_local`, `network`);
   - `TestAgentAttachRefusedWhenRecordChangedAfterRead` (its three changes);
   - `TestAgentAttachRefusedAfterPlacementMoved`;
@@ -49,30 +53,65 @@ persisted state an older agent leaves, and does not reproduce the interruption.
   Every refusal test compares the whole record key by key before and after, and counts `Start` calls.
   Verify: each test is run on the base commit and fails on an assertion, not on compilation. Record the failure
   lines.
-- [ ] 1.3 D4 test 3: `TestAgentConcurrentRecoveryOnlyPlacedNodeClaims` (design.md "Test plan" 3).
+  - Evidence: `go test -count=1 -v -run '<names>' ./agent/` on the base; full output in
+    `/tmp/claude-1000/s/181440488008/scratchpad/m320-group1.md`. Each fails on an assertion (no compile error, no panic):
+    - `AttachSavesWholeRecordInOneTransaction/node_local`: "writes to the volume record = 8 [put … transaction home_node, delete migration_source], want exactly one transaction"; `/network`: 7 writes, same.
+    - `AttachRefusedWhenRecordChangedAfterRead/{node_written,home_node_created,type_changed}`: "the attach never reached a commit transaction".
+    - `AttachRefusedAfterPlacementMoved`: "the attach never reached a commit transaction".
+    - `RecoversLegacyRecordAttachedToNoNode`: "the instance was not started: the record attached to no node was not recovered".
+    - `RecordReadFailureIsNotMissingNode`: `status reason = "waiting for volumes", want it to name the read failure "store unavailable"`, then "the record was not recovered once reads succeeded".
+    - `NodeLocalAttachFollowsDataNode/data_elsewhere/node_available`: node, state, home_node, instance, mount_path changed; "runtime Start called 1 times, want 0".
+    - `…/data_elsewhere/node_attached`: `status reason = "waiting for volumes", want it to name node node-2` (record unchanged, no start).
+    - `…/data_elsewhere/migration_source_only`: migration_source removed, state attached; "runtime Start called 1 times, want 0".
+    - `…/data_here`: "writes to the volume record = 8 […], want exactly one transaction".
+    - `RestoresMissingHomeNodeOfRunningInstance/node_local`: `home_node: key not found, want "node-1"`, `locality: key not found, want "node"`; `/network`: `locality: key not found, want "network"`.
+    - `HomeNodeRepairIsConditional/{home_node_recorded_first,node_changed}`: "the agent never committed a home node repair".
+    - `DetachSavesRecordInOneTransaction/committed`: "writes to the volume record = 3 [put root, put state, put size], want exactly one transaction"; `/failed`: "the detach never reached a commit transaction" and state changed attached to available.
+  - Planted-record tests say so in their name or doc comment (D4); every test where an instance must not start asserts `Start` count 0.
+- [x] 1.3 D4 test 3: `TestAgentConcurrentRecoveryOnlyPlacedNodeClaims` (design.md "Test plan" 3).
   - It runs on the memory store, plus an `etcd_integration`-tagged run on `store/etcdtest`.
   - It covers both commit orders and both commits released together. Agent B holds the placement read from before
     the move.
   - It asserts the winner is the placed node A, not just one of the two agents.
   - Verify: it fails on the base in both the plain and the tagged run (`go test -tags etcd_integration -run …`).
     Record the failure lines.
-- [ ] 1.4 Persistent-volumes tests (D3):
+  - Evidence: `TestAgentConcurrentRecoveryOnlyPlacedNodeClaims` in `agent/volume_concurrent_recovery_test.go`; backends from
+    `volume_recovery_backends_test.go` (memory) and, under `etcd_integration`, `volume_recovery_etcd_test.go` (memory and etcd).
+    Subtests `<backend>/{placed_node_commits_first,stale_node_commits_first,commits_released_together}`.
+    - Base, plain run (3 subtests) and `ETCD_BIN=…/etcd-v3.5.16… go test -count=1 -tags etcd_integration -run TestAgentConcurrentRecoveryOnlyPlacedNodeClaims ./agent/` (6 subtests, memory and etcd) all fail on assertions:
+      `observed/volume/data/node: key not found, want "node-1"` (and instance, mount_path, home_node, locality) and
+      `placed node node-1: runtime Start called 0 times, want 1`.
+    - On the base nobody claims the record at all (the reported bug), so the base failure shows the winner is not A; the node-A winner assertion is exercised once group 4 lands.
+    - `go test -race` on the plain run reports no data race.
+- [x] 1.4 Persistent-volumes tests (D3):
   - add `TestAgentAttachTransactionFailureSavesNoPartialRecord`;
   - extend `TestAgentRepairsHalfWrittenExclusiveAttachment` with the whole-record assertion and the D4 doc comment;
   - delete `TestAgentRetriesExclusiveAttachAfterHostPathWriteFailure` and `TestAgentAttachReturnsVolumeRecordWriteError`.
     The spec's REMOVED entry records this as replacement by user decision D3, not as weakening.
 
   Verify: the new test and the extended assertion fail on the base. Record the failure lines.
-- [ ] 1.5 Storage controller tests:
+  - Evidence: `TestAgentAttachTransactionFailureSavesNoPartialRecord` fails on the base with "the attach never reached a commit
+    transaction"; `TestAgentRepairsHalfWrittenExclusiveAttachment` (extended; D4 doc comment) fails with "writes to the volume
+    record = 9 […], want exactly one transaction". The two per-write tests are deleted, with `volumeFaultStore.failPuts` and its
+    constant, which only they used (the lint `unused` check flagged them).
+- [x] 1.5 Storage controller tests:
   - add `TestStorageControllerKeepsVolumeWithoutHomeNodeOnUnreachableNode`, with locality absent and `node`, over
     several cycles;
   - seed `locality = network` in the existing migration tests (design.md "Test plan").
 
   Verify: the new test fails on the base. The changed migration tests still pass on the base, which shows the seed
   only states their precondition.
-- [ ] 1.6 Scheduler test: `TestSchedulerPinsToDataNodeWhenHomeNodeMissing` (`attachment_node`, `migration_source`,
+  - Evidence: `TestStorageControllerKeepsVolumeWithoutHomeNodeOnUnreachableNode/{locality_absent,locality_node}` fail on the
+    base: "cycle 0: the controller proposes a change to observed/volume/pgdata/state" (and migration_source, node, instance,
+    mount_path), final state `migrating`. `seedNetworkLocality` is added to the five migration tests of design.md "Test plan"
+    (`ForceDetachOnUnreachableNode`, `MigrationIdempotent`, `MigrationCompletesOnReattach`, `SnapshotBeforeMigration`,
+    `SimultaneousResizeAndMigration`), and `go test -count=1 -run TestStorageController ./controllers/` shows each still passes on the base.
+- [x] 1.6 Scheduler test: `TestSchedulerPinsToDataNodeWhenHomeNodeMissing` (`attachment_node`, `migration_source`,
   `not_pinned`). Verify: the first two subtests fail on the base; `not_pinned` passes there. Record which.
-
+  - Evidence: `go test -count=1 -v -run TestSchedulerPinsToDataNodeWhenHomeNodeMissing ./scheduler/` on the base:
+    `attachment_node` fails ("node-2 down: placed on "node-1", volume_home_node_unavailable reason false, want unplaced with that reason");
+    `migration_source` fails ("placed on "node-1", want only the migration source node-2"); `not_pinned` passes
+    (`network`, `shared`, `no_node_no_source`), as expected.
 ## 2. Flows and schema before the code (lead-developer)
 
 - [ ] 2.1 `design/runtime-invariant-flows.md`: add design.md "Flow text" to Flow 26, and replace Flow 40's bullet
