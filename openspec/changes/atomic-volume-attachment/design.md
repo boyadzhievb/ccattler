@@ -352,6 +352,34 @@ do. Its `deploy-run:volume-survives-recreation` exercises the new transaction on
   volume is removed, so the volume stays visible to that controller until the key is deleted. This is cosmetic and
   needs no manual action before rolling forward again.
 
+## Recorded during apply
+
+None of these entries changes a requirement. They correct design text that the implementation showed to be
+inaccurate or incomplete. Each was recorded by the main session on 2026-12-17, in the verification after the
+hand-back (tasks 7.1). The user confirms or overrides them at the first review stop.
+
+- **Test plan: six migration tests describe network volumes, not five.** `TestStorageControllerNoSnapshotWithoutProvider`
+  also migrates a volume that has no home node. It gets the same `locality = network` seed as the other five.
+  - With the seed, it passes against the pre-implementation controller (cc23eb09). The seed states the test's
+    precondition and does not weaken it.
+  - Without the seed, the decision 5 safeguard keeps the volume, as it should.
+- **Decision 3: the storage controller does not call the data-node function.** The bullet "the agent, the storage
+  controller and the scheduler all call this function" holds for the agent and the scheduler only.
+  - The safeguard of decision 5 runs only when the recorded node is set. The data node would then be that node, so
+    the rule "no home node and locality ≠ network" says the same thing without the function.
+- **Decision 7: the repair compares `home_node` at its read revision, not "absent".** The ops are unchanged: the
+  repair puts `home_node` only when it is missing, and `locality` only when it is missing.
+  - Under the literal compare, a record that has a home node but no locality would be refused every time. A record
+    written before M320 by a node-local agent is exactly that.
+  - The running-branch repair would then never mark the instance done. It would retry every cycle, with one record
+    read and one refused transaction per instance.
+  - The compare at the read revision is just as strict when the home node is absent (revision 0), and it still
+    refuses any change made since the read.
+- **The gate publishes the wait reason only when the start must wait.** The reason is `waiting for volumes: ` followed
+  by the cause, which is the wait reason of the decision table or the error text of row 1.
+  - Before M320, a bare `waiting for volumes` was published every cycle, before the attach, even when the volumes
+    turned out to be ready.
+
 ## Noticed, not in scope
 
 `reconcileVolumeCleanup` does not delete `observed/volume/{v}/type`. Any leftover key makes `collectObservedVolumes`

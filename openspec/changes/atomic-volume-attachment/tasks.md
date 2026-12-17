@@ -112,7 +112,7 @@ persisted state an older agent leaves, and does not reproduce the interruption.
     `attachment_node` fails ("node-2 down: placed on "node-1", volume_home_node_unavailable reason false, want unplaced with that reason");
     `migration_source` fails ("placed on "node-1", want only the migration source node-2"); `not_pinned` passes
     (`network`, `shared`, `no_node_no_source`), as expected.
-- [ ] 1.7 Main-session check of group 1 (CLAUDE.md verification after a hand-back), and its rework.
+- [x] 1.7 Main-session check of group 1 (CLAUDE.md verification after a hand-back), and its rework.
   - Main session, 2026-12-17, on cc23eb09:
     - Only `types/keys_volume.go` and `types/state.go` change outside tests (the 1.1 scaffolding).
     - `/tmp/claude-1000/s/181440488008/scratchpad/m320-run-group1.sh` reruns every group 1 test. It gives the
@@ -139,6 +139,13 @@ persisted state an older agent leaves, and does not reproduce the interruption.
       On the base the plain run (3 subtests) and the etcd-tag run (6 subtests) still fail on assertions, e.g. `placed node
       node-1: runtime Start called 0 times, want 1` and `stale node node-2 attempted no attach transaction that the
       store refused, want at least one`. `-race` on the plain run: no data race.
+    - F1 checked by the main session, 2026-12-17: fixed.
+      - `/tmp/claude-1000/s/181440488008/scratchpad/m320-f1-base.sh` runs the test files of 6385735a on cc23eb09
+        (the group 1 tests and the scaffolding, no implementation). Plain: 3 of 3 subtests fail. With the etcd tag:
+        6 of 6 fail. There is no panic. Every subtest reports both "attempted no attach transaction that the store
+        refused" and "runtime Start called 0 times, want 1".
+      - On 8ffe74a7, every group 1 test passes, plain and with the etcd tag.
+
 ## 2. Flows and schema before the code (lead-developer)
 
 - [x] 2.1 `design/runtime-invariant-flows.md`: add design.md "Flow text" to Flow 26, and replace Flow 40's bullet
@@ -202,6 +209,67 @@ persisted state an older agent leaves, and does not reproduce the interruption.
     the home node separately); a record with both node and migration source; a shared volume; an agent without a
     backend;
   - records its findings here.
+  - Main session, 2026-12-17, on 8ffe74a7 (the hand-back of F1 and groups 2–6):
+    - Checks: `/tmp/claude-1000/s/181440488008/scratchpad/m320-full-checks.sh`.
+      - `gofmt` prints nothing. `golangci-lint`, plain and with the etcd tag, reports 0 issues.
+      - `go test -race ./...`: every package passes except agent, where only `TestAgentPostStartHookExecutedAfterStart`
+        fails.
+      - Etcd tier (`-race -short`): every package passes except integration, where only
+        `TestClusterScaleCountsUnitRequestShortage` fails, on a timeout.
+    - Both failures are classified as test bugs that predate M320 (CLAUDE.md). They are recorded here and not rerun
+      until green.
+      - `/tmp/claude-1000/s/181440488008/scratchpad/m320-flake-compare.sh` runs each test alone with `-race`, on the
+        pre-M320 base bad80bc0 and on 8ffe74a7. The hook test passes 40 of 40 on both, and the scale test 8 of 8 on
+        both.
+      - The hook test asserts the exec calls after a `waitFor` that only checked "running". The CLAUDE.md
+        integration rule forbids this. Its log shows the hook executing as the assertion ran. M320 changes nothing
+        between `runtime.Start` and the hook (agent.go:960–971).
+      - The scale test uses the memory store and no volumes. The plain race run of the same commit passed it. M320's
+        scheduler change returns no pin for a service without volumes.
+      - Both go to the user at the review stop, to decide where they are fixed.
+    - The group 1 tests pass on 8ffe74a7, plain and with the etcd tag (1.7).
+    - Read against the spec deltas and decisions 1–10:
+      - decision 1, the attach transaction: record-wide compares, the placement guard, and no claim before any
+        provider call when there is no guard;
+      - decision 3, the decision table;
+      - decision 5, the controller safeguard and the cleanup of `locality`;
+      - decision 6, the scheduler pin;
+      - decision 7, the repair on the start path and on the running branch, with its mark pruned in
+        `cleanupStaleVolumeGateState`;
+      - decision 8, the undo only after a refusal;
+      - decision 9, `WriteObservedVolume` as one transaction, used by the detach;
+      - decision 10, the allow-list.
+      - Neither `recordVolumeHomeNode` nor a separate write of `migration_source` remains.
+    - Reachable cases:
+      - **Mixed-version record:** an old agent's separate write between the read and the commit changes a compared
+        key, so the transaction is refused and the next cycle retries. This is no worse than before (design.md
+        "Migration Plan").
+      - **Node and migration source both set:** only an older agent's interrupted write leaves both. The data node
+        is the node (decision 3). A new attach deletes `migration_source` in the same transaction, so a new record
+        never has both.
+      - **Shared volume:** the shared path runs first (`ensureVolumeAttached`), and the repair returns done for it.
+        A shared volume with no state waits with "no recorded state". Before M320 it waited as well, silently,
+        because the state read failed.
+      - **Agent without a backend:** the M316 gate refuses before any attach. The repair returns when the provider
+        is nil.
+      - **Refused claim at row 5 (attached here, no path):** `DetachVolume` drops only the provider's in-memory
+        binding on all three providers, never data. The next cycle rereads the record.
+      - **Store error as the status reason:** row 1 of decision 3 says the reason names the error.
+    - Deviations of the hand-back, accepted and recorded in design.md "Recorded during apply" for the user to confirm:
+      - the sixth migration test seeded;
+      - the controller safeguard without the data-node function;
+      - the repair's `home_node` compare at its read revision;
+      - the wait reason published only when the start waits.
+      - The scheduler's `collectVolumePlacementFacts` refactor keeps the pin of a recorded home node unchanged
+        (`TestSchedulerPinsToDataNodeWhenHomeNodeMissing` and the existing home-node tests pass).
+    - Finding R1 (fix, docs from the diff):
+      - Flow 26 ends "Moving a node-local volume's data to another node is an operator action (copy the directory,
+        then clear `home_node`)". Since M320 that no longer moves the volume. With no home node, the data node is
+        the recorded node, else the migration source. The scheduler pins the volume there, and the controller's
+        safeguard never migrates it.
+      - Flow 40's recovery bullet says the reason "becomes 'waiting for volumes', then 'starting'". Now
+        `waiting for volumes: <cause>` appears only while the start waits.
+      - Rework: correct both texts.
 
 ## 8. Closing checks
 
