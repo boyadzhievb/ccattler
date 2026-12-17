@@ -846,6 +846,33 @@ Rules for every test:
   - `security-audit` is not required: there is no auth, secrets, enrollment or network-facing change.
   - At most two rounds. After each round, the main session stops and waits for the user's go. Each finding is
     recorded as fixed or rejected, with one line of reasoning.
+  - Round 1, 2026-12-17: `code-reviewer` (Opus, effort high) on 14c693be..0c6dcb4f. Verdict APPROVE, with no
+    Critical, High or Medium finding. Logs are in `/home/bozhan/ccattler-handoff/m326/review-9.2/`.
+    - **Codex did not run.** The adversarial review stopped on a usage limit ("try again at Dec 18th, 2026 10:18
+      PM", `codex.log`), so the round covers the reviewer's own pass only. Not ticked: the user decides whether
+      Codex runs later.
+    - **Suspicions the reviewer traced and dropped**, each failing an admission criterion:
+      - a failed attach during a hand-over after a restart (simulator only);
+      - an instance that claims a volume but never gets a container (predates the diff);
+      - storage cleanup and a `detaching` record;
+      - a shared detach that fails and is never retried;
+      - an instance that moves away and comes back (safe: `cleanupStaleVolumeGateState` clears
+        `volumeRepairsChecked`, agent/volume_gate.go:121).
+    - **Group 1 on base 14c693be.** The reviewer built its own base tree: base production code, the HEAD tests, and
+      a test-only no-op `markReleasePending` shim for the undo test. Results (`base-group1-agent.log`,
+      `base-first-failing-assertions.txt`):
+      - every test recorded as failing on the base fails there on an assertion, with no build error;
+      - the read-failure test panics at agent/agent.go:2023, the approved exception;
+      - every recorded guard passes;
+      - the base-compat fixture passes on an unmodified base worktree;
+      - two results expected for the base: `mount_path_changed` fails (:520, the base has no hand-over) and
+        `size_before_available` fails (:351).
+    - **At 0c6dcb4f**, all ok, no data race (`head-unit.log`, `head-etcd-tier.log`, `head-race-agent.log`):
+      - unit tests on agent, types, controllers and cmd/cca;
+      - the etcd tier on agent, types, controllers, store and integration;
+      - `-race` on agent.
+    - **Main-session check of the report.** The logs exist and match the report. The tree is clean on 0c6dcb4f,
+      with only the master worktree left.
 - [ ] 9.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
   references. Record each finding as fixed or rejected.
 - [ ] 9.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
