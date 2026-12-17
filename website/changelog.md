@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.117.0-beta <Badge type="tip" text="latest" /> {#v1-117-0-beta}
+## v1.118.0-beta <Badge type="tip" text="latest" /> {#v1-118-0-beta}
+
+**2026-12-17** — A Volume Recorded as Attached to No Node Is Never Usable Again.
+
+- **A Volume Recorded as Attached to No Node Is Never Usable Again** (M320) — Bug fix (found 2026-12-16 during M316): the agent saved an exclusive volume's attachment as separate store writes. A failed write or an agent crash between them could leave the volume attached to no node, and its instance stayed `pending` until the store was repaired by hand. A local volume's home node was saved in a further write whose failure was only logged, and without it a node failure could start the instance on another node against an empty directory. The whole attachment, home node included, is now saved in one write that only the node the instance is placed on can make. Such volumes recover by themselves, and a volume without a home node stays on its node until the agent records one.
+
+---
+
+## v1.117.0-beta {#v1-117-0-beta}
 
 **2026-12-16** — An Agent Without a Storage Backend Silently Ignores Persistent Volumes.
 
