@@ -264,42 +264,6 @@ User decision 2026-12-16 ("File the stale `pulling` state as a separate mileston
 milestone. M316 does not change the start order (design.md of `agent-volumes-fail-closed`). The user named M318,
 which bundle 7 already holds. To be proposed as an OpenSpec change.
 
-### Phase 320 — A Volume Recorded as Attached to No Node Is Never Usable Again (M320, bug)
-
-Found on 2026-12-16 in the main session's check of M316 task 2.5. Verified in the code, not reproduced.
-- **Seen:** `types.WriteObservedVolume` saves an exclusive attach as separate writes, with the state before the node
-  (types/codec.go:492–497). If `attached` is saved and the node write then fails, or the agent stops between the
-  two, the volume reads `attached` with no node.
-  - The agent waits: a volume attached to no node counts as attached elsewhere (`isExclusiveVolumeOnThisNode`,
-    agent/agent.go:2132), so `ensureVolumesAttachedForInstance` returns "not ready" (:1956–1958).
-  - The storage controller skips it: its migration handles only attached volumes that have a node
-    (controllers/storage.go:324).
-  - The instance stays `pending` with `waiting for volumes` indefinitely. Only a manual store repair frees the
-    volume.
-- **Who is affected:** exclusive volumes on the local-path backend, when the volume is new or a migration has cleared
-  its node. NFS volumes are shared and go through another path.
-- **Not covered by M316:** M316 repairs a volume attached to this node without a host path (spec "An interrupted
-  exclusive attach is repaired"). Its recovery condition requires the node to be this one.
-- **Wanted (user decision 2026-12-16, option A):** automatic recovery, without a manual store repair. A regression
-  test reproduces the interrupted write (state saved, then the node write fails or the agent stops) and shows the
-  volume attaching and the instance starting with its mount. The test does not assume M316's repair covers this
-  sequence.
-
-User decision 2026-12-16 ("Approved on all four decisions … do not reopen it for the additional recovery case"):
-its own milestone, kept separate from M316.
-
-OpenSpec change: [openspec/changes/atomic-volume-attachment/](openspec/changes/atomic-volume-attachment/)
-(artifacts approved for writing 2026-12-17; implementation needs a separate go). User decisions 2026-12-17:
-- **D1:** one store transaction saves the whole attachment, the home node included. It compares the complete record,
-  absent keys included, and only the node the instance is placed on may win. Detach becomes atomic and stays
-  unconditional.
-- **D2:** the missing home node is fixed in M320. The agent restores it with a conditional write. Meanwhile the
-  storage controller never migrates such a volume, and the recorded node is the conservative placement constraint.
-- **D3:** M316's two per-write failure scenarios become one: a failed transaction saves nothing, and the attach is
-  retried.
-- **D4:** four tests: legacy partial-record recovery, atomic write failure, concurrent recovery (the placed node
-  wins), and missing home node. A planted record reproduces the persisted state, not the interruption.
-
 ### Phase 326 — A Restarted Instance Leaves Its Volume Marked Available While In Use (M326, bug)
 
 Found on 2026-12-16 by M316's new check `deploy-run:volume-survives-recreation`, on the deploy cluster (an older

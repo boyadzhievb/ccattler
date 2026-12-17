@@ -3031,6 +3031,61 @@ approved with "Yes"):
     E2E did not run: every file changed since 8242fe17 is in its ignored paths. Its last run, 49897231796 on
     8242fe17, passed.
 
+### Phase 320 — A Volume Recorded as Attached to No Node Is Never Usable Again (M320, bug)
+
+Found on 2026-12-16 in the main session's check of M316 task 2.5. Verified in the code, not reproduced.
+- **Seen:** `types.WriteObservedVolume` saves an exclusive attach as separate writes, with the state before the node
+  (types/codec.go:492–497). If `attached` is saved and the node write then fails, or the agent stops between the
+  two, the volume reads `attached` with no node.
+  - The agent waits: a volume attached to no node counts as attached elsewhere (`isExclusiveVolumeOnThisNode`,
+    agent/agent.go:2132), so `ensureVolumesAttachedForInstance` returns "not ready" (:1956–1958).
+  - The storage controller skips it: its migration handles only attached volumes that have a node
+    (controllers/storage.go:324).
+  - The instance stays `pending` with `waiting for volumes` indefinitely. Only a manual store repair frees the
+    volume.
+- **Who is affected:** exclusive volumes on the local-path backend, when the volume is new or a migration has cleared
+  its node. NFS volumes are shared and go through another path.
+- **Not covered by M316:** M316 repairs a volume attached to this node without a host path (spec "An interrupted
+  exclusive attach is repaired"). Its recovery condition requires the node to be this one.
+- **Wanted (user decision 2026-12-16, option A):** automatic recovery, without a manual store repair. A regression
+  test reproduces the interrupted write (state saved, then the node write fails or the agent stops) and shows the
+  volume attaching and the instance starting with its mount. The test does not assume M316's repair covers this
+  sequence.
+
+User decision 2026-12-16 ("Approved on all four decisions … do not reopen it for the additional recovery case"):
+its own milestone, kept separate from M316.
+
+Change: [`atomic-volume-attachment`](openspec/changes/archive/2026-12-17-atomic-volume-attachment/), with the
+checklist in its `tasks.md`. User decisions 2026-12-17 (implementation approved with "approve all five, start the
+implementation"):
+- **D1:** one store transaction saves the whole attachment, the home node included. It compares the complete record,
+  absent keys included, and only the node the instance is placed on may win. Detach becomes atomic and stays
+  unconditional.
+- **D2:** the missing home node is fixed in M320. The agent restores it with a conditional write. Meanwhile the
+  storage controller never migrates such a volume, and the recorded node is the conservative placement constraint.
+- **D3:** M316's two per-write failure scenarios become one: a failed transaction saves nothing, and the attach is
+  retried.
+- **D4:** four tests: legacy partial-record recovery, atomic write failure, concurrent recovery (the placed node
+  wins), and missing home node. A planted record reproduces the persisted state, not the interruption.
+- **Recorded during apply:** four design corrections, confirmed by the user 2026-12-17 (design.md "Recorded during
+  apply").
+- **Reviews:** 1 round, Opus, effort high. `security-audit` was not required: no auth, secrets, enrollment or
+  network-facing change. Codex was unavailable (usage limit until 2026-12-18), and the user accepted the round
+  without it.
+  - Correctness: `code-reviewer` approved with no finding (bad80bc0..598ff611). The group 1 tests fail on the base
+    cc23eb09 (44 FAIL lines) and pass on HEAD (53 PASS, 0 FAIL).
+  - Patterns: `code-reviewer` approved with no finding (bad80bc0..251b984c).
+- **Specs:** `volume-attachment` (new, 8 requirements). In `persistent-volumes`, "An interrupted exclusive attach is
+  repaired" is replaced by "An exclusive attach saves the whole record or nothing and is retried". 27 of 27 specs
+  pass strict validation.
+- **Closing run:** Deploy Testbed 50039989783 (full run on 9a3367ac; 80 PASS, 0 FAIL, the 2 caddy-sync SKIPs deferred
+  to M281; all 16 instances `running`; `deploy-run:volume-survives-recreation` passed; no refused claim in the
+  agents' journals). After the restart `redisdata` stays `available`, naming the stopped instance: M326's symptom,
+  not M320's.
+- **Filed during M320:** M327 and M328 (test bugs, bug bundle 10), and M329 (the storage demo exits before postgres
+  is placed, right after M326).
+- **Release:** v1.118.0-beta, tag on f86fec0b.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
