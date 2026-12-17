@@ -325,8 +325,24 @@ persisted state an older agent leaves, and does not reproduce the interruption.
     - The two test bugs from 7.1 go to bug bundle 10 as M327 (`TestAgentPostStartHookExecutedAfterStart`) and
       M328 (`TestClusterScaleCountsUnitRequestShortage`). The storage demo is M329, right after M326. None of
       them is attributed to M320.
-- [ ] 8.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
+- [x] 8.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
   references. Record each finding as fixed or rejected.
+  - Run 2026-12-17 (code-reviewer, Opus high, range bad80bc0..251b984c): **APPROVE**, with no finding that meets
+    the admission criteria. Report: `/home/bozhan/ccattler-handoff/m320/m320-patterns.md`.
+    - Codex: `setup --json` said ready, but the review returned its usage limit (until 2026-12-18 22:18). The
+      reviewer's own pass only, as accepted for round 1.
+    - The reviewer ran `go build ./...`, `go vet` and `golangci-lint` (0 issues) on agent, types, scheduler and
+      controllers, and checked that the code moved out of agent.go left nothing dead or only forwarding.
+    - SCHEDULING_GRAPH line numbers: every wrong `scheduler.go:N` was already wrong at bad80bc0, by 5–12 lines. The
+      diff shifts functions after line 1926 by about 52 more. The graph rule does not require line refreshes, so
+      this is not a finding.
+  - Checked by the main session (2026-12-17):
+    - `types.ExclusiveVolumeRecordKeys` (types/keys_volume.go:203) is the one key list behind the record-wide
+      compare (types/volume_record.go:131). The only `KeyObservedVolume*` function outside it is
+      `KeyObservedVolumeAttachment`, the shared volumes' subtree that decision 1 excludes.
+    - `VolumeLocality` (types/state.go:135) and `exclusiveAttachDecision` (agent/volume_attach.go:16) are typed.
+    - `volumeRepairsChecked` is pruned with the other gate marks in `cleanupStaleVolumeGateState`
+      (agent/volume_gate.go:121), called every cycle (agent/agent.go:635).
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
   check group is skipped, and every replay case runs. Record:
   - the run ID;
