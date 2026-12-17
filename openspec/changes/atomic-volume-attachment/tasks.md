@@ -343,12 +343,31 @@ persisted state an older agent leaves, and does not reproduce the interruption.
     - `VolumeLocality` (types/state.go:135) and `exclusiveAttachDecision` (agent/volume_attach.go:16) are typed.
     - `volumeRepairsChecked` is pruned with the other gate marks in `cleanupStaleVolumeGateState`
       (agent/volume_gate.go:121), called every cycle (agent/agent.go:635).
-- [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
+- [x] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
   check group is skipped, and every replay case runs. Record:
   - the run ID;
   - that the volume instances (airflow's local-path `redisdata` and `pgdata`, whoami's NFS volume) reach `running`;
   - that `deploy-run:volume-survives-recreation` passed;
   - that no instance log line says "holds its data on node" or shows a refused volume claim.
+  - Run 50039989783, 2026-12-17, dispatched by the user on 9a3367ac (the final commit): success, 11:15–11:28 UTC.
+    Log: `/home/bozhan/ccattler-handoff/m320/run-50039989783.log`. Checked by the main session:
+    - Scope: `run_kind=full`, workloads airflow, whoami, whoami-multiport and gate-tls, `SKIP_CHECKS` empty,
+      adversarial replay with all cases. Deploy and replay outcomes are both `success`, so the summary step writes
+      "full run … it can close a milestone". 80 PASS lines, no FAIL. The two SKIPs are the caddy-sync checks
+      deferred to M281, as in every run.
+    - Binary: all three VMs run a `cca` built in this run (agents started 11:16:53, worker-1 again at 11:23:30). Each
+      binary contains "changed while it was being attached", a message that is not in bad80bc0.
+    - Final cluster status: all 16 instances `running`, among them redis `ae8671c811` (`redisdata`), metadata-db
+      `e64b7f5428` (`pgdata`, attached on ctrl) and whoami `4f08d8603f` and `aa69422c0a` (the shared NFS volume,
+      attached on worker-1 and ctrl).
+    - PASS (deploy-run:volume-survives-recreation): `redisdata` survived the recreation of `980a6508c1` as
+      `ae8671c811` on cca-deploy-worker-1.
+    - The cca-agent journals of all three VMs since 11:15 UTC (126, 352 and 188 lines): no "holds its data on node",
+      "changed while it was being attached", "is not claimed", "refused claim", "waiting for volumes" or "failed
+      to restore the home node" (script `/tmp/claude-1000/s/181440488008/scratchpad/m320-journal-check.sh`).
+    - Seen, M326's and not M320's: after the restart the final status shows `redisdata` `available`, still naming
+      the stopped `980a6508c1`. This is M326's symptom (Phase 326, M316 run 2). M320 keeps the attach skip for a
+      record attached here with a host path, and detach stays unconditional by decision.
 
 ## Workflow follow-up
 
