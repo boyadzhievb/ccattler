@@ -125,6 +125,7 @@ type loggedStoreWrite struct {
 	kind        string   // kind is "put", "delete" or "transaction".
 	keys        []string // keys are the keys written (the success operations of a transaction).
 	compareKeys []string // compareKeys are the keys a transaction compared.
+	outcome     string   // outcome of a transaction: "committed", "refused" or "error"; empty for other writes and before it ran.
 }
 
 // failsRead reports whether a read of key (or prefix) is armed to fail.
@@ -148,11 +149,21 @@ func (faultStore *volumeFaultStore) setBeforeTransaction(hook func(compares []st
 	faultStore.beforeTransaction = hook
 }
 
-// logWrite appends one write to the log.
-func (faultStore *volumeFaultStore) logWrite(entry loggedStoreWrite) {
+// logWrite appends one write to the log and returns its index.
+func (faultStore *volumeFaultStore) logWrite(entry loggedStoreWrite) int {
 	faultStore.mutex.Lock()
 	defer faultStore.mutex.Unlock()
 	faultStore.writeLog = append(faultStore.writeLog, entry)
+	return len(faultStore.writeLog) - 1
+}
+
+// recordOutcome sets the outcome of the logged transaction at index; a log reset in between drops it.
+func (faultStore *volumeFaultStore) recordOutcome(index int, outcome string) {
+	faultStore.mutex.Lock()
+	defer faultStore.mutex.Unlock()
+	if index < len(faultStore.writeLog) {
+		faultStore.writeLog[index].outcome = outcome
+	}
 }
 
 // resetWriteLog empties the write log and the one-revision scan log.
@@ -275,12 +286,13 @@ func (faultStore *volumeFaultStore) Transaction(ctx context.Context, compares []
 	for _, compare := range compares {
 		entry.compareKeys = append(entry.compareKeys, compare.Key)
 	}
-	faultStore.logWrite(entry)
+	logIndex := faultStore.logWrite(entry)
 	faultStore.mutex.Lock()
 	hook := faultStore.beforeTransaction
 	faultStore.mutex.Unlock()
 	if hook != nil {
 		if hookError := hook(compares, onSuccess); hookError != nil {
+			faultStore.recordOutcome(logIndex, "error")
 			return false, hookError
 		}
 	}
@@ -302,7 +314,16 @@ func (faultStore *volumeFaultStore) Transaction(ctx context.Context, compares []
 	if injectStop {
 		_, _ = faultStore.Put(ctx, stopKey, []byte(types.InstanceStopped))
 	}
-	return faultStore.StateStore.Transaction(ctx, compares, onSuccess, onFailure)
+	committed, transactionError := faultStore.StateStore.Transaction(ctx, compares, onSuccess, onFailure)
+	switch {
+	case transactionError != nil:
+		faultStore.recordOutcome(logIndex, "error")
+	case committed:
+		faultStore.recordOutcome(logIndex, "committed")
+	default:
+		faultStore.recordOutcome(logIndex, "refused")
+	}
+	return committed, transactionError
 }
 
 // captureVolumeGateLog redirects the default logger into a buffer until the test ends.

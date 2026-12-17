@@ -23,18 +23,17 @@ type recoveryContender struct {
 	finished    chan struct{}      // finished is closed when the agent's reconcile call returned.
 }
 
-// newRecoveryContender returns an agent of nodeID on the shared store with its own local-path provider.
-func newRecoveryContender(t *testing.T, nodeID string, sharedStore store.StateStore, info placedInstanceInfo, holdCommit bool) *recoveryContender {
+// newRecoveryContender returns an agent of nodeID on the shared store with its own local-path provider;
+// its attach commit is held at a barrier.
+func newRecoveryContender(t *testing.T, nodeID string, sharedStore store.StateStore, info placedInstanceInfo) *recoveryContender {
 	t.Helper()
 	contender := &recoveryContender{
 		nodeID: nodeID, faultStore: &volumeFaultStore{StateStore: sharedStore}, gateRuntime: newVolumeGateRuntime(),
 		info: info, finished: make(chan struct{}),
 	}
 	contender.nodeAgent, contender.directory = newLocalPathAgentOnNode(t, nodeID, contender.faultStore, contender.gateRuntime)
-	if holdCommit {
-		contender.barrier = newCommitBarrier(isAttachCommit(attachRepairVolumeName))
-		contender.faultStore.setBeforeTransaction(contender.barrier.hook)
-	}
+	contender.barrier = newCommitBarrier(isAttachCommit(attachRepairVolumeName))
+	contender.faultStore.setBeforeTransaction(contender.barrier.hook)
 	return contender
 }
 
@@ -71,57 +70,86 @@ func (contender *recoveryContender) waitFinished(t *testing.T) {
 // TestAgentConcurrentRecoveryOnlyPlacedNodeClaims: spec volume-attachment, "Two
 // agents recover the same record". The test plants the persisted state an older agent leaves (attached, no node); it does
 // not reproduce the interruption. Agent B holds the placement it read before the instance moved
-// from B to A. Both read the record, then commit in each order and together; the winner must be A,
-// the placed node, and B must save nothing and start nothing. It runs on every store backend.
+// from B to A. Both agents are held at their attach commit, so both read the record before either
+// commits; they are then released in each order and together. The winner must be A, the placed
+// node; B must attempt the attach transaction, be refused, commit nothing and start nothing. It
+// runs on every store backend.
 func TestAgentConcurrentRecoveryOnlyPlacedNodeClaims(t *testing.T) {
 	for _, backend := range concurrentRecoveryBackends() {
 		for _, testCase := range []struct {
-			name       string // name of the commit order
-			holdPlaced bool   // holdPlaced holds the placed node A at its commit until B has finished
-			holdStale  bool   // holdStale holds the stale node B at its commit until A has finished
+			name         string // name of the commit order
+			releaseOrder string // releaseOrder is "placed_first", "stale_first" or "together"
 		}{
-			{name: "placed_node_commits_first", holdStale: true},
-			{name: "stale_node_commits_first", holdPlaced: true},
-			{name: "commits_released_together", holdPlaced: true, holdStale: true},
+			{name: "placed_node_commits_first", releaseOrder: "placed_first"},
+			{name: "stale_node_commits_first", releaseOrder: "stale_first"},
+			{name: "commits_released_together", releaseOrder: "together"},
 		} {
 			t.Run(backend.name+"/"+testCase.name, func(t *testing.T) {
-				runConcurrentRecovery(t, backend.openStore(t), testCase.holdPlaced, testCase.holdStale)
+				runConcurrentRecovery(t, backend.openStore(t), testCase.releaseOrder)
 			})
 		}
 	}
 }
 
+// releaseContenders lets the held commits run in the given order, waiting for the first agent to
+// finish before the second is released unless both go together.
+func releaseContenders(t *testing.T, placedNode *recoveryContender, staleNode *recoveryContender, releaseOrder string) {
+	t.Helper()
+	switch releaseOrder {
+	case "placed_first":
+		close(placedNode.barrier.release)
+		placedNode.waitFinished(t)
+		close(staleNode.barrier.release)
+	case "stale_first":
+		close(staleNode.barrier.release)
+		staleNode.waitFinished(t)
+		close(placedNode.barrier.release)
+	default:
+		close(placedNode.barrier.release)
+		close(staleNode.barrier.release)
+	}
+}
+
+// assertStaleNodeWasRefused fails unless the stale node attempted the attach transaction, was
+// refused, committed no transaction and wrote nothing to the record outside a transaction.
+func assertStaleNodeWasRefused(t *testing.T, staleNode *recoveryContender) {
+	t.Helper()
+	attempts := 0
+	for _, write := range staleNode.faultStore.writesTouchingVolume(attachRepairVolumeName) {
+		switch {
+		case write.kind != "transaction":
+			t.Errorf("stale node %s wrote to the record with a %s of %v, want only a refused transaction", staleNode.nodeID, write.kind, write.keys)
+		case write.outcome == "committed":
+			t.Errorf("stale node %s committed a transaction on %v, want none", staleNode.nodeID, write.keys)
+		case write.outcome == "refused":
+			attempts++
+		}
+	}
+	if attempts == 0 {
+		t.Errorf("stale node %s attempted no attach transaction that the store refused, want at least one", staleNode.nodeID)
+	}
+}
+
 // runConcurrentRecovery plays one commit order on a fresh shared store and asserts that node A won.
-func runConcurrentRecovery(t *testing.T, sharedStore store.StateStore, holdPlaced bool, holdStale bool) {
+func runConcurrentRecovery(t *testing.T, sharedStore store.StateStore, releaseOrder string) {
 	t.Helper()
 	seedVolumeGateInstance(t, sharedStore, attachRepairVolumeName)
 	plantAttachedWithoutNode(t, sharedStore)
 	staleRevision := movePlacementTo(t, sharedStore, volumeGateNodeID, attachmentOtherNodeID)
 	placedRevision := movePlacementTo(t, sharedStore, attachmentOtherNodeID, volumeGateNodeID)
 	placedNode := newRecoveryContender(t, volumeGateNodeID, sharedStore,
-		placedInstanceInfo{id: volumeGateInstanceID, service: volumeGateServiceName, placementRevision: placedRevision}, holdPlaced)
+		placedInstanceInfo{id: volumeGateInstanceID, service: volumeGateServiceName, placementRevision: placedRevision})
 	staleNode := newRecoveryContender(t, attachmentOtherNodeID, sharedStore,
-		placedInstanceInfo{id: volumeGateInstanceID, service: volumeGateServiceName, placementRevision: staleRevision}, holdStale)
+		placedInstanceInfo{id: volumeGateInstanceID, service: volumeGateServiceName, placementRevision: staleRevision})
 	contenders := []*recoveryContender{placedNode, staleNode}
 
 	for _, contender := range contenders {
 		contender.reconcileInBackground()
 	}
 	for _, contender := range contenders {
-		if contender.barrier != nil {
-			contender.waitHeldOrFinished(t)
-		}
+		contender.waitHeldOrFinished(t)
 	}
-	for _, contender := range contenders {
-		if contender.barrier == nil {
-			contender.waitFinished(t)
-		}
-	}
-	for _, contender := range contenders {
-		if contender.barrier != nil {
-			close(contender.barrier.release)
-		}
-	}
+	releaseContenders(t, placedNode, staleNode, releaseOrder)
 	for _, contender := range contenders {
 		contender.waitFinished(t)
 	}
@@ -133,11 +161,7 @@ func runConcurrentRecovery(t *testing.T, sharedStore store.StateStore, holdPlace
 	if starts := staleNode.gateRuntime.startCount(volumeGateInstanceID); starts != 0 {
 		t.Errorf("stale node %s: runtime Start called %d times, want 0", staleNode.nodeID, starts)
 	}
-	for _, write := range staleNode.faultStore.writesTouchingVolume(attachRepairVolumeName) {
-		if write.kind != "transaction" {
-			t.Errorf("stale node %s wrote to the record with a %s of %v, want only a refused transaction", staleNode.nodeID, write.kind, write.keys)
-		}
-	}
+	assertStaleNodeWasRefused(t, staleNode)
 	recordAfterRace := snapshotVolumeRecord(t, sharedStore, attachRepairVolumeName)
 	for cycleIndex := 0; cycleIndex < volumeGateCycleCount; cycleIndex++ {
 		if cycleError := staleNode.nodeAgent.executeReconciliationCycle(context.Background()); cycleError != nil {

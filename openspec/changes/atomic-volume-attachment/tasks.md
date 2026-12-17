@@ -134,6 +134,11 @@ persisted state an older agent leaves, and does not reproduce the interruption.
       release them in the case's order. The write log records each transaction's outcome. The test asserts that B
       attempted the attach transaction, that it was refused, and that none of B's transactions committed.
     - Verify: the strengthened test still fails on the base, plain and with the etcd tag.
+    - F1 rework evidence (lead-developer, 2026-12-17): both agents are held at their attach commit in every order and
+      released in the case's order; the write log records each transaction's outcome (`committed`, `refused`, `error`).
+      On the base the plain run (3 subtests) and the etcd-tag run (6 subtests) still fail on assertions, e.g. `placed node
+      node-1: runtime Start called 0 times, want 1` and `stale node node-2 attempted no attach transaction that the
+      store refused, want at least one`. `-race` on the plain run: no data race.
 ## 2. Flows and schema before the code (lead-developer)
 
 - [ ] 2.1 `design/runtime-invariant-flows.md`: add design.md "Flow text" to Flow 26, and replace Flow 40's bullet
