@@ -826,6 +826,12 @@ Rules for every test:
     - the doc comment of `TestAgentHandOverRefusedWhenTargetChanged` still names two changes and "the next cycle
       releases the volume";
     - the last AND of the F1 scenario cites `before_available`, but its test line names only `size_before_available`.
+    - **Fixed** in ac19dea9 by `lead-developer` (user's go 2026-12-17). It changed comments and spec wording only,
+      with no production file. The main session confirmed that the new comments match the test's assertions, then
+      reran the checks (`/home/bozhan/ccattler-handoff/m326/main-nits/`):
+      - `gofmt` is clean and `golangci-lint` on agent reports 0 issues;
+      - both tests pass with all six subtests;
+      - `openspec validate --strict` is valid.
   - **Observation, not a finding.** `handOverVolume` also undoes its own attach when the transaction returns an
     error, whose outcome is unknown; the claim keeps the attach on an error. This is within precision 1, since only
     the hand-over's own attach is undone. With the local provider, the only production provider of exclusive volumes,
