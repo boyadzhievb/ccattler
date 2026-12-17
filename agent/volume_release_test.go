@@ -381,6 +381,7 @@ func startedWithSecondConsumer(t *testing.T) (*ownershipFixture, *ownershipNode)
 	fixture, ownedNode := startedOwnershipNode(t, true)
 	seedOwnershipInstance(t, fixture.memoryStore, ownershipOtherConsumerID, ownershipOtherService, volumeGateNodeID)
 	ownedNode.startInstance(t, ownershipOtherConsumerID)
+	ownedNode.runCycles(t, 2) // the running branch checks the second consumer's volume once, before the record names the first
 	plantVolumeRecord(t, fixture.memoryStore, map[string]string{types.KeyObservedVolumeInstance(attachRepairVolumeName): ownershipFirstInstanceID})
 	return fixture, ownedNode
 }
