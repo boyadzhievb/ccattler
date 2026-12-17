@@ -305,15 +305,19 @@ func TestAgentKeepsDetachingWhileContainerRuns(t *testing.T) {
 	assertReleasedRecord(t, fixture.memoryStore, ownedNode.directory())
 }
 
-// TestAgentReleaseRefusedWhenRecordChanged: spec volume-attachment, "The record changes during the release".
-// Another writer changes the record before the release's detaching write, and before its available write;
-// the write is refused and no later write of the release overwrites the other writer's values.
+// TestAgentReleaseRefusedWhenRecordChanged: spec volume-attachment, "The record changes during the release"
+// and "A key outside the ownership changes before the release is saved". Another writer changes the record
+// before the release's detaching write, and before its available write. A change of ownership is refused
+// and never overwritten, and the provider is not detached again. A change of only the size
+// (size_before_available) keeps the release pending: the same cycle writes no other available, and a later cycle
+// finalizes from a fresh read of the whole record.
 func TestAgentReleaseRefusedWhenRecordChanged(t *testing.T) {
 	for _, testCase := range []struct {
 		name         string                                 // name of the subcase
 		interceptOn  func([]store.Compare, []store.Op) bool // interceptOn selects the release write that is preceded by the other writer
 		otherWriter  map[string]string                      // otherWriter is what the other writer saves
 		otherWriterN string                                 // otherWriterN describes the other writer in a failure message
+		sizeOnly     bool                                   // sizeOnly says the other writer changes no ownership key, so the release must finish
 	}{
 		{name: "before_detaching", interceptOn: isCommitPuttingState(attachRepairVolumeName, types.VolumeDetaching, ""),
 			otherWriter:  map[string]string{types.KeyObservedVolumeInstance(attachRepairVolumeName): releaseForeignInstanceID},
@@ -323,6 +327,9 @@ func TestAgentReleaseRefusedWhenRecordChanged(t *testing.T) {
 				types.KeyObservedVolumeState(attachRepairVolumeName):    string(types.VolumeAttached),
 				types.KeyObservedVolumeInstance(attachRepairVolumeName): releaseForeignInstanceID,
 			}, otherWriterN: "a claim of the volume after the container stopped"},
+		{name: "size_before_available", interceptOn: isCommitPuttingState(attachRepairVolumeName, types.VolumeAvailable, ""),
+			otherWriter:  map[string]string{types.KeyObservedVolumeSize(attachRepairVolumeName): releaseChangedSize},
+			otherWriterN: "a resize of the volume", sizeOnly: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			fixture, ownedNode := startedOwnershipNode(t, true)
@@ -338,10 +345,76 @@ func TestAgentReleaseRefusedWhenRecordChanged(t *testing.T) {
 			if !runCyclesUntil(t, ownedNode.nodeAgent, interceptor.hasFired) {
 				t.Fatalf("the release never reached the write that %s precedes", testCase.otherWriterN)
 			}
+			writesAtRefusal := len(ownedNode.faultStore.writesTouchingVolume(attachRepairVolumeName))
+			detachesAtRefusal := ownedNode.ownedProvider.detachCount(attachRepairVolumeName)
+			if testCase.sizeOnly {
+				assertRefusedFinalizeIsNotRepeatedInCycle(t, ownedNode.faultStore)
+			}
 			ownedNode.runCycles(t, releaseCycleCount)
 
+			if testCase.sizeOnly {
+				assertSizeOnlyReleaseFinishedFromFreshRead(t, fixture.memoryStore, ownedNode, recordAfterOtherWriter)
+				return
+			}
 			assertVolumeRecordUnchanged(t, recordAfterOtherWriter, snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName))
+			if writes := len(ownedNode.faultStore.writesTouchingVolume(attachRepairVolumeName)); writes != writesAtRefusal {
+				t.Errorf("%d writes to the record after the refusal, want none", writes-writesAtRefusal)
+			}
+			if detaches := ownedNode.ownedProvider.detachCount(attachRepairVolumeName); detaches != detachesAtRefusal {
+				t.Errorf("provider DetachVolume called %d more times after the refusal, want 0", detaches-detachesAtRefusal)
+			}
 		})
+	}
+}
+
+// releaseChangedSize is the size another writer saves into the record in the size-only subcase.
+const releaseChangedSize = "2Gi"
+
+// availableWrites returns the logged writes of the volume's record that put state available.
+func availableWrites(faultStore *volumeFaultStore) []loggedStoreWrite {
+	var writes []loggedStoreWrite
+	for _, write := range faultStore.writesTouchingVolume(attachRepairVolumeName) {
+		if write.puts[types.KeyObservedVolumeState(attachRepairVolumeName)] == string(types.VolumeAvailable) {
+			writes = append(writes, write)
+		}
+	}
+	return writes
+}
+
+// assertRefusedFinalizeIsNotRepeatedInCycle fails unless the cycle of the refusal holds exactly one write of
+// available, a transaction the store refused.
+func assertRefusedFinalizeIsNotRepeatedInCycle(t *testing.T, faultStore *volumeFaultStore) {
+	t.Helper()
+	writes := availableWrites(faultStore)
+	if len(writes) != 1 || writes[0].kind != "transaction" || writes[0].outcome != "refused" {
+		t.Errorf("writes of available in the cycle of the refusal = %v, want exactly one refused transaction", writes)
+	}
+}
+
+// assertSizeOnlyReleaseFinishedFromFreshRead fails unless a later cycle committed a finalize that compares all
+// 16 record keys with the size at the revision after the other writer's change (so it was built from a fresh
+// read, never resent), and the record ends available with the new size and the rest unchanged.
+func assertSizeOnlyReleaseFinishedFromFreshRead(t *testing.T, factStore store.StateStore, ownedNode *ownershipNode, recordAfterOtherWriter map[string]volumeRecordEntry) {
+	t.Helper()
+	writes := availableWrites(ownedNode.faultStore)
+	if len(writes) < 2 || writes[len(writes)-1].outcome != "committed" {
+		t.Fatalf("writes of available = %v, want the refused one and a later committed one", writes)
+	}
+	finalize := writes[len(writes)-1]
+	for _, key := range types.ExclusiveVolumeRecordKeys(attachRepairVolumeName) {
+		want := recordAfterOtherWriter[key].revision
+		if got, compared := finalize.compareRevisions[key]; !compared || got != want {
+			t.Errorf("the finalize compares %s at revision %d (compared %v), want %d", key, got, compared, want)
+		}
+	}
+	assertReleasedRecord(t, factStore, ownedNode.directory())
+	assertRecordValues(t, factStore, map[string]string{
+		types.KeyObservedVolumeSize(attachRepairVolumeName):     releaseChangedSize,
+		types.KeyObservedVolumeHomeNode(attachRepairVolumeName): volumeGateNodeID,
+		types.KeyObservedVolumeLocality(attachRepairVolumeName): string(types.VolumeLocalityNode),
+	})
+	if ownedNode.ownedProvider.isAttachedToNode(attachRepairVolumeName, volumeGateNodeID) {
+		t.Error("the provider still holds the volume on node-1")
 	}
 }
 
@@ -416,14 +489,18 @@ func TestAgentHandsOverAttachmentToInstanceOnSameNode(t *testing.T) {
 // stays in that cycle; the next cycle releases the volume.
 func TestAgentHandOverRefusedWhenTargetChanged(t *testing.T) {
 	for _, testCase := range []struct {
-		name   string                                         // name of the subcase
-		change func(t *testing.T, factStore store.StateStore) // change makes the other consumer stop qualifying
+		name     string                                         // name of the subcase
+		change   func(t *testing.T, factStore store.StateStore) // change makes the other consumer stop qualifying, or changes the record
+		onlyPath bool                                           // onlyPath says only mount_path changes: the next cycle hands over from a fresh read
 	}{
 		{name: "placement_moved", change: func(t *testing.T, factStore store.StateStore) {
 			movePlacementOf(t, factStore, ownershipOtherConsumerID, volumeGateNodeID, attachmentOtherNodeID)
 		}},
 		{name: "declaration_removed", change: func(t *testing.T, factStore store.StateStore) {
 			deleteVolumeKeys(t, factStore, types.KeyDesiredServiceVolume(ownershipOtherService, attachRepairVolumeName))
+		}},
+		{name: "mount_path_changed", onlyPath: true, change: func(t *testing.T, factStore store.StateStore) {
+			plantVolumeRecord(t, factStore, map[string]string{types.KeyObservedVolumeMountPath(attachRepairVolumeName): "/other/recorded/path"})
 		}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -445,6 +522,13 @@ func TestAgentHandOverRefusedWhenTargetChanged(t *testing.T) {
 			assertVolumeRecordUnchanged(t, recordAfterChange, snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName))
 			if stops := ownedNode.ownedRuntime.stopCount(ownershipFirstInstanceID); stops != 0 {
 				t.Errorf("runtime Stop for the old instance called %d times in the refused cycle, want 0", stops)
+			}
+			if testCase.onlyPath {
+				// The target is neither stopped nor restarted by the refusal.
+				if stops, starts := ownedNode.ownedRuntime.stopCount(ownershipOtherConsumerID), ownedNode.ownedRuntime.startCount(ownershipOtherConsumerID); stops != 0 || starts != 1 {
+					t.Errorf("target Stop %d times and Start %d times, want 0 and 1", stops, starts)
+				}
+				return
 			}
 
 			ownedNode.runCycles(t, releaseCycleCount)
@@ -536,5 +620,62 @@ func TestAgentVolumeReadFailureStopsTeardown(t *testing.T) {
 	assertReleasedRecord(t, fixture.memoryStore, ownedNode.directory())
 	if ownedNode.ownedRuntime.isRunning(ownershipFirstInstanceID) {
 		t.Error("the old instance was not removed once reads succeeded")
+	}
+}
+
+// TestAgentRefusedHandOverUndoesOnlyItsOwnAttach: spec volume-attachment, "The other instance stops qualifying
+// before the commit". A hand-over from a detaching record plants the persisted state a crash leaves (detaching
+// naming a gone instance) and attaches at the provider first; a refused hand-over detaches again only what it
+// attached itself. If the provider already held the volume on this node, it still holds it; if it did not, the
+// attach is undone; if IsAttached cannot answer, nothing is undone (the volume may support a running consumer).
+func TestAgentRefusedHandOverUndoesOnlyItsOwnAttach(t *testing.T) {
+	for _, testCase := range []struct {
+		name            string // name of the subcase
+		heldBefore      bool   // heldBefore says the provider holds the volume on node-1 before the hand-over
+		isAttachedFails bool   // isAttachedFails makes IsAttached return an error
+		wantHeldAfter   bool   // wantHeldAfter says the provider still holds the volume after the refusal
+		wantDetaches    int    // wantDetaches is how often DetachVolume is called
+	}{
+		{name: "held_before", heldBefore: true, wantHeldAfter: true, wantDetaches: 0},
+		{name: "not_held_before", heldBefore: false, wantHeldAfter: false, wantDetaches: 1},
+		{name: "is_attached_fails", heldBefore: false, isAttachedFails: true, wantHeldAfter: true, wantDetaches: 0},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newOwnershipFixture(t)
+			seedOwnershipInstance(t, fixture.memoryStore, ownershipOtherConsumerID, ownershipOtherService, volumeGateNodeID)
+			removePlacementOf(t, fixture.memoryStore, volumeGateNodeID, ownershipFirstInstanceID)
+			ownedNode := newOwnershipNode(t, volumeGateNodeID, fixture.memoryStore, fixture.events, false)
+			ownedNode.startInstance(t, ownershipOtherConsumerID)
+			ownedNode.runCycles(t, 2) // the once-per-process reclaim of the running consumer is done
+			plantRecordClaimedBy(t, fixture.memoryStore, types.VolumeDetaching, volumeGateNodeID, ownershipFirstInstanceID,
+				ownershipSimulatorMountPath, types.VolumeLocalityNetwork)
+			if !testCase.heldBefore {
+				if detachError := ownedNode.ownedProvider.StorageProvider.DetachVolume(context.Background(), attachRepairVolumeName, volumeGateNodeID); detachError != nil {
+					t.Fatal(detachError)
+				}
+			}
+			if testCase.isAttachedFails {
+				ownedNode.ownedProvider.failIsAttached(errors.New("provider cannot answer"))
+			}
+			interceptor := newCommitInterceptor(isCommitPuttingState(attachRepairVolumeName, types.VolumeAttached, ownershipOtherConsumerID), func() error {
+				plantVolumeRecord(t, fixture.memoryStore, map[string]string{types.KeyObservedVolumeSize(attachRepairVolumeName): releaseChangedSize})
+				return nil
+			})
+			ownedNode.faultStore.setBeforeTransaction(interceptor.hook)
+			ownedNode.nodeAgent.markReleasePending(attachRepairVolumeName) // due: the next cycle sweeps
+
+			ownedNode.runCycles(t, 1)
+
+			if !interceptor.hasFired() {
+				t.Fatal("the sweep never attempted the hand-over")
+			}
+			assertRecordIs(t, fixture.memoryStore, types.VolumeDetaching, volumeGateNodeID, ownershipFirstInstanceID, ownershipSimulatorMountPath)
+			if detaches := ownedNode.ownedProvider.detachCount(attachRepairVolumeName); detaches != testCase.wantDetaches {
+				t.Errorf("provider DetachVolume called %d times, want %d", detaches, testCase.wantDetaches)
+			}
+			if held := ownedNode.ownedProvider.isAttachedToNode(attachRepairVolumeName, volumeGateNodeID); held != testCase.wantHeldAfter {
+				t.Errorf("provider holds the volume on node-1 = %v, want %v", held, testCase.wantHeldAfter)
+			}
+		})
 	}
 }

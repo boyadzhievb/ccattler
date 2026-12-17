@@ -133,6 +133,7 @@ type ownershipProvider struct {
 	attachCalls             map[string]int      // attachCalls counts AttachVolume calls per volume.
 	detachCalls             map[string]int      // detachCalls counts DetachVolume calls per volume.
 	onDetach                func(volume string) // onDetach runs at the start of every DetachVolume; nil means none.
+	isAttachedError         error               // isAttachedError, when set, is returned by every IsAttached (a provider that cannot answer).
 }
 
 // newOwnershipProvider wraps underlying.
@@ -177,6 +178,24 @@ func (ownedProvider *ownershipProvider) DetachVolume(ctx context.Context, volume
 	return ownedProvider.StorageProvider.DetachVolume(ctx, volumeName, nodeID)
 }
 
+// failIsAttached makes every IsAttached return checkError; nil switches the failure off.
+func (ownedProvider *ownershipProvider) failIsAttached(checkError error) {
+	ownedProvider.mutex.Lock()
+	defer ownedProvider.mutex.Unlock()
+	ownedProvider.isAttachedError = checkError
+}
+
+// IsAttached fails when armed, else asks the wrapped provider.
+func (ownedProvider *ownershipProvider) IsAttached(ctx context.Context, volumeName string) (bool, string, error) {
+	ownedProvider.mutex.Lock()
+	checkError := ownedProvider.isAttachedError
+	ownedProvider.mutex.Unlock()
+	if checkError != nil {
+		return false, "", checkError
+	}
+	return ownedProvider.StorageProvider.IsAttached(ctx, volumeName)
+}
+
 // detachCount returns how often DetachVolume was called for the volume.
 func (ownedProvider *ownershipProvider) detachCount(volumeName string) int {
 	ownedProvider.mutex.Lock()
@@ -186,7 +205,7 @@ func (ownedProvider *ownershipProvider) detachCount(volumeName string) int {
 
 // isAttachedToNode reports whether the provider still holds the volume attached to nodeID.
 func (ownedProvider *ownershipProvider) isAttachedToNode(volumeName string, nodeID string) bool {
-	attached, attachedNodeID, _ := ownedProvider.IsAttached(context.Background(), volumeName)
+	attached, attachedNodeID, _ := ownedProvider.StorageProvider.IsAttached(context.Background(), volumeName)
 	return attached && attachedNodeID == nodeID
 }
 

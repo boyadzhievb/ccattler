@@ -308,3 +308,51 @@ func TestAgentNeverReclaimsRecordOfAnotherNode(t *testing.T) {
 
 	assertWaitsNamingNode(t, fixture, ownedNode, ownershipFirstInstanceID, attachmentOtherNodeID)
 }
+
+// TestAgentLeavesStaleRecordWithoutConsumer: spec volume-attachment, "A stale record with no consumer on its
+// node is left alone" (user condition 4). The test plants the persisted state an older agent leaves: a
+// node-local volume with its data on node-1, `available` naming a stopped instance, or `attached` naming an
+// instance that is not placed. No instance on node-1 declares the volume; an instance on node-2 does. The agent
+// of node-1 starts a new process and runs several cycles, node-2's agent reconciles. Uncertain ownership
+// moves and discards nothing: every key of the record keeps its value, nothing writes it, node-1's provider
+// is never detached, node-2 starts nothing and names node-1.
+func TestAgentLeavesStaleRecordWithoutConsumer(t *testing.T) {
+	for _, testCase := range []struct {
+		name  string            // name of the subcase
+		plant map[string]string // plant is what the older agent left in the record
+	}{
+		{name: "available_naming_stopped", plant: map[string]string{
+			types.KeyObservedVolumeState(attachRepairVolumeName):    string(types.VolumeAvailable),
+			types.KeyObservedVolumeInstance(attachRepairVolumeName): ownershipStoppedInstanceID,
+		}},
+		{name: "attached_naming_unplaced", plant: map[string]string{
+			types.KeyObservedVolumeState(attachRepairVolumeName):    string(types.VolumeAttached),
+			types.KeyObservedVolumeInstance(attachRepairVolumeName): ownershipStoppedInstanceID,
+		}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newOwnershipFixture(t)
+			removePlacementOf(t, fixture.memoryStore, volumeGateNodeID, ownershipFirstInstanceID)
+			seedOwnershipInstance(t, fixture.memoryStore, ownershipOtherConsumerID, ownershipOtherService, attachmentOtherNodeID)
+			nodeN := newOwnershipNode(t, volumeGateNodeID, fixture.memoryStore, fixture.events, true)
+			nodeM := newOwnershipNode(t, attachmentOtherNodeID, fixture.memoryStore, fixture.events, true)
+			ensureDirectory(t, nodeN.directory())
+			plantRecordClaimedBy(t, fixture.memoryStore, types.VolumeAvailable, volumeGateNodeID, ownershipStoppedInstanceID,
+				nodeN.directory(), types.VolumeLocalityNode)
+			plantVolumeRecord(t, fixture.memoryStore, testCase.plant)
+			recordBefore := snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName)
+			nodeN.faultStore.resetWriteLog()
+
+			nodeN.runCycles(t, releaseCycleCount)
+			assertWaitsNamingNode(t, fixture, nodeM, ownershipOtherConsumerID, volumeGateNodeID)
+
+			assertVolumeRecordUnchanged(t, recordBefore, snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName))
+			if writes := nodeN.faultStore.writesTouchingVolume(attachRepairVolumeName); len(writes) != 0 {
+				t.Errorf("node-1 wrote to the record %d times, want 0: %v", len(writes), writes)
+			}
+			if detaches := nodeN.ownedProvider.detachCount(attachRepairVolumeName); detaches != 0 {
+				t.Errorf("node-1's provider DetachVolume called %d times, want 0", detaches)
+			}
+		})
+	}
+}

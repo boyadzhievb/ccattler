@@ -123,11 +123,12 @@ type volumeFaultStore struct {
 
 // loggedStoreWrite is one write the volumeFaultStore saw: its kind and the keys it touched.
 type loggedStoreWrite struct {
-	kind        string            // kind is "put", "delete" or "transaction".
-	keys        []string          // keys are the keys written (the success operations of a transaction).
-	compareKeys []string          // compareKeys are the keys a transaction compared.
-	outcome     string            // outcome of a transaction: "committed", "refused" or "error"; empty for other writes and before it ran.
-	puts        map[string]string // puts maps every put key of the write to its value (M326), so a test can tell what a write saved.
+	kind             string            // kind is "put", "delete" or "transaction".
+	keys             []string          // keys are the keys written (the success operations of a transaction).
+	compareKeys      []string          // compareKeys are the keys a transaction compared.
+	outcome          string            // outcome of a transaction: "committed", "refused" or "error"; empty for other writes and before it ran.
+	compareRevisions map[string]int64  // compareRevisions maps every compared key of a transaction to the revision it expected (M326 8.2).
+	puts             map[string]string // puts maps every put key of the write to its value (M326), so a test can tell what a write saved.
 }
 
 // failsRead reports whether a read of key (or prefix) is armed to fail.
@@ -302,8 +303,10 @@ func (faultStore *volumeFaultStore) Transaction(ctx context.Context, compares []
 			entry.puts[operation.Key] = string(operation.Value)
 		}
 	}
+	entry.compareRevisions = make(map[string]int64, len(compares))
 	for _, compare := range compares {
 		entry.compareKeys = append(entry.compareKeys, compare.Key)
+		entry.compareRevisions[compare.Key] = compare.Revision
 	}
 	logIndex := faultStore.logWrite(entry)
 	faultStore.mutex.Lock()
