@@ -2321,13 +2321,16 @@ Teardown of stale instance X on N:
     per exclusive V on N naming X, attached|detaching, in name order:
       consumer T on N (placed, has a container, declares V; lowest ID)
         → TXN(record + placement/node/N/T + desired/service/{svc}/volume/V): attached, T
-          (from detaching: provider AttachVolume first)
+          (from detaching: provider AttachVolume first; a refused hand-over undoes only an attach it made itself,
+          an IsAttached error counts as held)
       no consumer, attached   → TXN(record): detaching
       no consumer, detaching  → nothing
       refused or error        → stop the teardown, container kept; next cycle decides again
   3 remove the container (reports its error)
   4 per released V: container gone? → reread (detaching, N, X)? → provider DetachVolume
-      → TXN(record): available, DEL instance; any failure → stays detaching, pending
+      → TXN(record): available, DEL instance; any failure, a refused finalize included → stays detaching, pending
+        (dated by the cycle, not repeated in it); the sweep rereads the whole record and builds a new TXN, or ends the
+        release with no provider call and no write when the record names another owner or state
     shared: DEL attachment/N/X; provider detach when N has none left
   5 rest of the teardown
 

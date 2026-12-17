@@ -740,6 +740,28 @@ Rules for every test:
     - The comments, Flow 41 and design/storage.md agree with the code.
   - **Verify.** Lint, `go test ./...`, the etcd tier, `-race` on `./agent/`, and
     `openspec validate --strict`. Evidence goes to `/home/bozhan/ccattler-handoff/m326/rework-8.2/`.
+  - Evidence (lead-developer; tests commit 5ef3d1ee, fix and docs after it; logs in `/home/bozhan/ccattler-handoff/m326/rework-8.2/`). NOT ticked.
+    - **Before the fix** (`prefix-new-tests.log`, HEAD e5238716 plus the new tests): `TestAgentReleaseRefusedWhenRecordChanged/size_before_available`
+      FAILS on an assertion (volume_release_test.go:356, only the refused finalize exists, no later committed one);
+      `TestAgentRefusedHandOverUndoesOnlyItsOwnAttach/is_attached_fails` FAILS (:674 DetachVolume called 1 time, want 0; :677
+      provider not holding the volume). Guards, passing before: `held_before`, `not_held_before`,
+      `TestAgentHandOverRefusedWhenTargetChanged/mount_path_changed` (refused, record keeps the other writer's values, the
+      target neither stopped nor restarted), `before_detaching`, `before_available` (now also: no write and no DetachVolume
+      after the refusal).
+    - **G1 guard** `TestAgentLeavesStaleRecordWithoutConsumer` (both subcases, node-local data on node-1, planted records,
+      node-2's instance waits naming node-1) passes on base 14c693be (worktree with the test files and scaffolding only;
+      `g1-base-command.txt`, `g1-base-14c693be.log`) and on de73963d (`g1-de73963d.log`); worktrees removed with `git worktree remove`.
+    - **Fix:** agent/volume_release.go `finishExclusiveRelease`: a refused finalize calls `markReleasePending` and returns
+      (not clearing); the sweep of a later cycle rereads the record. agent/volume_attach.go `providerHoldsVolumeHere`: an
+      `IsAttached` error counts as held. Comments, CALL_GRAPH.md (refused finalize, undo, "moves" now "lives"), Flow 41 and
+      design/storage.md match. Specs: scenario "A key outside the ownership changes before the release is saved", an AND on
+      "The other instance stops qualifying before the commit" naming `TestAgentRefusedHandOverUndoesOnlyItsOwnAttach`, the
+      scenario "A stale record with no consumer on its node is left alone" and its SHALL sentence (the requirement text was
+      shortened to stay under the 500-character warning of `--strict`; meaning kept).
+    - **After the fix:** the new tests pass. `gofmt -l .` empty; `golangci-lint run ./...` and with `--build-tags etcd_integration`:
+      0 issues; `go test ./... -count=1`: 21 ok, 0 FAIL (`go-test-all.log`); `go test -tags etcd_integration -short` on agent, types,
+      controllers, store, integration: ok (`etcd-tier.log`); `go test -race ./agent/`: ok, 0 DATA RACE (`race-agent.log`);
+      `openspec validate volume-attachment-ownership --strict`: valid.
 - [ ] 8.3 Main-session check of the 8.2 rework, the same way as 8.1:
   - rerun the tests;
   - read the code against design.md "Recorded during apply" (8.1 decisions 1–3, both precision requirements);

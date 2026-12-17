@@ -222,8 +222,10 @@ func (nodeAgent *Agent) isContainerGone(ctx context.Context, instanceID string) 
 }
 
 // finishExclusiveRelease runs steps 4 to 6 of a release (M326 decision 6): a fresh read that must still say
-// detaching on this node naming the instance, the provider detach, and the finalize transaction. Any failure
-// leaves the record detaching and the volume pending; another owner of the record ends the release.
+// detaching on this node naming the instance, the provider detach, and the finalize transaction. Any failure,
+// a refused finalize included, leaves the record detaching and the volume pending (dated by the cycle, so it is
+// not repeated in the same cycle); a later sweep rereads the whole record. Another owner or state found by
+// that read ends the release with no provider call and no write.
 func (nodeAgent *Agent) finishExclusiveRelease(ctx context.Context, volumeName string, instanceID string) {
 	record, readError := types.ReadExclusiveVolumeRecord(ctx, nodeAgent.store, volumeName)
 	if readError != nil {
@@ -248,7 +250,12 @@ func (nodeAgent *Agent) finishExclusiveRelease(ctx context.Context, volumeName s
 		return
 	}
 	if !committed {
-		logging.Default().Info("the record changed during the release, another writer owns it now", "agent", nodeAgent.nodeID, "volume", volumeName)
+		// Any key of the record may have changed, not only the owner's (a resize, a snapshot name): the volume stays
+		// pending and a later cycle's sweep reads the whole record again and decides from it. Nothing is resent.
+		logging.Default().Info("the record changed before the release was saved, the sweep decides again from a fresh read",
+			"agent", nodeAgent.nodeID, "volume", volumeName)
+		nodeAgent.markReleasePending(volumeName)
+		return
 	}
 	nodeAgent.clearReleasePending(volumeName)
 }

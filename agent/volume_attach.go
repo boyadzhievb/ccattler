@@ -165,13 +165,15 @@ func (nodeAgent *Agent) attachAtProvider(ctx context.Context, volumeProvider sto
 }
 
 // providerHoldsVolumeHere reports whether the provider already has the volume attached to this node, which
-// an undo must not detach: another instance on this node mounts it.
+// an undo must not detach: another instance on this node may mount it. A provider that cannot answer
+// (IsAttached fails) counts as holding it, so nothing is undone on an unknown.
 func (nodeAgent *Agent) providerHoldsVolumeHere(ctx context.Context, volumeProvider storage.StorageProvider, volumeName string) bool {
 	attached, attachedNodeID, checkError := volumeProvider.IsAttached(ctx, volumeName)
-	return checkError == nil && attached && attachedNodeID == nodeAgent.nodeID
+	return checkError != nil || (attached && attachedNodeID == nodeAgent.nodeID)
 }
 
-// undoProviderAttach detaches a volume this attempt attached, unless the provider already held it here.
+// undoProviderAttach detaches a volume this attempt attached, unless the provider already held it here or
+// could not say (providerHoldsVolumeHere): it never detaches an attachment it did not acquire.
 func (nodeAgent *Agent) undoProviderAttach(ctx context.Context, volumeProvider storage.StorageProvider, volumeName string, providerHeldBefore bool) {
 	if providerHeldBefore {
 		return

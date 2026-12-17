@@ -72,7 +72,7 @@ executeReconciliationCycle
 │       │       │   (revision); read error → return, container untouched]
 │       │       ├── consumer found → handOverVolume: types.BuildVolumeHandOverTransaction → ONE Transaction (16 record keys +
 │       │       │   placement/node/{self}/{T} + declaration revision; put state attached, instance T); from detaching the provider
-│       │       │   AttachVolume first (error → markReleasePending); refused/error → undo provider attach, return (container kept)
+│       │       │   AttachVolume first (error → markReleasePending); refused/error → undoProviderAttach (only an attach this hand-over acquired; an IsAttached error counts as held, nothing undone), return (container kept)
 │       │       ├── none, state attached → types.BuildVolumeReleaseTransaction → ONE Transaction (put state detaching);
 │       │       │   refused/error → return (container kept)
 │       │       └── none, state detaching → nothing (a teardown entered again)
@@ -81,7 +81,8 @@ executeReconciliationCycle
 │       ├── volume step B (finishVolumeReleases, after the removal): container gone? (removal error nil and runtime Status
 │       │   ErrNotFound or not running; else markReleasePending) → exclusive: finishExclusiveRelease = fresh
 │       │   types.ReadExclusiveVolumeRecord (still detaching, this node, id) → provider DetachVolume → types.BuildVolumeReleaseFinalizeTransaction
-│       │   → ONE Transaction (16 record keys; put state available, DEL instance); failure → pending; shared → deleteSharedAttachment
+│       │   → ONE Transaction (16 record keys; put state available, DEL instance); refused → pending (dated by the cycle, not retried in it; a later sweep rereads the whole record and builds a new
+│       │   transaction, or ends with no write when the owner or state changed); error/other failure → pending; shared → deleteSharedAttachment
 │       │   (DEL attachment/{self}/{id}; provider DetachVolume when none left)
 │       ├── publishRemovedInstanceState: moved (placement/instance/{id} names another
 │       │   node, no controller_stopped = true) → markMovedInstancePending (TXN on node +
@@ -186,7 +187,7 @@ reconcileDesiredInstance(instanceInfo)
 │                   │   ├── types.BuildVolumeAttachTransaction → ONE Transaction: compares = 16 record keys at the read revision
 │                   │   │   (absent = 0) + placement/node/{self}/{id}; ops = record keys, locality, home_node (if absent), DEL migration_source
 │                   │   ├── error → return error (outcome unknown, no undo; next cycle rereads)
-│                   │   └── refused → undoProviderAttach (DetachVolume unless the provider already held it here), wait; retried next cycle
+│                   │   └── refused → undoProviderAttach (DetachVolume unless the provider already held it here; an IsAttached error counts as held), wait; retried next cycle
 │                   └── other state → wait, reason names the state
 │
 ├── (running branch of executeReconciliationCycle) repairRunningInstanceVolumeFacts(cycleView)  [M320, M326 decision 9; once per instance per process, volumeRepairsChecked]
@@ -402,7 +403,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `selectVolumeConsumer` | `releaseOrHandOverVolume`, `sweepVolumeRecord` |
 | `handOverVolume` | `releaseOrHandOverVolume`, `sweepVolumeRecord` (hand-over Transaction) |
 | `finishVolumeReleases` | `teardownStaleInstance` (volume step B, after the removal) |
-| `finishExclusiveRelease` | `finishVolumeReleases`, `sweepVolumeRecord` (fresh read, provider detach, finalize Transaction) |
+| `finishExclusiveRelease` | `finishVolumeReleases`, `sweepVolumeRecord` (fresh read, provider detach, finalize Transaction; a refused finalize stays pending) |
 | `deleteSharedAttachment` | `finishVolumeReleases`, `sweepVolumeRecord` |
 | `finishPendingVolumeReleases` | `executeReconciliationCycle` (after the stale loop; volume_sweep.go) |
 | `sweepVolumeRecord` | `finishPendingVolumeReleases` |
@@ -411,7 +412,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `isContainerGone` | `finishVolumeReleases` |
 | `types.BuildVolumeReleaseTransaction`, `types.BuildVolumeHandOverTransaction`, `types.BuildVolumeReleaseFinalizeTransaction` | `releaseOrHandOverVolume`, `handOverVolume`, `finishExclusiveRelease` |
 | `types.ReadVolumeRecords`, `types.ExclusiveVolumeRecord.AttachmentInstancesOnNode` | `planVolumeReleases`, `finishPendingVolumeReleases`, `sweepVolumeRecord` |
-| `types.WriteObservedVolume` | tests only: moves to `types/volumetest` (M326 task 5.1); no production caller |
+| `types.WriteObservedVolume` | tests only: it lives in `types/volumetest` (M326 task 5.1); no production caller |
 | `resolveVolumeMountsForSpec` | `reconcileDesiredInstance` (after buildRuntimeSpec; returns an error since M316) |
 | `lookupVolumeHostMountPath` | `resolveVolumeMountsForSpec` |
 | `runSingleController` | `Runner.Run` (goroutine per controller) |

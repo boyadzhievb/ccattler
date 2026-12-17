@@ -59,7 +59,10 @@ writer, the agent of the record's node, which writes it at the start of a
 release; the record then keeps `node` and `instance` until the container is
 gone and the provider detach succeeded, and other nodes wait. After a release
 the record is `available` with no `instance`, and `node`, `mount_path` and
-`home_node` are kept.
+`home_node` are kept. A refused final write (another key of the record changed,
+for example `size`) leaves the record `detaching`; a later cycle reads the whole
+record again and finishes the release from that read, or leaves it alone when the
+record names another owner.
 
 ### 2. StorageController (`controllers/storage.go`)
 

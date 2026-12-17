@@ -143,6 +143,19 @@ node.
 - Test: `TestAgentReleaseRefusedWhenRecordChanged/before_detaching`,
   `TestAgentReleaseRefusedWhenRecordChanged/before_available`
 
+#### Scenario: A key outside the ownership changes before the release is saved
+- **GIVEN** a release of A on node N whose container is gone and whose provider detach succeeded
+- **WHEN** another writer changes only a key that is not an ownership key, such as the volume's `size`, just before
+  the `available` write
+- **THEN** that write is refused, and no other write of `available` happens in the same cycle
+- **AND** a later cycle reads the whole record again and saves `available` with a new transaction that compares every
+  record key at its current revision, so nothing is resent
+- **AND** the record ends `available` with no instance, node, host path, home node and locality unchanged, and the
+  new size, and the provider no longer holds the volume
+- **AND** when the fresh record shows another owner or state, the release ends with no provider detach and no write
+  (`before_available`)
+- Test: `TestAgentReleaseRefusedWhenRecordChanged/size_before_available`
+
 #### Scenario: The store fails the release
 - **GIVEN** a record `attached` to node N naming A
 - **WHEN** the store fails the transaction that saves `detaching`
@@ -170,8 +183,11 @@ SHALL NOT be detached.
 - **WHEN** before the hand-over commits, in turn, C is placed on another node, and the declaration of V is deleted
 - **THEN** the hand-over is refused, the record keeps its values, and A's container is not removed in that cycle
 - **AND** the next cycle decides on fresh facts: with no instance left to take the volume, it releases it
+- **AND** a refused hand-over from `detaching` undoes only a provider attach it made itself: a volume the provider
+  already held on N stays held, and when the provider cannot say whether it held the volume, nothing is detached
 - Test: `TestAgentHandOverRefusedWhenTargetChanged/placement_moved`,
-  `TestAgentHandOverRefusedWhenTargetChanged/declaration_removed`
+  `TestAgentHandOverRefusedWhenTargetChanged/declaration_removed`,
+  `TestAgentRefusedHandOverUndoesOnlyItsOwnAttach`
 
 ### Requirement: The volumes to release are found from the volume records
 The agent SHALL find the volumes a stopping instance holds by reading the volume records in one read at one revision.
@@ -194,10 +210,10 @@ stop the teardown before the container is touched, and the next cycle SHALL retr
 - Test: `TestAgentVolumeReadFailureStopsTeardown`
 
 ### Requirement: An old record is reclaimed by the instance placed with its data
-An instance placed on this node that declares an exclusive volume SHALL claim a record showing the data on this node
-but naming no current claimant: `available` with node and host path here, or `attached` here naming an instance not
-placed on this node. A running instance SHALL do this once per agent process, without a restart. The agent SHALL NOT
-claim a record `attached` or `detaching` on another node.
+An instance placed on this node that declares an exclusive volume SHALL claim a record showing the data here but
+naming no current claimant: `available` with node and host path here, or `attached` here naming an instance not
+placed on this node. A running instance does this once per agent process, without a restart. The agent SHALL NOT
+claim a record on another node. With no such instance on the node, the record is left unchanged and not detached.
 
 #### Scenario: A running instance after an upgrade
 - **GIVEN** the persisted state an older agent leaves after a replacement, with B running on node N with V mounted,
@@ -217,6 +233,17 @@ claim a record `attached` or `detaching` on another node.
 - **WHEN** N's agent reconciles B
 - **THEN** it writes nothing to the record, the runtime's start is called zero times, and the reason names M
 - Test: `TestAgentNeverReclaimsRecordOfAnotherNode`
+
+#### Scenario: A stale record with no consumer on its node is left alone
+- **GIVEN** the persisted state an older agent leaves: a node-local volume with its data on node N, recorded
+  `available` naming a stopped instance, or `attached` naming an instance not placed on N; no instance on N declares
+  the volume, and an instance on node M does
+- **WHEN** N's agent starts a new process and runs several cycles, and M's agent reconciles
+- **THEN** every key of the record keeps its value, and no write touches it
+- **AND** N's provider is never detached
+- **AND** M starts nothing, and its reason names N
+- Test: `TestAgentLeavesStaleRecordWithoutConsumer/available_naming_stopped`,
+  `TestAgentLeavesStaleRecordWithoutConsumer/attached_naming_unplaced`
 
 #### Scenario: Two agents attempt the recovery
 - **GIVEN** the persisted state an older agent leaves after a replacement:
