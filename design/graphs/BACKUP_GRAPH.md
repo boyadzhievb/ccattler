@@ -24,7 +24,13 @@ Shared attach (Flow 14): when `SupportsSharedAttach()` is true every node
 attaches the volume and records its own
 `observed/volume/{name}/attachment/{node}/{instance}` fact; StorageController
 derives the state (see below). Agent side: CALL_GRAPH.md
-`ensureVolumesAttachedForInstance`.
+`ensureVolumesAttachedForInstance`. When an instance stops, the agent finds its
+attachment from the volume records and deletes it after the container is
+removed (`finishVolumeReleases`, M326); the node detaches when none is left.
+
+`DetachVolume` returns nil for a volume the provider does not hold for that
+node, in all three providers (local, NFS, simulator): the agent's release sweep
+repeats it after a restart (M326, Flow 41).
 
 ## SimulatorStorageProvider (storage/simulator.go)
 
@@ -103,7 +109,7 @@ StorageController.Reconcile(ctx, facts)              [controllers/storage.go:66]
 ├── reconcileMissingVolumeType                       [PUT observed/volume/{name}/type when desired type set and none recorded (apply race); conflicting type left alone]
 ├── reconcileVolumeResize                 :222       [PUT derived/volume/{name}/pending_resize]
 ├── reconcileVolumeReplication            :262
-├── reconcileVolumeMigration              :291       [exclusive only: node unreachable →
+├── reconcileVolumeMigration              :291       [exclusive only: state attached or detaching (M326), node unreachable →
 │                                                      state=migrating, pending_snapshot, DEL node/instance/mount_path;
 │                                                      M320 safeguard: node set, no home_node, locality ≠ network → skipped, stays attached]
 ├── reconcileSharedVolumeState            :341       [access=shared only, Flow 14; sole writer of state]

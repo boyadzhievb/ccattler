@@ -506,14 +506,22 @@ Rules for every test:
 
 ## 6. Storage controller and CLI (lead-developer; design.md decisions 10, 11)
 
-- [ ] 6.1 `reconcileVolumeMigration` accepts `detaching` like `attached`. Update BACKUP_GRAPH.md (migration line,
+- [x] 6.1 `reconcileVolumeMigration` accepts `detaching` like `attached`. Update BACKUP_GRAPH.md (migration line,
   `DetachVolume` note, shared-attach paragraph) and CONTROLLER_DATA_FLOW_GRAPH.md (storage read row, instance-gc
   entry). Verify:
   - `go test ./controllers/ ./integration/ -count=1` passes;
   - the 1.6 test passes, both subtests;
   - `TestVolumeForceDetachOnUnreachableNode` passes unchanged.
-- [ ] 6.2 `TestVolumeStatusShowsReleasedAndDetachingVolumes` passes. Change the renderer only if 1.7 failed on the
+  - Evidence (lead-developer): controllers/storage.go `reconcileVolumeMigration` accepts `detaching` like `attached`
+    (the home-node safeguard is unchanged). `go test ./controllers/ ./integration/ -count=1` passes;
+    `TestStorageControllerMigratesDetachingLikeAttached` (`network` and `no_home_node`) and
+    `TestVolumeForceDetachOnUnreachableNode` pass unchanged. BACKUP_GRAPH.md (migration line, `DetachVolume` nil-for-unheld
+    note, shared-attach paragraph) and CONTROLLER_DATA_FLOW_GRAPH.md (storage row, instance-gc: never writes
+    `observed/volume/`) updated.
+- [x] 6.2 `TestVolumeStatusShowsReleasedAndDetachingVolumes` passes. Change the renderer only if 1.7 failed on the
   base. Verify: `go test ./cmd/cca/ -count=1 -run TestVolumeStatus` passes.
+  - Evidence: 1.7 recorded the test passing on the base, so the renderer is unchanged. `go test ./cmd/cca/ -count=1 -run
+    TestVolumeStatus` passes.
 
 ## 7. Deploy check strict again (lead-developer, trial by the main session)
 

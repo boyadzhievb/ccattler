@@ -559,7 +559,7 @@ NetworkController.Reconcile(ctx, facts)                      :86
 See INSTANCE_LIFECYCLE_GRAPH.md §8 for full call tree.
 
 **Watch:** `observed/instance/`, `derived/instance/`, `effective/service/`, `placement/instance/`
-**Writes:** DELETE `observed/instance/{id}/*`, DELETE `derived/instance/{id}/*`, DELETE `network/allocation/{id}` (M267 3f B3), DELETE `placement/instance/{id}`, DELETE `placement/node/{nodeID}/{id}`
+**Writes:** DELETE `observed/instance/{id}/*`, DELETE `derived/instance/{id}/*`, DELETE `network/allocation/{id}` (M267 3f B3), DELETE `placement/instance/{id}`, DELETE `placement/node/{nodeID}/{id}`. Never writes `observed/volume/` (M326: its placement delete is what the agent's claim and hand-over compare)
 
 ---
 
@@ -631,7 +631,7 @@ SortControllersByDependency(controllers)                     :164
 | `network` | `network/vip/`, `network/dns/` |
 | `autoscale` | `intent/autoscaler/` |
 | `rollout` | `observed/instance/`, `derived/service/`, `desired/service/` |
-| `storage` | `observed/volume/`, `derived/volume/` |
+| `storage` | `observed/volume/`, `derived/volume/` (a `detaching` exclusive volume is migrated like an `attached` one, M326) |
 | `warm-zero` | `derived/service/` |
 | `init` | `derived/instance/` |
 | `eviction` | `derived/instance/`, `derived/node/` |

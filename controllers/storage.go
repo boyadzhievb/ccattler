@@ -314,7 +314,8 @@ func reconcileVolumeReplication(desiredVolumes map[string]desiredVolumeInfo, obs
 }
 
 // reconcileVolumeMigration returns changes that force-detach volumes currently
-// attached to unreachable nodes. The volume transitions to VolumeMigrating
+// attached, or detaching (M326: its release cannot finish on a lost node), to
+// unreachable nodes. The volume transitions to VolumeMigrating
 // state, records the original node as migration source, and clears node,
 // instance, and mount-path bindings. When a storage provider is available, a
 // pending snapshot operation is emitted — the actual snapshot executes
@@ -326,7 +327,7 @@ func (storageController *StorageController) reconcileVolumeMigration(_ context.C
 		if observedInfo.access == types.VolumeAccessShared {
 			continue
 		}
-		if observedInfo.state != types.VolumeAttached || observedInfo.node == "" {
+		if (observedInfo.state != types.VolumeAttached && observedInfo.state != types.VolumeDetaching) || observedInfo.node == "" {
 			continue
 		}
 		if observedInfo.homeNode == "" && !types.IsNetworkLocality(observedInfo.locality) {
