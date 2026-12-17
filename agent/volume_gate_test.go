@@ -17,6 +17,7 @@ import (
 	"github.com/boyadzhievb/ccattler/storage"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
+	"github.com/boyadzhievb/ccattler/types/volumetest"
 )
 
 const (
@@ -385,7 +386,7 @@ func seedVolumeGateInstance(t *testing.T, factStore store.StateStore, volumeName
 		if _, putError := factStore.Put(ctx, types.KeyDesiredServiceVolume(volumeGateServiceName, volumeName), []byte("/data/"+volumeName)); putError != nil {
 			t.Fatal(putError)
 		}
-		if writeError := types.WriteObservedVolume(ctx, factStore, types.Volume{Name: volumeName, Size: "1Gi", State: types.VolumeAvailable}); writeError != nil {
+		if writeError := volumetest.WriteObservedVolume(ctx, factStore, types.Volume{Name: volumeName, Size: "1Gi", State: types.VolumeAvailable}); writeError != nil {
 			t.Fatal(writeError)
 		}
 	}

@@ -485,49 +485,6 @@ func WriteDesiredVolumeReplicas(ctx context.Context, stateStore store.StateStore
 	return err
 }
 
-// WriteObservedVolume writes a volume's observed state as flat key-value pairs
-// under the observed/volume/ prefix, in one transaction without compares: every
-// key is saved or none (M320).
-func WriteObservedVolume(ctx context.Context, stateStore store.StateStore, volume Volume) error {
-	puts := []struct{ key, val string }{
-		{KeyObservedVolume(volume.Name), ""},
-		{KeyObservedVolumeState(volume.Name), string(volume.State)},
-		{KeyObservedVolumeSize(volume.Name), volume.Size},
-	}
-	if volume.Node != "" {
-		puts = append(puts, struct{ key, val string }{KeyObservedVolumeNode(volume.Name), volume.Node})
-	}
-	if volume.Instance != "" {
-		puts = append(puts, struct{ key, val string }{KeyObservedVolumeInstance(volume.Name), volume.Instance})
-	}
-	if volume.MountPath != "" {
-		puts = append(puts, struct{ key, val string }{KeyObservedVolumeMountPath(volume.Name), volume.MountPath})
-	}
-	if volume.MigrationSource != "" {
-		puts = append(puts, struct{ key, val string }{KeyObservedVolumeMigrationSource(volume.Name), volume.MigrationSource})
-	}
-	if volume.UsedBytes > 0 {
-		puts = append(puts, struct{ key, val string }{KeyObservedVolumeUsedBytes(volume.Name), fmt.Sprintf("%d", volume.UsedBytes)})
-	}
-	if volume.CapacityBytes > 0 {
-		puts = append(puts, struct{ key, val string }{KeyObservedVolumeCapacityBytes(volume.Name), fmt.Sprintf("%d", volume.CapacityBytes)})
-	}
-	if volume.ReplicaCount > 0 {
-		puts = append(puts, struct{ key, val string }{KeyObservedVolumeReplicaCount(volume.Name), strconv.Itoa(volume.ReplicaCount)})
-	}
-	if volume.ReplicaState != "" {
-		puts = append(puts, struct{ key, val string }{KeyObservedVolumeReplicaState(volume.Name), string(volume.ReplicaState)})
-	}
-	operations := make([]store.Op, 0, len(puts))
-	for _, putEntry := range puts {
-		operations = append(operations, store.Op{Type: store.OpPut, Key: putEntry.key, Value: []byte(putEntry.val)})
-	}
-	if _, transactionError := stateStore.Transaction(ctx, nil, operations, nil); transactionError != nil {
-		return fmt.Errorf("writing volume %s: %w", volume.Name, transactionError)
-	}
-	return nil
-}
-
 // ReadObservedVolume assembles a Volume struct by reading flat keys under
 // observed/volume/{name}/ from the fact store. Returns an error if the
 // volume's root marker key does not exist.

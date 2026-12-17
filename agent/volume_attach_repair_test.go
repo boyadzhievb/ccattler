@@ -14,6 +14,7 @@ import (
 	"github.com/boyadzhievb/ccattler/storage"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
+	"github.com/boyadzhievb/ccattler/types/volumetest"
 )
 
 const (
@@ -49,7 +50,7 @@ func newAttachRepairAgent(t *testing.T, factStore store.StateStore, gateRuntime 
 // attach leaves it: attached to this node and instance, no host path.
 func recordHalfWrittenAttachment(t *testing.T, factStore store.StateStore) {
 	t.Helper()
-	if writeError := types.WriteObservedVolume(context.Background(), factStore, types.Volume{
+	if writeError := volumetest.WriteObservedVolume(context.Background(), factStore, types.Volume{
 		Name: attachRepairVolumeName, Size: "1Gi", State: types.VolumeAttached,
 		Node: volumeGateNodeID, Instance: volumeGateInstanceID,
 	}); writeError != nil {

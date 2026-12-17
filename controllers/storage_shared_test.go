@@ -9,6 +9,7 @@ import (
 
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
+	"github.com/boyadzhievb/ccattler/types/volumetest"
 )
 
 // writeSharedVolumeFixture declares a shared volume with the given state and
@@ -17,7 +18,7 @@ func writeSharedVolumeFixture(t *testing.T, stateStore store.StateStore, volumeS
 	t.Helper()
 	ctx := context.Background()
 	types.WriteDesiredVolume(ctx, stateStore, "shared-data", "1Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{Name: "shared-data", Size: "1Gi", State: volumeState})
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{Name: "shared-data", Size: "1Gi", State: volumeState})
 	stateStore.Put(ctx, types.KeyObservedVolumeAccess("shared-data"), []byte(types.VolumeAccessShared))
 	for nodeID, instanceID := range attachments {
 		stateStore.Put(ctx, types.KeyObservedVolumeAttachment("shared-data", nodeID, instanceID), []byte("/mnt/nfs/shared-data"))

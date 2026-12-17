@@ -21,6 +21,7 @@ import (
 	"github.com/boyadzhievb/ccattler/storage"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
+	"github.com/boyadzhievb/ccattler/types/volumetest"
 )
 
 // delayedStartRuntime wraps a SimulatorRuntime but reports instances as not-running
@@ -611,7 +612,7 @@ func TestAgentAttachesVolumeBeforeStart(t *testing.T) {
 
 	factStore.Put(ctx, types.KeyDesiredServiceImage("postgres"), []byte("postgres:16"))
 	factStore.Put(ctx, types.KeyDesiredServiceVolume("postgres", "pgdata"), []byte("/var/lib/postgresql/data"))
-	types.WriteObservedVolume(ctx, factStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, factStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAvailable,
 	})
 	types.WriteInstance(ctx, factStore, types.Instance{ID: "vol-aaa", Service: "postgres", State: types.InstancePending})
@@ -666,7 +667,7 @@ func TestAgentDoesNotStartWhenVolumeUnavailable(t *testing.T) {
 
 	factStore.Put(ctx, types.KeyDesiredServiceImage("postgres"), []byte("postgres:16"))
 	factStore.Put(ctx, types.KeyDesiredServiceVolume("postgres", "pgdata"), []byte("/var/lib/postgresql/data"))
-	types.WriteObservedVolume(ctx, factStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, factStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAttached, Node: "node-2",
 	})
 	types.WriteInstance(ctx, factStore, types.Instance{ID: "vol-bbb", Service: "postgres", State: types.InstancePending})
@@ -700,7 +701,7 @@ func TestAgentDetachesVolumeOnStop(t *testing.T) {
 
 	factStore.Put(ctx, types.KeyDesiredServiceImage("postgres"), []byte("postgres:16"))
 	factStore.Put(ctx, types.KeyDesiredServiceVolume("postgres", "pgdata"), []byte("/var/lib/postgresql/data"))
-	types.WriteObservedVolume(ctx, factStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, factStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAvailable,
 	})
 	types.WriteInstance(ctx, factStore, types.Instance{ID: "vol-ccc", Service: "postgres", State: types.InstancePending})
@@ -748,7 +749,7 @@ func TestAgentSharedVolumePerInstanceAttachments(t *testing.T) {
 
 	factStore.Put(ctx, types.KeyDesiredServiceImage("whoami"), []byte("whoami:latest"))
 	factStore.Put(ctx, types.KeyDesiredServiceVolume("whoami", "shared-data"), []byte("/data"))
-	types.WriteObservedVolume(ctx, factStore, types.Volume{Name: "shared-data", Size: "1Gi", State: types.VolumeAvailable})
+	volumetest.WriteObservedVolume(ctx, factStore, types.Volume{Name: "shared-data", Size: "1Gi", State: types.VolumeAvailable})
 	for _, instanceID := range []string{"shared-1", "shared-2"} {
 		types.WriteInstance(ctx, factStore, types.Instance{ID: instanceID, Service: "whoami", State: types.InstancePending})
 		types.WritePlacement(ctx, factStore, types.Placement{InstanceID: instanceID, NodeID: "node-1"})
@@ -846,7 +847,7 @@ func TestAgentStartsWithSharedVolumeAttachedElsewhere(t *testing.T) {
 
 	factStore.Put(ctx, types.KeyDesiredServiceImage("whoami"), []byte("whoami:latest"))
 	factStore.Put(ctx, types.KeyDesiredServiceVolume("whoami", "shared-data"), []byte("/data"))
-	types.WriteObservedVolume(ctx, factStore, types.Volume{Name: "shared-data", Size: "1Gi", State: types.VolumeAttached})
+	volumetest.WriteObservedVolume(ctx, factStore, types.Volume{Name: "shared-data", Size: "1Gi", State: types.VolumeAttached})
 	factStore.Put(ctx, types.KeyObservedVolumeAccess("shared-data"), []byte(types.VolumeAccessShared))
 	otherNodeAttachmentKey := types.KeyObservedVolumeAttachment("shared-data", "node-2", "other-1")
 	factStore.Put(ctx, otherNodeAttachmentKey, []byte(otherNodeMountPath))
@@ -944,7 +945,7 @@ func TestAgentReattachesMigratingVolume(t *testing.T) {
 
 	factStore.Put(ctx, types.KeyDesiredServiceImage("postgres"), []byte("postgres:16"))
 	factStore.Put(ctx, types.KeyDesiredServiceVolume("postgres", "pgdata"), []byte("/var/lib/postgresql/data"))
-	types.WriteObservedVolume(ctx, factStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, factStore, types.Volume{
 		Name:            "pgdata",
 		Size:            "100Gi",
 		State:           types.VolumeMigrating,
@@ -999,7 +1000,7 @@ func TestAgentReportsVolumeUsage(t *testing.T) {
 
 	factStore.Put(ctx, types.KeyDesiredServiceImage("postgres"), []byte("postgres:16"))
 	factStore.Put(ctx, types.KeyDesiredServiceVolume("postgres", "pgdata"), []byte("/var/lib/postgresql/data"))
-	types.WriteObservedVolume(ctx, factStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, factStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAvailable,
 	})
 	types.WriteInstance(ctx, factStore, types.Instance{ID: "usage-aaa", Service: "postgres", State: types.InstancePending})
@@ -2548,7 +2549,7 @@ func startNodeLocalVolumeAgent(ctx context.Context, factStore store.StateStore, 
 
 	_, _ = factStore.Put(ctx, types.KeyDesiredServiceImage("postgres"), []byte("postgres:16"))
 	_, _ = factStore.Put(ctx, types.KeyDesiredServiceVolume("postgres", "pgdata"), []byte("/var/lib/postgresql/data"))
-	_ = types.WriteObservedVolume(ctx, factStore, types.Volume{Name: "pgdata", Size: "100Gi", State: types.VolumeAvailable})
+	_ = volumetest.WriteObservedVolume(ctx, factStore, types.Volume{Name: "pgdata", Size: "100Gi", State: types.VolumeAvailable})
 	_ = types.WriteInstance(ctx, factStore, types.Instance{ID: "vol-aaa", Service: "postgres", State: types.InstancePending})
 	_, _ = types.WritePlacement(ctx, factStore, types.Placement{InstanceID: "vol-aaa", NodeID: nodeID})
 	go nodeAgent.Run(ctx)

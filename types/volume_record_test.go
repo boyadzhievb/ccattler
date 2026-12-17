@@ -5,7 +5,6 @@ package types
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/boyadzhievb/ccattler/store"
@@ -13,32 +12,6 @@ import (
 
 // maxTransactionOperationsForTest is the operation limit of one store transaction (etcd's default).
 const maxTransactionOperationsForTest = 128
-
-// failingTransactionStore fails every Transaction, as a store outage would.
-type failingTransactionStore struct {
-	store.StateStore // StateStore serves every other call.
-}
-
-// Transaction always fails.
-func (failingTransactionStore) Transaction(context.Context, []store.Compare, []store.Op, []store.Op) (bool, error) {
-	return false, errors.New("store unavailable")
-}
-
-// TestWriteObservedVolumeFailedTransactionLeavesNoKey: a failed write saves no key of the record (M320 decision 9).
-func TestWriteObservedVolumeFailedTransactionLeavesNoKey(t *testing.T) {
-	memoryStore := store.NewMemoryStore()
-	defer memoryStore.Close()
-
-	writeError := WriteObservedVolume(context.Background(), failingTransactionStore{memoryStore},
-		Volume{Name: "data", Size: "1Gi", State: VolumeAvailable})
-
-	if writeError == nil {
-		t.Fatal("WriteObservedVolume returned no error for a failing transaction")
-	}
-	if facts, scanError := memoryStore.Scan(context.Background(), KeyObservedVolume("data")); scanError != nil || len(facts) != 0 {
-		t.Errorf("keys left behind = %v, %v, want none", facts, scanError)
-	}
-}
 
 // plantRecordKeys stores the given keys of volume "data".
 func plantRecordKeys(t *testing.T, stateStore store.StateStore, values map[string]string) {

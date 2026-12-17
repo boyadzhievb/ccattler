@@ -9,6 +9,7 @@ import (
 
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
+	"github.com/boyadzhievb/ccattler/types/volumetest"
 )
 
 // TestStorageControllerMigratesDetachingLikeAttached: spec volume-attachment, "The storage controller
@@ -21,7 +22,7 @@ func TestStorageControllerMigratesDetachingLikeAttached(t *testing.T) {
 		defer stateStore.Close()
 		ctx := context.Background()
 		types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
-		types.WriteObservedVolume(ctx, stateStore, types.Volume{
+		volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 			Name: "pgdata", Size: "100Gi", State: types.VolumeDetaching,
 			Node: "node-1", Instance: "aaa", MountPath: "/mnt/volumes/pgdata",
 		})
@@ -47,7 +48,7 @@ func TestStorageControllerMigratesDetachingLikeAttached(t *testing.T) {
 		defer stateStore.Close()
 		ctx := context.Background()
 		types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
-		types.WriteObservedVolume(ctx, stateStore, types.Volume{
+		volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 			Name: "pgdata", Size: "100Gi", State: types.VolumeDetaching,
 			Node: "node-1", Instance: "aaa", MountPath: "/mnt/volumes/pgdata",
 		})

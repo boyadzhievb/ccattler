@@ -13,6 +13,7 @@ import (
 	"github.com/boyadzhievb/ccattler/storage"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
+	"github.com/boyadzhievb/ccattler/types/volumetest"
 )
 
 // helperCollectStorageControllerChanges writes facts to a store, scans all
@@ -79,7 +80,7 @@ func TestStorageControllerDoesNotDuplicateExistingVolume(t *testing.T) {
 	ctx := context.Background()
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAvailable,
 	})
 
@@ -100,7 +101,7 @@ func TestStorageControllerForceDetachOnUnreachableNode(t *testing.T) {
 	ctx := context.Background()
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
 		Node: "node-1", Instance: "aaa", MountPath: "/mnt/volumes/pgdata",
 	})
@@ -136,7 +137,7 @@ func TestStorageControllerNoForceDetachOnAliveNode(t *testing.T) {
 	ctx := context.Background()
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
 		Node: "node-1", Instance: "aaa",
 	})
@@ -162,7 +163,7 @@ func TestStorageControllerCleansUpRemovedVolume(t *testing.T) {
 	defer stateStore.Close()
 	ctx := context.Background()
 
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAvailable,
 	})
 
@@ -190,7 +191,7 @@ func TestStorageControllerIdempotent(t *testing.T) {
 	ctx := context.Background()
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAvailable,
 	})
 	types.WriteNode(ctx, stateStore, types.Node{
@@ -270,7 +271,7 @@ func TestStorageControllerMigrationIdempotent(t *testing.T) {
 	ctx := context.Background()
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name:            "pgdata",
 		Size:            "100Gi",
 		State:           types.VolumeMigrating,
@@ -301,7 +302,7 @@ func TestStorageControllerMigrationCompletesOnReattach(t *testing.T) {
 	ctx := context.Background()
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name:     "pgdata",
 		Size:     "100Gi",
 		State:    types.VolumeAttached,
@@ -339,7 +340,7 @@ func TestStorageControllerSnapshotBeforeMigration(t *testing.T) {
 	storageController.SetStorageProvider(simulatorStorageProvider)
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
 		Node: "node-1", Instance: "aaa", MountPath: "/mnt/volumes/pgdata",
 	})
@@ -429,7 +430,7 @@ func TestStorageControllerNoSnapshotWithoutProvider(t *testing.T) {
 	ctx := context.Background()
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
 		Node: "node-1", Instance: "aaa",
 	})
@@ -466,7 +467,7 @@ func TestStorageControllerResizesVolume(t *testing.T) {
 	storageController.SetStorageProvider(simulatorStorageProvider)
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "200Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
 		Node: "node-1", Instance: "aaa",
 	})
@@ -539,7 +540,7 @@ func TestStorageControllerResizeNoOpWhenSameSize(t *testing.T) {
 	ctx := context.Background()
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
 		Node: "node-1", Instance: "aaa",
 	})
@@ -567,7 +568,7 @@ func TestStorageControllerReplicationInitialized(t *testing.T) {
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
 	types.WriteDesiredVolumeReplicas(ctx, stateStore, "pgdata", 3)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAvailable,
 	})
 
@@ -600,7 +601,7 @@ func TestStorageControllerReplicationNoOpWhenSynced(t *testing.T) {
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
 	types.WriteDesiredVolumeReplicas(ctx, stateStore, "pgdata", 3)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name:         "pgdata",
 		Size:         "100Gi",
 		State:        types.VolumeAvailable,
@@ -627,7 +628,7 @@ func TestStorageControllerReplicationScaleUp(t *testing.T) {
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
 	types.WriteDesiredVolumeReplicas(ctx, stateStore, "pgdata", 5)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name:         "pgdata",
 		Size:         "100Gi",
 		State:        types.VolumeAvailable,
@@ -653,7 +654,7 @@ func TestStorageControllerVolumeUsageCleanedOnRemoval(t *testing.T) {
 	defer stateStore.Close()
 	ctx := context.Background()
 
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name:          "pgdata",
 		Size:          "100Gi",
 		State:         types.VolumeAvailable,
@@ -695,7 +696,7 @@ func TestStorageControllerResizeRetryAfterProviderFailure(t *testing.T) {
 	storageController.SetStorageProvider(simulatorStorageProvider)
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "200Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
 		Node: "node-1", Instance: "aaa",
 	})
@@ -790,7 +791,7 @@ func TestStorageControllerSimultaneousResizeAndMigration(t *testing.T) {
 	storageController.SetStorageProvider(simulatorStorageProvider)
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "200Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
 		Node: "node-1", Instance: "aaa", MountPath: "/mnt/volumes/pgdata",
 	})
@@ -887,7 +888,7 @@ func TestStorageControllerCleanupDeletesDerivedKeys(testHandle *testing.T) {
 	defer stateStore.Close()
 	ctx := context.Background()
 
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 		Name:  "pgdata",
 		Size:  "100Gi",
 		State: types.VolumeAvailable,
@@ -955,7 +956,7 @@ func TestStorageControllerRecordsTypeMissedAtCreation(t *testing.T) {
 	ctx := context.Background()
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "10Gi", true)
-	types.WriteObservedVolume(ctx, stateStore, types.Volume{Name: "pgdata", Size: "10Gi", State: types.VolumeAvailable})
+	volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{Name: "pgdata", Size: "10Gi", State: types.VolumeAvailable})
 	_, _ = stateStore.Put(ctx, types.KeyDesiredVolumeType("pgdata"), []byte("local"))
 
 	changeMap := changesByKey(helperCollectStorageControllerChanges(t, stateStore))
@@ -1020,7 +1021,7 @@ func TestStorageControllerKeepsVolumeWithoutHomeNodeOnUnreachableNode(t *testing
 			defer stateStore.Close()
 			ctx := context.Background()
 			types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
-			types.WriteObservedVolume(ctx, stateStore, types.Volume{
+			volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
 				Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
 				Node: "node-1", Instance: "aaa", MountPath: "/mnt/volumes/pgdata",
 			})

@@ -483,7 +483,7 @@ Rules for every test:
 
 ## 5. `WriteObservedVolume` moves to test support (lead-developer; design.md decision 12)
 
-- [ ] 5.1 Move the function unchanged into the new package `types/volumetest`. Its package comment says only tests
+- [x] 5.1 Move the function unchanged into the new package `types/volumetest`. Its package comment says only tests
   import it.
   - Move its test `TestWriteObservedVolumeFailedTransactionLeavesNoKey` with it.
   - Move the `types` tests that call it to `package types_test` files.
@@ -496,6 +496,13 @@ Rules for every test:
   - `go vet ./...` reports no import cycle;
   - `TestObservedVolumeRoundTrip` passes, reading through `types.ReadObservedVolume` what the helper wrote;
   - `go test ./types/... ./agent/ ./controllers/ -count=1` passes.
+  - Evidence (lead-developer): types/volumetest/volumetest.go (the function, unchanged, with `types.` qualifiers) and
+    volumetest_test.go (`TestWriteObservedVolumeFailedTransactionLeavesNoKey`); types/observed_volume_test.go
+    (`package types_test`: `TestObservedVolumeRoundTrip`, `TestListObservedVolumes`,
+    `TestDeleteObservedVolumeRemovesAllFacts`, `TestSharedVolumeAttachmentsRoundTrip`, all through the helper and the
+    production reader). `go list -deps ./cmd/... | grep types/volumetest` prints nothing; the non-test grep finds only the
+    helper itself; `go vet ./...` reports no import cycle; `go test ./types/... ./agent/` pass. `./controllers/` passes except
+    `TestStorageControllerMigratesDetachingLikeAttached/network`, which is task 6.1.
 
 ## 6. Storage controller and CLI (lead-developer; design.md decisions 10, 11)
 
