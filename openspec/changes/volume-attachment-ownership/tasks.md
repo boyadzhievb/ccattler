@@ -45,7 +45,7 @@ Rules for every test:
 
 ## 1. Tests first, recorded failing (lead-developer)
 
-- [ ] 1.1 Scaffolding without behaviour, so the group 1 tests compile on the base:
+- [x] 1.1 Scaffolding without behaviour, so the group 1 tests compile on the base:
   - in `types`, the constant `VolumeDetaching` and the accessor `ExclusiveVolumeRecord.Instance()`;
   - in `agent` test helpers:
     - a runtime fake whose `Status` and `Remove` results a test sets;
@@ -53,7 +53,21 @@ Rules for every test:
     - `volumeFaultStore`'s hold and fault hooks for the scan of `observed/volume/` and for each transaction.
   - Verify: `go build ./... && go vet ./agent/ ./types/` passes, and no production function calls the new constant
     or accessor yet.
-- [ ] 1.2 Release and hand-over tests, from the five spec requirements on stopping, release, hand-over and discovery:
+  - Evidence (lead-developer, commit 6b3de2ec): `go build ./... && go vet ./...` pass; the constant and the accessor
+    appear outside `_test.go` files only at their definitions (types/state.go, types/volume_record.go). Deviations,
+    for the main session's check:
+    - The `Runtime` interface has no `Remove`; the container removal is `Stop`. `ownershipRuntime`
+      (agent/volume_ownership_helpers_test.go) can make the `Stop` of an instance fail and leave the container
+      running (`failStopOf`), and reports each stop (`setOnStop`, event log). A `Status` override is not built: no
+      spec test needs it, since the failing stop already leaves `Status` running.
+    - `ownershipProvider` fails `DetachVolume` and `AttachVolume` and counts both per volume. `volumeFaultStore`
+      gains `setBeforeOneRevisionScan` (fault or hold; used as a fault by `TestAgentVolumeReadFailureStopsTeardown`)
+      and the `puts` of every logged write. No group 1 test holds a scan; the transaction hold is the existing
+      `commitBarrier`.
+    - `failReadsUnder("observed/volume/")` is not used for the read-failure test: on the base it makes the old
+      `detachVolumesForInstance` dereference a nil fact (agent/agent.go:2016), a panic instead of an assertion. The
+      scan hook fails only the one-revision scans, which is what the new teardown reads with.
+- [x] 1.2 Release and hand-over tests, from the five spec requirements on stopping, release, hand-over and discovery:
   - `TestAgentStoppedInstanceCannotReleaseOthersAttachment` (`other_instance`, `other_node`, `no_instance`)
   - `TestAgentReleaseDetachesAfterContainerStops`
   - `TestAgentReleaseRetriedAfterProviderDetachFails`
@@ -71,7 +85,36 @@ Rules for every test:
   node's agent, reconciling meanwhile, asserts zero `Start` calls and an unchanged record.
 
   Verify: run on the base. Each fails on an assertion, not on compilation or a panic. Record the failure lines.
-- [ ] 1.3 Start and claim tests:
+
+  Evidence (commit 6b3de2ec; agent/volume_release_test.go, agent/volume_ownership_helpers_test.go). The base is a
+  worktree of 14c693be plus only the group 1 test files and the two types scaffolding files (production code
+  untouched). Command: `go test -count=1 -run '<the group 1 agent test names>' ./agent/` there
+  (`/home/bozhan/ccattler-handoff/m326/group1/base-agent-command.txt`). Output: `base-agent-plain.log`; the first
+  failing assertion of every test: `base-first-failing-assertions.txt`, same directory. All 11 tests and every
+  subtest fail on an assertion, none on a panic:
+  - `TestAgentStoppedInstanceCannotReleaseOthersAttachment/{other_instance,other_node,no_instance}`: the record
+    is changed by the unconditional `available` write (volume_release_test.go:79).
+  - `TestAgentReleaseDetachesAfterContainerStops`: :111, the detach comes before the stop.
+  - `TestAgentReleaseRetriedAfterProviderDetachFails`: :173, state `available`, want `detaching`.
+  - `TestAgentFinishesInterruptedReleaseAfterRestart/{before_provider_detach,after_provider_detach}`: :199, the
+    reason on node-2 does not name node-1 (the base says `no usable state ("detaching")`); the later assertions of
+    the same subtests fail too (record still `detaching`, no provider detach, node-2 never starts).
+    `consumer_running`: :241, state `detaching`, want `attached`.
+  - `TestAgentKeepsDetachingWhileContainerRuns`: :284, state `available`, want `detaching`.
+  - `TestAgentReleaseRefusedWhenRecordChanged/before_detaching`: :328, the release never wrote `detaching`.
+    `before_available`: :332, the other writer's values were overwritten.
+  - `TestAgentReleaseTransactionFailureStopsTeardown`: :351, Stop called once in the first cycle, want 0.
+  - `TestAgentHandsOverAttachmentToInstanceOnSameNode`: :387, instance `gate-1`, want `gate-3`.
+  - `TestAgentHandOverRefusedWhenTargetChanged/{placement_moved,declaration_removed}`: :431, no hand-over attempted.
+  - `TestAgentReleaseFindsVolumesWithoutInstanceServiceKey`: :490, state `attached`, want `available`.
+  - `TestAgentVolumeReadFailureStopsTeardown`: :517, Stop called once while the records cannot be read, want 0.
+
+  Notes: a restart case builds a new agent with a fresh provider on the same store (`startAgentProcess`).
+  `before_provider_detach` makes that provider still hold the volume attached to node-1, `after_provider_detach`
+  holds it unattached. Node-2's agent runs while node-1 is down and asserts an unchanged record, zero Start and a
+  reason naming node-1. The compare of the state key by the final write is asserted from the write log. The
+  restart and `consumer_running` records are planted, and the doc comments say so.
+- [x] 1.3 Start and claim tests:
   - `TestAgentReplacementClaimsAttachmentBeforeOldStops`;
   - `TestAgentClaimRetriesAfterConflict`;
   - `TestAgentStartClaimsDetachingRecordOnSameNode`;
@@ -89,6 +132,21 @@ Rules for every test:
   - The base-compat subtest is copied into a worktree of 14c693be (`git worktree add`) and run there. It passes:
     the record is unchanged and `Start` is called zero times.
   - Record all three results with their commands.
+  - Evidence (commit 6b3de2ec; agent/volume_claim_test.go; base worktree and logs as in 1.2):
+    - Fail on the base, on an assertion: `TestAgentReplacementClaimsAttachmentBeforeOldStops`
+      (volume_claim_test.go:48, no write to the record, want one transaction); `TestAgentClaimRetriesAfterConflict`
+      (:84, the replacement started without a claim); `TestAgentStartClaimsDetachingRecordOnSameNode` (:115, never
+      started); `TestAgentCreatesVolumeDirectoryOnlyOnFirstProvisioning/missing` (:155, the directory was created)
+      and `/different_path` (:173, the record was rewritten with the new path).
+    - Pass on the base, as the task says: `.../first_provisioning`, and `TestAgentWaitsOnUnknownVolumeState/unknown`
+      and `/detaching_other_node` (literal state values only).
+    - Base-compat fixture, run on a pure worktree of 14c693be (`git worktree add <scratchpad>/m326-base-pure
+      14c693be`, the `.go.txt` copied to `agent/volume_unknown_state_base_test.go`, nothing else changed):
+      `go test -count=1 -v -run 'TestAgentWaitsOnUnknownVolumeState/detaching_released_agent_own_node' ./agent/`
+      printed `--- PASS: TestAgentWaitsOnUnknownVolumeState/detaching_released_agent_own_node` and `ok
+      github.com/boyadzhievb/ccattler/agent 0.010s`; the agent's log shows the reason `volume data has no usable
+      state ("detaching")`. Log `base-compat-run.log` and command `base-compat-command.txt` in
+      `/home/bozhan/ccattler-handoff/m326/group1/`.
 - [ ] 1.4 Reclaim tests:
   - `TestAgentReclaimsLegacyRecordOfRunningInstance` (`available_naming_stopped`, `attached_naming_unplaced`);
   - `TestAgentNeverReclaimsRecordOfAnotherNode`;
@@ -101,21 +159,53 @@ Rules for every test:
     run.
   - `TestAgentNeverReclaimsRecordOfAnotherNode` passes on the base. Record that as the guard it is.
   - `-race` on the plain run reports no data race.
-- [ ] 1.5 Persistent-volumes tests:
+  - Evidence (commit 6b3de2ec; agent/volume_reclaim_test.go). NOT ticked: one verify condition cannot be met, see
+    the first item. The remaining conditions are met.
+    - **Spec problem: `TestAgentConcurrentReclaimOneWins` passes on the base.** It passes in the plain run (memory
+      store, the three release orders, also under `-race`) and in the `etcd_integration` run (memory and etcd,
+      ETCD_BIN as given); logs `base-agent-concurrent-race.log` and `base-agent-concurrent-etcd.log` in
+      `/home/bozhan/ccattler-handoff/m326/group1/`. The scenario as written (a network-backed volume `available`
+      naming a stopped instance, instances of two services on nodes A and B that both read and then commit) is the
+      start path that M320's transaction already makes safe: one commit, and the loser undoes its provider attach
+      and names the winner. A race between two reclaims of running instances cannot be built from the scenario:
+      design.md decision 9 and the requirement "An old record is reclaimed by the instance placed with its data" let
+      only the agent of the record's own node reclaim, never a record of another node or one without a node, so two
+      agents never both attempt the commit. The test is kept as written and is a guard. Needs a decision: change the
+      scenario or accept it as a guard. Not worked around.
+    - `TestAgentReclaimsLegacyRecordOfRunningInstance/{available_naming_stopped,attached_naming_unplaced}` fail on
+      the base on an assertion (volume_reclaim_test.go:204: state `available`, want `attached`; instance `gate-0`,
+      want `gate-1`).
+    - `TestAgentNeverReclaimsRecordOfAnotherNode` passes on the base: a guard (the base reason names node-2).
+    - `go test -count=1 -race ./agent/` on commit 6b3de2ec: no `DATA RACE` report; the only failures are the tests
+      recorded failing here and in 1.2 and 1.3.
+- [x] 1.5 Persistent-volumes tests:
   - `TestAgentTwoInstancesOnOneNodeMountExclusiveVolume`;
   - `TestAgentExclusiveVolumeAttachesOnOneNodeOnly`, on the simulator provider, one provider per agent, in both
     orders and concurrently.
 
   Verify: run on the base. Record which fail and which pass. The base already allows two instances on one node and
   keeps a second node out through M320's transaction, so a pass there is expected and recorded as a guard.
-- [ ] 1.6 Storage controller: `TestStorageControllerMigratesDetachingLikeAttached` (`network`, `no_home_node`).
+  - Evidence (commit 6b3de2ec; agent/volume_exclusive_node_test.go; base worktree as in 1.2): both pass on the
+    base, as expected: guards. `TestAgentTwoInstancesOnOneNodeMountExclusiveVolume` (local-path, two services) and
+    `TestAgentExclusiveVolumeAttachesOnOneNodeOnly/{first,second,together}` (simulator provider, one per agent;
+    `together` holds both attach commits at a barrier until both agents have read, then releases both). They run
+    under `-race` without a report.
+- [x] 1.6 Storage controller: `TestStorageControllerMigratesDetachingLikeAttached` (`network`, `no_home_node`).
   Verify: `network` fails on the base (no migration of `detaching`), and `no_home_node` passes there (M320's
   safeguard). Record both.
-- [ ] 1.7 CLI: `TestVolumeStatusShowsReleasedAndDetachingVolumes` in `cmd/cca`. Verify: run on the base and record
+  - Evidence (commit 6b3de2ec; controllers/storage_detaching_test.go): on the base worktree, `go test -count=1 -run
+    TestStorageControllerMigratesDetachingLikeAttached ./controllers/` (log `base-controllers.log`): `network`
+    FAILS on an assertion (storage_detaching_test.go:34, state change "", want "migrating"); `no_home_node` PASSES
+    (M320's safeguard).
+- [x] 1.7 CLI: `TestVolumeStatusShowsReleasedAndDetachingVolumes` in `cmd/cca`. Verify: run on the base and record
   the result.
   - The text renderer already prints `-` for an empty instance, so this may pass on the base. If it does, record it
     as a guard.
-- [ ] 1.8 Changed existing tests:
+  - Evidence (commit 6b3de2ec; cmd/cca/volume_released_status_test.go): on the base worktree, `go test -count=1 -v
+    -run TestVolumeStatusShowsReleasedAndDetachingVolumes ./cmd/cca/` PASSES (log `base-cli.log`): a guard. The
+    text renderer prints `instance=-` and the JSON entry omits an empty instance. Task 6.2 needs no renderer
+    change.
+- [x] 1.8 Changed existing tests:
   - `TestAgentNodeLocalAttachFollowsDataNode/data_here` creates the volume's directory in its setup (MODIFIED
     requirement).
   - `TestAgentDetachSavesRecordInOneTransaction` is deleted, with its REMOVED requirement (user decision D2). This
@@ -123,6 +213,8 @@ Rules for every test:
 
   Verify: `go test -count=1 -run TestAgentNodeLocalAttachFollowsDataNode ./agent/` passes on the base, and
   `grep -rn TestAgentDetachSavesRecordInOneTransaction --include=*.go .` finds nothing.
+  - Evidence (commit 6b3de2ec): the command passes on the base worktree (with the changed test) and on the
+    hand-back commit; the grep finds nothing. `isDetachCommit`, a helper only that test used, was removed with it.
 - [ ] 1.9 Main-session check of group 1 (verification after a hand-back):
   - a scratchpad script reruns every group 1 test on the base and on the hand-back commit;
   - each test's GIVEN, WHEN and THEN is compared with its spec scenario;
