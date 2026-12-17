@@ -936,7 +936,7 @@ Rules for every test:
       - `executeReconciliationCycle` is 120 lines, but it was already 117 at the base.
   - User decisions 2026-12-17: one consolidated rework of all three, with option (a) for finding 2. Recorded in
     design.md "Patterns review 9.3, user decisions". Tasks 9.4–9.6.
-- [ ] 9.4 Patterns rework round (lead developer), test-first. Each new test runs before its fix and is recorded
+- [x] 9.4 Patterns rework round (lead developer), test-first. Each new test runs before its fix and is recorded
   failing; the specs do not change.
   - **Finding 1:**
     - A regression test from the reviewer's 20-cycle probe (`patterns-9.3/probe_test.go.txt`), following the
@@ -956,6 +956,30 @@ Rules for every test:
   - **Low:** the CALL_GRAPH.md teardown order, graph only.
   - Verify: gofmt; golangci-lint plain and with `etcd_integration`; `go test ./...`; the etcd tier on the changed
     packages; `-race` on agent; `openspec validate --strict`.
+  - Evidence (lead-developer; logs in `/home/bozhan/ccattler-handoff/m326/rework-9.4/`):
+    - **Finding 1.** Test `TestAgentSharedVolumePendingEntryClearsWhileAnotherInstanceUsesIt` (agent/volume_sweep_test.go),
+      committed alone as 2846ee62. It drives X's removal through real cycles (NFS provider wrapped for DetachVolume counts;
+      a fault on the node's attachment scan only, cleared after the cycle). Failing before the fix
+      (`finding1-before-fix.log`): "the volume is still pending after 20 healthy cycles" (volume_sweep_test.go:99) and
+      "full reads of observed/volume/ after the heal = 20, want at most 1" (:108). Fix in agent/volume_sweep.go
+      `sweepVolumeRecord`: an attachment of a placed or running instance no longer sets `open`; only an attachment the sweep
+      deletes or defers in this cycle does. Passes after (`finding1-after-fix.log`): entry cleared, Y's attachment kept,
+      DetachVolume 0 times, at most one full read. The exclusive path and the pending state are unchanged; Flow 41,
+      storage.md and the graph already described the prune compatibly (CALL_GRAPH.md gets one added sentence).
+    - **Finding 2.** types/volumetest/volumetest_guard_test.go (plain tier): `TestNoProductionFileImportsVolumetest`
+      (go/parser ImportsOnly over every non-test file outside the package), `TestNoReleaseExecutableDependsOnVolumetest`
+      (`go list -deps [-tags T] <target>` for each `go build` line of release.yml: ./cmd/cca plain, cloudprovider, ebpf, and
+      ./cmd/k8s-to-cca) and `TestParseReleaseBuildTargetsRejectsWhatItCannotRead` (an unreadable build line or none fails).
+      Planted violations, never committed and removed: a blank import in a scratch package fails the first test
+      (`planted-1-only-production-import.log`); one in controllers/zz_plant.go fails the first test and the second for
+      ./cmd/cca with no tag, cloudprovider and ebpf (`planted-2-release-dependency.log`). Documented in
+      design/Anti-pattern.md "No Dead Code" (exception, three conditions, guard names, package list), design/TESTING.md (new
+      row) and the volumetest package comment.
+    - **Low.** CALL_GRAPH.md removal line no longer lists instance data; `removeInstanceDataIfSupported` follows volume
+      step B. INSTANCE_LIFECYCLE_GRAPH.md already had that order.
+    - **Checks.** gofmt clean; `golangci-lint run ./...` and with `--build-tags etcd_integration`: 0 issues;
+      `go test ./... -count=1`: 21 ok, 0 FAIL; `-tags etcd_integration -short` on agent and types: ok; `go test -race ./agent/`:
+      ok, 0 DATA RACE; `openspec validate volume-attachment-ownership --strict`: valid.
 - [ ] 9.5 Main-session check of the 9.4 rework, the same way as 8.3:
   - the regression test fails on the commit before the fix and passes after it;
   - the second instance's attachment is preserved, and the provider never detaches it;

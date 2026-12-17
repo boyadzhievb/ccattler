@@ -5,7 +5,9 @@
 // transaction, which no production code does since M326 (every production write
 // of a record is a conditional transaction, types/volume_record.go). Only tests
 // import it, as only tests import store/etcdtest; production builds never link it
-// (go list -deps ./cmd/... shows no types/volumetest).
+// (go list -deps ./cmd/... shows no types/volumetest). It is untagged on purpose, so that
+// its importers stay in the ordinary `go test ./...` run; volumetest_guard_test.go enforces
+// that no production file imports it and no release executable depends on it.
 package volumetest
 
 import (

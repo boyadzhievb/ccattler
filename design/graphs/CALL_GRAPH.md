@@ -77,13 +77,14 @@ executeReconciliationCycle
 │       │       │   refused/error → return (container kept)
 │       │       └── none, state detaching → nothing (a teardown entered again)
 │       ├── instanceFactWriter.deleteUnlessPlacedElsewhere(pull-status)  (kept while placed on another node: keyed by ID, B2)
-│       ├── then remove (token, removeContainer = hook/stop, returns its error; instance data)
+│       ├── then remove (token, removeContainer = hook/stop, returns its error)
 │       ├── volume step B (finishVolumeReleases, after the removal): container gone? (removal error nil and runtime Status
 │       │   ErrNotFound or not running; else markReleasePending) → exclusive: finishExclusiveRelease = fresh
 │       │   types.ReadExclusiveVolumeRecord (still detaching, this node, id) → provider DetachVolume → types.BuildVolumeReleaseFinalizeTransaction
 │       │   → ONE Transaction (16 record keys; put state available, DEL instance); refused → pending (dated by the cycle, not retried in it; a later sweep rereads the whole record and builds a new
 │       │   transaction, or ends with no write when the owner or state changed); error/other failure → pending; shared → deleteSharedAttachment
 │       │   (DEL attachment/{self}/{id}; provider DetachVolume when none left)
+│       ├── removeInstanceDataIfSupported  (after volume step B, agent.go)
 │       ├── publishRemovedInstanceState: moved (placement/instance/{id} names another
 │       │   node, no controller_stopped = true) → markMovedInstancePending (TXN on node +
 │       │   state revisions: state = pending, readiness deleted, only while node = this
@@ -97,6 +98,8 @@ executeReconciliationCycle
 │   ├── types.ReadVolumeRecords                  [ONE ScanPrefixesAtOneRevision of observed/volume/; error → retry next cycle]
 │   └── per record: detaching on this node naming Y without a container → consumer (selectVolumeConsumer) → handOverVolume,
 │       else finishExclusiveRelease; shared attachment/{self}/{Y} with Y neither placed nor with a container → deleteSharedAttachment
+│       pending entry pruned (earlier cycle) unless the sweep deleted or deferred an attachment or a detaching release of this node in this
+│       cycle; an attachment of a placed or running instance is no pending work (M326 9.3 decision 1)
 │
 ├── sweepSecretMaterial                          [M174: remove tmpfs material of instances neither placed nor running]
 │

@@ -55,13 +55,18 @@ func (nodeAgent *Agent) finishPendingVolumeReleases(ctx context.Context, view cy
 }
 
 // sweepVolumeRecord finishes what one record needs from this node's sweep. It returns true when the record
-// still has a release or an attachment of this node that the sweep looked at, so its pending entry stays.
+// still has teardown work of this node that the sweep acted on or deferred in this cycle: a shared attachment it
+// deleted or left to the next cycle, or a detaching exclusive release. An attachment of an instance that is placed
+// here or has a container is no pending work (another instance using the volume), so it keeps no entry.
 func (nodeAgent *Agent) sweepVolumeRecord(ctx context.Context, record *types.ExclusiveVolumeRecord, view cycleView) bool {
 	volumeName := record.VolumeName
 	open := false
 	for _, instanceID := range record.AttachmentInstancesOnNode(nodeAgent.nodeID) {
+		if view.isPlaced(instanceID) || view.hasContainer(instanceID) {
+			continue
+		}
 		open = true
-		if view.isPlaced(instanceID) || view.hasContainer(instanceID) || nodeAgent.releasedThisCycle(volumeName) {
+		if nodeAgent.releasedThisCycle(volumeName) {
 			continue
 		}
 		nodeAgent.deleteSharedAttachment(ctx, volumeName, instanceID)

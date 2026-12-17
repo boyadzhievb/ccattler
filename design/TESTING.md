@@ -19,6 +19,7 @@ go run ./cmd/cca/ readiness            # test suite across 16 areas, readiness r
 |-------|-------|---------|
 | Unit | `*_test.go` next to the code | `test.yml` on every push and pull request (`go test -race -short ./...`) |
 | Unit with the etcd tier (contract suites against a real etcd, etcd-only tests) | `*_test.go` with `//go:build etcd_integration`; harness `store/etcdtest` | `test.yml` `test` job: installs pinned etcd v3.5.16, runs `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...` (a superset of the row above); `lint` job also runs `golangci-lint run --build-tags etcd_integration` |
+| Unit with an untagged test-support package (M326: `types/volumetest`, which writes a whole volume record for tests) | `*_test.go`; the package carries no build tag so its importers stay in `go test ./...` | `test.yml`; the guard `types/volumetest/volumetest_guard_test.go` fails when a production file imports the package or a release executable (the `go build` lines of `release.yml`, tags included) depends on it; exception text: design/Anti-pattern.md "No Dead Code" |
 | Integration (simulated runtime, in-memory store) | `integration/` | `test.yml`; auth and security subsets also in `auth-test.yml`, `security-test.yml` |
 | Chaos (failure injection, convergence) | `chaos/`, `cca chaos`, `cca benchmark` | `test.yml` (unit tests); commands run by hand |
 | E2E on the LAN VM cluster | `test/e2e/cluster_test.sh --env lan` (includes `gate_tls_checks.sh`) | `e2e.yml` (runner label `e2e`), manual dispatch |

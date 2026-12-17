@@ -15,6 +15,18 @@ harness) may be an importable package without a production caller, only when all
 - ordinary production builds exclude it (`go build ./...` and the release builds never compile it);
 - the tagged CI job exercises it (`test.yml` `test` job runs `-tags etcd_integration`).
 
+**Exception: untagged test-support packages** (M326, approved by the user 2026-12-17). A test-support package whose
+importers must stay in the ordinary `go test ./...` run cannot carry a build tag: the tag would pass to its importers
+and drop their tests from that run (`types/volumetest` is imported by `agent/agent_test.go`). It may be untagged only
+when all three conditions hold:
+- only `_test.go` files import it, and no production Go file does;
+- no release executable's dependency graph contains it (`go build ./...` compiling the package alone does not count);
+- an automated test in the plain `go test ./...` tier enforces both: `TestNoProductionFileImportsVolumetest` and
+  `TestNoReleaseExecutableDependsOnVolumetest` (types/volumetest/volumetest_guard_test.go). The second reads the
+  `go build` targets and tags of `.github/workflows/release.yml` and fails when a line cannot be parsed or none is found.
+
+Packages under this exception today: `types/volumetest`. A new one is added here and to that guard, or it is tagged.
+
 The patterns review checks each condition for any such package.
 
 ## No Magic Numbers
