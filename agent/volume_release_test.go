@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/boyadzhievb/ccattler/storage"
@@ -251,20 +250,28 @@ func TestAgentFinishesInterruptedReleaseAfterRestart(t *testing.T) {
 	})
 }
 
-// assertFinalizeComparesRecord fails unless the committed transaction that saved available compared the
-// volume's state key: the final write is conditional on the record still matching.
+// assertFinalizeComparesRecord fails unless the committed transaction that saved available compared every key
+// of the volume's record (types.ExclusiveVolumeRecordKeys): the final write is conditional on the whole record
+// still matching. A plain put of available, or a partial compare, fails it.
 func assertFinalizeComparesRecord(t *testing.T, faultStore *volumeFaultStore) {
 	t.Helper()
 	for _, write := range faultStore.writesTouchingVolume(attachRepairVolumeName) {
-		if write.kind != "transaction" || write.outcome != "committed" || write.puts[types.KeyObservedVolumeState(attachRepairVolumeName)] != string(types.VolumeAvailable) {
+		if write.puts[types.KeyObservedVolumeState(attachRepairVolumeName)] != string(types.VolumeAvailable) {
 			continue
 		}
+		if write.kind != "transaction" || write.outcome != "committed" {
+			t.Errorf("available was saved by a %s with outcome %q, want a committed transaction", write.kind, write.outcome)
+			return
+		}
+		comparedKeys := make(map[string]bool, len(write.compareKeys))
 		for _, key := range write.compareKeys {
-			if key == types.KeyObservedVolumeState(attachRepairVolumeName) {
-				return
+			comparedKeys[key] = true
+		}
+		for _, key := range types.ExclusiveVolumeRecordKeys(attachRepairVolumeName) {
+			if !comparedKeys[key] {
+				t.Errorf("the transaction that saved available does not compare %s", key)
 			}
 		}
-		t.Errorf("the transaction that saved available does not compare the state key: %v", write.compareKeys)
 		return
 	}
 	t.Error("no committed transaction saved available")
@@ -494,20 +501,15 @@ func TestAgentReleaseFindsVolumesWithoutInstanceServiceKey(t *testing.T) {
 }
 
 // TestAgentVolumeReadFailureStopsTeardown: spec volume-attachment, "The volume records cannot be read". While
-// the one-revision read of the volume records fails, the old instance is not stopped and the record is not
-// written; once reads succeed, it is removed and the volume released.
+// every read under observed/volume/ fails (Get, Scan and the one-revision scan), the old instance is not
+// stopped, the record is not written and no container starts; once reads succeed, the old instance is removed
+// and the volume released. On the base commit this test panics on a nil fact (agent/agent.go:2016): it is run
+// alone there (tasks.md 1.2, exception).
 func TestAgentVolumeReadFailureStopsTeardown(t *testing.T) {
 	fixture, ownedNode := startedOwnershipNode(t, true)
 	recordBefore := snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName)
-	readsFail := true
-	ownedNode.faultStore.setBeforeOneRevisionScan(func(prefixes []string) error {
-		for _, prefix := range prefixes {
-			if readsFail && strings.HasPrefix(prefix, types.ScanObservedVolumes) {
-				return errors.New("store unavailable")
-			}
-		}
-		return nil
-	})
+	startsBefore := ownedNode.ownedRuntime.startCount(ownershipFirstInstanceID)
+	ownedNode.faultStore.failReadsUnder(types.ScanObservedVolumes)
 	ownedNode.faultStore.resetWriteLog()
 
 	removePlacementOf(t, fixture.memoryStore, volumeGateNodeID, ownershipFirstInstanceID)
@@ -516,12 +518,15 @@ func TestAgentVolumeReadFailureStopsTeardown(t *testing.T) {
 	if stops := ownedNode.ownedRuntime.stopCount(ownershipFirstInstanceID); stops != 0 {
 		t.Errorf("runtime Stop called %d times while the volume records cannot be read, want 0", stops)
 	}
+	if starts := ownedNode.ownedRuntime.startCount(ownershipFirstInstanceID); starts != startsBefore {
+		t.Errorf("runtime Start called %d times while reads fail, want %d", starts, startsBefore)
+	}
 	assertVolumeRecordUnchanged(t, recordBefore, snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName))
 	if writes := ownedNode.faultStore.writesTouchingVolume(attachRepairVolumeName); len(writes) != 0 {
 		t.Errorf("%d writes to the record while reads fail, want 0: %v", len(writes), writes)
 	}
 
-	readsFail = false
+	ownedNode.faultStore.failReadsUnder("")
 	ownedNode.runCycles(t, releaseCycleCount)
 	assertReleasedRecord(t, fixture.memoryStore, ownedNode.directory())
 	if ownedNode.ownedRuntime.isRunning(ownershipFirstInstanceID) {

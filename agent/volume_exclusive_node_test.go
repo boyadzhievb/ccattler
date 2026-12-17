@@ -55,15 +55,15 @@ func TestAgentExclusiveVolumeAttachesOnOneNodeOnly(t *testing.T) {
 				winner := map[string]int{"first": 0, "second": 1}[order]
 				nodes[winner].startInstance(t, infos[winner].id)
 				assertWaitsNamingNode(t, fixture, nodes[1-winner], infos[1-winner].id, nodes[winner].nodeID)
-				assertRecordClaimedBy(t, fixture.memoryStore, nodes[winner], infos[winner])
+				assertRecordClaimedBy(t, fixture.memoryStore, nodes[winner], infos[winner].id)
 				return
 			}
 
-			race := startAttachRace(t, nodes, infos)
+			race := startAttachRace(t, []raceContender{reconcileContender(firstNode, infos[0]), reconcileContender(secondNode, infos[1])})
 			race.release(t, order)
 
 			winner := race.winnerIndex(t)
-			assertRecordClaimedBy(t, fixture.memoryStore, nodes[winner], infos[winner])
+			assertRecordClaimedBy(t, fixture.memoryStore, nodes[winner], infos[winner].id)
 			race.assertLoserWaitsForWinner(t, fixture.memoryStore, winner)
 		})
 	}

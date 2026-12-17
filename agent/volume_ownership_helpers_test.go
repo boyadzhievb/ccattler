@@ -353,10 +353,15 @@ func assertRecordIs(t *testing.T, factStore store.StateStore, state types.Volume
 	})
 }
 
-// putsStateAvailable reports whether the volume's write log holds a transaction or put that saved "available".
+// putsStateAvailable reports whether the volume's write log holds any write that may have saved "available":
+// a plain put, or a transaction that committed or ended in an error (its outcome is unknown). A refused
+// transaction saved nothing and does not count.
 func putsStateAvailable(faultStore *volumeFaultStore, volumeName string) bool {
 	for _, write := range faultStore.writesTouchingVolume(volumeName) {
-		if write.outcome == "committed" && write.puts[types.KeyObservedVolumeState(volumeName)] == string(types.VolumeAvailable) {
+		if write.puts[types.KeyObservedVolumeState(volumeName)] != string(types.VolumeAvailable) {
+			continue
+		}
+		if write.kind == "put" || write.outcome == "committed" || write.outcome == "error" {
 			return true
 		}
 	}

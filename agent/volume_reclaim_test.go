@@ -12,53 +12,70 @@ import (
 	"github.com/boyadzhievb/ccattler/types"
 )
 
-// attachRace is one play of two agents that both read the volume's record before either commits its attach.
-type attachRace struct {
-	nodes    []*ownershipNode     // nodes are the two agents, in release order "first" then "second".
-	infos    []placedInstanceInfo // infos are the placements the agents read.
-	barriers []*commitBarrier     // barriers hold each agent's attach commit.
-	finished []chan struct{}      // finished are closed when an agent's reconcile call returned.
+// raceContender is one agent of an attach race: what it runs and which of its commits is held.
+type raceContender struct {
+	node       *ownershipNode                         // node is the agent's node.
+	instanceID string                                 // instanceID is the instance whose claim of the volume is raced.
+	run        func()                                 // run drives the agent until it commits or gives up.
+	commit     func([]store.Compare, []store.Op) bool // commit selects the commit that is held.
 }
 
-// startAttachRace runs the reconcile of each instance in its own goroutine, with the attach commit of each agent
-// held at a barrier, and returns when both agents reached their commit or finished.
-func startAttachRace(t *testing.T, nodes []*ownershipNode, infos []placedInstanceInfo) *attachRace {
+// attachRace is one play of agents that all read the volume's record before any commits.
+type attachRace struct {
+	contenders []raceContender  // contenders are the agents, in release order "first" then "second".
+	barriers   []*commitBarrier // barriers hold each agent's commit.
+	finished   []chan struct{}  // finished are closed when an agent's run returned.
+	reached    []bool           // reached tells whether an agent held a commit at its barrier.
+}
+
+// reconcileContender returns a contender that reconciles one placed instance through reconcileDesiredInstance
+// and whose held commit is its attach.
+func reconcileContender(ownedNode *ownershipNode, info placedInstanceInfo) raceContender {
+	return raceContender{node: ownedNode, instanceID: info.id, commit: isAttachCommit(attachRepairVolumeName),
+		run: func() { ownedNode.nodeAgent.reconcileDesiredInstance(context.Background(), info) }}
+}
+
+// startAttachRace runs each contender in its own goroutine with its commit held at a barrier, and returns when
+// every agent either holds its commit or finished without one (the base commit's reclaim never commits).
+func startAttachRace(t *testing.T, contenders []raceContender) *attachRace {
 	t.Helper()
-	race := &attachRace{nodes: nodes, infos: infos}
-	for index, ownedNode := range nodes {
-		barrier := newCommitBarrier(isAttachCommit(attachRepairVolumeName))
-		ownedNode.faultStore.setBeforeTransaction(barrier.hook)
+	race := &attachRace{contenders: contenders, reached: make([]bool, len(contenders))}
+	for _, contender := range contenders {
+		barrier := newCommitBarrier(contender.commit)
+		contender.node.faultStore.setBeforeTransaction(barrier.hook)
 		race.barriers = append(race.barriers, barrier)
 		finished := make(chan struct{})
 		race.finished = append(race.finished, finished)
-		go func(raceIndex int) {
+		go func(run func()) {
 			defer close(finished)
-			race.nodes[raceIndex].nodeAgent.reconcileDesiredInstance(context.Background(), race.infos[raceIndex])
-		}(index)
+			run()
+		}(contender.run)
 	}
-	for index := range nodes {
+	for index, contender := range contenders {
 		select {
 		case <-race.barriers[index].arrived:
+			race.reached[index] = true
 		case <-race.finished[index]:
+			race.reached[index] = len(race.barriers[index].arrived) > 0
 		case <-time.After(attachmentBarrierTimeout):
-			t.Fatalf("agent %s neither reached its commit nor finished", nodes[index].nodeID)
+			t.Fatalf("agent %s neither reached its commit nor finished", contender.node.nodeID)
 		}
 	}
 	return race
 }
 
-// waitFinished waits until the agent at index returned from its reconcile call.
+// waitFinished waits until the agent at index returned from its run.
 func (race *attachRace) waitFinished(t *testing.T, index int) {
 	t.Helper()
 	select {
 	case <-race.finished[index]:
 	case <-time.After(attachmentBarrierTimeout):
-		t.Fatalf("agent %s did not finish", race.nodes[index].nodeID)
+		t.Fatalf("agent %s did not finish", race.contenders[index].node.nodeID)
 	}
 }
 
 // release lets the held commits run: "first" and "second" release one agent and wait for it before the other;
-// "together" releases both at once.
+// "together" releases both at once. A barrier that holds nothing is released too, so no goroutine hangs.
 func (race *attachRace) release(t *testing.T, order string) {
 	t.Helper()
 	switch order {
@@ -82,13 +99,13 @@ func (race *attachRace) release(t *testing.T, order string) {
 func (race *attachRace) winnerIndex(t *testing.T) int {
 	t.Helper()
 	winner := -1
-	for index, ownedNode := range race.nodes {
-		starts := ownedNode.ownedRuntime.startCount(race.infos[index].id)
+	for index, contender := range race.contenders {
+		starts := contender.node.ownedRuntime.startCount(contender.instanceID)
 		switch {
 		case starts == 1 && winner < 0:
 			winner = index
 		case starts != 0:
-			t.Errorf("agent %s started its instance %d times, the other already started one", ownedNode.nodeID, starts)
+			t.Errorf("agent %s started its instance %d times, the other already started one", contender.node.nodeID, starts)
 		}
 	}
 	if winner < 0 {
@@ -101,77 +118,139 @@ func (race *attachRace) winnerIndex(t *testing.T) int {
 // started nothing, and in later cycles waits with a reason that names the winner's node.
 func (race *attachRace) assertLoserWaitsForWinner(t *testing.T, factStore store.StateStore, winner int) {
 	t.Helper()
-	loser := 1 - winner
-	loserNode, loserInfo := race.nodes[loser], race.infos[loser]
-	for _, write := range loserNode.faultStore.writesTouchingVolume(attachRepairVolumeName) {
-		if write.outcome == "committed" {
-			t.Errorf("the losing agent %s committed a write to the record: %v", loserNode.nodeID, write.keys)
-		}
-	}
+	loserContender := race.contenders[1-winner]
+	loserNode, loserInstanceID := loserContender.node, loserContender.instanceID
+	assertNoCommittedRecordWrite(t, loserNode)
 	if loserNode.ownedProvider.isAttachedToNode(attachRepairVolumeName, loserNode.nodeID) {
 		t.Errorf("the losing agent %s did not undo its provider attach", loserNode.nodeID)
 	}
 	recordAfterRace := snapshotVolumeRecord(t, factStore, attachRepairVolumeName)
 	loserNode.runCycles(t, releaseCycleCount)
 	assertVolumeRecordUnchanged(t, recordAfterRace, snapshotVolumeRecord(t, factStore, attachRepairVolumeName))
-	if starts := loserNode.ownedRuntime.startCount(loserInfo.id); starts != 0 {
+	if starts := loserNode.ownedRuntime.startCount(loserInstanceID); starts != 0 {
 		t.Errorf("the losing agent %s started its instance %d times, want 0", loserNode.nodeID, starts)
 	}
-	if !reasonNames(factStore, loserInfo.id, race.nodes[winner].nodeID) {
+	if !reasonNames(factStore, loserInstanceID, race.contenders[winner].node.nodeID) {
 		t.Errorf("the reason of the losing instance is %q, want it to name %s", readFactValue(context.Background(), factStore,
-			types.KeyObservedInstanceStatusReason(loserInfo.id)), race.nodes[winner].nodeID)
+			types.KeyObservedInstanceStatusReason(loserInstanceID)), race.contenders[winner].node.nodeID)
+	}
+}
+
+// assertNoCommittedRecordWrite fails when the node's logged writes include a committed write to the record.
+func assertNoCommittedRecordWrite(t *testing.T, ownedNode *ownershipNode) {
+	t.Helper()
+	for _, write := range ownedNode.faultStore.writesTouchingVolume(attachRepairVolumeName) {
+		if write.outcome == "committed" || write.kind != "transaction" {
+			t.Errorf("agent %s wrote to the record (%s, %s): %v", ownedNode.nodeID, write.kind, write.outcome, write.keys)
+		}
 	}
 }
 
 // assertRecordClaimedBy fails unless the record says attached to the winner's node, naming its instance.
-func assertRecordClaimedBy(t *testing.T, factStore store.StateStore, winnerNode *ownershipNode, winnerInfo placedInstanceInfo) {
+func assertRecordClaimedBy(t *testing.T, factStore store.StateStore, winnerNode *ownershipNode, winnerInstanceID string) {
 	t.Helper()
-	assertRecordIs(t, factStore, types.VolumeAttached, winnerNode.nodeID, winnerInfo.id, ownershipSimulatorMountPath)
+	assertRecordIs(t, factStore, types.VolumeAttached, winnerNode.nodeID, winnerInstanceID, ownershipSimulatorMountPath)
 }
 
-// TestAgentConcurrentReclaimOneWins: spec volume-attachment, "Two agents attempt the recovery". The test
-// plants a network-backed record available naming a stopped instance (the persisted state an older agent
-// leaves) and two instances of two services on two nodes. Both agents read the record, then both commit,
-// released in each order and together, on every store backend. Exactly one transaction commits; the other is
-// refused, undoes its provider attach, saves nothing, starts nothing and waits naming the winner's node.
+// countCommittedRecordTransactions counts the committed transactions to the record in the nodes' write logs.
+func countCommittedRecordTransactions(nodes ...*ownershipNode) int {
+	committed := 0
+	for _, ownedNode := range nodes {
+		for _, write := range ownedNode.faultStore.writesTouchingVolume(attachRepairVolumeName) {
+			if write.kind == "transaction" && write.outcome == "committed" {
+				committed++
+			}
+		}
+	}
+	return committed
+}
+
+// TestAgentConcurrentReclaimOneWins: spec volume-attachment, "Two agents attempt the recovery" (user decision
+// 2026-12-17, option B). The test plants the persisted state an older agent leaves after a replacement: a
+// network-backed volume available on node-1 with its host path and home node, naming the stopped instance
+// gate-0, while R (gate-1) runs on node-1 and S (gate-3, another service) is placed on node-2. A newly started
+// agent of node-1 reclaims the record for R (through the running branch of the cycle) while node-2's agent
+// attaches it for S. Both read, then both commit: A first, B first, and together, on every store backend.
+// Exactly one conditional transaction commits. When A wins the record names R; B is refused, undoes its
+// provider attach, starts nothing and waits naming node-1. When B wins the record names S and A writes nothing
+// more. Qualification: the B-wins case shows only that the store arbitrates between the two record writes. It
+// does not show that R gave up its mount, and it is no proof that two nodes may mount the volume at once. The
+// limitation is the simulator's: it is the only provider of network-backed exclusive volumes, and a node-local
+// volume would make B wait for node A instead.
 func TestAgentConcurrentReclaimOneWins(t *testing.T) {
 	for _, backend := range concurrentRecoveryBackends() {
 		for _, order := range []string{"first", "second", "together"} {
 			t.Run(backend.name+"/"+order, func(t *testing.T) {
-				sharedStore := backend.openStore(t)
-				seedVolumeGateInstance(t, sharedStore, attachRepairVolumeName)
-				seedOwnershipInstance(t, sharedStore, ownershipOtherConsumerID, ownershipOtherService, attachmentOtherNodeID)
-				plantVolumeRecord(t, sharedStore, map[string]string{
-					types.KeyObservedVolumeState(attachRepairVolumeName):    string(types.VolumeAvailable),
-					types.KeyObservedVolumeInstance(attachRepairVolumeName): ownershipStoppedInstanceID,
-				})
-				events := &ownershipEventLog{}
-				firstNode := newOwnershipNode(t, volumeGateNodeID, sharedStore, events, false)
-				secondNode := newOwnershipNode(t, attachmentOtherNodeID, sharedStore, events, false)
-				infos := []placedInstanceInfo{
-					placedInfoOf(t, sharedStore, volumeGateNodeID, ownershipFirstInstanceID, volumeGateServiceName),
-					placedInfoOf(t, sharedStore, attachmentOtherNodeID, ownershipOtherConsumerID, ownershipOtherService),
-				}
-
-				race := startAttachRace(t, []*ownershipNode{firstNode, secondNode}, infos)
-				race.release(t, order)
-
-				winner := race.winnerIndex(t)
-				assertRecordClaimedBy(t, sharedStore, race.nodes[winner], infos[winner])
-				committed := 0
-				for _, ownedNode := range race.nodes {
-					for _, write := range ownedNode.faultStore.writesTouchingVolume(attachRepairVolumeName) {
-						if write.outcome == "committed" {
-							committed++
-						}
-					}
-				}
-				if committed != 1 {
-					t.Errorf("%d transactions committed to the record, want exactly 1", committed)
-				}
-				race.assertLoserWaitsForWinner(t, sharedStore, winner)
+				runReclaimRace(t, backend.openStore(t), order)
 			})
 		}
+	}
+}
+
+// runReclaimRace plays one release order of the reclaim race on a fresh shared store.
+func runReclaimRace(t *testing.T, sharedStore store.StateStore, order string) {
+	t.Helper()
+	seedVolumeGateInstance(t, sharedStore, attachRepairVolumeName)
+	seedOwnershipInstance(t, sharedStore, ownershipOtherConsumerID, ownershipOtherService, attachmentOtherNodeID)
+	events := &ownershipEventLog{}
+	nodeA := newOwnershipNode(t, volumeGateNodeID, sharedStore, events, false)
+	nodeA.startInstance(t, ownershipFirstInstanceID)
+	plantRecordClaimedBy(t, sharedStore, types.VolumeAvailable, volumeGateNodeID, ownershipStoppedInstanceID,
+		ownershipSimulatorMountPath, types.VolumeLocalityNetwork)
+	plantVolumeRecord(t, sharedStore, map[string]string{types.KeyObservedVolumeHomeNode(attachRepairVolumeName): volumeGateNodeID})
+	nodeA.startAgentProcess(t)
+	nodeB := newOwnershipNode(t, attachmentOtherNodeID, sharedStore, events, false)
+	nodeA.faultStore.resetWriteLog()
+	infoB := placedInfoOf(t, sharedStore, attachmentOtherNodeID, ownershipOtherConsumerID, ownershipOtherService)
+	var cycleError error
+	contenderA := raceContender{node: nodeA, instanceID: ownershipFirstInstanceID,
+		commit: isCommitPuttingState(attachRepairVolumeName, types.VolumeAttached, ownershipFirstInstanceID),
+		run:    func() { cycleError = nodeA.nodeAgent.executeReconciliationCycle(context.Background()) }}
+	contenderB := reconcileContender(nodeB, infoB)
+	contenderB.commit = isCommitPuttingState(attachRepairVolumeName, types.VolumeAttached, ownershipOtherConsumerID)
+
+	race := startAttachRace(t, []raceContender{contenderA, contenderB})
+	if !race.reached[0] {
+		t.Errorf("A's reclaim never reached its commit")
+	}
+	race.release(t, order)
+
+	if cycleError != nil {
+		t.Fatalf("A's cycle: %v", cycleError)
+	}
+	if committed := countCommittedRecordTransactions(nodeA, nodeB); committed != 1 {
+		t.Errorf("%d transactions committed to the record, want exactly 1", committed)
+	}
+	assertReclaimRaceOutcome(t, sharedStore, race, order)
+}
+
+// assertReclaimRaceOutcome checks the winner against the release order and the loser's behaviour.
+func assertReclaimRaceOutcome(t *testing.T, sharedStore store.StateStore, race *attachRace, order string) {
+	t.Helper()
+	nodeA, nodeB := race.contenders[0].node, race.contenders[1].node
+	winnerNode := readFactValue(context.Background(), sharedStore, types.KeyObservedVolumeNode(attachRepairVolumeName))
+	switch winnerNode {
+	case nodeA.nodeID:
+		if order == "second" {
+			t.Error("A won although B's commit was released first")
+		}
+		assertRecordClaimedBy(t, sharedStore, nodeA, ownershipFirstInstanceID)
+		race.assertLoserWaitsForWinner(t, sharedStore, 0)
+	case nodeB.nodeID:
+		if order == "first" {
+			t.Error("B won although A's commit was released first")
+		}
+		assertRecordClaimedBy(t, sharedStore, nodeB, ownershipOtherConsumerID)
+		assertNoCommittedRecordWrite(t, nodeA)
+		recordAfterRace := snapshotVolumeRecord(t, sharedStore, attachRepairVolumeName)
+		nodeA.faultStore.resetWriteLog()
+		nodeA.runCycles(t, releaseCycleCount)
+		assertVolumeRecordUnchanged(t, recordAfterRace, snapshotVolumeRecord(t, sharedStore, attachRepairVolumeName))
+		if writes := nodeA.faultStore.writesTouchingVolume(attachRepairVolumeName); len(writes) != 0 {
+			t.Errorf("A wrote to the record %d times in later cycles, want 0: %v", len(writes), writes)
+		}
+	default:
+		t.Errorf("the record names node %q, want %s or %s", winnerNode, nodeA.nodeID, nodeB.nodeID)
 	}
 }
 

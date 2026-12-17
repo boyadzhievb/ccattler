@@ -117,6 +117,23 @@ Rules for every test:
   holds it unattached. Node-2's agent runs while node-1 is down and asserts an unchanged record, zero Start and a
   reason naming node-1. The compare of the state key by the final write is asserted from the write log. The
   restart and `consumer_running` records are planted, and the doc comments say so.
+  Evidence, rework (lead-developer, logs in `/home/bozhan/ccattler-handoff/m326/group1-rework/`; same base worktree recipe as above, now with the reworked test files):
+  - `TestAgentVolumeReadFailureStopsTeardown` now fails every read under `observed/volume/` with
+    `failReadsUnder(types.ScanObservedVolumes)` (the scan hook is removed) and also asserts that Start does not
+    change. Run alone on the base, `go test -count=1 -v -run '^TestAgentVolumeReadFailureStopsTeardown$' ./agent/`
+    (`base-readfailure-alone.log`): `panic: runtime error: invalid memory address or nil pointer dereference` in
+    `(*Agent).detachVolumesForInstance` at agent/agent.go:2023 of 14c693be (`sizeFact.Value`, with `sizeFact` nil
+    after the failed `Get` at :2021). The earlier notes say :2016; the dereference is at :2023. That panic is the
+    base behaviour, per the exception. The other base runs skip this test
+    (`-skip '^TestAgentVolumeReadFailureStopsTeardown$'`, `base-agent-all-but-readfailure.log`).
+  - `putsStateAvailable` now counts a plain put and a transaction whose outcome is committed or error, not a
+    refused one. `assertFinalizeComparesRecord` now requires every key of `types.ExclusiveVolumeRecordKeys` in the
+    compare of the finalize, and fails when `available` was saved by anything but a committed transaction. Tests
+    that use them, on the base (`base-agent-all-but-readfailure.log`), each still fail on an assertion, none on a
+    panic: `FinishesInterruptedReleaseAfterRestart/before_provider_detach` and `/after_provider_detach` (volume_release_test.go:213
+    state `detaching`, want `available`; :220 no committed transaction saved available), `/consumer_running` (:240 state
+    `detaching`, want `attached`), `KeepsDetachingWhileContainerRuns` (:291 state `available`, want `detaching`; :293
+    `available` was saved), `StartClaimsDetachingRecordOnSameNode` (volume_claim_test.go:115 never started).
 - [x] 1.3 Start and claim tests:
   - `TestAgentReplacementClaimsAttachmentBeforeOldStops`;
   - `TestAgentClaimRetriesAfterConflict`;
@@ -150,7 +167,7 @@ Rules for every test:
       github.com/boyadzhievb/ccattler/agent 0.010s`; the agent's log shows the reason `volume data has no usable
       state ("detaching")`. Log `base-compat-run.log` and command `base-compat-command.txt` in
       `/home/bozhan/ccattler-handoff/m326/group1/`.
-- [ ] 1.4 Reclaim tests:
+- [x] 1.4 Reclaim tests:
   - `TestAgentReclaimsLegacyRecordOfRunningInstance` (`available_naming_stopped`, `attached_naming_unplaced`);
   - `TestAgentNeverReclaimsRecordOfAnotherNode`;
   - `TestAgentConcurrentReclaimOneWins`. It runs on every store backend in M320's recovery-test pattern: the
@@ -163,25 +180,30 @@ Rules for every test:
     the tagged run, because the base never reclaims. Its B-first and together orders may pass there; record them.
   - `TestAgentNeverReclaimsRecordOfAnotherNode` passes on the base. Record that as the guard it is.
   - `-race` on the plain run reports no data race.
-  - Evidence (commit 6b3de2ec; agent/volume_reclaim_test.go). NOT ticked: one verify condition cannot be met, see
-    the first item. The remaining conditions are met.
-    - **Spec problem: `TestAgentConcurrentReclaimOneWins` passes on the base.** It passes in the plain run (memory
-      store, the three release orders, also under `-race`) and in the `etcd_integration` run (memory and etcd,
-      ETCD_BIN as given); logs `base-agent-concurrent-race.log` and `base-agent-concurrent-etcd.log` in
-      `/home/bozhan/ccattler-handoff/m326/group1/`. The scenario as written (a network-backed volume `available`
-      naming a stopped instance, instances of two services on nodes A and B that both read and then commit) is the
-      start path that M320's transaction already makes safe: one commit, and the loser undoes its provider attach
-      and names the winner. A race between two reclaims of running instances cannot be built from the scenario:
-      design.md decision 9 and the requirement "An old record is reclaimed by the instance placed with its data" let
-      only the agent of the record's own node reclaim, never a record of another node or one without a node, so two
-      agents never both attempt the commit. The test is kept as written and is a guard. Needs a decision: change the
-      scenario or accept it as a guard. Not worked around.
+  - Evidence, first hand-back (commit 6b3de2ec; agent/volume_reclaim_test.go): the original scenario was M320's start
+    race and passed on the base; superseded by the user decision of 2026-12-17 (see the rework evidence below).
+  - Evidence, rework (lead-developer, rework commit, logs in `/home/bozhan/ccattler-handoff/m326/group1-rework/`):
+    - `TestAgentConcurrentReclaimOneWins` is rewritten to the new scenario (volume_reclaim_test.go): R = gate-1
+      running on node-1 and started first, then the legacy record planted (`available`, node-1, host path, home
+      node, naming gate-0), then a fresh agent process; S = gate-3 of service web on node-2. A is driven through
+      `executeReconciliationCycle` (the running branch), B through `reconcileDesiredInstance`. Each commit is held
+      by a predicate on what it puts (`attached` + R for A, `attached` + S for B). Orders `first`, `second`,
+      `together`; backends: memory (plain), memory and etcd (`etcd_integration`).
+    - Base (worktree of 14c693be plus test files and scaffolding, 12 changed files in `base-worktree-status.txt`),
+      plain `go test -count=1 -v -run TestAgentConcurrentReclaimOneWins ./agent/` (`base-concurrent-plain.log`) and
+      with `-tags etcd_integration` (`base-concurrent-etcd.log`, ETCD_BIN as given): all orders and backends FAIL on
+      an assertion, none hangs: "A's reclaim never reached its commit" (volume_reclaim_test.go:214) in every
+      subtest, and for `first` also "B won although A's commit was released first" (:241). `second` and `together`
+      fail only on the first of those, because the harness asserts that A reaches its commit; B wins there, as the
+      scenario allows, so they are not guard passes.
+    - The doc comment states the qualification: the B-wins case shows only record arbitration, not that R gave up
+      its mount nor that two nodes may mount; a simulator-only limitation.
     - `TestAgentReclaimsLegacyRecordOfRunningInstance/{available_naming_stopped,attached_naming_unplaced}` fail on
       the base on an assertion (volume_reclaim_test.go:204: state `available`, want `attached`; instance `gate-0`,
       want `gate-1`).
     - `TestAgentNeverReclaimsRecordOfAnotherNode` passes on the base: a guard (the base reason names node-2).
-    - `go test -count=1 -race ./agent/` on commit 6b3de2ec: no `DATA RACE` report; the only failures are the tests
-      recorded failing here and in 1.2 and 1.3.
+    - `go test -count=1 -race ./agent/ -skip '^TestAgentVolumeReadFailureStopsTeardown$'` on the rework commit: no
+      `DATA RACE` report; the only failures are the tests recorded failing in 1.2 to 1.4.
 - [x] 1.5 Persistent-volumes tests:
   - `TestAgentTwoInstancesOnOneNodeMountExclusiveVolume`;
   - `TestAgentExclusiveVolumeAttachesOnOneNodeOnly`, on the simulator provider, one provider per agent, in both
