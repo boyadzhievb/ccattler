@@ -3016,6 +3016,20 @@ approved with "Yes"):
 - **Closing run:** Deploy Testbed 49897325108 (full run on 8242fe17; replay 51 passed, 0 failed, 0 skipped; the
   volume instances `running`; `deploy-run:volume-survives-recreation` passed).
 - **Filed during M316:** M326 (a restarted instance leaves its volume marked available while in use) and M321.
+- **Release runs (v1.117.0-beta, tag on 30755e31):**
+  - Release 49901272202 passed. The release was published 2026-12-16 20:51Z with 23 assets, neither draft nor
+    prerelease.
+  - Install Script Test 49901272210: the first attempt **failed** on Debian 12 and RHEL 9 before the install
+    script started. Docker Hub refused to give the GitHub-hosted runner the `debian:12` and `almalinux:9` images
+    (`429 Too Many Requests` on the token request).
+    - Classified as a CI fault: the product was not involved, and this was the first 429 in the last 10 tag runs
+      of this workflow.
+    - The failed jobs were rerun 2026-12-17 (user decision) and passed: Debian 12 154188197398, RHEL 9
+      154188197944. ShellCheck, Ubuntu 24.04 and macOS passed on the first attempt. If Docker Hub refuses again,
+      the workflow pulls the images from a mirror (decision open).
+  - Push runs on 9bcdb028: Test 49901272382, CodeQL 49901272600, Pages 49901272338 and Trivy 49901273775 passed.
+    E2E did not run: every file changed since 8242fe17 is in its ignored paths. Its last run, 49897231796 on
+    8242fe17, passed.
 
 ### Backlog
 
