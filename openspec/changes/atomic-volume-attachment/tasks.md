@@ -285,13 +285,18 @@ persisted state an older agent leaves, and does not reproduce the interruption.
 
 ## 8. Closing checks
 
-- [ ] 8.1 Lint and unit tests:
+- [x] 8.1 Lint and unit tests:
   - `gofmt -l agent/ types/ controllers/ scheduler/` prints nothing;
   - `golangci-lint run ./...` and `golangci-lint run --build-tags etcd_integration ./...` report 0 issues;
   - `go test ./... -count=1` and `go test -tags etcd_integration -short ./... -count=1` pass;
   - `openspec validate atomic-volume-attachment --strict` passes.
 
   Record the commit and the results.
+  - Main session, 2026-12-17, on 0bfb3e5e: `/tmp/claude-1000/s/181440488008/scratchpad/m320-81-checks.sh`.
+    - `gofmt` prints nothing. Both `golangci-lint` runs report 0 issues.
+    - `go test ./... -count=1` passes in all 20 packages. The etcd tier passes in all 21.
+    - `openspec validate --strict` reports the change valid.
+    - The two flaky tests of 7.1 passed in this run. They stay recorded as test bugs.
 - [ ] 8.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against the specs, design
   and this checklist. It runs the group 1 tests on the base commit and confirms they fail there.
   - `security-audit` is not required: there is no auth, secrets, enrollment or network-facing change.
