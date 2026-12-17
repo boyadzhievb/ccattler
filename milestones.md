@@ -529,6 +529,13 @@ Found on 2026-12-02 in the "Test" workflow, run 46867919549 on d28e802.
   - Test run 49342201997 on d71575e3 passed. The only code change between the two is a test-only refactor in
     `integration/e2e_workflow_test.go`: one parse helper for the workflow files.
   - Recorded, not rerun.
+- **Seen twice more on 2026-12-17 (push runs, CI),** both in "go test -race -short -count=1 -timeout=10m -tags
+  etcd_integration ./...", both timing out waiting for "postgres-0 created":
+  - Test run 50019526583 on d1bf705f, after 50.02 s. Test run 49901272382 on 9bcdb028 passed, and d1bf705f
+    changes only milestones-archive.md.
+  - Test run 50047197159 on 884fb4b8 (the M320 release push), after 50.01 s. Test run 50039223193 on 9a3367ac
+    passed, and every file changed since then is Markdown or under `openspec/`.
+  - No code change in either case. Recorded, not rerun.
 - **Possibly the same defect as M313** (a stateful service can get random instance IDs). Both show a stateful
   service whose `{service}-0` instance never appears. If M313 is confirmed as a product race, this test may be
   catching it, not timing out because it is wrong. Settle this together when either is proposed.

@@ -3084,7 +3084,15 @@ implementation"):
   not M320's.
 - **Filed during M320:** M327 and M328 (test bugs, bug bundle 10), and M329 (the storage demo exits before postgres
   is placed, right after M326).
-- **Release:** v1.118.0-beta, tag on f86fec0b.
+- **Release runs (v1.118.0-beta, tag on f86fec0b):**
+  - Release 50047197473 passed. The release was published 2026-12-17 11:59Z with 23 assets, neither draft nor
+    prerelease.
+  - Install Script Test 50047197499 passed: ShellCheck, Debian 12, Ubuntu 24.04, RHEL 9 and macOS.
+  - Push runs on 884fb4b8: CodeQL 50047197261, Pages 50047197255 and Trivy 50047197133 passed. Test 50047197159
+    **failed**: `TestStatefulServiceThreeInstancesOrderedStartup` timed out waiting for "postgres-0 created". No code
+    changed since Test 50039223193 on 9a3367ac passed, so it is M293's test bug: recorded in Phase 293, not rerun.
+  - E2E did not run: every file changed since 9a3367ac is in its ignored paths. Its last run, 50039223232 on
+    9a3367ac, passed.
 
 ### Backlog
 
