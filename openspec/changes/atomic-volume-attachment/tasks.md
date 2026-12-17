@@ -181,13 +181,13 @@ persisted state an older agent leaves, and does not reproduce the interruption.
   - Evidence: `transactionWriters` now lists `Agent.attachExclusiveVolumeForInstance` and `Agent.restoreMissingVolumeFacts` (1 Transaction each) and no longer `recordVolumeHomeNode`; CALL_GRAPH attach flow and reverse index updated. `go test ./agent/ -count=1` passes, guard and audit tests included.
 ## 5. Storage controller (lead-developer; design.md decisions 4, 5)
 
-- [ ] 5.1 `collectObservedVolumes` reads `home_node` and `locality`. `reconcileVolumeMigration` applies the safeguard
+- [x] 5.1 `collectObservedVolumes` reads `home_node` and `locality`. `reconcileVolumeMigration` applies the safeguard
   through the data-node function, and `reconcileVolumeCleanup` deletes `locality`. Update BACKUP_GRAPH's
   StorageController section and CONTROLLER_DATA_FLOW_GRAPH's volume keys. Verify:
   - `go test ./controllers/ ./integration/ -count=1` passes;
   - the 1.5 test passes;
   - `TestVolumeForceDetachOnUnreachableNode` (integration, simulator) passes unchanged.
-
+  - Evidence: `collectObservedVolumes` reads `home_node` and `locality`; `reconcileVolumeMigration` skips a volume with a node, no home node and locality ≠ network; `reconcileVolumeCleanup` deletes `locality`. `go test -count=1 ./controllers/ ./integration/` pass: `TestStorageControllerKeepsVolumeWithoutHomeNodeOnUnreachableNode` and `TestVolumeForceDetachOnUnreachableNode` (unchanged). BACKUP_GRAPH and CONTROLLER_DATA_FLOW_GRAPH updated. Note: `TestStorageControllerNoSnapshotWithoutProvider`, a sixth existing migration test not in the design's list, also needed the one-line `seedNetworkLocality` seed (it describes a volume without a provider that migrates); see the report.
 ## 6. Scheduler (lead-developer; design.md decision 6)
 
 - [ ] 6.1 `applyVolumeHomeNodeConstraints` adds the fallback through the data-node function, skipping shared and

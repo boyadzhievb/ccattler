@@ -433,6 +433,7 @@ func TestStorageControllerNoSnapshotWithoutProvider(t *testing.T) {
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
 		Node: "node-1", Instance: "aaa",
 	})
+	seedNetworkLocality(t, stateStore, "pgdata")
 	types.WriteNode(ctx, stateStore, types.Node{
 		ID: "node-1", State: types.NodeUnreachable,
 		CapacityCPU: 4000, CapacityMemory: 8192,

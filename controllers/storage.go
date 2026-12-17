@@ -168,6 +168,10 @@ func collectObservedVolumes(facts []store.Fact) map[string]observedVolumeInfo {
 				info.access = types.VolumeAccessMode(fact.Value)
 			case "type":
 				info.storageType = string(fact.Value)
+			case "home_node":
+				info.homeNode = string(fact.Value)
+			case "locality":
+				info.locality = types.VolumeLocality(fact.Value)
 			default:
 				if attachment, isAttachment := types.ParseVolumeAttachmentSuffix(pathParts[1], string(fact.Value)); isAttachment {
 					info.attachments = append(info.attachments, attachment)
@@ -314,7 +318,8 @@ func reconcileVolumeReplication(desiredVolumes map[string]desiredVolumeInfo, obs
 // state, records the original node as migration source, and clears node,
 // instance, and mount-path bindings. When a storage provider is available, a
 // pending snapshot operation is emitted — the actual snapshot executes
-// post-commit via ExecutePostCommitOperations.
+// post-commit via ExecutePostCommitOperations. A volume that names a node but
+// has no home node, and whose locality is not network, is never migrated (M320).
 func (storageController *StorageController) reconcileVolumeMigration(_ context.Context, observedVolumes map[string]observedVolumeInfo, nodeStates map[string]types.NodeState) []Change {
 	var changes []Change
 	for volumeName, observedInfo := range observedVolumes {
@@ -323,6 +328,9 @@ func (storageController *StorageController) reconcileVolumeMigration(_ context.C
 		}
 		if observedInfo.state != types.VolumeAttached || observedInfo.node == "" {
 			continue
+		}
+		if observedInfo.homeNode == "" && !types.IsNetworkLocality(observedInfo.locality) {
+			continue // data may live only on this node and its home node is not recorded: never move it (M320 D2)
 		}
 		nodeState, nodeExists := nodeStates[observedInfo.node]
 		if nodeExists && nodeState != types.NodeUnreachable {
@@ -421,6 +429,7 @@ func reconcileVolumeCleanup(desiredVolumes map[string]desiredVolumeInfo, observe
 			Change{Type: store.OpDelete, Key: types.KeyObservedVolumeMountPath(volumeName)},
 			Change{Type: store.OpDelete, Key: types.KeyObservedVolumeMigrationSource(volumeName)},
 			Change{Type: store.OpDelete, Key: types.KeyObservedVolumeHomeNode(volumeName)},
+			Change{Type: store.OpDelete, Key: types.KeyObservedVolumeLocality(volumeName)},
 			Change{Type: store.OpDelete, Key: types.KeyObservedVolumeLastSnapshot(volumeName)},
 			Change{Type: store.OpDelete, Key: types.KeyObservedVolumeUsedBytes(volumeName)},
 			Change{Type: store.OpDelete, Key: types.KeyObservedVolumeCapacityBytes(volumeName)},
@@ -454,6 +463,8 @@ type observedVolumeInfo struct {
 	access          types.VolumeAccessMode   // access is "shared" for ReadWriteMany volumes, empty for exclusive.
 	attachments     []types.VolumeAttachment // attachments lists per-instance attachments of a shared volume.
 	storageType     string                   // storageType is the recorded backend type ("local", "nfs", or empty).
+	homeNode        string                   // homeNode is the node recorded as holding a node-local volume's data; empty when none (M320).
+	locality        types.VolumeLocality     // locality says whether the data is node-local or on the network; empty = written before M320, counts as node-local.
 }
 
 // parseSizeToBytes converts a human-readable size string like "100Gi" or "10Mi"

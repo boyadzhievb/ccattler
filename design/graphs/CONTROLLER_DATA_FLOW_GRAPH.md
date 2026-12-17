@@ -785,6 +785,7 @@ The node agent is NOT a controller — it runs its own loop (1s ticker + watch e
 | node-failure | `observed/node/{nodeID}/heartbeat` (via lease) |
 | init | `observed/instance/{id}/init/step/{n}/state` |
 | autoscale | `observed/metric/{service}/{metric}` |
+| storage, scheduler | `observed/volume/{name}/home_node`, `observed/volume/{name}/locality` (M320: the attach transaction or the repair; storage skips migration without a home node unless locality is network; scheduler pins to the data node) |
 
 ---
 

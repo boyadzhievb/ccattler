@@ -97,18 +97,19 @@ SimulatorStorageProvider.ResizeVolume(_, volumeName, newSizeBytes) [storage/simu
 ```
 StorageController.Reconcile(ctx, facts)              [controllers/storage.go:66]
 ├── collectDesiredVolumes(facts)          :97
-├── collectObservedVolumes(facts)         :133       [incl. access, attachment/{node}/{instance}]
+├── collectObservedVolumes(facts)         :133       [incl. access, attachment/{node}/{instance}, home_node, locality (M320)]
 ├── collectNodeStates(facts)              :180
 ├── reconcileVolumeCreation               :196       [PUT observed/volume/{name}, state=available, size, type]
 ├── reconcileMissingVolumeType                       [PUT observed/volume/{name}/type when desired type set and none recorded (apply race); conflicting type left alone]
 ├── reconcileVolumeResize                 :222       [PUT derived/volume/{name}/pending_resize]
 ├── reconcileVolumeReplication            :262
 ├── reconcileVolumeMigration              :291       [exclusive only: node unreachable →
-│                                                      state=migrating, pending_snapshot, DEL node/instance/mount_path]
+│                                                      state=migrating, pending_snapshot, DEL node/instance/mount_path;
+│                                                      M320 safeguard: node set, no home_node, locality ≠ network → skipped, stays attached]
 ├── reconcileSharedVolumeState            :341       [access=shared only, Flow 14; sole writer of state]
 │   ├── attachment on unreachable/unknown node → DEL attachment/{node}/{instance}
 │   └── state = attached if any live attachment, else available (PUT only on change)
-└── reconcileVolumeCleanup                :376       [not desired → DEL all observed keys,
+└── reconcileVolumeCleanup                :376       [not desired → DEL all observed keys (incl. home_node, locality),
                                                        access, every attachment, derived ops]
 ```
 
