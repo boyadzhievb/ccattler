@@ -145,19 +145,6 @@ func isAttachCommit(volumeName string) func([]store.Compare, []store.Op) bool {
 	}
 }
 
-// isDetachCommit reports whether the operations put the volume's state "available".
-func isDetachCommit(volumeName string) func([]store.Compare, []store.Op) bool {
-	return func(_ []store.Compare, onSuccess []store.Op) bool {
-		for _, operation := range onSuccess {
-			if operation.Type == store.OpPut && operation.Key == types.KeyObservedVolumeState(volumeName) &&
-				string(operation.Value) == string(types.VolumeAvailable) {
-				return true
-			}
-		}
-		return false
-	}
-}
-
 // isHomeNodeCommit reports whether the operations put the volume's home node.
 func isHomeNodeCommit(volumeName string) func([]store.Compare, []store.Op) bool {
 	return func(_ []store.Compare, onSuccess []store.Op) bool {

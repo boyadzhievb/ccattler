@@ -65,6 +65,12 @@ func (record *ExclusiveVolumeRecord) Node() string {
 	return record.value(KeyObservedVolumeNode(record.VolumeName))
 }
 
+// Instance returns the instance the record names as its claimant, empty when
+// none is recorded (a released volume names no instance).
+func (record *ExclusiveVolumeRecord) Instance() string {
+	return record.value(KeyObservedVolumeInstance(record.VolumeName))
+}
+
 // homeNode returns the node recorded as holding a node-local volume's data.
 func (record *ExclusiveVolumeRecord) homeNode() string {
 	return record.value(KeyObservedVolumeHomeNode(record.VolumeName))

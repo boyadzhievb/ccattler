@@ -127,6 +127,11 @@ const (
 	// to a new node. The storage controller sets this state before force-detach
 	// and clears it when the volume is successfully reattached elsewhere.
 	VolumeMigrating VolumeState = "migrating"
+
+	// VolumeDetaching means the agent of the volume's node is releasing the
+	// volume: its provider detach is not finished, so no other node may attach
+	// it (M326 design decision 1). The record keeps node and instance.
+	VolumeDetaching VolumeState = "detaching"
 )
 
 // VolumeLocality says where a volume's data lives: on one node, or reachable

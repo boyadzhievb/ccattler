@@ -1,0 +1,42 @@
+// Base-compatibility fixture of M326 (task 1.3). It is NOT compiled in this repository: its extension is .txt.
+// It counts as evidence only when it is run on the base commit 14c693be (v1.118.0-beta, the previous release):
+//
+//   git worktree add <scratchpad>/m326-base 14c693be
+//   cp volume_unknown_state_base_test.go.txt <scratchpad>/m326-base/agent/volume_unknown_state_base_test.go
+//   (cd <scratchpad>/m326-base && go test -count=1 -v \
+//      -run 'TestAgentWaitsOnUnknownVolumeState/detaching_released_agent_own_node' ./agent/)
+//
+// It uses only helpers that exist on the base commit (volume_gate_test.go, volume_attachment_test.go,
+// volume_attachment_helpers_test.go, volume_attach_repair_test.go) and the literal state value "detaching".
+// M326 claims a detaching record of the agent's own node (TestAgentStartClaimsDetachingRecordOnSameNode), so the
+// subtest is not committed to agent/.
+
+package agent
+
+import (
+	"testing"
+
+	"github.com/boyadzhievb/ccattler/types"
+)
+
+// TestAgentWaitsOnUnknownVolumeState, base-only subtest: spec volume-attachment, "An agent of the previous
+// release meets detaching". The record is planted (detaching on this node, naming a stopped instance, with
+// the state as a literal value). The agent of the previous release, which does not know the state, keeps every
+// key of the record and starts nothing.
+func TestAgentWaitsOnUnknownVolumeState(t *testing.T) {
+	t.Run("detaching_released_agent_own_node", func(t *testing.T) {
+		fixture := newAttachmentFixture(t, volumeGateNodeID, false)
+		plantVolumeRecord(t, fixture.memoryStore, map[string]string{
+			types.KeyObservedVolumeState(attachRepairVolumeName):     "detaching",
+			types.KeyObservedVolumeNode(attachRepairVolumeName):      volumeGateNodeID,
+			types.KeyObservedVolumeInstance(attachRepairVolumeName):  "gate-0",
+			types.KeyObservedVolumeMountPath(attachRepairVolumeName): "/mnt/volumes/" + attachRepairVolumeName,
+		})
+		recordBefore := snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName)
+
+		runVolumeGateCycles(t, fixture.nodeAgent, volumeGateCycleCount)
+
+		assertVolumeRecordUnchanged(t, recordBefore, snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName))
+		assertNoRuntimeStart(t, fixture.gateRuntime)
+	})
+}

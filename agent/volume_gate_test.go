@@ -114,18 +114,20 @@ type volumeFaultStore struct {
 	countedWrites    int        // countedWrites counts the put operations on countedWriteKey.
 	stopBeforeWrite  string     // stopBeforeWrite is a state key; once, just before the first transaction that puts it, "stopped" is stored there (another component's stop).
 
-	failedReadPrefix  string                                                     // failedReadPrefix makes every Get, Scan and one-revision scan under it fail; empty means none (M320).
-	beforeTransaction func(compares []store.Compare, onSuccess []store.Op) error // beforeTransaction runs, without the lock, before every Transaction; a non-nil error is returned as the transaction's error (M320: faults, barriers, concurrent writers).
-	writeLog          []loggedStoreWrite                                         // writeLog lists every Put, Delete and Transaction attempt in order (M320).
-	oneRevisionScans  []string                                                   // oneRevisionScans lists every prefix passed to ScanPrefixesAtOneRevision (M320).
+	failedReadPrefix      string                                                     // failedReadPrefix makes every Get, Scan and one-revision scan under it fail; empty means none (M320).
+	beforeTransaction     func(compares []store.Compare, onSuccess []store.Op) error // beforeTransaction runs, without the lock, before every Transaction; a non-nil error is returned as the transaction's error (M320: faults, barriers, concurrent writers).
+	writeLog              []loggedStoreWrite                                         // writeLog lists every Put, Delete and Transaction attempt in order (M320).
+	beforeOneRevisionScan func(prefixes []string) error                              // beforeOneRevisionScan runs, without the lock, before every ScanPrefixesAtOneRevision; an error is the scan's error, and the hook may block to hold the read (M326).
+	oneRevisionScans      []string                                                   // oneRevisionScans lists every prefix passed to ScanPrefixesAtOneRevision (M320).
 }
 
 // loggedStoreWrite is one write the volumeFaultStore saw: its kind and the keys it touched.
 type loggedStoreWrite struct {
-	kind        string   // kind is "put", "delete" or "transaction".
-	keys        []string // keys are the keys written (the success operations of a transaction).
-	compareKeys []string // compareKeys are the keys a transaction compared.
-	outcome     string   // outcome of a transaction: "committed", "refused" or "error"; empty for other writes and before it ran.
+	kind        string            // kind is "put", "delete" or "transaction".
+	keys        []string          // keys are the keys written (the success operations of a transaction).
+	compareKeys []string          // compareKeys are the keys a transaction compared.
+	outcome     string            // outcome of a transaction: "committed", "refused" or "error"; empty for other writes and before it ran.
+	puts        map[string]string // puts maps every put key of the write to its value (M326), so a test can tell what a write saved.
 }
 
 // failsRead reports whether a read of key (or prefix) is armed to fail.
@@ -209,11 +211,24 @@ func (faultStore *volumeFaultStore) Delete(ctx context.Context, key string) erro
 	return faultStore.StateStore.Delete(ctx, key)
 }
 
-// ScanPrefixesAtOneRevision fails reads under failedReadPrefix and logs the prefixes it reads.
+// setBeforeOneRevisionScan installs the hook that runs before each one-revision scan.
+func (faultStore *volumeFaultStore) setBeforeOneRevisionScan(hook func(prefixes []string) error) {
+	faultStore.mutex.Lock()
+	defer faultStore.mutex.Unlock()
+	faultStore.beforeOneRevisionScan = hook
+}
+
+// ScanPrefixesAtOneRevision runs the scan hook, fails reads under failedReadPrefix and logs the prefixes it reads.
 func (faultStore *volumeFaultStore) ScanPrefixesAtOneRevision(ctx context.Context, prefixes []string) (*store.ScanResult, error) {
 	faultStore.mutex.Lock()
 	faultStore.oneRevisionScans = append(faultStore.oneRevisionScans, prefixes...)
+	scanHook := faultStore.beforeOneRevisionScan
 	faultStore.mutex.Unlock()
+	if scanHook != nil {
+		if hookError := scanHook(prefixes); hookError != nil {
+			return nil, hookError
+		}
+	}
 	for _, prefix := range prefixes {
 		if faultStore.failsRead(prefix) {
 			return nil, errors.New("store unavailable")
@@ -231,7 +246,7 @@ func (faultStore *volumeFaultStore) resetWriteCount() {
 
 // Put logs the write, then stores the value.
 func (faultStore *volumeFaultStore) Put(ctx context.Context, key string, value []byte) (int64, error) {
-	faultStore.logWrite(loggedStoreWrite{kind: "put", keys: []string{key}})
+	faultStore.logWrite(loggedStoreWrite{kind: "put", keys: []string{key}, puts: map[string]string{key: string(value)}})
 	return faultStore.StateStore.Put(ctx, key, value)
 }
 
@@ -279,9 +294,12 @@ func (faultStore *volumeFaultStore) Get(ctx context.Context, key string) (*store
 // the transaction's error), counts the put operations on countedWriteKey,
 // stores the concurrent stop once when armed, then runs the transaction.
 func (faultStore *volumeFaultStore) Transaction(ctx context.Context, compares []store.Compare, onSuccess []store.Op, onFailure []store.Op) (bool, error) {
-	entry := loggedStoreWrite{kind: "transaction"}
+	entry := loggedStoreWrite{kind: "transaction", puts: make(map[string]string)}
 	for _, operation := range onSuccess {
 		entry.keys = append(entry.keys, operation.Key)
+		if operation.Type == store.OpPut {
+			entry.puts[operation.Key] = string(operation.Value)
+		}
 	}
 	for _, compare := range compares {
 		entry.compareKeys = append(entry.compareKeys, compare.Key)

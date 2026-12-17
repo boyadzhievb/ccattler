@@ -5,7 +5,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -276,6 +275,7 @@ func TestAgentNodeLocalAttachFollowsDataNode(t *testing.T) {
 	t.Run("data_here", func(t *testing.T) {
 		fixture := newAttachmentFixture(t, volumeGateNodeID, true)
 		plantVolumeRecord(t, fixture.memoryStore, map[string]string{types.KeyObservedVolumeNode(attachRepairVolumeName): volumeGateNodeID})
+		ensureDirectory(t, fixture.directory) // M326: the data is recorded here, so its directory must exist already
 		fixture.faultStore.resetWriteLog()
 
 		started := runCyclesUntil(t, fixture.nodeAgent, func() bool { return fixture.gateRuntime.startCount(volumeGateInstanceID) > 0 })
@@ -384,47 +384,4 @@ func TestAgentHomeNodeRepairIsConditional(t *testing.T) {
 			assertRecordValues(t, fixture.memoryStore, map[string]string{types.KeyObservedVolumeHomeNode(attachRepairVolumeName): testCase.wantHomeNode})
 		})
 	}
-}
-
-// TestAgentDetachSavesRecordInOneTransaction: spec volume-attachment, "A detach is
-// saved in one unconditional write". The detach saves state and size in one transaction, or nothing.
-func TestAgentDetachSavesRecordInOneTransaction(t *testing.T) {
-	startedFixture := func(t *testing.T) *attachmentFixture {
-		fixture := newAttachmentFixture(t, volumeGateNodeID, true)
-		if !runCyclesUntil(t, fixture.nodeAgent, func() bool { return fixture.gateRuntime.startCount(volumeGateInstanceID) > 0 }) {
-			t.Fatal("setup: the instance was not started")
-		}
-		return fixture
-	}
-	t.Run("committed", func(t *testing.T) {
-		fixture := startedFixture(t)
-		recordBefore := snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName)
-		fixture.faultStore.resetWriteLog()
-
-		fixture.nodeAgent.detachVolumesForInstance(context.Background(), volumeGateInstanceID)
-
-		assertSingleRecordTransaction(t, fixture.faultStore)
-		recordAfter := snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName)
-		if state := recordAfter[types.KeyObservedVolumeState(attachRepairVolumeName)].value; state != string(types.VolumeAvailable) {
-			t.Errorf("state after the detach = %q, want %q", state, types.VolumeAvailable)
-		}
-		for key, beforeEntry := range recordBefore {
-			if afterEntry := recordAfter[key]; afterEntry.value != beforeEntry.value && key != types.KeyObservedVolumeState(attachRepairVolumeName) {
-				t.Errorf("record key %s changed from %q to %q by the detach", key, beforeEntry.value, afterEntry.value)
-			}
-		}
-	})
-	t.Run("failed", func(t *testing.T) {
-		fixture := startedFixture(t)
-		recordBefore := snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName)
-		interceptor := newCommitInterceptor(isDetachCommit(attachRepairVolumeName), func() error { return errors.New("store unavailable") })
-		fixture.faultStore.setBeforeTransaction(interceptor.hook)
-
-		fixture.nodeAgent.detachVolumesForInstance(context.Background(), volumeGateInstanceID)
-
-		if !interceptor.hasFired() {
-			t.Error("the detach never reached a commit transaction")
-		}
-		assertVolumeRecordUnchanged(t, recordBefore, snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName))
-	})
 }
