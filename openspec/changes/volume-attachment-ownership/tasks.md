@@ -879,6 +879,18 @@ Rules for every test:
       - `-race` on agent.
     - **Main-session check of the report.** The logs exist and match the report. The tree is clean on 0c6dcb4f,
       with only the master worktree left.
+  - Round 1 follow-up, 2026-12-17 (user's request): the same `code-reviewer` reviewed 0c6dcb4f..0d9c3c2c, the nits
+    fix ac19dea9 and the tasks.md records. It is counted inside round 1, because the nits came from the
+    main-session check and not from a review finding. Verdict APPROVE, no Critical, High or Medium finding. Codex
+    was not run, by request. Logs are in `/home/bozhan/ccattler-handoff/m326/review-9.2/nits/`.
+    - Only test comments, one spec Test line and tasks.md changed; no production file.
+    - The new comments match the assertions.
+    - All 47 tests named in the spec exist (`spec-test-missing.txt` is empty). 46 pass in the etcd tier at 0d9c3c2c.
+      The 47th, `detaching_released_agent_own_node`, is marked "on the base commit only" and passed in round 1's
+      base-compat run.
+    - The approved requirement text is byte-identical to e5238716 (sha256 c070d6b3…).
+    - Lint and `openspec validate --strict` are clean.
+    - The main session checked these logs against the report.
 - [ ] 9.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
   references. Record each finding as fixed or rejected.
 - [ ] 9.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
