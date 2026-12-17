@@ -250,31 +250,35 @@ func TestAgentFinishesInterruptedReleaseAfterRestart(t *testing.T) {
 	})
 }
 
-// assertFinalizeComparesRecord fails unless the committed transaction that saved available compared every key
-// of the volume's record (types.ExclusiveVolumeRecordKeys): the final write is conditional on the whole record
-// still matching. A plain put of available, or a partial compare, fails it.
+// assertFinalizeComparesRecord checks every logged write that saves available: none may be a plain put, every
+// transaction among them, whatever its outcome, must compare every key of the volume's record
+// (types.ExclusiveVolumeRecordKeys), and at least one must have committed. A later bypass (a plain put or a
+// partial compare after a correct finalize) therefore fails it too.
 func assertFinalizeComparesRecord(t *testing.T, faultStore *volumeFaultStore) {
 	t.Helper()
+	committed := false
 	for _, write := range faultStore.writesTouchingVolume(attachRepairVolumeName) {
 		if write.puts[types.KeyObservedVolumeState(attachRepairVolumeName)] != string(types.VolumeAvailable) {
 			continue
 		}
-		if write.kind != "transaction" || write.outcome != "committed" {
-			t.Errorf("available was saved by a %s with outcome %q, want a committed transaction", write.kind, write.outcome)
-			return
+		if write.kind != "transaction" {
+			t.Errorf("available was saved by a %s, want a transaction", write.kind)
+			continue
 		}
+		committed = committed || write.outcome == "committed"
 		comparedKeys := make(map[string]bool, len(write.compareKeys))
 		for _, key := range write.compareKeys {
 			comparedKeys[key] = true
 		}
 		for _, key := range types.ExclusiveVolumeRecordKeys(attachRepairVolumeName) {
 			if !comparedKeys[key] {
-				t.Errorf("the transaction that saved available does not compare %s", key)
+				t.Errorf("a transaction that saved available (%s) does not compare %s", write.outcome, key)
 			}
 		}
-		return
 	}
-	t.Error("no committed transaction saved available")
+	if !committed {
+		t.Error("no committed transaction saved available")
+	}
 }
 
 // TestAgentKeepsDetachingWhileContainerRuns: spec volume-attachment, "The container keeps running after the
@@ -503,7 +507,7 @@ func TestAgentReleaseFindsVolumesWithoutInstanceServiceKey(t *testing.T) {
 // TestAgentVolumeReadFailureStopsTeardown: spec volume-attachment, "The volume records cannot be read". While
 // every read under observed/volume/ fails (Get, Scan and the one-revision scan), the old instance is not
 // stopped, the record is not written and no container starts; once reads succeed, the old instance is removed
-// and the volume released. On the base commit this test panics on a nil fact (agent/agent.go:2016): it is run
+// and the volume released. On the base commit this test panics on a nil fact (agent/agent.go:2023): it is run
 // alone there (tasks.md 1.2, exception).
 func TestAgentVolumeReadFailureStopsTeardown(t *testing.T) {
 	fixture, ownedNode := startedOwnershipNode(t, true)

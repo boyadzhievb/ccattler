@@ -134,6 +134,15 @@ Rules for every test:
     state `detaching`, want `available`; :220 no committed transaction saved available), `/consumer_running` (:240 state
     `detaching`, want `attached`), `KeepsDetachingWhileContainerRuns` (:291 state `available`, want `detaching`; :293
     `available` was saved), `StartClaimsDetachingRecordOnSameNode` (volume_claim_test.go:115 never started).
+  R1 (main-session finding, fixed by the lead-developer): `assertFinalizeComparesRecord` checked only the first
+  write that puts `available`. It now checks every such write: a plain put fails, every transaction among them,
+  whatever its outcome, must compare all keys of `types.ExclusiveVolumeRecordKeys`, and at least one must have
+  committed ("no committed transaction saved available" is kept). The doc comment of
+  `TestAgentVolumeReadFailureStopsTeardown` now cites agent/agent.go:2023. Base worktree (14c693be plus test files
+  and scaffolding), `go test -count=1 -v -run '^TestAgentFinishesInterruptedReleaseAfterRestart$' ./agent/`
+  (`/home/bozhan/ccattler-handoff/m326/group1-rework/r1-base.log`, `r1-command.txt`): `before_provider_detach` and
+  `after_provider_detach` still fail on assertions (volume_release_test.go:213 state `detaching`, want `available`;
+  :220 no committed transaction saved available), `consumer_running` fails at :240. No panic.
 - [x] 1.3 Start and claim tests:
   - `TestAgentReplacementClaimsAttachmentBeforeOldStops`;
   - `TestAgentClaimRetriesAfterConflict`;
