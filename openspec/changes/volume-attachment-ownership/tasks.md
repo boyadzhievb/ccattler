@@ -846,7 +846,7 @@ Rules for every test:
   - `openspec validate volume-attachment-ownership --strict` passes.
 
   Record the commit and the results.
-- [ ] 9.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against the specs, the design
+- [x] 9.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against the specs, the design
   and this checklist.
   - It runs the group 1 tests on the base commit and confirms that the ones recorded failing fail there.
   - `security-audit` is not required: there is no auth, secrets, enrollment or network-facing change.
@@ -857,6 +857,9 @@ Rules for every test:
     - **Codex did not run.** The adversarial review stopped on a usage limit ("try again at Dec 18th, 2026 10:18
       PM", `codex.log`), so the round covers the reviewer's own pass only. Not ticked: the user decides whether
       Codex runs later.
+    - **User decision, 2026-12-17:** "Codex is not accessible". It is not rerun (the scheduled rerun was
+      cancelled), and it stays recorded as unavailable, not as a failed review. 9.2 closes on the reviewer's own
+      passes: round 1 and its follow-up, both APPROVE.
     - **Suspicions the reviewer traced and dropped**, each failing an admission criterion:
       - a failed attach during a hand-over after a restart (simulator only);
       - an instance that claims a volume but never gets a container (predates the diff);
@@ -891,7 +894,7 @@ Rules for every test:
     - The approved requirement text is byte-identical to e5238716 (sha256 c070d6b3…).
     - Lint and `openspec validate --strict` are clean.
     - The main session checked these logs against the report.
-- [ ] 9.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
+- [x] 9.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
   references. Record each finding as fixed or rejected.
   - Round 1, 2026-12-17: a fresh `code-reviewer` (Opus, effort high) on 14c693be..7e294666, run on the user's go.
     Verdict REQUEST CHANGES: one Medium finding, one finding for the user to decide and one Low. Report:
@@ -1053,8 +1056,9 @@ Rules for every test:
     - volume_sweep.go:60–72 and CALL_GRAPH.md:80–87 match the report.
     - The tree is clean, and only the master worktree is left.
     - No finding to fix or reject.
-  - 9.3 stays unticked for the same reason as 9.2: Codex did not run on it, and the user decides whether it runs
-    later.
+  - 9.3 stayed unticked for the same reason as 9.2 until the user decided, 2026-12-17: "Codex is not accessible".
+    Codex stays recorded as unavailable, not as a failed review. 9.3 closes on round 1 and this round 2, which
+    approved.
 - [ ] 9.7 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
   check group is skipped, and every replay case runs. Record:
   - the run ID;
