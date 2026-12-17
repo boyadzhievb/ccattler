@@ -204,6 +204,20 @@ func (faultStore *volumeFaultStore) recordScanCount(volumeName string) int {
 	return scanCount
 }
 
+// allRecordsScanCount returns how many one-revision scans read the whole observed/volume/ prefix since the log
+// was reset (M326: the teardown and the sweep read every volume record at once).
+func (faultStore *volumeFaultStore) allRecordsScanCount() int {
+	faultStore.mutex.Lock()
+	defer faultStore.mutex.Unlock()
+	scanCount := 0
+	for _, prefix := range faultStore.oneRevisionScans {
+		if prefix == types.ScanObservedVolumes {
+			scanCount++
+		}
+	}
+	return scanCount
+}
+
 // Delete logs the delete, then removes the key.
 func (faultStore *volumeFaultStore) Delete(ctx context.Context, key string) error {
 	faultStore.logWrite(loggedStoreWrite{kind: "delete", keys: []string{key}})

@@ -1,0 +1,93 @@
+// Copyright (C) 2026 CCattler Contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+package agent
+
+import (
+	"context"
+
+	"github.com/boyadzhievb/ccattler/logging"
+	"github.com/boyadzhievb/ccattler/types"
+)
+
+// isVolumeSweepDue reports whether the sweep must read the volume records: on the first cycle of an agent
+// process (it finishes what a crash left), and while a release from an earlier cycle is pending. A release
+// that went pending in this very cycle waits for the next one.
+func (nodeAgent *Agent) isVolumeSweepDue() bool {
+	if !nodeAgent.volumeSweepDone {
+		return true
+	}
+	for _, pendingSince := range nodeAgent.pendingVolumeReleases {
+		if pendingSince < nodeAgent.reconcileCycleCount {
+			return true
+		}
+	}
+	return false
+}
+
+// finishPendingVolumeReleases is the sweep at the end of a cycle (M326 decision 8). With one read of every
+// volume record it finishes the releases that a crash or a failure left on this node: a record detaching and
+// naming an instance without a container is handed to a consumer on this node, or released; a shared
+// attachment of an instance that is neither placed here nor has a container is deleted. A failed read changes
+// nothing and is retried next cycle.
+func (nodeAgent *Agent) finishPendingVolumeReleases(ctx context.Context, view cycleView) {
+	if nodeAgent.storageProvider == nil || !nodeAgent.isVolumeSweepDue() {
+		return
+	}
+	records, readError := types.ReadVolumeRecords(ctx, nodeAgent.store)
+	if readError != nil {
+		logging.Default().Warn("cannot read the volume records for the release sweep, retrying next cycle",
+			"agent", nodeAgent.nodeID, "error", readError.Error())
+		return
+	}
+	nodeAgent.volumeSweepDone = true
+	openVolumes := make(map[string]bool)
+	for _, record := range records {
+		if nodeAgent.sweepVolumeRecord(ctx, record, view) {
+			openVolumes[record.VolumeName] = true
+		}
+	}
+	for volumeName, pendingSince := range nodeAgent.pendingVolumeReleases {
+		if !openVolumes[volumeName] && pendingSince < nodeAgent.reconcileCycleCount {
+			nodeAgent.clearReleasePending(volumeName) // the record no longer needs this node's release
+		}
+	}
+}
+
+// sweepVolumeRecord finishes what one record needs from this node's sweep. It returns true when the record
+// still has a release or an attachment of this node that the sweep looked at, so its pending entry stays.
+func (nodeAgent *Agent) sweepVolumeRecord(ctx context.Context, record *types.ExclusiveVolumeRecord, view cycleView) bool {
+	volumeName := record.VolumeName
+	open := false
+	for _, instanceID := range record.AttachmentInstancesOnNode(nodeAgent.nodeID) {
+		open = true
+		if view.isPlaced(instanceID) || view.hasContainer(instanceID) || nodeAgent.releasedThisCycle(volumeName) {
+			continue
+		}
+		nodeAgent.deleteSharedAttachment(ctx, volumeName, instanceID)
+	}
+	claimant := record.Instance()
+	if record.State() != types.VolumeDetaching || record.Node() != nodeAgent.nodeID || claimant == "" {
+		return open
+	}
+	if view.hasContainer(claimant) || nodeAgent.releasedThisCycle(volumeName) {
+		return true // the claimant's own teardown owns the release, or this cycle's step B just tried it
+	}
+	consumer, found, selectError := nodeAgent.selectVolumeConsumer(ctx, view, claimant, volumeName)
+	switch {
+	case selectError != nil:
+		nodeAgent.markReleasePending(volumeName)
+	case found:
+		nodeAgent.handOverVolume(ctx, record, consumer)
+	default:
+		nodeAgent.finishExclusiveRelease(ctx, volumeName, claimant)
+	}
+	return true
+}
+
+// releasedThisCycle reports whether the volume's release went pending in the current cycle, so the sweep
+// does not repeat the same failing call in the same cycle.
+func (nodeAgent *Agent) releasedThisCycle(volumeName string) bool {
+	pendingSince, pending := nodeAgent.pendingVolumeReleases[volumeName]
+	return pending && pendingSince == nodeAgent.reconcileCycleCount
+}

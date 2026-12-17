@@ -413,13 +413,20 @@ Rules for every test:
 
 ## 4. Agent (lead-developer; design.md decisions 2–10, 13, 14)
 
-- [ ] 4.1 The start path (decisions 2, 3):
+- [x] 4.1 The start path (decisions 2, 3):
   - the decision table with `detaching`;
   - the claim through `attachExclusiveVolumeForInstance`;
   - the no-create rule, and the host-path equality check with its undo.
 
   Verify: the 1.3 tests pass, including `first_provisioning`. The M320 attach tests still pass.
-- [ ] 4.2 The teardown (decisions 4–7):
+  - Evidence (lead-developer, commit M326 group 4): agent/volume_attach.go (`decideExclusiveAttach` with the claim and
+    `detaching`, `attachExclusiveVolumeForInstance`, `attachAtProvider`, `providerHoldsVolumeHere`, `undoProviderAttach`).
+    `go test -count=1 -v ./agent/` (`/home/bozhan/ccattler-handoff/m326/groups2-7/g4-agent-full-v.log`) passes: the 1.3 tests incl.
+    `first_provisioning`, `unknown`, `detaching_other_node`, and every M320 attach test. Deviation from design.md decision
+    2/3: the undo of a refused claim detaches at the provider only when the provider did not already hold the volume on
+    this node (`providerHoldsVolumeHere`); otherwise a refused claim of a second instance would detach the volume under
+    the running first one. The path-equality and no-create checks apply when `record.DataNode()` is this node.
+- [x] 4.2 The teardown (decisions 4–7):
   - volume step A after the moved check, with the cycle view (placement result and runtime list) passed in;
   - the hand-over and the release;
   - the container-removal closure returns its error;
@@ -428,23 +435,51 @@ Rules for every test:
 
   Remove `detachVolumesForInstance` and `detachSharedVolumeForInstance`. Verify: the 1.2 tests, except the restart
   cases, and `TestAgentSharedVolumePerInstanceAttachments` pass.
-- [ ] 4.3 The pending set and the sweep (decision 8): on the first cycle of a process and while pending, dropped as
+  - Evidence: agent/volume_release.go (`planVolumeReleases`, `releaseOrHandOverVolume`, `handOverVolume`,
+    `selectVolumeConsumer`, `finishVolumeReleases`, `finishExclusiveRelease`, `deleteSharedAttachment`, `cycleView`);
+    agent/agent.go (`teardownStaleInstance` and the two cleanup functions take the cycle view and their removal closure
+    returns its error; `detachVolumesForInstance` and `detachSharedVolumeForInstance` are removed). All 1.2 tests and
+    `TestAgentSharedVolumePerInstanceAttachments` pass (same log). Deviation: the consumer's declaration is read with a
+    `Get` of `desired/service/{svc}/volume/{v}` (one read per candidate, gives the revision the hand-over compares)
+    instead of `lookupServiceVolumeMountsFromStore`, which has no revisions. Test-harness fix, own commit: see the report
+    (`startedWithSecondConsumer` ran no cycle between the second consumer's start and the plant, so the decision-9 check
+    claimed the record in the teardown cycle; on the base the two hand-over tests still fail as recorded in 1.2).
+- [x] 4.3 The pending set and the sweep (decision 8): on the first cycle of a process and while pending, dropped as
   design.md says. Verify:
   - `TestAgentFinishesInterruptedReleaseAfterRestart` (all three subtests) and
     `TestAgentReleaseRetriedAfterProviderDetachFails` pass;
   - a test counts the sweep's scans: one on the first cycle, then none while nothing is pending.
-- [ ] 4.4 The running reclaim (decision 9), in `repairRunningVolumeFacts`. Verify: the 1.4 tests pass, plain and with
+  - Evidence: agent/volume_sweep.go (`finishPendingVolumeReleases`, `sweepVolumeRecord`, `isVolumeSweepDue`),
+    `pendingVolumeReleases` (volume to the cycle it went pending in; the sweep skips an entry of the current cycle so a
+    failing call is not repeated in the same cycle). `TestAgentFinishesInterruptedReleaseAfterRestart` (3 subtests) and
+    `TestAgentReleaseRetriedAfterProviderDetachFails` pass; the new `TestAgentVolumeSweepReadsOnlyWhenDue`
+    (agent/volume_sweep_test.go) counts `observed/volume/` scans: 1 in the first cycle, 0 more in five quiet cycles, one
+    per cycle while the release is pending, 0 after it finished.
+- [x] 4.4 The running reclaim (decision 9), in `repairRunningVolumeFacts`. Verify: the 1.4 tests pass, plain and with
   `-tags etcd_integration`.
-- [ ] 4.5 The write guard (decision 14):
+  - Evidence: `repairRunningInstanceVolumeFacts`/`repairRunningVolumeFacts`/`isReclaimableByRunningInstance` in
+    agent/volume_attach.go. The 1.4 tests pass plain (`g4-agent-full-v.log`) and with `-tags etcd_integration`
+    (`/home/bozhan/ccattler-handoff/m326/groups2-7/g4-tagged-reclaim.log`, ETCD_BIN as given: `TestAgentConcurrentReclaimOneWins` memory and etcd, all orders, incl.
+    the B-wins case).
+- [x] 4.5 The write guard (decision 14):
   - `transactionWriters` gains the release, hand-over and finalize commit functions, with their reasons;
   - `WriteObservedVolume` leaves `nonInstanceTypesWriters`.
 
   Verify: `go test ./agent/ -count=1` passes, including `TestAgentInstanceWritesAreGuarded` and the audit tests.
-- [ ] 4.6 The two-node and two-instance tests. Verify: the 1.5 tests pass, plain and with `-race`.
-- [ ] 4.7 Graphs (decision "Planned graph changes"): CALL_GRAPH.md (start path, running branch, teardown block, sweep,
+  - Evidence: agent/instance_write_guard_test.go gets `releaseOrHandOverVolume`, `handOverVolume` and
+    `finishExclusiveRelease` (one Transaction each, with their reasons); `nonInstanceTypesWriters` is empty. `go test
+    ./agent/ -count=1` passes (`g4-agent-full-v.log`), including `TestAgentInstanceWritesAreGuarded` and the audit tests.
+- [x] 4.6 The two-node and two-instance tests. Verify: the 1.5 tests pass, plain and with `-race`.
+  - Evidence: `TestAgentTwoInstancesOnOneNodeMountExclusiveVolume` and `TestAgentExclusiveVolumeAttachesOnOneNodeOnly`
+    pass plain and with `go test -race -count=3` (`/home/bozhan/ccattler-handoff/m326/groups2-7/g4-race-count3.log`, with the 1.4 tests).
+- [x] 4.7 Graphs (decision "Planned graph changes"): CALL_GRAPH.md (start path, running branch, teardown block, sweep,
   reverse index) and INSTANCE_LIFECYCLE_GRAPH.md (teardown, running branch). Verify:
   - every function the diff adds, removes or renames in `agent/` appears in or leaves the reverse index;
   - `grep -n "detachVolumesForInstance" design/graphs/*.md` finds nothing.
+  - Evidence: CALL_GRAPH.md (teardown block with steps A and B, sweep, start path, running branch, reverse index) and
+    INSTANCE_LIFECYCLE_GRAPH.md (teardown, running branch) updated; a script check found every function added in
+    `agent/` (21) in the CALL_GRAPH.md reverse index; `grep -n detachVolumesForInstance design/graphs/*.md` finds nothing.
+    (BACKUP_GRAPH.md and CONTROLLER_DATA_FLOW_GRAPH.md: task 6.1.)
 
 ## 5. `WriteObservedVolume` moves to test support (lead-developer; design.md decision 12)
 

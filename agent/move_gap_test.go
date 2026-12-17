@@ -80,7 +80,7 @@ func (cluster *moveGapCluster) moveToTarget(ctx context.Context, instanceID stri
 // node-1's cleanup of the container that is no longer desired there.
 func (cluster *moveGapCluster) moveAndRemoveOnSource(ctx context.Context, instanceID string) {
 	cluster.moveToTarget(ctx, instanceID)
-	cluster.sourceAgent.cleanupUndesiredInstance(ctx, instanceID)
+	cluster.sourceAgent.cleanupUndesiredInstance(ctx, instanceID, cycleView{})
 }
 
 // scannedInstanceInfo returns the instance as nodeAgent's placement scan sees
@@ -193,7 +193,7 @@ func TestSourceAgentMarksMovedInstancePending(t *testing.T) {
 		cluster.moveToTarget(ctx, "web-1")
 		cluster.publishOnTarget(t, ctx, "web-1")
 		cluster.passReadiness(ctx, "web-1")
-		cluster.sourceAgent.cleanupUndesiredInstance(ctx, "web-1")
+		cluster.sourceAgent.cleanupUndesiredInstance(ctx, "web-1", cycleView{})
 		cluster.checkMovedInstanceFacts(t, ctx, "after the source removal", "web-1", types.InstanceRunning, "node-2", string(types.ReadinessProbeReady))
 		cluster.checkEndpointInstanceIDs(t, ctx, "after the source removal", "web-1")
 	})
@@ -207,7 +207,7 @@ func TestSourceAgentMarksMovedInstancePending(t *testing.T) {
 		cluster.passReadiness(ctx, "web-1")
 		cluster.sourceAgent.publishInstanceStateToStore(ctx, sourceScannedInfo, types.InstanceRunning, "", nil)
 		cluster.checkMovedInstanceFacts(t, ctx, "after the behind source's publish", "web-1", types.InstanceRunning, "node-2", string(types.ReadinessProbeReady))
-		cluster.sourceAgent.cleanupUndesiredInstance(ctx, "web-1")
+		cluster.sourceAgent.cleanupUndesiredInstance(ctx, "web-1", cycleView{})
 		cluster.checkMovedInstanceFacts(t, ctx, "after the source cleanup", "web-1", types.InstanceRunning, "node-2", string(types.ReadinessProbeReady))
 		cluster.checkEndpointInstanceIDs(t, ctx, "after the source cleanup", "web-1")
 	})

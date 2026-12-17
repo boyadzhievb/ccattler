@@ -285,7 +285,7 @@ func TestLegacySecretAPITokenOnlyWithOptIn(testContext *testing.T) {
 		testContext.Fatalf("with opt-in: expected secret API env, got %v", legacySpec.Env)
 	}
 
-	nodeAgent.cleanupUndesiredInstance(ctx, "inst-002")
+	nodeAgent.cleanupUndesiredInstance(ctx, "inst-002", cycleView{})
 	secretAPIServer.tokenMutex.RLock()
 	tokensAfter := len(secretAPIServer.instanceTokens)
 	secretAPIServer.tokenMutex.RUnlock()

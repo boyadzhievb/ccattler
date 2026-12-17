@@ -41,7 +41,7 @@ func ReadExclusiveVolumeRecord(ctx context.Context, stateStore store.StateStore,
 }
 
 // ReadVolumeRecords reads every volume's record under observed/volume/ in one snapshot, in volume-name order.
-// A shared volume's attachment keys are part of its record (see HasAttachment). A failed read is an error,
+// A shared volume's attachment keys are part of its record (see AttachmentInstancesOnNode). A failed read is an error,
 // never an empty list: the teardown stops on it (M326 decision 4).
 func ReadVolumeRecords(ctx context.Context, stateStore store.StateStore) ([]*ExclusiveVolumeRecord, error) {
 	scanResult, scanError := stateStore.ScanPrefixesAtOneRevision(ctx, []string{ScanObservedVolumes})
@@ -73,9 +73,18 @@ func ReadVolumeRecords(ctx context.Context, stateStore store.StateStore) ([]*Exc
 	return records, nil
 }
 
-// HasAttachment reports whether the record holds the shared attachment key of the instance on the node.
-func (record *ExclusiveVolumeRecord) HasAttachment(nodeID string, instanceID string) bool {
-	return record.has(KeyObservedVolumeAttachment(record.VolumeName, nodeID, instanceID))
+// AttachmentInstancesOnNode returns, in sorted order, the instances that hold a shared attachment key of this
+// volume on the node.
+func (record *ExclusiveVolumeRecord) AttachmentInstancesOnNode(nodeID string) []string {
+	prefix := ScanObservedVolumeNodeAttachments(record.VolumeName, nodeID)
+	var instanceIDs []string
+	for key := range record.facts {
+		if strings.HasPrefix(key, prefix) {
+			instanceIDs = append(instanceIDs, strings.TrimPrefix(key, prefix))
+		}
+	}
+	sort.Strings(instanceIDs)
+	return instanceIDs
 }
 
 // value returns the value stored at key, empty when the key is absent.

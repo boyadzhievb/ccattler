@@ -106,10 +106,10 @@ func runMovedInstanceTestCase(t *testing.T, testCase movedInstanceTestCase) {
 // container no longer desired on the node: exited or still running.
 func runStaleContainerCleanup(ctx context.Context, nodeAgent *Agent, containerExited bool) {
 	if containerExited {
-		nodeAgent.cleanupStoppedStaleInstance(ctx, movedInstanceTestInstanceID)
+		nodeAgent.cleanupStoppedStaleInstance(ctx, movedInstanceTestInstanceID, cycleView{})
 		return
 	}
-	nodeAgent.cleanupUndesiredInstance(ctx, movedInstanceTestInstanceID)
+	nodeAgent.cleanupUndesiredInstance(ctx, movedInstanceTestInstanceID, cycleView{})
 }
 
 // checkStaleContainerCleanup checks whether the container is gone from the

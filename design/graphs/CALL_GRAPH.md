@@ -61,11 +61,28 @@ executeReconciliationCycle
 ├── cleanup: remove containers not in desired set
 │   ├── running → cleanupUndesiredInstance       [pre_stop hook, graceful stop]
 │   ├── exited  → cleanupStoppedStaleInstance    [no hook, container already dead]
-│   └── both → teardownStaleInstance(id, removeContainer), M267 D2/D4:
+│   └── both → teardownStaleInstance(id, cycleView, removeContainer func() error), M267 D2/D4, M326:
 │       ├── FIRST isInstanceMovedToAnotherNode (→ isControllerStopped)
 │       │   read error → return untouched (WARN); the next cycle retries the whole cleanup
+│       ├── volume step A (M326, only with a storageProvider): planVolumeReleases  (agent/volume_release.go)
+│       │   ├── types.ReadVolumeRecords  [ONE ScanPrefixesAtOneRevision of observed/volume/; error → return, container untouched]
+│       │   ├── per record: shared → plan.sharedVolumes when attachment/{self}/{id} exists (types.AttachmentInstancesOnNode)
+│       │   └── per exclusive record on this node naming id, attached|detaching, name order → releaseOrHandOverVolume
+│       │       ├── selectVolumeConsumer  [lowest ID in cycleView: placed, has a container, GET desired/service/{svc}/volume/{v}
+│       │       │   (revision); read error → return, container untouched]
+│       │       ├── consumer found → handOverVolume: types.BuildVolumeHandOverTransaction → ONE Transaction (16 record keys +
+│       │       │   placement/node/{self}/{T} + declaration revision; put state attached, instance T); from detaching the provider
+│       │       │   AttachVolume first (error → markReleasePending); refused/error → undo provider attach, return (container kept)
+│       │       ├── none, state attached → types.BuildVolumeReleaseTransaction → ONE Transaction (put state detaching);
+│       │       │   refused/error → return (container kept)
+│       │       └── none, state detaching → nothing (a teardown entered again)
 │       ├── instanceFactWriter.deleteUnlessPlacedElsewhere(pull-status)  (kept while placed on another node: keyed by ID, B2)
-│       ├── then remove (token, volumes, removeContainer = hook/stop, instance data)
+│       ├── then remove (token, removeContainer = hook/stop, returns its error; instance data)
+│       ├── volume step B (finishVolumeReleases, after the removal): container gone? (removal error nil and runtime Status
+│       │   ErrNotFound or not running; else markReleasePending) → exclusive: finishExclusiveRelease = fresh
+│       │   types.ReadExclusiveVolumeRecord (still detaching, this node, id) → provider DetachVolume → types.BuildVolumeReleaseFinalizeTransaction
+│       │   → ONE Transaction (16 record keys; put state available, DEL instance); failure → pending; shared → deleteSharedAttachment
+│       │   (DEL attachment/{self}/{id}; provider DetachVolume when none left)
 │       ├── publishRemovedInstanceState: moved (placement/instance/{id} names another
 │       │   node, no controller_stopped = true) → markMovedInstancePending (TXN on node +
 │       │   state revisions: state = pending, readiness deleted, only while node = this
@@ -73,6 +90,12 @@ executeReconciliationCycle
 │       │   the move check read (a move during pre_stop/grace → no stopped, 3f P2; it
 │       │   checks the move again and marks a moved instance pending, 3g R6-3)
 │       └── releaseStaleInstanceNetwork: ReleaseIP; instanceFactWriter.deleteUnlessPlacedElsewhere(network/allocation/{id})
+│
+├── finishPendingVolumeReleases(cycleView)      [M326 decision 8, agent/volume_sweep.go; only with a storageProvider; due on the first cycle of a
+│   │                                            process and while a release from an earlier cycle is pending (pendingVolumeReleases)]
+│   ├── types.ReadVolumeRecords                  [ONE ScanPrefixesAtOneRevision of observed/volume/; error → retry next cycle]
+│   └── per record: detaching on this node naming Y without a container → consumer (selectVolumeConsumer) → handOverVolume,
+│       else finishExclusiveRelease; shared attachment/{self}/{Y} with Y neither placed nor with a container → deleteSharedAttachment
 │
 ├── sweepSecretMaterial                          [M174: remove tmpfs material of instances neither placed nor running]
 │
@@ -150,20 +173,28 @@ reconcileDesiredInstance(instanceInfo)
 │               │       (never writes state — StorageController derives it)
 │               └── provider exclusive: decideExclusiveAttach  [M320 decision table, typed exclusiveAttachDecision]
 │                   ├── node-local and data node (home, else node, else migration_source) is another node → wait, reason "holds its data on node N"
-│                   ├── attached here with host path → ready; restoreMissingVolumeFacts (best effort)
-│                   ├── attached to another node → wait
+│                   ├── attached here with host path, naming this instance → ready; restoreMissingVolumeFacts (best effort)
+│                   ├── attached here with host path naming another instance or none / detaching here → claim = attachExclusiveVolumeForInstance (M326)
+│                   ├── attached to another node → wait "is attached to node M"; detaching on another node → wait "is being detached from node M"
+│                   ├── detaching with no node → wait
 │                   ├── attached (here without path, or no node) / available / migrating → attachExclusiveVolumeForInstance
 │                   │   ├── placementGuard revision 0 → wait (no claim)
-│                   │   ├── provider.CreateVolume, AttachVolume, VolumeUsage
+│                   │   ├── attachAtProvider [M326 decision 3]: node-local provider and the record names this node as data node →
+│                   │   │   no CreateVolume (missing directory → wait naming the path); else provider.CreateVolume; AttachVolume;
+│                   │   │   recorded path ≠ provider path (data node here) → undoProviderAttach, wait naming both paths
+│                   │   ├── VolumeUsage
 │                   │   ├── types.BuildVolumeAttachTransaction → ONE Transaction: compares = 16 record keys at the read revision
 │                   │   │   (absent = 0) + placement/node/{self}/{id}; ops = record keys, locality, home_node (if absent), DEL migration_source
 │                   │   ├── error → return error (outcome unknown, no undo; next cycle rereads)
-│                   │   └── refused → provider.DetachVolume (undo), wait; retried next cycle
-│                   └── other state → wait
+│                   │   └── refused → undoProviderAttach (DetachVolume unless the provider already held it here), wait; retried next cycle
+│                   └── other state → wait, reason names the state
 │
-├── (running branch of executeReconciliationCycle) repairRunningInstanceVolumeFacts  [M320; once per instance per process, volumeRepairsChecked]
-│   └── repairRunningVolumeFacts → restoreMissingVolumeFacts: types.BuildVolumeRepairTransaction → ONE Transaction
-│       (compares home_node, locality, state, node + placementGuard; puts home_node (node-local) and locality when absent)
+├── (running branch of executeReconciliationCycle) repairRunningInstanceVolumeFacts(cycleView)  [M320, M326 decision 9; once per instance per process, volumeRepairsChecked]
+│   └── repairRunningVolumeFacts: record of another node or shared → done
+│       ├── attached here naming this instance → restoreMissingVolumeFacts: types.BuildVolumeRepairTransaction → ONE Transaction
+│       │   (compares home_node, locality, state, node + placementGuard; puts home_node (node-local) and locality when absent)
+│       └── isReclaimableByRunningInstance (node = this node, host path set; available | detaching | attached naming none or an
+│           instance not placed here this cycle) → attachExclusiveVolumeForInstance (the claim, with this instance's placementGuard)
 │
 ├── publishStatusReason("starting")
 ├── buildRuntimeSpecForInstance
@@ -354,17 +385,33 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `ensureVolumesReadyForStart` | `reconcileDesiredInstance` (if declaredVolumes) |
 | `warnRunningInstanceWithoutStorage` | `executeReconciliationCycle` running branch (no backend; once per instance, volumeWarningsChecked) |
 | `cleanupStaleVolumeGateState` | `executeReconciliationCycle` (cleanup of volumeStartRefusals, volumeWarningsChecked) |
-| `lookupServiceVolumeMountsFromStore` | `checkVolumeStartGate`, `warnRunningInstanceWithoutStorage`, `detachVolumesForInstance` (returns an error since M316; a read error is no longer "no volumes") |
+| `lookupServiceVolumeMountsFromStore` | `checkVolumeStartGate`, `warnRunningInstanceWithoutStorage`, `repairRunningInstanceVolumeFacts` (returns an error since M316; a read error is no longer "no volumes") |
 | `ensureVolumesAttachedForInstance` | `ensureVolumesReadyForStart` (volume_attach.go; returns reason, error) |
 | `ensureVolumeAttached` | `ensureVolumesAttachedForInstance` |
-| `decideExclusiveAttach` | `ensureVolumeAttached` |
+| `decideExclusiveAttach` | `ensureVolumeAttached` (M326 table with the claim and `detaching`) |
 | `restoreMissingVolumeFacts` | `ensureVolumeAttached` (attached here), `repairRunningVolumeFacts` |
-| `repairRunningInstanceVolumeFacts` | `executeReconciliationCycle` running branch (once per instance per process) |
+| `repairRunningInstanceVolumeFacts` | `executeReconciliationCycle` running branch (once per instance per process; takes the cycleView) |
 | `repairRunningVolumeFacts` | `repairRunningInstanceVolumeFacts` |
+| `isReclaimableByRunningInstance` | `repairRunningVolumeFacts` (M326 decision 9) |
 | `attachSharedVolumeForInstance` | `ensureVolumesAttachedForInstance` (provider supports shared attach) |
-| `attachExclusiveVolumeForInstance` | `ensureVolumeAttached` (decision attach: one Transaction with the record-wide compare and placementGuard) |
-| `detachVolumesForInstance` | instance stop path; exclusive → DetachVolume + state=available (types.WriteObservedVolume: one unconditional Transaction, M320), shared → `detachSharedVolumeForInstance` |
-| `detachSharedVolumeForInstance` | `detachVolumesForInstance` (deletes own attachment; DetachVolume when node has none left) |
+| `attachExclusiveVolumeForInstance` | `ensureVolumeAttached` (decision attach or claim), `repairRunningVolumeFacts` (reclaim): one Transaction with the record-wide compare and placementGuard |
+| `attachAtProvider`, `providerHoldsVolumeHere`, `undoProviderAttach` | `attachExclusiveVolumeForInstance` (M326 decision 3; the hand-over from detaching uses the last two) |
+| `newCycleView`, `cycleView.isPlaced`, `cycleView.hasContainer` | `executeReconciliationCycle` builds the view (placement result + runtime list of the cycle); the release, sweep and reclaim functions read it |
+| `planVolumeReleases` | `teardownStaleInstance` (volume step A) |
+| `releaseOrHandOverVolume` | `planVolumeReleases` (release Transaction or hand-over) |
+| `selectVolumeConsumer` | `releaseOrHandOverVolume`, `sweepVolumeRecord` |
+| `handOverVolume` | `releaseOrHandOverVolume`, `sweepVolumeRecord` (hand-over Transaction) |
+| `finishVolumeReleases` | `teardownStaleInstance` (volume step B, after the removal) |
+| `finishExclusiveRelease` | `finishVolumeReleases`, `sweepVolumeRecord` (fresh read, provider detach, finalize Transaction) |
+| `deleteSharedAttachment` | `finishVolumeReleases`, `sweepVolumeRecord` |
+| `finishPendingVolumeReleases` | `executeReconciliationCycle` (after the stale loop; volume_sweep.go) |
+| `sweepVolumeRecord` | `finishPendingVolumeReleases` |
+| `isVolumeSweepDue`, `releasedThisCycle` | `finishPendingVolumeReleases`, `sweepVolumeRecord` |
+| `markReleasePending`, `clearReleasePending` | the release functions and the sweep (pendingVolumeReleases) |
+| `isContainerGone` | `finishVolumeReleases` |
+| `types.BuildVolumeReleaseTransaction`, `types.BuildVolumeHandOverTransaction`, `types.BuildVolumeReleaseFinalizeTransaction` | `releaseOrHandOverVolume`, `handOverVolume`, `finishExclusiveRelease` |
+| `types.ReadVolumeRecords`, `types.ExclusiveVolumeRecord.AttachmentInstancesOnNode` | `planVolumeReleases`, `finishPendingVolumeReleases`, `sweepVolumeRecord` |
+| `types.WriteObservedVolume` | tests only: moves to `types/volumetest` (M326 task 5.1); no production caller |
 | `resolveVolumeMountsForSpec` | `reconcileDesiredInstance` (after buildRuntimeSpec; returns an error since M316) |
 | `lookupVolumeHostMountPath` | `resolveVolumeMountsForSpec` |
 | `runSingleController` | `Runner.Run` (goroutine per controller) |

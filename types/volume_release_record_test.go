@@ -183,8 +183,9 @@ func TestReadVolumeRecords(t *testing.T) {
 	if len(names) != 3 || names[0] != "alpha" || names[1] != "alpha-two" || names[2] != "beta" {
 		t.Fatalf("volume names = %v, want [alpha alpha-two beta]", names)
 	}
-	if records[0].State() != VolumeAvailable || !records[0].HasAttachment("node-1", "aaa") || records[0].HasAttachment("node-1", "bbb") {
-		t.Errorf("record alpha = state %q, attachment node-1/aaa %v", records[0].State(), records[0].HasAttachment("node-1", "aaa"))
+	if attachments := records[0].AttachmentInstancesOnNode("node-1"); records[0].State() != VolumeAvailable || len(attachments) != 1 || attachments[0] != "aaa" ||
+		len(records[0].AttachmentInstancesOnNode("node-2")) != 0 {
+		t.Errorf("record alpha = state %q, attachments on node-1 %v", records[0].State(), attachments)
 	}
 	if records[1].Instance() != "bbb" || records[1].State() != "" {
 		t.Errorf("record alpha-two instance %q state %q: it must not take the facts of alpha", records[1].Instance(), records[1].State())

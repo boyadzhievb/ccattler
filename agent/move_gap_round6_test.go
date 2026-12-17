@@ -31,7 +31,7 @@ func TestInstanceMovedDuringStopIsMarkedPending(t *testing.T) {
 		t.Fatal(startError)
 	}
 
-	nodeAgent.cleanupUndesiredInstance(ctx, "web-1")
+	nodeAgent.cleanupUndesiredInstance(ctx, "web-1", cycleView{})
 	gotState := readFactValue(ctx, memoryStore, types.KeyObservedInstanceState("web-1"))
 	gotReadiness := readFactValue(ctx, memoryStore, types.KeyObservedInstanceProbeState("web-1", types.ProbeReadiness))
 	if gotState != string(types.InstancePending) || gotReadiness != "" {

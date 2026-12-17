@@ -161,7 +161,7 @@ func TestStoppedNotWrittenWhenPlacementChangesDuringStop(t *testing.T) {
 		t.Fatal(startError)
 	}
 
-	nodeAgent.cleanupUndesiredInstance(ctx, "web-1")
+	nodeAgent.cleanupUndesiredInstance(ctx, "web-1", cycleView{})
 	if gotState := readFactValue(ctx, memoryStore, types.KeyObservedInstanceState("web-1")); gotState == string(types.InstanceStopped) {
 		t.Errorf("node-1 wrote stopped for web-1, which was placed on node-2 during its stop")
 	}

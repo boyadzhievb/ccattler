@@ -373,6 +373,11 @@ The agent never publishes `failed` from observing a container (M238). An exited 
 ```
 executeReconciliationCycle                                   :539
 └── FOR EACH running instance:
+    ├── repairRunningInstanceVolumeFacts(ctx, info, cycleView)  [M320 decision 7, M326 decision 9; once per instance per agent
+    │   process, with a storage provider]: per declared exclusive volume whose record is on this node: attached naming this
+    │   instance → restore a missing home node/locality; available | detaching | attached naming none or an instance not placed
+    │   here this cycle, with a host path → claim = attachExclusiveVolumeForInstance (ONE TXN, record-wide compare + this
+    │   instance's placement guard); never a record of another node; a refusal or error is retried next cycle
     ├── replaceContainerOnAnotherImage(ctx, instanceInfo)    :1229  [M241 2e.1]
     │   ├── findNewIncarnationOnAnotherImage                 :1249
     │   ├── Get derived/instance/{id}/image (recorded) + observed/instance/{id}/image
@@ -807,11 +812,12 @@ Instance data removal (M234): `cleanupUndesiredInstance` and `cleanupStoppedStal
 ### Agent cleanup of a container that left the node (M267 D2, D4)
 ```
 executeReconciliationCycle: container not in this node's desired set
-├── running → cleanupUndesiredInstance(id)                  agent.go:1282
-│             removeContainer = pre_stop hook + stopInstanceWithGracePeriod
-└── exited  → cleanupStoppedStaleInstance(id)               agent.go:1071
-              removeContainer = runtime.Stop (no hook, container already dead)
-    both: teardownStaleInstance(id, removeContainer)        agent.go:1084
+├── running → cleanupUndesiredInstance(id, cycleView)       agent.go
+│             removeContainer = pre_stop hook + stopInstanceWithGracePeriod (returns its error, M326)
+└── exited  → cleanupStoppedStaleInstance(id, cycleView)    agent.go
+              removeContainer = runtime.Stop (no hook, container already dead; returns its error)
+    both: teardownStaleInstance(id, cycleView, removeContainer)   agent.go
+          cycleView = this cycle's placement result + runtime list (newCycleView, M326)
     ├── FIRST, before anything is removed:
     │   isInstanceMovedToAnotherNode(id) → (moved, rev, err) agent.go:1203
     │   ├── GET placement/instance/{id}: not found → false; error → error; this node → false
@@ -821,9 +827,17 @@ executeReconciliationCycle: container not in this node's desired set
     ├── read error → RETURN: container, local state and store untouched, WARN "cannot read
     │                where the stale instance is placed, leaving its container until the next
     │                cycle"; the container is still stale next cycle, so the whole cleanup retries
+    ├── volume step A (M326, with a storage provider): planVolumeReleases(id, cycleView)
+    │   READ observed/volume/ at ONE revision (ReadVolumeRecords; error → RETURN, container untouched; independent of
+    │   observed/instance/{id}/service, which the instance GC may have deleted); per exclusive record on this node naming id,
+    │   attached|detaching: a consumer on this node (placed, has a container, declares the volume; lowest ID) →
+    │   hand-over TXN (record + the consumer's placement and declaration), else attached → release TXN (state detaching);
+    │   refused or error → RETURN, container kept, the next cycle decides again from fresh reads
     ├── drop local resource/backoff tracking and uncommittedStartFacts[id]; instanceFactWriter.deleteUnlessPlacedElsewhere(pull-status)
     │   (TXN on placement/instance/{id}'s revision; kept while placed on another node: keyed by ID, M267 B2, 3e)
-    ├── revoke token, detach volumes, removeContainer(), removeInstanceDataIfSupported
+    ├── revoke token, removeContainer() (error kept), volume step B finishVolumeReleases (container gone and removal
+    │   error nil → fresh read, provider DetachVolume, finalize TXN: state available, DEL instance; any failure leaves
+    │   `detaching` and the volume pending for the sweep; shared: DEL attachment/{node}/{id}), removeInstanceDataIfSupported
     ├── publishRemovedInstanceState(id, moved, rev)         agent.go:1127
     │   ├── moved     → markMovedInstancePending(id)        agent.go:1156
     │   │   GET observed/instance/{id}/node: missing or another node → nothing (the target

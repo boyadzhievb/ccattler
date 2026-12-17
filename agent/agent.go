@@ -116,6 +116,9 @@ type Agent struct {
 	volumeStartRefusals      map[string]string                    // volumeStartRefusals maps an instance to the volume refusal reason last logged for it (M316 D2).
 	volumeWarningsChecked    map[string]bool                      // volumeWarningsChecked marks running instances already checked for volumes without a storage backend (M316 D4).
 	volumeRepairsChecked     map[string]bool                      // volumeRepairsChecked marks running instances whose volume records need no home node or locality repair (M320 decision 7).
+	pendingVolumeReleases    map[string]uint64                    // pendingVolumeReleases maps a volume whose release did not finish to the cycle it went pending in (M326 decision 8).
+	volumeSweepDone          bool                                 // volumeSweepDone is set once the first sweep of the volume records ran in this agent process (M326 decision 8).
+	reconcileCycleCount      uint64                               // reconcileCycleCount counts the reconciliation cycles of this agent process; it dates pending releases.
 	legacyKeyFilePath        string                               // legacyKeyFilePath is the old master key file whose presence is reported.
 	advertiseAddress         string                               // advertiseAddress is this node's LAN-routable IP for cross-host data plane.
 	interval                 time.Duration                        // interval is the period between periodic reconciliation cycles.
@@ -167,6 +170,7 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 		volumeStartRefusals:      make(map[string]string),
 		volumeWarningsChecked:    make(map[string]bool),
 		volumeRepairsChecked:     make(map[string]bool),
+		pendingVolumeReleases:    make(map[string]uint64),
 		legacyKeyFilePath:        LegacySecretMasterKeyPath,
 		probeScheduler:           NewProbeScheduler(nodeID, stateStore, runtimeAdapter, defaultAgentReconcileInterval),
 		nodeReporter:             NewNodeReporter(nodeID, stateStore, runtimeAdapter, ""),
@@ -550,6 +554,7 @@ func (nodeAgent *Agent) dataPlaneLoop(ctx context.Context) {
 // and reports health for every desired instance that has a health probe.
 func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 	nodeAgent.drainTestHooks()
+	nodeAgent.reconcileCycleCount++
 	reconcileTrace := tracing.NewTraceContext()
 	ctx = tracing.ContextWithTrace(ctx, reconcileTrace)
 
@@ -578,6 +583,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 	for _, instanceInfo := range desired {
 		desiredByID[instanceInfo.id] = true
 	}
+	cycleVolumeView := newCycleView(desired, running)
 
 	// Sort instances: services without init steps first, so infrastructure
 	// services (databases, caches) start before dependent services that need
@@ -600,7 +606,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 			nodeAgent.reconcileInstanceWithoutRunningContainer(ctx, instanceInfo, runtimeStatus, exists)
 		} else {
 			nodeAgent.warnRunningInstanceWithoutStorage(ctx, instanceInfo)
-			nodeAgent.repairRunningInstanceVolumeFacts(ctx, instanceInfo)
+			nodeAgent.repairRunningInstanceVolumeFacts(ctx, instanceInfo, cycleVolumeView)
 			if !nodeAgent.replaceContainerOnAnotherImage(ctx, instanceInfo) && !nodeAgent.detectConfigChange(ctx, instanceInfo) {
 				nodeAgent.reconcileResourceChanges(ctx, instanceInfo)
 				nodeAgent.publishRunningInstance(ctx, instanceInfo, runtimeStatus.IP)
@@ -615,11 +621,12 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 	// would leak containerd resources (tasks, snapshots, log directories).
 	for instanceID, runtimeStatus := range runningByID {
 		if runtimeStatus.Running {
-			nodeAgent.cleanupUndesiredInstance(ctx, instanceID)
+			nodeAgent.cleanupUndesiredInstance(ctx, instanceID, cycleVolumeView)
 		} else {
-			nodeAgent.cleanupStoppedStaleInstance(ctx, instanceID)
+			nodeAgent.cleanupStoppedStaleInstance(ctx, instanceID, cycleVolumeView)
 		}
 	}
+	nodeAgent.finishPendingVolumeReleases(ctx, cycleVolumeView)
 
 	nodeAgent.sweepSecretMaterial(ctx, desiredByID, running)
 
@@ -1084,25 +1091,37 @@ func (nodeAgent *Agent) preparePublishChangesWithHostPorts(ctx context.Context, 
 // whose instance ID is no longer in the desired set. Unlike cleanupUndesiredInstance,
 // it skips lifecycle hooks and graceful stop since the process is already dead.
 // The shared teardown (teardownStaleInstance) reads first whether it moved.
-func (nodeAgent *Agent) cleanupStoppedStaleInstance(ctx context.Context, instanceID string) {
-	nodeAgent.teardownStaleInstance(ctx, instanceID, func() {
+func (nodeAgent *Agent) cleanupStoppedStaleInstance(ctx context.Context, instanceID string, view cycleView) {
+	nodeAgent.teardownStaleInstance(ctx, instanceID, view, func() error {
 		logging.Default().Info("cleaning up stopped stale container", "agent", nodeAgent.nodeID, "instance", instanceID)
-		if stopError := nodeAgent.runtime.Stop(ctx, instanceID); stopError != nil {
+		stopError := nodeAgent.runtime.Stop(ctx, instanceID)
+		if stopError != nil {
 			logging.Default().Error("failed to remove stopped container", "instance", instanceID, "error", stopError.Error())
 		}
+		return stopError
 	})
 }
 
 // teardownStaleInstance is the cleanup of a container no longer desired on
-// this node; removeContainer is the caller's stop step. It first reads whether
-// the instance moved (M267 D2): on a read error it touches nothing and the next
-// cycle retries; after a move it keeps the facts keyed by instance ID only.
-func (nodeAgent *Agent) teardownStaleInstance(ctx context.Context, instanceID string, removeContainer func()) {
+// this node; removeContainer is the caller's stop step and returns its error.
+// It first reads whether the instance moved (M267 D2): on a read error it
+// touches nothing and the next cycle retries; after a move it keeps the facts
+// keyed by instance ID only. The volumes it holds are released before the
+// container is touched and finished after it is gone (M326 decisions 4 to 7);
+// a failed volume step stops the teardown with the container kept.
+func (nodeAgent *Agent) teardownStaleInstance(ctx context.Context, instanceID string, view cycleView, removeContainer func() error) {
 	movedElsewhere, checkedPlacementRevision, readError := nodeAgent.isInstanceMovedToAnotherNode(ctx, instanceID)
 	if readError != nil {
 		logging.Default().Warn("cannot read where the stale instance is placed, leaving its container until the next cycle",
 			"agent", nodeAgent.nodeID, "instance", instanceID, "error", readError.Error())
 		return
+	}
+	var releasePlan volumeReleasePlan
+	if nodeAgent.storageProvider != nil {
+		var proceed bool
+		if releasePlan, proceed = nodeAgent.planVolumeReleases(ctx, instanceID, view); !proceed {
+			return
+		}
 	}
 	delete(nodeAgent.appliedInstanceResources, instanceID)
 	delete(nodeAgent.imagePullBackoffs, instanceID)
@@ -1112,10 +1131,10 @@ func (nodeAgent *Agent) teardownStaleInstance(ctx context.Context, instanceID st
 	if nodeAgent.secretAPIServer != nil {
 		nodeAgent.secretAPIServer.RevokeInstanceToken(instanceID)
 	}
+	removalError := removeContainer()
 	if nodeAgent.storageProvider != nil {
-		nodeAgent.detachVolumesForInstance(ctx, instanceID)
+		nodeAgent.finishVolumeReleases(ctx, instanceID, releasePlan, removalError)
 	}
-	removeContainer()
 	nodeAgent.removeInstanceDataIfSupported(ctx, instanceID)
 	nodeAgent.publishRemovedInstanceState(ctx, instanceID, movedElsewhere, checkedPlacementRevision)
 	nodeAgent.probeScheduler.CleanupInstance(instanceID)
@@ -1295,15 +1314,17 @@ func (nodeAgent *Agent) sweepInstanceData(ctx context.Context, desiredByID map[s
 // placed on this node through teardownStaleInstance (secrets, volumes, probe
 // state, network, stopped state); its stop step runs the pre_stop hook and
 // stops the container with the service's grace period.
-func (nodeAgent *Agent) cleanupUndesiredInstance(ctx context.Context, instanceID string) {
-	nodeAgent.teardownStaleInstance(ctx, instanceID, func() {
+func (nodeAgent *Agent) cleanupUndesiredInstance(ctx context.Context, instanceID string, view cycleView) {
+	nodeAgent.teardownStaleInstance(ctx, instanceID, view, func() error {
 		serviceName := nodeAgent.lookupServiceNameForInstance(ctx, instanceID)
 		if serviceName != "" {
 			nodeAgent.executeLifecycleHook(ctx, instanceID, serviceName, "pre_stop")
 		}
-		if stopError := nodeAgent.stopInstanceWithGracePeriod(ctx, instanceID, serviceName); stopError != nil {
+		stopError := nodeAgent.stopInstanceWithGracePeriod(ctx, instanceID, serviceName)
+		if stopError != nil {
 			logging.Default().Error("failed to stop instance", "instance", instanceID, "error", stopError.Error())
 		}
+		return stopError
 	})
 }
 
@@ -1989,65 +2010,6 @@ func (nodeAgent *Agent) lookupVolumeHostMountPath(ctx context.Context, volumeNam
 		return "", fmt.Errorf("no host path recorded for volume %s on this node", volumeName)
 	}
 	return string(mountPathFact.Value), nil
-}
-
-// detachVolumesForInstance finds volumes attached to the given instance and
-// detaches them. Exclusive volumes go back to available; shared volumes only
-// lose this instance's attachment fact (Flow 14).
-func (nodeAgent *Agent) detachVolumesForInstance(ctx context.Context, instanceID string) {
-	serviceFact, err := nodeAgent.store.Get(ctx, types.KeyObservedInstanceService(instanceID))
-	if err != nil {
-		logging.Default().Warn("failed to look up service for volume detach", "instance", instanceID, "error", err.Error())
-		return
-	}
-	serviceName := string(serviceFact.Value)
-
-	volumeMounts, readError := nodeAgent.lookupServiceVolumeMountsFromStore(ctx, serviceName)
-	if readError != nil {
-		logging.Default().Warn("cannot read the volume declarations, not detaching volumes",
-			"agent", nodeAgent.nodeID, "instance", instanceID, "service", serviceName, "error", readError.Error())
-		return
-	}
-	for volumeName := range volumeMounts {
-		volumeProvider := nodeAgent.storageProviderForVolume(ctx, volumeName)
-		if volumeProvider.SupportsSharedAttach() {
-			nodeAgent.detachSharedVolumeForInstance(ctx, volumeProvider, volumeName, instanceID)
-			continue
-		}
-		if detachError := volumeProvider.DetachVolume(ctx, volumeName, nodeAgent.nodeID); detachError != nil {
-			logging.Default().Error("failed to detach volume", "volume", volumeName, "node", nodeAgent.nodeID, "error", detachError.Error())
-		}
-
-		sizeFact, _ := nodeAgent.store.Get(ctx, types.KeyObservedVolumeSize(volumeName))
-		sizeValue := ""
-		if sizeFact.Value != nil {
-			sizeValue = string(sizeFact.Value)
-		}
-
-		if writeError := types.WriteObservedVolume(ctx, nodeAgent.store, types.Volume{
-			Name:  volumeName,
-			Size:  sizeValue,
-			State: types.VolumeAvailable,
-		}); writeError != nil {
-			logging.Default().Error("failed to write observed volume after detach", "volume", volumeName, "error", writeError.Error())
-		}
-	}
-}
-
-// detachSharedVolumeForInstance deletes this instance's attachment fact and
-// detaches the volume from this node once no other instance here uses it.
-func (nodeAgent *Agent) detachSharedVolumeForInstance(ctx context.Context, volumeProvider storage.StorageProvider, volumeName string, instanceID string) {
-	if deleteError := nodeAgent.store.Delete(ctx, types.KeyObservedVolumeAttachment(volumeName, nodeAgent.nodeID, instanceID)); deleteError != nil {
-		logging.Default().Error("failed to delete volume attachment", "volume", volumeName, "instance", instanceID, "error", deleteError.Error())
-		return
-	}
-	remainingAttachments, scanError := nodeAgent.store.Scan(ctx, types.ScanObservedVolumeNodeAttachments(volumeName, nodeAgent.nodeID))
-	if scanError != nil || len(remainingAttachments) > 0 {
-		return
-	}
-	if detachError := volumeProvider.DetachVolume(ctx, volumeName, nodeAgent.nodeID); detachError != nil {
-		logging.Default().Error("failed to detach volume", "volume", volumeName, "node", nodeAgent.nodeID, "error", detachError.Error())
-	}
 }
 
 // isInstanceMarkedForSkip checks derived/ markers (node_failure,

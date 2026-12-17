@@ -37,14 +37,18 @@ var transactionWriters = map[string]transactionWriter{
 	"Agent.markMovedInstancePending":                 {"exception: the source after a move, guarded by observed node and state revisions", 1},
 	"Agent.publishRemovedInstanceState":              {"exception: the stopped write, on the placement/instance/{id} revision the move check read", 1},
 	"Agent.attachExclusiveVolumeForInstance":         {"not an instance key: the volume record, record-wide compare and placementGuard", 1},
+	"Agent.releaseOrHandOverVolume":                  {"not an instance key: the volume record, record-wide compare (release: detaching)", 1},
+	"Agent.handOverVolume":                           {"not an instance key: the volume record, record-wide compare and the target's placement and declaration", 1},
+	"Agent.finishExclusiveRelease":                   {"not an instance key: the volume record, record-wide compare of a fresh read (finalize: available)", 1},
 	"Agent.restoreMissingVolumeFacts":                {"not an instance key: create-only home_node and locality, with node, state and placementGuard", 1},
 	"NodeReporter.PublishAliveState":                 {"not an instance key: observed/node/{id}/state", 2},
 	"VXLANReconciler.allocateNextFreeSubnet":         {"not an instance key: network/subnet/ allocation", 1},
 }
 
 // nonInstanceTypesWriters are the types package's store helpers the agent may
-// call; any other types.Write*/types.Delete* could write instance facts.
-var nonInstanceTypesWriters = map[string]bool{"WriteObservedVolume": true}
+// call; any other types.Write*/types.Delete* could write instance facts. None
+// is left: the volume records are written only by the record transactions (M326).
+var nonInstanceTypesWriters = map[string]bool{}
 
 // instanceKeyFunctionPrefixes name the types key functions of per-instance
 // keys: never allowed as a direct Put/Delete key (KeyNetworkAllocation, 3g R6-2).
