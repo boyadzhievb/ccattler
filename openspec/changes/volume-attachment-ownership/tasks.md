@@ -699,6 +699,54 @@ Rules for every test:
       rework if there is one.
     - **Unreachable, no finding:** a failed shared-volume `DetachVolume` clears the pending entry without retrying
       the provider, but NFS `DetachVolume` (storage/nfs.go:129) never returns an error.
+  - **User decisions, 2026-12-17:** F1, G1 and all seven choices approved, with two precision requirements, as one
+    rework round with the CALL_GRAPH fix; then review 9.2. F2 rejected. Recorded in design.md "Recorded during apply",
+    "Hand-back check (task 8.1)", and in decisions 5, 6 and 8, the transaction table and the failure table.
+- [ ] 8.2 Rework round (lead developer), test-first. Each new test or subcase runs before its fix and is recorded
+  failing, unless it is a guard; a guard is recorded passing on the base 14c693be and on de73963d.
+  - **F1 test.** A subcase of `TestAgentReleaseRefusedWhenRecordChanged`: another writer changes only `size` just
+    before the `available` write. It asserts:
+    - the first finalize is refused;
+    - no other write of `available` happens in the cycle of the refusal;
+    - a later cycle commits a finalize that compares all 16 keys, `size` at its revision after the change;
+    - the record ends `available` with no instance, its node, host path, home node and locality unchanged, and the
+      new size;
+    - the provider no longer holds the volume.
+
+    `before_available` also asserts that the provider's `DetachVolume` is not called after the refusal. A spec
+    scenario names the subcase.
+  - **F1 fix.** A refused finalize keeps the volume pending, dated by the cycle (decision 6, step 6). Nothing else
+    in the release changes.
+  - **G1 guard test and spec scenario** (condition 4; design.md, 8.1 decision 2). Node-local records on node N, in
+    turn `available` naming a stopped instance and `attached` naming an instance not placed on N. No instance on N
+    declares the volume, and an instance on node M declares it. N's agent starts a new process and runs several
+    cycles, and M's agent reconciles. It asserts:
+    - every record key keeps its value, and no write touches the record;
+    - N's provider `DetachVolume` is called zero times;
+    - M's start is called zero times, and its reason names N.
+  - **Undo safeguard** (design.md, 8.1 decision 3.1). `IsAttached` failing counts as held. A test covers a refused
+    hand-over from `detaching` in three cases:
+    - the provider held the volume before: it still holds it;
+    - it did not: the attach is undone;
+    - `IsAttached` fails: nothing is undone.
+
+    Spec: the hand-over requirement's refusal scenario names it.
+  - **Path safeguard** (design.md, 8.1 decision 3.7). A subcase of `TestAgentHandOverRefusedWhenTargetChanged`: only
+    `mount_path` changes between the read and the commit. The hand-over is refused and the record keeps the other
+    writer's values.
+  - **Documentation.**
+    - CALL_GRAPH.md:414 is written in the present tense.
+    - CALL_GRAPH.md says what a refused finalize and the undo now do.
+    - The comments, Flow 41 and design/storage.md agree with the code.
+  - **Verify.** Lint, `go test ./...`, the etcd tier, `-race` on `./agent/`, and
+    `openspec validate --strict`. Evidence goes to `/home/bozhan/ccattler-handoff/m326/rework-8.2/`.
+- [ ] 8.3 Main-session check of the 8.2 rework, the same way as 8.1:
+  - rerun the tests;
+  - read the code against design.md "Recorded during apply" (8.1 decisions 1–3, both precision requirements);
+  - confirm that each new test fails without its fix, or that each guard passes on the base;
+  - record the findings here.
+
+  Then review 9.2 begins (user's go of 2026-12-17).
 
 ## 9. Closing checks
 

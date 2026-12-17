@@ -243,8 +243,12 @@ declarationRevision)`:
   has the bind mount.
 - **From `detaching`** (a teardown entered again, or the sweep of decision 8): the release may already have detached
   the provider.
-  - Provider `AttachVolume` is called first, under decision 3's rules.
-  - A refused transaction undoes it with `DetachVolume`, as M320 does.
+  - Provider `AttachVolume` is called first. Its returned path is not compared with the record, and the directory is
+    not checked again. The hand-over writes no path, and its 16-key compare keeps the recorded host path, which is
+    the path the target's container mounts ("Recorded during apply", 8.1 decision 3).
+  - A refused transaction undoes the provider attach only if this hand-over acquired it, that is, if the provider did
+    not hold the volume on this node before. When the provider cannot say, the volume counts as held and nothing is
+    undone ("Recorded during apply", 8.1 decision 3).
   - A provider error leaves the record `detaching` and the volume pending.
 - **Refused** (record, placement or declaration changed): the teardown stops with the container kept. The next cycle
   decides from fresh reads, for example a release when the target is gone.
@@ -273,7 +277,10 @@ For each exclusive volume that step A releases (no consumer on this node):
 6. **Finalize transaction** `types.BuildVolumeReleaseFinalizeTransaction(record)`:
    - compares the 16 record keys at the step-4 revisions;
    - puts `state` = `available` and deletes `instance` (D5); node, host path, home node and locality stay;
-   - on refusal: no retry, since step 4 of the next attempt reads the new owner;
+   - on refusal: pending, and never resent. The sweep of a later cycle, never the same one, reads the whole record
+     again and decides again from steps 4–6 (or hands the volume over), with a new transaction built from that read.
+     A new owner or state found then ends the release with no provider call and no write ("Recorded during apply",
+     8.1 decision 1);
    - on error: pending.
 
 **Why the release needs no placement or declaration compare.** The user's concern was that another instance could
@@ -303,8 +310,9 @@ alone writes their state (Flow 14). What changes:
 
 ### 8. The pending set and the sweep (crash recovery)
 
-- **`pendingVolumeReleases`** is an in-memory set of volume names, filled by step-B failures. A volume leaves it when
-  its record no longer says (`detaching`, this node, the same instance), or when the finalize commits.
+- **`pendingVolumeReleases`** is an in-memory set of volume names, filled by step-B failures and refused finalizes,
+  each dated by the cycle it went pending in. A volume leaves it when its record no longer says (`detaching`, this
+  node, the same instance), or when the finalize commits.
 - **The sweep, `finishPendingVolumeReleases`,** runs at the end of a cycle, after the stale teardowns:
   - on the first cycle of an agent process, and on every cycle while the set is not empty;
   - with one `observed/volume/` read, where a read error means retry next cycle with nothing written.
@@ -426,9 +434,9 @@ In `agent/instance_write_guard_test.go`:
 | Transaction | Builder | Compares | Ops | Refused | Error |
 |---|---|---|---|---|---|
 | Claim or attach (D1; D4 reclaim) | `BuildVolumeAttachTransaction` (M320, unchanged) | 16 record keys at read revisions (absent = 0), `placement/node/{self}/{I}` | state `attached`, node, instance I, host path, size, locality, used and capacity bytes, home node if absent (node-local), delete migration source | provider detach (undo), wait, next cycle reads again | wait; next cycle reads again |
-| Hand-over (D2) | `BuildVolumeHandOverTransaction` (new) | 16 record keys, `placement/node/{self}/{T}`, `desired/service/{svc}/volume/{V}` | state `attached`, instance T | teardown stops, container kept; from `detaching`: provider detach (undo) | as refused |
+| Hand-over (D2) | `BuildVolumeHandOverTransaction` (new) | 16 record keys, `placement/node/{self}/{T}`, `desired/service/{svc}/volume/{V}` | state `attached`, instance T | teardown stops, container kept; from `detaching`: provider detach (undo) only if this hand-over acquired the attach | as refused |
 | Release (D2, step 1) | `BuildVolumeReleaseTransaction` (new) | 16 record keys | state `detaching` | teardown stops | teardown stops |
-| Finalize (D2 step 6, D5) | `BuildVolumeReleaseFinalizeTransaction` (new) | 16 record keys at the step-4 read | state `available`, delete instance | release ends: another writer owns the record | pending, the sweep retries |
+| Finalize (D2 step 6, D5) | `BuildVolumeReleaseFinalizeTransaction` (new) | 16 record keys at the step-4 read | state `available`, delete instance | pending, never resent: a later cycle's sweep reads the record again and decides (decision 6, step 6) | pending, the sweep retries |
 
 The record reads use `types.ReadExclusiveVolumeRecord` (one volume) and a new `types.ReadVolumeRecords` (every
 volume). Both read with `ScanPrefixesAtOneRevision`. The record gains an `Instance()` accessor.
@@ -538,7 +546,7 @@ volume gets at most two ownership transactions in one cycle: a release and a fin
 | The step-4 read fails | Pending, no provider call; the sweep retries |
 | The step-4 read shows another owner (a consumer's claim, a controller migration) | No provider detach and no finalize; the volume leaves the pending set |
 | Provider detach fails | Stays `detaching`; pending. Other nodes wait; the sweep retries every cycle |
-| Finalize refused | The release ends. Only the storage controller (migrating an unreachable node's volume, which needs the provider detached) or an operator can change the record here. A consumer on this node cannot, because starts and teardowns run one after another |
+| Finalize refused | Pending; the refused transaction is never resent. A key outside ownership can change the record here: the storage controller's size or `last_snapshot` write, or a type or size change from `cca apply`. So can the storage controller's migration or an operator. The sweep of the next cycle, not the same one, reads the whole record again. If it still says `detaching` on this node naming X, the volume goes to a consumer on this node, or the provider detach (a no-op if done) and a new finalize built from that read finish the release. Any other owner or state: no provider call, no write, and the volume leaves the pending set |
 | Finalize error | Pending. The sweep reads `available` (it committed) and is done, or reads `detaching` and repeats the provider detach (a no-op) and the finalize |
 | Crash before the release transaction | After the restart, the teardown repeats (the container is still listed) |
 | Crash after the release, container still there | The teardown is entered again: `detaching` naming X. A consumer gets a hand-over from `detaching`; otherwise the release continues |
@@ -718,6 +726,60 @@ acceptance guarantees do not change.
    alike.
 4. **The finalize compares all 16 record keys** (`types.ExclusiveVolumeRecordKeys`), not only the state key.
    - Points 3 and 4 make the tests fail when an implementation bypasses the conditional transaction.
+
+**Hand-back check (task 8.1), user decisions (2026-12-17).** The main session's check found one contradiction in
+this design (F1), one untested condition (G1), and seven choices the lead developer made without recording them. The
+user approved all three below as one rework round, with the CALL_GRAPH wording fix, followed by review 9.2. M326's
+scope and acceptance guarantees do not change. Rejected: F2, the data-node wait on the reclaim path, which cannot
+happen, because only the attach transaction writes `home_node`, and only after that wait.
+1. **F1: a refused finalize stays pending (decision 6, step 6; the failure table).**
+   - The design said both "on refusal: no retry, since step 4 of the next attempt reads the new owner" and, in the
+     failure table, "the release ends", on the premise that only a migration or an operator changes the record
+     there. That premise was incomplete: a size or `last_snapshot` write of the storage controller
+     (controllers/storage.go:591, :597), or a type or size change from `cca apply` (:234, :281), also refuses the
+     finalize.
+   - The released code then left the record `detaching`, naming a gone instance, until the agent restarted.
+   - Now:
+     - A refused finalize keeps the volume pending, dated by its cycle, and it is not retried in that cycle.
+     - A later cycle reads the complete record again and decides from it, with a new transaction built from that
+       read.
+     - The release finishes if the record still says `detaching` on this node naming the stopping instance and the
+       provider detach succeeds.
+     - Any other owner or state ends it with no provider call and no write.
+   - User's words: "never retry the old release blindly. If the fresh record shows that ownership has been handed to
+     another instance or otherwise changed, the old release must not detach or overwrite the new owner's attachment."
+   - The test: another writer changes only `size` before the `available` write. The first finalize is refused, the
+     next cycle uses fresh revisions, and the release completes with the new size kept.
+2. **G1: a stale record with no consumer is left alone (condition 4).** A guard test and a spec scenario. The record
+   names an instance that is gone, on this node, and no instance on the node declares the volume. Such a record:
+   - is not reclaimed by another node;
+   - is not released or overwritten;
+   - keeps its node, host path, home node and locality;
+   - causes no provider detach.
+
+   User's words: "This is intentional conservative behavior. Uncertain ownership must not cause CCattler to move or
+   discard data."
+3. **The lead developer's seven choices, approved:**
+   1. A refused hand-over undoes the provider attach only if this hand-over acquired it. The same rule holds for a
+      refused start claim and a refused running reclaim, because they share the helper, where M320 always undid.
+      User's precision: "only undo a provider attachment that this operation newly acquired. Never detach a provider
+      attachment that was already present and may be supporting a running consumer." So a provider that cannot
+      answer (`IsAttached` error) counts as holding the volume, and nothing is undone. The local and simulator
+      providers never return that error.
+   2. The target's declaration is read with a `Get` of `desired/service/{svc}/volume/{V}`, for the revision the
+      hand-over compares.
+   3. `BuildVolumeHandOverTransaction` also reports whether it could build the transaction (false for a revision
+      ≤ 0).
+   4. The pending set is dated by the reconciliation cycle, so a release that went pending is not retried in the
+      same cycle.
+   5. A per-cycle view (`cycleView`: placements and containers) is passed to the release functions.
+   6. The path and no-create rules of decision 3 apply only where the record names this node as the volume's data
+      node.
+   7. A hand-over from `detaching` does not compare the provider's returned path and does not check the directory
+      again. User's precision: "retain the full-record concurrency protection, including the recorded host path.
+      The new instance must use the same recorded path, not a stale or independently reconstructed one." The
+      hand-over compares all 16 record keys, `mount_path` included, and writes no path. The target's container
+      mounts the recorded `mount_path` (`lookupVolumeHostMountPath`).
 
 ## Noticed, not in scope
 
