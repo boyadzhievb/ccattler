@@ -5,8 +5,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/boyadzhievb/ccattler/storage"
@@ -67,52 +69,20 @@ func assertStartedWithVolumeDirectory(t *testing.T, gateRuntime *volumeGateRunti
 	}
 }
 
-// TestAgentRetriesExclusiveAttachAfterHostPathWriteFailure: spec
-// persistent-volumes, "The host path write fails once". The path write fails
-// once, nothing starts then, the next cycle repairs it, one start follows.
-func TestAgentRetriesExclusiveAttachAfterHostPathWriteFailure(t *testing.T) {
-	memoryStore := store.NewMemoryStore()
-	defer memoryStore.Close()
-	reasonKey := types.KeyObservedInstanceStatusReason(volumeGateInstanceID)
-	faultStore := &volumeFaultStore{StateStore: memoryStore, countedWriteKey: reasonKey}
-	gateRuntime := newVolumeGateRuntime()
-	seedVolumeGateInstance(t, memoryStore, attachRepairVolumeName)
-	faultStore.failPuts(types.KeyObservedVolumeMountPath(attachRepairVolumeName), 1)
-	nodeAgent, volumeDirectory := newAttachRepairAgent(t, faultStore, gateRuntime)
-
-	startedAtCycle := -1
-	for cycleIndex := 0; cycleIndex < attachRepairMaxCycles && startedAtCycle < 0; cycleIndex++ {
-		runVolumeGateCycles(t, nodeAgent, 1)
-		if gateRuntime.startCount(volumeGateInstanceID) > 0 {
-			startedAtCycle = cycleIndex
-		} else if cycleIndex == 0 && readFactValue(context.Background(), memoryStore, types.KeyObservedVolumeMountPath(attachRepairVolumeName)) != "" {
-			t.Fatal("the host path was recorded although its write failed")
-		}
-	}
-
-	if startedAtCycle < 0 {
-		t.Fatalf("the instance was not started within %d cycles", attachRepairMaxCycles)
-	}
-	assertStartedWithVolumeDirectory(t, gateRuntime, volumeDirectory)
-	faultStore.resetWriteCount()
-	runVolumeGateCycles(t, nodeAgent, volumeGateCycleCount)
-	if writes := faultStore.writeCount(); writes != 0 {
-		t.Errorf("status reason written %d times after the start, want 0", writes)
-	}
-	if starts := gateRuntime.startCount(volumeGateInstanceID); starts != 1 {
-		t.Errorf("runtime Start called %d times in total, want 1", starts)
-	}
-}
-
 // TestAgentRepairsHalfWrittenExclusiveAttachment: spec persistent-volumes, "An
-// attachment already recorded without a host path". The directory exists.
+// attachment already recorded without a host path". The test plants the
+// persisted state an older agent leaves when it stops between its separate
+// writes (attached to this node and instance, no host path); it does not
+// reproduce the interruption. The directory exists, and the repair saves the
+// whole record in one transaction.
 func TestAgentRepairsHalfWrittenExclusiveAttachment(t *testing.T) {
 	memoryStore := store.NewMemoryStore()
 	defer memoryStore.Close()
+	faultStore := &volumeFaultStore{StateStore: memoryStore}
 	gateRuntime := newVolumeGateRuntime()
 	seedVolumeGateInstance(t, memoryStore, attachRepairVolumeName)
 	recordHalfWrittenAttachment(t, memoryStore)
-	nodeAgent, volumeDirectory := newAttachRepairAgent(t, memoryStore, gateRuntime)
+	nodeAgent, volumeDirectory := newAttachRepairAgent(t, faultStore, gateRuntime)
 	markerPath := filepath.Join(volumeDirectory, attachRepairMarkerName)
 	if mkdirError := os.MkdirAll(volumeDirectory, 0750); mkdirError != nil {
 		t.Fatal(mkdirError)
@@ -120,6 +90,7 @@ func TestAgentRepairsHalfWrittenExclusiveAttachment(t *testing.T) {
 	if writeError := os.WriteFile(markerPath, []byte(attachRepairMarkerContent), 0600); writeError != nil {
 		t.Fatal(writeError)
 	}
+	faultStore.resetWriteLog()
 
 	runVolumeGateCycles(t, nodeAgent, 3)
 
@@ -127,43 +98,50 @@ func TestAgentRepairsHalfWrittenExclusiveAttachment(t *testing.T) {
 	if marker, readError := os.ReadFile(markerPath); /* #nosec G304 -- test temp path */ readError != nil || string(marker) != attachRepairMarkerContent {
 		t.Errorf("marker file after the repair = %q, %v, want %q kept", marker, readError, attachRepairMarkerContent)
 	}
-	if recorded := readFactValue(context.Background(), memoryStore, types.KeyObservedVolumeMountPath(attachRepairVolumeName)); recorded != volumeDirectory {
-		t.Errorf("recorded host path = %q, want %q", recorded, volumeDirectory)
-	}
+	assertSingleRecordTransaction(t, faultStore)
+	assertRecordAttachedHere(t, memoryStore, volumeDirectory)
 }
 
-// TestAgentAttachReturnsVolumeRecordWriteError: spec persistent-volumes,
-// "Saving the attachment fails". Each record write (state, node, host path)
-// that fails is returned, the volume is not ready and nothing starts.
-func TestAgentAttachReturnsVolumeRecordWriteError(t *testing.T) {
-	for _, testCase := range []struct {
-		name      string // name of the subcase
-		failedKey string // failedKey is the record whose write fails
-	}{
-		{name: "state", failedKey: types.KeyObservedVolumeState(attachRepairVolumeName)},
-		{name: "node", failedKey: types.KeyObservedVolumeNode(attachRepairVolumeName)},
-		{name: "host path", failedKey: types.KeyObservedVolumeMountPath(attachRepairVolumeName)},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			memoryStore := store.NewMemoryStore()
-			defer memoryStore.Close()
-			faultStore := &volumeFaultStore{StateStore: memoryStore}
-			gateRuntime := newVolumeGateRuntime()
-			seedVolumeGateInstance(t, memoryStore, attachRepairVolumeName)
-			faultStore.failPuts(testCase.failedKey, volumeFaultFailForever)
-			nodeAgent, _ := newAttachRepairAgent(t, faultStore, gateRuntime)
-			instanceInfo := placedInstanceInfo{id: volumeGateInstanceID, service: volumeGateServiceName}
+// TestAgentAttachTransactionFailureSavesNoPartialRecord: spec persistent-volumes,
+// "An attachment transaction fails" (user decision D3; it replaces the per-write failure tests).
+// The attach transaction fails once: no key of the record changes, nothing starts, the reason says
+// the instance waits for volumes; a later cycle saves the whole record and starts once.
+func TestAgentAttachTransactionFailureSavesNoPartialRecord(t *testing.T) {
+	memoryStore := store.NewMemoryStore()
+	defer memoryStore.Close()
+	reasonKey := types.KeyObservedInstanceStatusReason(volumeGateInstanceID)
+	faultStore := &volumeFaultStore{StateStore: memoryStore, countedWriteKey: reasonKey}
+	gateRuntime := newVolumeGateRuntime()
+	seedVolumeGateInstance(t, memoryStore, attachRepairVolumeName)
+	nodeAgent, volumeDirectory := newAttachRepairAgent(t, faultStore, gateRuntime)
+	recordBefore := snapshotVolumeRecord(t, memoryStore, attachRepairVolumeName)
+	interceptor := newCommitInterceptor(isAttachCommit(attachRepairVolumeName), func() error { return errors.New("store unavailable") })
+	faultStore.setBeforeTransaction(interceptor.hook)
 
-			volumesReady, attachError := nodeAgent.ensureVolumesAttachedForInstance(context.Background(), instanceInfo,
-				map[string]string{attachRepairVolumeName: attachRepairContainerPath})
+	attempted := runCyclesUntil(t, nodeAgent, interceptor.hasFired)
 
-			if volumesReady || attachError == nil {
-				t.Errorf("ensureVolumesAttachedForInstance = (%v, %v), want (false, an error)", volumesReady, attachError)
-			}
-			runVolumeGateCycles(t, nodeAgent, volumeGateCycleCount)
-			if starts := gateRuntime.startCount(volumeGateInstanceID); starts != 0 {
-				t.Errorf("runtime Start called %d times with the %s write failing, want 0", starts, testCase.name)
-			}
-		})
+	if !attempted {
+		t.Fatal("the attach never reached a commit transaction")
+	}
+	assertVolumeRecordUnchanged(t, recordBefore, snapshotVolumeRecord(t, memoryStore, attachRepairVolumeName))
+	if starts := gateRuntime.startCount(volumeGateInstanceID); starts != 0 {
+		t.Errorf("runtime Start called %d times in the cycle of the failed transaction, want 0", starts)
+	}
+	if reason := readFactValue(context.Background(), memoryStore, reasonKey); !strings.Contains(reason, "waiting for volumes") {
+		t.Errorf("status reason = %q, want it to say the instance waits for volumes", reason)
+	}
+
+	if !runCyclesUntil(t, nodeAgent, func() bool { return gateRuntime.startCount(volumeGateInstanceID) > 0 }) {
+		t.Fatalf("the instance was not started within %d cycles after the transaction recovered", attachRepairMaxCycles)
+	}
+	assertStartedWithVolumeDirectory(t, gateRuntime, volumeDirectory)
+	assertRecordAttachedHere(t, memoryStore, volumeDirectory)
+	faultStore.resetWriteCount()
+	runVolumeGateCycles(t, nodeAgent, volumeGateCycleCount)
+	if writes := faultStore.writeCount(); writes != 0 {
+		t.Errorf("status reason written %d times after the start, want 0", writes)
+	}
+	if starts := gateRuntime.startCount(volumeGateInstanceID); starts != 1 {
+		t.Errorf("runtime Start called %d times in total, want 1", starts)
 	}
 }

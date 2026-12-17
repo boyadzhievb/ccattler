@@ -2365,3 +2365,102 @@ func TestRebalanceSkipsServicesWithoutOptIn(t *testing.T) {
 		t.Fatalf("expected only opted-in api instance ccc to move, moved %v", movedInstanceIDs)
 	}
 }
+
+// volumeFactsWithoutHomeNode returns the facts of a pending postgres instance whose volume pgdata
+// has no home node, plus the given volume facts and node facts. It is the persisted state an
+// older agent leaves; nothing here reproduces how it came about.
+func volumeFactsWithoutHomeNode(volumeFacts []struct{ k, v string }, nodeFacts []struct{ k, v string }) []store.Fact {
+	allFacts := []struct{ k, v string }{
+		kv(types.KeyObservedInstanceService("aaa"), "postgres"),
+		kv(types.KeyObservedInstanceState("aaa"), "pending"),
+		kv(types.KeyDesiredServiceVolume("postgres", "pgdata"), "/var/lib/postgresql/data"),
+	}
+	allFacts = append(allFacts, volumeFacts...)
+	allFacts = append(allFacts, nodeFacts...)
+	return buildFacts(allFacts...)
+}
+
+// placementOfInstanceAaa returns the node the changes place instance aaa on, and whether the
+// scheduler gave a volume_home_node_unavailable reason for it.
+func placementOfInstanceAaa(changes []controllers.Change) (placedNode string, unavailableReason bool) {
+	for _, change := range changes {
+		if change.Key == types.KeyPlacementInstance("aaa") {
+			placedNode = string(change.Value)
+		}
+		if change.Key == types.KeyDerivedSchedulerUnplacedReason("aaa") {
+			unavailableReason = string(change.Value) == string(types.UnplacedVolumeHomeNodeUnavailable)
+		}
+	}
+	return placedNode, unavailableReason
+}
+
+// TestSchedulerPinsToDataNodeWhenHomeNodeMissing: spec volume-attachment, "The scheduler keeps the
+// instance on the node that holds the data". The volume facts are the persisted state an older agent
+// leaves (no home node, no locality); the subtests do not reproduce how it came about.
+func TestSchedulerPinsToDataNodeWhenHomeNodeMissing(t *testing.T) {
+	aliveNodes := []struct{ k, v string }{
+		kv(types.KeyObservedNodeState("node-1"), "alive"), kv(types.KeyObservedNodeState("node-2"), "alive"),
+	}
+	node2DownNodes := []struct{ k, v string }{
+		kv(types.KeyObservedNodeState("node-1"), "alive"), kv(types.KeyObservedNodeState("node-2"), "unreachable"),
+	}
+	reconcileFacts := func(t *testing.T, facts []store.Fact) []controllers.Change {
+		t.Helper()
+		changes, reconcileError := newTestScheduler().Reconcile(context.Background(), facts)
+		if reconcileError != nil {
+			t.Fatal(reconcileError)
+		}
+		return changes
+	}
+	t.Run("attachment_node", func(t *testing.T) {
+		attachedToNode2 := []struct{ k, v string }{
+			kv(types.KeyObservedVolumeState("pgdata"), string(types.VolumeAttached)),
+			kv(types.KeyObservedVolumeNode("pgdata"), "node-2"),
+		}
+		placedNode, unavailableReason := placementOfInstanceAaa(reconcileFacts(t, volumeFactsWithoutHomeNode(attachedToNode2, node2DownNodes)))
+		if placedNode != "" || !unavailableReason {
+			t.Errorf("node-2 down: placed on %q, volume_home_node_unavailable reason %v, want unplaced with that reason", placedNode, unavailableReason)
+		}
+		placedNode, _ = placementOfInstanceAaa(reconcileFacts(t, volumeFactsWithoutHomeNode(attachedToNode2, aliveNodes)))
+		if placedNode != "node-2" {
+			t.Errorf("node-2 alive: placed on %q, want node-2", placedNode)
+		}
+	})
+	t.Run("migration_source", func(t *testing.T) {
+		migratingFromNode2 := []struct{ k, v string }{
+			kv(types.KeyObservedVolumeState("pgdata"), string(types.VolumeMigrating)),
+			kv(types.KeyObservedVolumeMigrationSource("pgdata"), "node-2"),
+		}
+		placedNode, _ := placementOfInstanceAaa(reconcileFacts(t, volumeFactsWithoutHomeNode(migratingFromNode2, aliveNodes)))
+		if placedNode != "node-2" {
+			t.Errorf("placed on %q, want only the migration source node-2", placedNode)
+		}
+	})
+	t.Run("not_pinned", func(t *testing.T) {
+		for _, testCase := range []struct {
+			name        string                  // name of the subcase
+			volumeFacts []struct{ k, v string } // volumeFacts are the volume's facts
+		}{
+			{name: "network", volumeFacts: []struct{ k, v string }{
+				kv(types.KeyObservedVolumeState("pgdata"), string(types.VolumeAttached)),
+				kv(types.KeyObservedVolumeNode("pgdata"), "node-2"),
+				kv(types.KeyObservedVolumeLocality("pgdata"), string(types.VolumeLocalityNetwork)),
+			}},
+			{name: "shared", volumeFacts: []struct{ k, v string }{
+				kv(types.KeyObservedVolumeState("pgdata"), string(types.VolumeAttached)),
+				kv(types.KeyObservedVolumeNode("pgdata"), "node-2"),
+				kv(types.KeyObservedVolumeAccess("pgdata"), string(types.VolumeAccessShared)),
+			}},
+			{name: "no_node_no_source", volumeFacts: []struct{ k, v string }{
+				kv(types.KeyObservedVolumeState("pgdata"), string(types.VolumeAvailable)),
+			}},
+		} {
+			t.Run(testCase.name, func(t *testing.T) {
+				placedNode, _ := placementOfInstanceAaa(reconcileFacts(t, volumeFactsWithoutHomeNode(testCase.volumeFacts, node2DownNodes)))
+				if placedNode != "node-1" {
+					t.Errorf("placed on %q, want node-1 (the volume does not restrict the nodes)", placedNode)
+				}
+			})
+		}
+	})
+}

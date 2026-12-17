@@ -32,9 +32,6 @@ const (
 	// volumeGateInstanceID is the instance the gate tests place.
 	volumeGateInstanceID = "gate-1"
 
-	// volumeFaultFailForever as a Put count makes every Put of the armed key fail.
-	volumeFaultFailForever = -1
-
 	// volumeGateFlagStorageBackend and volumeGateFlagStorageDirectory are the flags a no-backend reason names.
 	volumeGateFlagStorageBackend   = "--storage-backend"
 	volumeGateFlagStorageDirectory = "--storage-dir"
@@ -116,16 +113,102 @@ type volumeFaultStore struct {
 	countedWriteKey  string     // countedWriteKey is the key whose put operations are counted.
 	countedWrites    int        // countedWrites counts the put operations on countedWriteKey.
 	stopBeforeWrite  string     // stopBeforeWrite is a state key; once, just before the first transaction that puts it, "stopped" is stored there (another component's stop).
-	failedPutKey     string     // failedPutKey is the key whose Put fails while failedPutsLeft is not zero; empty means none.
-	failedPutsLeft   int        // failedPutsLeft is how many more Puts of failedPutKey fail; volumeFaultFailForever means every one.
+
+	failedReadPrefix  string                                                     // failedReadPrefix makes every Get, Scan and one-revision scan under it fail; empty means none (M320).
+	beforeTransaction func(compares []store.Compare, onSuccess []store.Op) error // beforeTransaction runs, without the lock, before every Transaction; a non-nil error is returned as the transaction's error (M320: faults, barriers, concurrent writers).
+	writeLog          []loggedStoreWrite                                         // writeLog lists every Put, Delete and Transaction attempt in order (M320).
+	oneRevisionScans  []string                                                   // oneRevisionScans lists every prefix passed to ScanPrefixesAtOneRevision (M320).
 }
 
-// failPuts makes the next putCount Puts of key fail with a store error, then succeed; putCount
-// volumeFaultFailForever fails every one.
-func (faultStore *volumeFaultStore) failPuts(key string, putCount int) {
+// loggedStoreWrite is one write the volumeFaultStore saw: its kind and the keys it touched.
+type loggedStoreWrite struct {
+	kind        string   // kind is "put", "delete" or "transaction".
+	keys        []string // keys are the keys written (the success operations of a transaction).
+	compareKeys []string // compareKeys are the keys a transaction compared.
+}
+
+// failsRead reports whether a read of key (or prefix) is armed to fail.
+func (faultStore *volumeFaultStore) failsRead(keyOrPrefix string) bool {
 	faultStore.mutex.Lock()
 	defer faultStore.mutex.Unlock()
-	faultStore.failedPutKey, faultStore.failedPutsLeft = key, putCount
+	return faultStore.failedReadPrefix != "" && strings.HasPrefix(keyOrPrefix, faultStore.failedReadPrefix)
+}
+
+// failReadsUnder makes every read under prefix fail; an empty prefix switches it off.
+func (faultStore *volumeFaultStore) failReadsUnder(prefix string) {
+	faultStore.mutex.Lock()
+	defer faultStore.mutex.Unlock()
+	faultStore.failedReadPrefix = prefix
+}
+
+// setBeforeTransaction installs the hook that runs before each Transaction.
+func (faultStore *volumeFaultStore) setBeforeTransaction(hook func(compares []store.Compare, onSuccess []store.Op) error) {
+	faultStore.mutex.Lock()
+	defer faultStore.mutex.Unlock()
+	faultStore.beforeTransaction = hook
+}
+
+// logWrite appends one write to the log.
+func (faultStore *volumeFaultStore) logWrite(entry loggedStoreWrite) {
+	faultStore.mutex.Lock()
+	defer faultStore.mutex.Unlock()
+	faultStore.writeLog = append(faultStore.writeLog, entry)
+}
+
+// resetWriteLog empties the write log and the one-revision scan log.
+func (faultStore *volumeFaultStore) resetWriteLog() {
+	faultStore.mutex.Lock()
+	defer faultStore.mutex.Unlock()
+	faultStore.writeLog, faultStore.oneRevisionScans = nil, nil
+}
+
+// writesTouchingVolume returns the logged writes that touch a key of the volume's record.
+func (faultStore *volumeFaultStore) writesTouchingVolume(volumeName string) []loggedStoreWrite {
+	faultStore.mutex.Lock()
+	defer faultStore.mutex.Unlock()
+	rootKey := types.KeyObservedVolume(volumeName)
+	var touching []loggedStoreWrite
+	for _, entry := range faultStore.writeLog {
+		for _, key := range entry.keys {
+			if key == rootKey || strings.HasPrefix(key, rootKey+"/") {
+				touching = append(touching, entry)
+				break
+			}
+		}
+	}
+	return touching
+}
+
+// recordScanCount returns how many one-revision scans read the volume's record since the log was reset.
+func (faultStore *volumeFaultStore) recordScanCount(volumeName string) int {
+	faultStore.mutex.Lock()
+	defer faultStore.mutex.Unlock()
+	scanCount := 0
+	for _, prefix := range faultStore.oneRevisionScans {
+		if strings.HasPrefix(prefix, types.KeyObservedVolume(volumeName)) {
+			scanCount++
+		}
+	}
+	return scanCount
+}
+
+// Delete logs the delete, then removes the key.
+func (faultStore *volumeFaultStore) Delete(ctx context.Context, key string) error {
+	faultStore.logWrite(loggedStoreWrite{kind: "delete", keys: []string{key}})
+	return faultStore.StateStore.Delete(ctx, key)
+}
+
+// ScanPrefixesAtOneRevision fails reads under failedReadPrefix and logs the prefixes it reads.
+func (faultStore *volumeFaultStore) ScanPrefixesAtOneRevision(ctx context.Context, prefixes []string) (*store.ScanResult, error) {
+	faultStore.mutex.Lock()
+	faultStore.oneRevisionScans = append(faultStore.oneRevisionScans, prefixes...)
+	faultStore.mutex.Unlock()
+	for _, prefix := range prefixes {
+		if faultStore.failsRead(prefix) {
+			return nil, errors.New("store unavailable")
+		}
+	}
+	return faultStore.StateStore.ScanPrefixesAtOneRevision(ctx, prefixes)
 }
 
 // resetWriteCount sets the count of countedWriteKey puts back to zero.
@@ -135,17 +218,9 @@ func (faultStore *volumeFaultStore) resetWriteCount() {
 	faultStore.countedWrites = 0
 }
 
-// Put fails the Puts armed by failPuts, otherwise it stores the value.
+// Put logs the write, then stores the value.
 func (faultStore *volumeFaultStore) Put(ctx context.Context, key string, value []byte) (int64, error) {
-	faultStore.mutex.Lock()
-	failed := faultStore.failedPutKey != "" && key == faultStore.failedPutKey && faultStore.failedPutsLeft != 0
-	if failed && faultStore.failedPutsLeft > 0 {
-		faultStore.failedPutsLeft--
-	}
-	faultStore.mutex.Unlock()
-	if failed {
-		return 0, errors.New("store unavailable")
-	}
+	faultStore.logWrite(loggedStoreWrite{kind: "put", keys: []string{key}})
 	return faultStore.StateStore.Put(ctx, key, value)
 }
 
@@ -168,7 +243,7 @@ func (faultStore *volumeFaultStore) Scan(ctx context.Context, prefix string) ([]
 	faultStore.mutex.Lock()
 	failed := faultStore.failedScanPrefix != "" && strings.HasPrefix(prefix, faultStore.failedScanPrefix)
 	faultStore.mutex.Unlock()
-	if failed {
+	if failed || faultStore.failsRead(prefix) {
 		return nil, errors.New("store unavailable")
 	}
 	return faultStore.StateStore.Scan(ctx, prefix)
@@ -180,7 +255,7 @@ func (faultStore *volumeFaultStore) Get(ctx context.Context, key string) (*store
 	failed := faultStore.failedGetKey != "" && key == faultStore.failedGetKey
 	hidden := faultStore.hiddenGetKey != "" && key == faultStore.hiddenGetKey
 	faultStore.mutex.Unlock()
-	if failed {
+	if failed || faultStore.failsRead(key) {
 		return nil, errors.New("store unavailable")
 	}
 	if hidden {
@@ -189,9 +264,26 @@ func (faultStore *volumeFaultStore) Get(ctx context.Context, key string) (*store
 	return faultStore.StateStore.Get(ctx, key)
 }
 
-// Transaction counts the put operations on countedWriteKey, stores the
-// concurrent stop once when armed, then runs the transaction.
+// Transaction logs the attempt, runs the beforeTransaction hook (its error is
+// the transaction's error), counts the put operations on countedWriteKey,
+// stores the concurrent stop once when armed, then runs the transaction.
 func (faultStore *volumeFaultStore) Transaction(ctx context.Context, compares []store.Compare, onSuccess []store.Op, onFailure []store.Op) (bool, error) {
+	entry := loggedStoreWrite{kind: "transaction"}
+	for _, operation := range onSuccess {
+		entry.keys = append(entry.keys, operation.Key)
+	}
+	for _, compare := range compares {
+		entry.compareKeys = append(entry.compareKeys, compare.Key)
+	}
+	faultStore.logWrite(entry)
+	faultStore.mutex.Lock()
+	hook := faultStore.beforeTransaction
+	faultStore.mutex.Unlock()
+	if hook != nil {
+		if hookError := hook(compares, onSuccess); hookError != nil {
+			return false, hookError
+		}
+	}
 	faultStore.mutex.Lock()
 	injectStop := false
 	for _, operation := range onSuccess {

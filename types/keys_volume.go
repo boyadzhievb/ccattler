@@ -188,3 +188,35 @@ func KeyDerivedVolumePendingSnapshot(volumeName string) string {
 func KeyDerivedVolumeLastOperation(volumeName string) string {
 	return fmt.Sprintf("%s/volume/%s/last_operation", PrefixDerived, volumeName)
 }
+
+// KeyObservedVolumeLocality returns the store path for the fact that says
+// whether a volume's data lives on one node or on the network (M320). Written
+// by the agent with the attachment; absent on records older than M320.
+// Path: observed/volume/{name}/locality
+func KeyObservedVolumeLocality(volumeName string) string {
+	return fmt.Sprintf("%s/volume/%s/locality", PrefixObserved, volumeName)
+}
+
+// ExclusiveVolumeRecordKeys returns the fixed key list of an exclusive volume's
+// attachment record (M320 design decision 1): the root plus every per-volume
+// key except the shared volumes' attachment/ subtree. 16 keys, in a stable order.
+func ExclusiveVolumeRecordKeys(volumeName string) []string {
+	return []string{
+		KeyObservedVolume(volumeName),
+		KeyObservedVolumeState(volumeName),
+		KeyObservedVolumeSize(volumeName),
+		KeyObservedVolumeNode(volumeName),
+		KeyObservedVolumeInstance(volumeName),
+		KeyObservedVolumeMountPath(volumeName),
+		KeyObservedVolumeType(volumeName),
+		KeyObservedVolumeAccess(volumeName),
+		KeyObservedVolumeHomeNode(volumeName),
+		KeyObservedVolumeLocality(volumeName),
+		KeyObservedVolumeMigrationSource(volumeName),
+		KeyObservedVolumeLastSnapshot(volumeName),
+		KeyObservedVolumeUsedBytes(volumeName),
+		KeyObservedVolumeCapacityBytes(volumeName),
+		KeyObservedVolumeReplicaCount(volumeName),
+		KeyObservedVolumeReplicaState(volumeName),
+	}
+}

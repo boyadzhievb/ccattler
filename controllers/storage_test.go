@@ -5,6 +5,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -36,6 +37,17 @@ func helperCollectStorageControllerChanges(t *testing.T, stateStore store.StateS
 		t.Fatal(err)
 	}
 	return changes
+}
+
+// seedNetworkLocality records that the volume's data is reachable from every
+// node (locality network, M320): the precondition of the migration tests, which
+// describe volumes on network storage.
+func seedNetworkLocality(t *testing.T, stateStore store.StateStore, volumeName string) {
+	t.Helper()
+	if _, putError := stateStore.Put(context.Background(), types.KeyObservedVolumeLocality(volumeName),
+		[]byte(types.VolumeLocalityNetwork)); putError != nil {
+		t.Fatal(putError)
+	}
 }
 
 // TestStorageControllerCreatesVolumeFromDesired verifies that a desired
@@ -92,6 +104,7 @@ func TestStorageControllerForceDetachOnUnreachableNode(t *testing.T) {
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
 		Node: "node-1", Instance: "aaa", MountPath: "/mnt/volumes/pgdata",
 	})
+	seedNetworkLocality(t, stateStore, "pgdata")
 	types.WriteNode(ctx, stateStore, types.Node{
 		ID: "node-1", State: types.NodeUnreachable,
 		CapacityCPU: 4000, CapacityMemory: 8192,
@@ -263,6 +276,7 @@ func TestStorageControllerMigrationIdempotent(t *testing.T) {
 		State:           types.VolumeMigrating,
 		MigrationSource: "node-1",
 	})
+	seedNetworkLocality(t, stateStore, "pgdata")
 	types.WriteNode(ctx, stateStore, types.Node{
 		ID: "node-1", State: types.NodeUnreachable,
 		CapacityCPU: 4000, CapacityMemory: 8192,
@@ -294,6 +308,7 @@ func TestStorageControllerMigrationCompletesOnReattach(t *testing.T) {
 		Node:     "node-2",
 		Instance: "bbb",
 	})
+	seedNetworkLocality(t, stateStore, "pgdata")
 	types.WriteNode(ctx, stateStore, types.Node{
 		ID: "node-2", State: types.NodeAlive,
 		CapacityCPU: 4000, CapacityMemory: 8192,
@@ -328,6 +343,7 @@ func TestStorageControllerSnapshotBeforeMigration(t *testing.T) {
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
 		Node: "node-1", Instance: "aaa", MountPath: "/mnt/volumes/pgdata",
 	})
+	seedNetworkLocality(t, stateStore, "pgdata")
 	types.WriteNode(ctx, stateStore, types.Node{
 		ID: "node-1", State: types.NodeUnreachable,
 		CapacityCPU: 4000, CapacityMemory: 8192,
@@ -777,6 +793,7 @@ func TestStorageControllerSimultaneousResizeAndMigration(t *testing.T) {
 		Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
 		Node: "node-1", Instance: "aaa", MountPath: "/mnt/volumes/pgdata",
 	})
+	seedNetworkLocality(t, stateStore, "pgdata")
 	types.WriteNode(ctx, stateStore, types.Node{
 		ID: "node-1", State: types.NodeUnreachable,
 		CapacityCPU: 4000, CapacityMemory: 8192,
@@ -949,5 +966,99 @@ func TestStorageControllerRecordsTypeMissedAtCreation(t *testing.T) {
 	changeMap = changesByKey(helperCollectStorageControllerChanges(t, stateStore))
 	if _, changed := changeMap[types.KeyObservedVolumeType("pgdata")]; changed {
 		t.Fatal("a recorded conflicting type must not be switched silently")
+	}
+}
+
+// storageMigrationGuardedKeys lists the keys a migration of volume volumeName would
+// change: state, node bindings, migration source and the pending snapshot.
+func storageMigrationGuardedKeys(volumeName string) map[string]bool {
+	return map[string]bool{
+		types.KeyObservedVolumeState(volumeName):           true,
+		types.KeyObservedVolumeNode(volumeName):            true,
+		types.KeyObservedVolumeInstance(volumeName):        true,
+		types.KeyObservedVolumeMountPath(volumeName):       true,
+		types.KeyObservedVolumeMigrationSource(volumeName): true,
+		types.KeyDerivedVolumePendingSnapshot(volumeName):  true,
+	}
+}
+
+// applyStorageChanges stores the puts and deletes a reconcile proposed, as the runner would.
+func applyStorageChanges(t *testing.T, stateStore store.StateStore, changes []Change) {
+	t.Helper()
+	for _, change := range changes {
+		var applyError error
+		if change.Type == store.OpDelete {
+			applyError = stateStore.Delete(context.Background(), change.Key)
+			if errors.Is(applyError, store.ErrKeyNotFound) {
+				applyError = nil
+			}
+		} else {
+			_, applyError = stateStore.Put(context.Background(), change.Key, change.Value)
+		}
+		if applyError != nil {
+			t.Fatal(applyError)
+		}
+	}
+}
+
+// TestStorageControllerKeepsVolumeWithoutHomeNodeOnUnreachableNode: spec
+// volume-attachment, "The storage controller does not move a volume whose home node is missing".
+// The test plants the persisted state an older agent leaves (attached, a node, no home node), with
+// locality absent and with locality node. Over several cycles the controller proposes no change to
+// the attachment, and the volume stays attached to its unreachable node.
+func TestStorageControllerKeepsVolumeWithoutHomeNodeOnUnreachableNode(t *testing.T) {
+	for _, testCase := range []struct {
+		name     string // name of the subcase
+		locality string // locality is the recorded locality; empty means the fact is absent
+	}{
+		{name: "locality_absent", locality: ""},
+		{name: "locality_node", locality: string(types.VolumeLocalityNode)},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			stateStore := store.NewMemoryStore()
+			defer stateStore.Close()
+			ctx := context.Background()
+			types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
+			types.WriteObservedVolume(ctx, stateStore, types.Volume{
+				Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
+				Node: "node-1", Instance: "aaa", MountPath: "/mnt/volumes/pgdata",
+			})
+			if testCase.locality != "" {
+				stateStore.Put(ctx, types.KeyObservedVolumeLocality("pgdata"), []byte(testCase.locality))
+			}
+			types.WriteNode(ctx, stateStore, types.Node{
+				ID: "node-1", State: types.NodeUnreachable,
+				CapacityCPU: 4000, CapacityMemory: 8192,
+				AvailableCPU: 4000, AvailableMemory: 8192,
+			})
+
+			guardedKeys := storageMigrationGuardedKeys("pgdata")
+			for cycleIndex := 0; cycleIndex < 5; cycleIndex++ {
+				changes := helperCollectStorageControllerChanges(t, stateStore)
+				for _, change := range changes {
+					if guardedKeys[change.Key] {
+						t.Errorf("cycle %d: the controller proposes a change to %s", cycleIndex, change.Key)
+					}
+				}
+				applyStorageChanges(t, stateStore, changes)
+			}
+
+			for key, wantValue := range map[string]string{
+				types.KeyObservedVolumeState("pgdata"): string(types.VolumeAttached),
+				types.KeyObservedVolumeNode("pgdata"):  "node-1",
+			} {
+				gotFact, getError := stateStore.Get(ctx, key)
+				if getError != nil {
+					t.Errorf("%s: %v, want %q", key, getError, wantValue)
+				} else if string(gotFact.Value) != wantValue {
+					t.Errorf("%s = %q, want %q", key, gotFact.Value, wantValue)
+				}
+			}
+			for _, absentKey := range []string{types.KeyObservedVolumeMigrationSource("pgdata"), types.KeyDerivedVolumePendingSnapshot("pgdata")} {
+				if _, getError := stateStore.Get(ctx, absentKey); getError == nil {
+					t.Errorf("%s exists, want it absent", absentKey)
+				}
+			}
+		})
 	}
 }

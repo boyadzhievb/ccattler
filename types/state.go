@@ -129,6 +129,20 @@ const (
 	VolumeMigrating VolumeState = "migrating"
 )
 
+// VolumeLocality says where a volume's data lives: on one node, or reachable
+// from every node over the network. Stored at observed/volume/{name}/locality
+// (M320); a missing fact counts as node-local.
+type VolumeLocality string
+
+// Volume localities.
+const (
+	// VolumeLocalityNode means the data lives on one node's disk (local-path).
+	VolumeLocalityNode VolumeLocality = "node"
+
+	// VolumeLocalityNetwork means the data is reachable from any node (NFS, simulator).
+	VolumeLocalityNetwork VolumeLocality = "network"
+)
+
 // VolumeAccessMode says whether a volume may be attached to one node or to
 // several nodes at once. Stored at observed/volume/{name}/access; a missing
 // fact means exclusive.
