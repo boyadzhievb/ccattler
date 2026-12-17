@@ -486,7 +486,8 @@ func WriteDesiredVolumeReplicas(ctx context.Context, stateStore store.StateStore
 }
 
 // WriteObservedVolume writes a volume's observed state as flat key-value pairs
-// under the observed/volume/ prefix.
+// under the observed/volume/ prefix, in one transaction without compares: every
+// key is saved or none (M320).
 func WriteObservedVolume(ctx context.Context, stateStore store.StateStore, volume Volume) error {
 	puts := []struct{ key, val string }{
 		{KeyObservedVolume(volume.Name), ""},
@@ -517,10 +518,12 @@ func WriteObservedVolume(ctx context.Context, stateStore store.StateStore, volum
 	if volume.ReplicaState != "" {
 		puts = append(puts, struct{ key, val string }{KeyObservedVolumeReplicaState(volume.Name), string(volume.ReplicaState)})
 	}
+	operations := make([]store.Op, 0, len(puts))
 	for _, putEntry := range puts {
-		if _, err := stateStore.Put(ctx, putEntry.key, []byte(putEntry.val)); err != nil {
-			return fmt.Errorf("writing %s: %w", putEntry.key, err)
-		}
+		operations = append(operations, store.Op{Type: store.OpPut, Key: putEntry.key, Value: []byte(putEntry.val)})
+	}
+	if _, transactionError := stateStore.Transaction(ctx, nil, operations, nil); transactionError != nil {
+		return fmt.Errorf("writing volume %s: %w", volume.Name, transactionError)
 	}
 	return nil
 }

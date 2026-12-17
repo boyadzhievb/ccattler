@@ -150,14 +150,15 @@ persisted state an older agent leaves, and does not reproduce the interruption.
   - Evidence: `grep -n 'home_node\|locality' design/etcd-schema.md` lists both keys under observed/volume (lines 75–76) with their writers.
 ## 3. The record in `types` (lead-developer; design.md decisions 1, 3, 9)
 
-- [ ] 3.1 `WriteObservedVolume` writes its keys in one transaction without compares. Verify: its existing tests pass,
+- [x] 3.1 `WriteObservedVolume` writes its keys in one transaction without compares. Verify: its existing tests pass,
   and a new types test shows that a failed transaction leaves no key behind.
-- [ ] 3.2 Add the attach transaction builder (compares over the record key list, absent = 0; ops from design.md
+  - Evidence: `WriteObservedVolume` now writes one transaction (types/codec.go). `go test ./types/ ./controllers/ ./integration/` pass its existing callers; new `TestWriteObservedVolumeFailedTransactionLeavesNoKey` passes.
+- [x] 3.2 Add the attach transaction builder (compares over the record key list, absent = 0; ops from design.md
   decision 3) and the data-node function. Verify with types tests:
   - the builder emits one compare per listed key plus the guard it is given;
   - the total stays under 128 operations;
   - the data-node order is home node, then node, then migration source.
-
+  - Evidence: types/volume_record.go (`ReadExclusiveVolumeRecord`, `BuildVolumeAttachTransaction`, `BuildVolumeRepairTransaction`, `VolumeDataNode`); `go test ./types/` passes `TestBuildVolumeAttachTransaction` (16 compares + guard, under 128, home node only when absent), `…RefusedAfterChange`, `TestBuildVolumeRepairTransaction`, `TestVolumeDataNodeOrder` (home, node, source).
 ## 4. Agent (lead-developer; design.md decisions 2, 3, 7, 8, 10)
 
 - [ ] 4.1 Replace the state-only read in `ensureVolumesAttachedForInstance` with the record read, then the decision
