@@ -222,6 +222,60 @@ Rules for every test:
 
   Record the findings, with fixed or rejected and one line of reasoning each.
 
+  Evidence (main session, 2026-12-17, hand-back commit 6b3de2ec). NOT ticked: two findings wait for rework and two
+  for the user.
+  - **Rerun.** `/tmp/claude-1000/s/081069637853/scratchpad/m326-1.9-rerun.sh 6b3de2ec`:
+    - It builds a worktree of 14c693be with only the hand-back's test files and the two `types` scaffolding files.
+      `git status` there shows 7 new test files and 5 changed files, none of them production code.
+    - It runs every group 1 test there and on the hand-back commit: plain runs, and the concurrent test under
+      `etcd_integration`.
+    - The pass/fail lists of the two trees are identical, as expected: group 1 changes no production code.
+    - Every result recorded in 1.2–1.8 is reproduced. No panic and no `DATA RACE` in any log.
+    - The base-compat fixture, on a pure worktree of 14c693be, prints `--- PASS:
+      TestAgentWaitsOnUnknownVolumeState/detaching_released_agent_own_node`.
+    - Outputs are in `/tmp/claude-1000/s/081069637853/scratchpad/m326-1.9/`.
+  - **Rules that hold:**
+    - **No start:** every no-start case counts `Start` for its instance: the waiting node in
+      `ReleaseRetriedAfterProviderDetachFails` and `FinishesInterruptedReleaseAfterRestart` (`assertWaitsNamingNode`),
+      `ClaimRetriesAfterConflict`, `CreatesVolumeDirectory…/{missing,different_path}`, `WaitsOnUnknownVolumeState`,
+      `NeverReclaimsRecordOfAnotherNode`, and the losers of both races.
+    - **Refused write:** every refusal compares all keys of the record (`assertVolumeRecordUnchanged`).
+    - **Planted state:** every planting test says so in its doc comment.
+    - **Ownership by the store:** each agent gets its own provider (`networkOwnershipNodes`), and a restarted
+      process gets a fresh one (`startAgentProcess`).
+  - **GIVEN/WHEN/THEN** match their scenarios in every test except the two findings below that concern the spec.
+  - **The user's implementation conditions in the tests:**
+    - Condition 1 (claim and hand-over):
+      - `ClaimRetriesAfterConflict` is refused on a change of `used_bytes` alone, so the claim must compare more
+        than the ownership keys.
+      - `HandOverRefusedWhenTargetChanged` moves the target's placement, or deletes its declaration, between the read
+        and the commit.
+      - After a conflict, the next cycle decides again from fresh reads.
+    - Condition 2 (crash and finalize): `FinishesInterruptedReleaseAfterRestart` plants `detaching`, which the task
+      rules allow. Node-2 waits and the record does not change. The restarted agent repeats the provider detach.
+      The previous release waits on `detaching` (base-compat fixture and `detaching_other_node` on the base).
+    - Condition 3 (fixture): run on the base worktree, as above.
+    - Condition 5 (one-node exclusivity): guards `TwoInstancesOnOneNodeMountExclusiveVolume` and
+      `ExclusiveVolumeAttachesOnOneNodeOnly`.
+  - **Findings:**
+    - OPEN, user decision. `TestAgentConcurrentReclaimOneWins` passes on the base, plain and etcd (see 1.4).
+      The scenario is M320's start race, and decision 9 lets only the record's node reclaim, so the new reclaim
+      never runs concurrently.
+    - OPEN, rework. `putsStateAvailable` (agent/volume_ownership_helpers_test.go:357) counts only committed
+      transactions: a plain `Put` has an empty outcome, so a release that saved `available` with `Put` passes
+      `KeepsDetachingWhileContainerRuns`, `StartClaimsDetachingRecordOnSameNode` and `consumer_running`. Its doc
+      comment says "transaction or put". Fix: count puts too.
+    - OPEN, rework. `assertFinalizeComparesRecord` (agent/volume_release_test.go:256) checks only the state key,
+      but decision 6 says the finalize compares the 16 record keys. A finalize comparing only `state` passes every
+      group 1 test. Fix: require every key of `types.ExclusiveVolumeRecordKeys`, as
+      volume_attachment_test.go:96 does for the attach.
+    - OPEN, user decision. `TestAgentVolumeReadFailureStopsTeardown` fails only the one-revision scan. The
+      scenario says "fails every read under `observed/volume/`". This follows 1.2's rule "no panic on the base",
+      but the base dereferences a nil fact when a `Get` there fails (agent/agent.go:2016 at 14c693be). The two
+      artifacts disagree.
+    - Rejected: a finalize-error test (design.md "Failure cases"). Condition 2 is shown by the planted restart
+      state, and no scenario names that case.
+
 ## 2. Flows and schema before the code (lead-developer)
 
 - [ ] 2.1 `design/runtime-invariant-flows.md`: add design.md "Flow text" as Flow 41, and add the notes to Flows 14,
