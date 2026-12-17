@@ -202,7 +202,7 @@ persisted state an older agent leaves, and does not reproduce the interruption.
   - Evidence: `applyVolumeHomeNodeConstraints` now collects `volumePlacementFacts` and pins through `pinnedNode` (home node, else `types.VolumeDataNode` for a non-shared, non-network volume). `go test -count=1 ./scheduler/ ./integration/` pass, `TestSchedulerPinsToDataNodeWhenHomeNodeMissing` included (all subtests). SCHEDULING_GRAPH updated.
 ## 7. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
 
-- [ ] 7.1 The main session itself:
+- [x] 7.1 The main session itself:
   - runs the tests and lint checks, the etcd tier included;
   - reads the implementation against every requirement in both spec deltas and against design.md decisions 1–10;
   - looks for reachable cases the specs or tests missed, at least: a mixed-version record (an old agent writing
@@ -277,6 +277,11 @@ persisted state an older agent leaves, and does not reproduce the interruption.
         record still says attached to N1, then attaches once `migrating` or `available`. Both texts corrected in
         design/runtime-invariant-flows.md; INSTANCE_LIFECYCLE_GRAPH's "waiting for volumes" lines (ensureVolumesReadyForStart)
         corrected the same way. CALL_GRAPH and the specs needed no change.
+      - R1 checked by the main session, 2026-12-17 (065031f8): fixed. The diff touches docs only.
+        - Traced against the code: the trace above holds.
+          - controllers/storage.go:332 skips only when the home node is absent.
+          - The migration (storage.go:360–366) deletes `node` and records `migration_source`.
+          - `BuildVolumeAttachTransaction` keeps the home node that is already there and deletes `migration_source`.
 
 ## 8. Closing checks
 
