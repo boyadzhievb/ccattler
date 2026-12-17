@@ -525,7 +525,7 @@ Rules for every test:
 
 ## 7. Deploy check strict again (lead-developer, trial by the main session)
 
-- [ ] 7.1 In `test/e2e/volume_recreation_checks.sh`:
+- [x] 7.1 In `test/e2e/volume_recreation_checks.sh`:
   - for an exclusive volume, `volume_check_attachment` also returns `state` and `instance`;
   - `volume_check_assert_mount` requires `attached` and the checked instance, before and after the restart;
   - the bind-mount and marker checks are kept unchanged;
@@ -533,6 +533,13 @@ Rules for every test:
   - design/TESTING.md's paragraph on `deploy-run:volume-survives-recreation` says what the check proves now.
 
   Verify: `bash -n` and `shellcheck` pass on the script.
+  - Evidence (lead-developer): `bash -n test/e2e/volume_recreation_checks.sh` and `shellcheck` print nothing (rc 0).
+    `volume_check_attachment` now prints `<node> <host path> <state> <instance>` (`-` for no instance);
+    `volume_check_assert_mount` fails unless the state is `attached` and the instance is the checked one, before and
+    after the restart. The jq expression was run on sample JSON: an exclusive entry (`n1 /p attached redis-ab`), a
+    released entry (`n1 /p available -`), a shared entry's attachment (`n2 /s attached redis-ab`) and an empty list
+    (no output). Bind-mount and marker checks are untouched; design/TESTING.md says what the check proves now. Not run on
+    the deploy VMs (task 7.2 is the main session's).
 - [ ] 7.2 Main session: run the changed check on the deploy VMs before it is committed, with M316's harness
   (`/home/bozhan/ccattler-handoff/m316/run_volume_check_on_deploy.sh`). The cluster runs the released build.
   - Record the result. On the released build the strict assertion is expected to fail on `redisdata` before the

@@ -40,18 +40,22 @@ volume_check_container_id() {
     echo "$VOLUME_CHECK_SERVICE-$1"
 }
 
-# volume_check_attachment prints "<recorded node> <host path>" of the volume,
-# looked up by name, or nothing. An exclusive volume carries node and mount_path
-# itself (its record may still name a replaced instance, M326); a shared one
-# lists attachments[], and the given instance's entry is taken.
+# volume_check_attachment prints "<recorded node> <host path> <state> <instance>"
+# of the volume, looked up by name, or nothing; an absent instance prints "-". An
+# exclusive volume carries node, mount_path, state and instance itself (M326: the
+# record names the instance that mounts it); a shared one lists attachments[], the
+# given instance's entry is taken, and the volume's state is the controller's.
 volume_check_attachment() {
     local instance_id="$1"
     ssh_vm "$CTRL_NODE" "$VOLUME_CHECK_CCA get volumes -o json" 2>/dev/null \
         | jq -r --arg volume "$VOLUME_CHECK_VOLUME" --arg instance "$instance_id" \
             '[(if type == "array" then .[] else . end)
               | select(.name == $volume)
-              | (if has("attachments") then (.attachments[]? | select(.instance == $instance)) else . end)]
-             | first // empty | "\(.node) \(.mount_path)"'
+              | . as $record
+              | (if has("attachments")
+                 then ($record.attachments[]? | select(.instance == $instance) | . + {state: $record.state})
+                 else . end)]
+             | first // empty | "\(.node) \(.mount_path) \(.state) \(.instance // "-")"'
 }
 
 # volume_check_bind_source prints the host source of the container's bind mount
@@ -64,20 +68,28 @@ volume_check_bind_source() {
             '[.Spec.mounts[]? | select(.destination == $destination and .type == "bind")] | first // empty | .source'
 }
 
-# volume_check_assert_mount reads the volume's recorded node and host path,
-# asserts the node is the instance's node and the container's bind source is the
-# host path, and sets VOLUME_CHECK_MOUNT_NODE and VOLUME_CHECK_MOUNT_HOST_PATH
-# (not printed: fail must run in the main shell). The marker arguments only
-# serve failure cleanup.
+# volume_check_assert_mount reads the volume's record (node, host path, state,
+# instance) and asserts it says "attached" and names the checked instance (M326:
+# the record follows the replacement), that the node is the instance's node and
+# that the container's bind source is the host path. It sets VOLUME_CHECK_MOUNT_NODE
+# and VOLUME_CHECK_MOUNT_HOST_PATH (not printed: fail must run in the main shell).
+# The marker arguments only serve failure cleanup.
 VOLUME_CHECK_MOUNT_NODE=""        # recorded node of the volume, set by volume_check_assert_mount
 VOLUME_CHECK_MOUNT_HOST_PATH=""   # recorded host path of the attachment, set by volume_check_assert_mount
+VOLUME_CHECK_MOUNT_STATE=""       # recorded state of the volume, set by volume_check_assert_mount
+VOLUME_CHECK_MOUNT_INSTANCE=""    # recorded instance of the volume ("-" when none), set by volume_check_assert_mount
 volume_check_assert_mount() {
     local instance_id="$1" instance_node="$2" phase="$3" marker_node="$4" marker_file="$5"
     local bind_source
-    read -r VOLUME_CHECK_MOUNT_NODE VOLUME_CHECK_MOUNT_HOST_PATH <<< "$(volume_check_attachment "$instance_id")"
+    read -r VOLUME_CHECK_MOUNT_NODE VOLUME_CHECK_MOUNT_HOST_PATH VOLUME_CHECK_MOUNT_STATE VOLUME_CHECK_MOUNT_INSTANCE \
+        <<< "$(volume_check_attachment "$instance_id")"
     [[ -n "$VOLUME_CHECK_MOUNT_NODE" && -n "$VOLUME_CHECK_MOUNT_HOST_PATH" ]] \
         || volume_check_fail "$marker_node" "$marker_file" \
             "$phase: no $VOLUME_CHECK_VOLUME node and host path in cca get volumes"
+    [[ "$VOLUME_CHECK_MOUNT_STATE" == "attached" && "$VOLUME_CHECK_MOUNT_INSTANCE" == "$instance_id" ]] \
+        || volume_check_fail "$marker_node" "$marker_file" \
+            "$phase: $VOLUME_CHECK_VOLUME is recorded $VOLUME_CHECK_MOUNT_STATE naming $VOLUME_CHECK_MOUNT_INSTANCE," \
+            "want attached naming $instance_id"
     [[ "$VOLUME_CHECK_MOUNT_NODE" == "$instance_node" ]] \
         || volume_check_fail "$marker_node" "$marker_file" \
             "$phase: $VOLUME_CHECK_VOLUME is recorded on $VOLUME_CHECK_MOUNT_NODE, $instance_id runs on $instance_node"
@@ -87,8 +99,8 @@ volume_check_assert_mount() {
             "$phase: $instance_id binds '${bind_source:-<none>}' at $VOLUME_CHECK_MOUNT_PATH" \
             "on $VOLUME_CHECK_MOUNT_NODE," \
             "volume host path is '$VOLUME_CHECK_MOUNT_HOST_PATH'"
-    log "  $phase: $instance_id on $VOLUME_CHECK_MOUNT_NODE binds" \
-        "$VOLUME_CHECK_MOUNT_HOST_PATH at $VOLUME_CHECK_MOUNT_PATH"
+    log "  $phase: $VOLUME_CHECK_VOLUME is $VOLUME_CHECK_MOUNT_STATE naming $VOLUME_CHECK_MOUNT_INSTANCE;" \
+        "$instance_id on $VOLUME_CHECK_MOUNT_NODE binds $VOLUME_CHECK_MOUNT_HOST_PATH at $VOLUME_CHECK_MOUNT_PATH"
 }
 
 # volume_check_task_is_running succeeds when the node has the container and a

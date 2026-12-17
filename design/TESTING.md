@@ -218,12 +218,14 @@ VM state: `test/e2e/vm-deploy/.vmherd/`. Health check of this cluster, by hand o
 `deploy-run:volume-survives-recreation` (M316, Step 5.19, `volume_recreation_checks.sh`) is not a group: it runs
 whenever `airflow` is in the workload set, so in every full run, and no form option skips it. On airflow's
 `redisdata` volume (`type local`, mounted at `/data`) it proves that: the volume, looked up by name in `cca get volumes`,
-is recorded on the instance's node, and its host path is the source of the container's bind mount at `/data` (read
+is recorded `attached`, on the instance's node, naming that instance (M326: after `cca restart` the record names the
+replacement), and its host path is the source of the container's bind mount at `/data` (read
 from the containerd spec of `redis-<id>` on that node); a marker written
 with `cca exec` is in that host path; after `cca restart` a running `redis` instance with a different ID and a
 running task exists (otherwise the check fails), binds the same path, and reads the marker back; then the marker
 is removed. Instance status or an application answer alone does not pass it.
-The check does not yet require the volume record to name the new instance; that comes back with M326.
+The record assertion runs before and after the restart; on a build without M326 it fails on `redisdata` (the record
+says `available` or names a replaced instance), which is the bug the check now sees.
 
 Each run logs `skipped check groups: …` before Step 5 and again in the final status (`none` for a full run). An unknown group name stops the run before anything is deployed. `--extended` (sticky sessions, DNS churn) is separate and unchanged.
 
