@@ -702,7 +702,7 @@ Rules for every test:
   - **User decisions, 2026-12-17:** F1, G1 and all seven choices approved, with two precision requirements, as one
     rework round with the CALL_GRAPH fix; then review 9.2. F2 rejected. Recorded in design.md "Recorded during apply",
     "Hand-back check (task 8.1)", and in decisions 5, 6 and 8, the transaction table and the failure table.
-- [ ] 8.2 Rework round (lead developer), test-first. Each new test or subcase runs before its fix and is recorded
+- [x] 8.2 Rework round (lead developer), test-first. Each new test or subcase runs before its fix and is recorded
   failing, unless it is a guard; a guard is recorded passing on the base 14c693be and on de73963d.
   - **F1 test.** A subcase of `TestAgentReleaseRefusedWhenRecordChanged`: another writer changes only `size` just
     before the `available` write. It asserts:
@@ -762,13 +762,74 @@ Rules for every test:
       0 issues; `go test ./... -count=1`: 21 ok, 0 FAIL (`go-test-all.log`); `go test -tags etcd_integration -short` on agent, types,
       controllers, store, integration: ok (`etcd-tier.log`); `go test -race ./agent/`: ok, 0 DATA RACE (`race-agent.log`);
       `openspec validate volume-attachment-ownership --strict`: valid.
-- [ ] 8.3 Main-session check of the 8.2 rework, the same way as 8.1:
+- [x] 8.3 Main-session check of the 8.2 rework, the same way as 8.1:
   - rerun the tests;
   - read the code against design.md "Recorded during apply" (8.1 decisions 1–3, both precision requirements);
   - confirm that each new test fails without its fix, or that each guard passes on the base;
   - record the findings here.
 
   Then review 9.2 begins (user's go of 2026-12-17).
+
+  Evidence (main session, 2026-12-17). Commits 5ef3d1ee (tests) and cd9a9461 (fix, specs, docs), plus the
+  requirement text restored below. Logs are in `/home/bozhan/ccattler-handoff/m326/main-8.3/`.
+  - **Rerun on cd9a9461** (`summary.txt`, all exit 0):
+    - `gofmt -l .` prints nothing;
+    - `golangci-lint run ./...` and with `--build-tags etcd_integration`: 0 issues;
+    - `go test ./... -count=1`: 21 packages ok;
+    - `go test -tags etcd_integration -short` on agent, types, controllers, store and integration: ok;
+      `TestAgentConcurrentReclaimOneWins` with `-v` shows the etcd subtests `first`, `second` and `together` running, not
+      skipped (`concurrent-etcd.log`);
+    - `go test -race ./agent/`: ok;
+    - `openspec validate --strict`: valid;
+    - the four new and extended tests, verbose: every subcase passes (`new-tests-head.log`).
+  - **Before the fixes**, on 5ef3d1ee (`new-tests-prefix-5ef3d1ee.log`):
+    - `size_before_available` fails at volume_release_test.go:356: only the refused finalize exists;
+    - `is_attached_fails` fails at :674 (DetachVolume called once, want 0) and :677 (the volume is no longer held);
+    - every other subcase passes, including `held_before`, `not_held_before`, `mount_path_changed` and both G1 subcases.
+  - **The G1 guard on the base.** Both subcases pass on 14c693be (`g1-base-14c693be.log`) and on de73963d with the
+    5ef3d1ee test files (`g1-de73963d.log`). The base tree is built like this (`g1-base-tree-production.txt`):
+    - the agent's production code of 14c693be;
+    - the additive `types/state.go`, `types/volume_record.go` and `types/volumetest`. The only existing function they
+      change, `BuildVolumeAttachTransaction`, moves to `recordCompares`, which compares the same keys;
+    - the agent test files of 5ef3d1ee. Five unrelated test files that call post-base functions (the three
+      `move_gap*` files, `moved_instance_test.go` and `secret_api_test.go`) are kept at the base, and
+      `volume_release_test.go` comes from de73963d (the undo test calls `markReleasePending`, which the base lacks).
+  - **The guards are not inert** (mutations in a scratch worktree only, since removed):
+    - G1 with the consumer kept on node-1 fails on the claim write (:349 record changed, :351 one write)
+      (`g1-mutation-consumer-kept.log`);
+    - a hand-over that skips the `mount_path` compare fails `mount_path_changed`: :522, the record handed over; :524,
+      the old instance stopped (`path-mutation-no-mount-path-compare.log`).
+  - **Precision 1, undo only what this operation acquired.** Every undo goes through `undoProviderAttach` with
+    `providerHeldBefore` read before `AttachVolume`: claim and reclaim at volume_attach.go:121/138/161, the
+    hand-over at volume_release.go:176/186. From `attached` the hand-over sets it to true, so nothing is undone. An
+    `IsAttached` error counts as held (volume_attach.go:170).
+  - **Precision 2, the hand-over path.** The hand-over compares the 16 record keys, `mount_path` included
+    (`recordCompares`, types/volume_record.go:279), and writes only `state` and `instance` (:283–284). The container's
+    bind source is the recorded `mount_path` (`lookupVolumeHostMountPath`, agent/agent.go:1997).
+  - **F1.** A refused finalize calls `markReleasePending` and returns (volume_release.go:252–258). The sweep of a
+    later cycle rereads the record, and the test shows a finalize that compares all 16 keys at their current
+    revisions. A second provider `DetachVolume` on the retry is harmless: the local provider's detach is idempotent
+    (storage/local.go:128).
+  - **Fixed in the main session: spec text outside the approval.** To stay under the 500-character warning, cd9a9461
+    rewrote the approved requirement "An old record is reclaimed by the instance placed with its data":
+    - "SHALL do this once per agent process" became "does this";
+    - "SHALL NOT claim a record `attached` or `detaching` on another node" became "a record on another node". That
+      contradicts the scenario "Two agents attempt the recovery", where node B attaches a network-backed record that
+      is `available` on node A.
+
+    The text is restored verbatim from e5238716. The user approved a scenario for G1, not a requirement change, so
+    the added sentence is dropped and the scenario carries the behaviour. `validate --strict` passes. The 8.2 evidence
+    note above still describes the dropped sentence.
+  - **Nits, left for the review rework (comments and spec wording only):**
+    - the `onlyPath` field comment says "the next cycle hands over from a fresh read", but the subcase stops after the
+      refused cycle;
+    - the doc comment of `TestAgentHandOverRefusedWhenTargetChanged` still names two changes and "the next cycle
+      releases the volume";
+    - the last AND of the F1 scenario cites `before_available`, but its test line names only `size_before_available`.
+  - **Observation, not a finding.** `handOverVolume` also undoes its own attach when the transaction returns an
+    error, whose outcome is unknown; the claim keeps the attach on an error. This is within precision 1, since only
+    the hand-over's own attach is undone. With the local provider, the only production provider of exclusive volumes,
+    the undo clears an in-memory marker and never touches data. It predates this rework (groups 4.x).
 
 ## 9. Closing checks
 

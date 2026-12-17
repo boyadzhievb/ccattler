@@ -210,10 +210,10 @@ stop the teardown before the container is touched, and the next cycle SHALL retr
 - Test: `TestAgentVolumeReadFailureStopsTeardown`
 
 ### Requirement: An old record is reclaimed by the instance placed with its data
-An instance placed on this node that declares an exclusive volume SHALL claim a record showing the data here but
-naming no current claimant: `available` with node and host path here, or `attached` here naming an instance not
-placed on this node. A running instance does this once per agent process, without a restart. The agent SHALL NOT
-claim a record on another node. With no such instance on the node, the record is left unchanged and not detached.
+An instance placed on this node that declares an exclusive volume SHALL claim a record showing the data on this node
+but naming no current claimant: `available` with node and host path here, or `attached` here naming an instance not
+placed on this node. A running instance SHALL do this once per agent process, without a restart. The agent SHALL NOT
+claim a record `attached` or `detaching` on another node.
 
 #### Scenario: A running instance after an upgrade
 - **GIVEN** the persisted state an older agent leaves after a replacement, with B running on node N with V mounted,
