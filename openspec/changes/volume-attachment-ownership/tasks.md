@@ -250,7 +250,7 @@ Rules for every test:
   `grep -rn TestAgentDetachSavesRecordInOneTransaction --include=*.go .` finds nothing.
   - Evidence (commit 6b3de2ec): the command passes on the base worktree (with the changed test) and on the
     hand-back commit; the grep finds nothing. `isDetachCommit`, a helper only that test used, was removed with it.
-- [ ] 1.9 Main-session check of group 1 (verification after a hand-back):
+- [x] 1.9 Main-session check of group 1 (verification after a hand-back):
   - a scratchpad script reruns every group 1 test on the base and on the hand-back commit;
   - each test's GIVEN, WHEN and THEN is compared with its spec scenario;
   - every test where an instance must not start counts `Start`.
@@ -313,7 +313,8 @@ Rules for every test:
     - Rejected: a finalize-error test (design.md "Failure cases"). Condition 2 is shown by the planted restart
       state, and no scenario names that case.
 
-  Rework check (main session, 2026-12-17, hand-back commit 025ed3e5). NOT ticked: finding R1 below is open.
+  Rework check (main session, 2026-12-17, hand-back commit 025ed3e5). R1 below was open here; fixed in e11c31b3,
+  see "R1 check".
   - **Rerun.** `/tmp/claude-1000/s/081069637853/scratchpad/m326-1.9b-rerun.sh 025ed3e5`, outputs in
     `/tmp/claude-1000/s/081069637853/scratchpad/m326-1.9b/`:
     - The base worktree differs from 14c693be only in test files and the two `types` scaffolding files.
@@ -354,6 +355,23 @@ Rules for every test:
     - Fix: check every write that puts `available`. A plain put fails. Every transaction must compare all 16
       keys, and at least one must have committed.
     - Also fix the :2016 doc comment. Then rerun both cases on the base.
+
+  R1 check (main session, 2026-12-17, hand-back commit e11c31b3). Ticked: every finding is fixed.
+  - **R1: fixed.** The helper now:
+    - checks every write that puts `available`;
+    - fails on a plain put;
+    - requires all 16 keys in every such transaction, whatever its outcome;
+    - requires one of them to have committed.
+
+    The doc comment of the read-failure test now cites :2023.
+  - **Rerun.** `/tmp/claude-1000/s/081069637853/scratchpad/m326-1.9b-rerun.sh e11c31b3`, outputs in
+    `/tmp/claude-1000/s/081069637853/scratchpad/m326-1.9b/`. The 025ed3e5 outputs are kept in `m326-1.9b-025ed3e5/`.
+    - The base and hand-back pass/fail lists are identical, and the same as for 025ed3e5.
+    - On the base, `before_provider_detach` and `after_provider_detach` still fail at volume_release_test.go:213
+      and :220. `consumer_running` still fails at :240.
+    - The read-failure test, alone on the base, still panics at agent/agent.go:2023.
+    - No `DATA RACE` in any log.
+  - Durable copy of both scripts and all outputs: `/home/bozhan/ccattler-handoff/m326/main-1.9/`.
 
 ## 2. Flows and schema before the code (lead-developer)
 
