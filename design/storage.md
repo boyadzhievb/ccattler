@@ -50,9 +50,16 @@ A shared volume records every attachment separately (Flow 14):
 - `cca get volumes` shows ACCESS (`shared`/`exclusive`) and every attached
   node; `-o json` lists each attachment with its node, instance and mount path.
 
-Exclusive (ReadWriteOnce) volumes are unchanged: they use the single
-`node`/`instance`/`mount_path` facts, and an instance waits until the volume
-is free or attached to its own node.
+Exclusive (ReadWriteOnce) volumes use the single `node`/`instance`/`mount_path`
+facts, and an instance waits until the volume is free or attached to its own
+node. Exclusive means one node: every instance placed on that node that
+declares the volume may mount it (M326, Flow 41). The state values are
+`available`, `attached`, `detaching` and `migrating`. `detaching` has one
+writer, the agent of the record's node, which writes it at the start of a
+release; the record then keeps `node` and `instance` until the container is
+gone and the provider detach succeeded, and other nodes wait. After a release
+the record is `available` with no `instance`, and `node`, `mount_path` and
+`home_node` are kept.
 
 ### 2. StorageController (`controllers/storage.go`)
 

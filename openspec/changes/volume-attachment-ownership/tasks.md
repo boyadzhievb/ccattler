@@ -375,15 +375,22 @@ Rules for every test:
 
 ## 2. Flows and schema before the code (lead-developer)
 
-- [ ] 2.1 `design/runtime-invariant-flows.md`: add design.md "Flow text" as Flow 41, and add the notes to Flows 14,
+- [x] 2.1 `design/runtime-invariant-flows.md`: add design.md "Flow text" as Flow 41, and add the notes to Flows 14,
   26 and 40. Verify:
   - `grep -n "^## Flow 41\|detaching" design/runtime-invariant-flows.md` finds Flow 41 and the three notes;
   - Flow 40 no longer says the detach is unconditional.
-- [ ] 2.2 `design/etcd-schema.md` and `design/storage.md`:
+  - Evidence (lead-developer): Flow 41 is the design.md "Flow text"; Flow 14's exclusive stop line now points to Flow 41
+    (it said `DetachVolume, write state=available`); notes added to Flows 14, 26 and 40. `grep -n "^## Flow 41\|detaching"
+    design/runtime-invariant-flows.md` finds Flow 41 and the notes; `grep -n -i unconditional` finds only the Flow 14 line
+    that says it is never unconditional.
+- [x] 2.2 `design/etcd-schema.md` and `design/storage.md`:
   - the volume state values include `detaching`, with its only writer, the agent of the record's node;
   - `instance` is absent after a release.
 
   Verify by grep.
+  - Evidence (lead-developer): `grep -n detaching design/etcd-schema.md design/storage.md` finds the state value line
+    (etcd-schema.md, "written only by the agent of the record's node") and the exclusive-volume paragraph of storage.md;
+    both say `instance` is absent after a release.
 
 ## 3. The record in `types` (lead-developer; design.md decisions 1, 5, 6)
 

@@ -68,9 +68,9 @@ The store schema for CCattler. Every key lives under a top-level prefix that sep
 │   ├── instance/{instance-id}/init/step/{index}/state   # per-step init result
 │   ├── instance/{instance-id}/init/step/{index}/reason  # per-step failure reason
 │   ├── instance/{instance-id}/probe/{probeType}         # per-probe result (startup/liveness/readiness)
-│   ├── volume/{name}/state                   # available | attached | migrating (shared: StorageController only)
-│   ├── volume/{name}/node                    # exclusive volume: attached node
-│   ├── volume/{name}/instance                # exclusive volume: mounting instance
+│   ├── volume/{name}/state                   # available | attached | detaching | migrating (shared: StorageController only). detaching: written only by the agent of the record's node, during a release (M326, Flow 41)
+│   ├── volume/{name}/node                    # exclusive volume: attached node (kept after a release)
+│   ├── volume/{name}/instance                # exclusive volume: claimant instance (bookkeeping of the claim); absent after a release (M326)
 │   ├── volume/{name}/mount_path              # exclusive volume: host mount path
 │   ├── volume/{name}/home_node               # node-local volume: node that holds the data (agent: attach transaction or repair, create-only; Flow 26)
 │   ├── volume/{name}/locality                # node | network (agent: attach transaction or repair; absent = written before M320, counts as node)

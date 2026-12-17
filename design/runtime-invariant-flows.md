@@ -869,9 +869,10 @@ agent: instance placed, image ready   (the volume gate runs first: Flow 40)
     or observed/volume/{name}/mount_path (exclusive)
 
 agent: instance stopped
-  → shared:    delete attachment/{this node}/{instance};
-               DetachVolume(this node) only when no attachment/{this node}/* remains
-  → exclusive: DetachVolume, write state=available
+  → shared:    found from the volume records (M326), delete attachment/{this node}/{instance} after the
+               container stop; DetachVolume(this node) only when no attachment/{this node}/* remains
+  → exclusive: released through `detaching` after the container stop, never by an unconditional write
+               ([Flow 41](#flow-41-exclusive-volume-ownership-on-one-node-m326))
 
 StorageController (access=shared):
   → ≥1 attachment key        → state=attached
@@ -1025,9 +1026,15 @@ agent, exclusive volume (one record read):
   → attached here, home_node or locality missing → conditional repair (start path, and running instances
     once per agent process)
 
-storage controller: exclusive, attached, node set, no home_node, locality ≠ network → never migrated
+storage controller: exclusive, attached or detaching, node set, no home_node, locality ≠ network → never migrated
 scheduler: no home_node, not shared, locality ≠ network → pin to the data node (unplaced if down)
 ```
+
+Since M326, a record that names a data node is recovery, not first provisioning: the agent never creates the
+volume's directory then, the directory must exist and the provider's path must equal the recorded host path
+(otherwise the instance waits, naming the path). Only a record without any data node (the storage controller's
+fresh record) is provisioned for the first time and may create it. A `detaching` record migrates like an
+`attached` one, home-node safeguard included ([Flow 41](#flow-41-exclusive-volume-ownership-on-one-node-m326)).
 
 Moving a node-local volume's data to another node is an operator action: while
 the old node is down, copy the directory, then set `home_node` to the new node
@@ -2275,7 +2282,71 @@ running branch, no backend: one Warn per running instance whose service declares
   delays them too, because they cannot be told apart from instances with volumes.
 - **Running instances** are not stopped. The agent logs one warning each (once per agent process); their next start is
   refused. The agent prints one startup line when it has no backend.
+- **Teardown order (M326):** the stale instance's volumes are read from the volume records and released before
+  the container is touched, and the release finishes only after the container is gone
+  ([Flow 41](#flow-41-exclusive-volume-ownership-on-one-node-m326)); a failed read stops the teardown.
 - Links: shared attach [Flow 14](#flow-14-shared-volume-attach-readwritemany), home node
   [Flow 26](#flow-26-node-local-volume-home-node), restart counting
   [Flow 33](#flow-33-in-place-restart-with-back-off-m233). Behaviour: `openspec/specs/persistent-volumes` (M316).
   Calls: [graphs/INSTANCE_LIFECYCLE_GRAPH.md](graphs/INSTANCE_LIFECYCLE_GRAPH.md) "reconcileDesiredInstance".
+
+## Flow 41: Exclusive volume ownership on one node (M326)
+
+**Chain:** `executeReconciliationCycle` → start path (`ensureVolumeAttached`), running branch
+(`repairRunningInstanceVolumeFacts`), stale teardown (`teardownStaleInstance`), sweep at the end of the cycle.
+
+```
+Exclusive volume V, record observed/volume/{V}/*, agent of node N (one goroutine).
+States: available (no owner; node, mount_path, home_node kept after a release) · attached (node N,
+instance I) · detaching (node N, instance I, being released) · migrating (storage controller).
+
+Start of instance I on N:
+  read the record at one revision → M320 data-node wait
+  attached N + path, instance I            → ready
+  attached N + path, other or none         → claim
+  detaching N                              → claim
+  attached/detaching on node M             → wait (names M)
+  attached no node / no path, available, migrating → attach
+  any other state                          → wait (names the state)
+  claim/attach: node-local with a data node → no CreateVolume, directory must exist,
+                provider path = recorded path; AttachVolume → TXN(record + placement guard)
+
+Running instance R on N (once per agent process):
+  record on N, path = provider path, and available | detaching | attached naming none or an
+  instance not placed on N → claim
+
+Teardown of stale instance X on N:
+  1 moved check
+  2 read observed/volume/ at one revision (error → stop, retry next cycle)
+    per exclusive V on N naming X, attached|detaching, in name order:
+      consumer T on N (placed, has a container, declares V; lowest ID)
+        → TXN(record + placement/node/N/T + desired/service/{svc}/volume/V): attached, T
+          (from detaching: provider AttachVolume first)
+      no consumer, attached   → TXN(record): detaching
+      no consumer, detaching  → nothing
+      refused or error        → stop the teardown, container kept; next cycle decides again
+  3 remove the container (reports its error)
+  4 per released V: container gone? → reread (detaching, N, X)? → provider DetachVolume
+      → TXN(record): available, DEL instance; any failure → stays detaching, pending
+    shared: DEL attachment/N/X; provider detach when N has none left
+  5 rest of the teardown
+
+Sweep (first cycle of a process; every cycle while pending), per record detaching on N naming Y:
+  Y has a container → skip · consumer T → hand-over · else → step 4
+  attachment/N/Y, Y neither placed on N nor with a container → delete (+ provider detach if none left)
+```
+
+- **Invariants:**
+  - Only N's agent moves a record on N between `attached`, `detaching` and `available`, and every such write
+    compares the record it read.
+  - A record goes from `detaching` to `available` only after its instance's container is gone and the provider
+    detach succeeded.
+  - No other node attaches a record that is `attached` or `detaching` on N. Agents of the previous release wait on
+    `detaching` too.
+  - No step creates the directory of a node-local volume whose record names a data node.
+- **Exclusive means one node:** every instance placed on that node whose service declares the volume may mount it;
+  the record's instance is bookkeeping of the claim, not a lock.
+- **Crash recovery:** a `detaching` record left by a crash blocks other nodes; the first cycle of the restarted
+  agent repeats the provider detach (every provider returns nil for a volume it does not hold) and finalizes.
+- Behaviour: `openspec/specs/volume-attachment`, `openspec/specs/persistent-volumes` (M326). Calls:
+  [graphs/CALL_GRAPH.md](graphs/CALL_GRAPH.md) "teardownStaleInstance".
