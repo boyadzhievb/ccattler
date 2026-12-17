@@ -1,0 +1,286 @@
+# Tasks
+
+Milestone M326. See proposal.md.
+- **Requirements:** specs/volume-attachment/spec.md and specs/persistent-volumes/spec.md.
+- **Decisions:** design.md, including the user's D1–D6 and the review of 2026-12-17.
+- **Base commit:** 14c693be (v1.118.0-beta plus its release records).
+- **Evidence:** each ticked task records its evidence under its checkbox: command and result, commit, or run ID.
+
+Who does what (CLAUDE.md):
+- **The `lead-developer` subagent** (Sonnet, effort medium) implements groups 1–7 with `openspec-apply-change`.
+- **The main session:**
+  - writes the records (group 0);
+  - verifies after each hand-back (tasks 1.9 and 8.1);
+  - runs the deploy-check trial (7.2) and the closing checks (group 9);
+  - handles the reviews and the release.
+- **The user** pushes and dispatches the Deploy Testbed run.
+
+Rules for every test:
+- **No start:** where an instance must not start, the test counts the runtime's `Start` calls for it and asserts
+  zero.
+- **Refused write:** where a write must be refused, the test compares every key of the record before and after.
+- **Planted state:** a test that plants a record says, in its name or doc comment, that it plants the persisted state
+  a crash or an older agent leaves. It does not reproduce the interruption.
+- **Ownership by the store:** tests that need the store to keep a volume on one node give each agent its own
+  simulator provider, as in production.
+
+## 0. Records (main session, before apply)
+
+- [x] 0.1 milestones.md, Phase 326:
+  - Link `openspec/changes/volume-attachment-ownership/`.
+  - Record D1–D6 (2026-12-17) and the four review decisions, one line each.
+  - Order: after M320, whose record transaction it builds on, and before M329. The rest of the queue is unchanged.
+  - Status: proposal in review, not approved for implementation.
+  - Verify: `grep -n "volume-attachment-ownership" milestones.md` finds the link, and
+    `grep "^| M326 " milestones.md | awk -F'|' '{print NF}'` prints `5`.
+  - Evidence (main session, 2026-12-17): the link is at milestones.md:307, followed by status, order, D1–D6, the
+    supersession and the four review decisions. The awk check prints `5`. `openspec validate
+    volume-attachment-ownership --strict` → "Change 'volume-attachment-ownership' is valid".
+- [x] 0.2 The user approves the change for implementation. Record the date and the user's words. Apply starts only
+  after this.
+  - Evidence: user, 2026-12-17: "Approved. You can proceed with M326 implementation as proposed. I don't require
+    changes to the OpenSpec artifacts before starting." The six review conditions are recorded in design.md, "User
+    decisions", "Implementation approval", and checked in 8.1 and 9.2. Not covered: pushing, release. The main
+    session brings the hand-back and its verification to the user before 9.2.
+
+## 1. Tests first, recorded failing (lead-developer)
+
+- [ ] 1.1 Scaffolding without behaviour, so the group 1 tests compile on the base:
+  - in `types`, the constant `VolumeDetaching` and the accessor `ExclusiveVolumeRecord.Instance()`;
+  - in `agent` test helpers:
+    - a runtime fake whose `Status` and `Remove` results a test sets;
+    - a provider wrapper whose `DetachVolume` and `AttachVolume` can fail, counting both calls per volume;
+    - `volumeFaultStore`'s hold and fault hooks for the scan of `observed/volume/` and for each transaction.
+  - Verify: `go build ./... && go vet ./agent/ ./types/` passes, and no production function calls the new constant
+    or accessor yet.
+- [ ] 1.2 Release and hand-over tests, from the five spec requirements on stopping, release, hand-over and discovery:
+  - `TestAgentStoppedInstanceCannotReleaseOthersAttachment` (`other_instance`, `other_node`, `no_instance`)
+  - `TestAgentReleaseDetachesAfterContainerStops`
+  - `TestAgentReleaseRetriedAfterProviderDetachFails`
+  - `TestAgentFinishesInterruptedReleaseAfterRestart` (`before_provider_detach`, `after_provider_detach`,
+    `consumer_running`)
+  - `TestAgentKeepsDetachingWhileContainerRuns`
+  - `TestAgentReleaseRefusedWhenRecordChanged` (`before_detaching`, `before_available`)
+  - `TestAgentReleaseTransactionFailureStopsTeardown`
+  - `TestAgentHandsOverAttachmentToInstanceOnSameNode`
+  - `TestAgentHandOverRefusedWhenTargetChanged` (`placement_moved`, `declaration_removed`)
+  - `TestAgentReleaseFindsVolumesWithoutInstanceServiceKey`
+  - `TestAgentVolumeReadFailureStopsTeardown`
+
+  The restart cases start a new agent on the same store and a fresh provider, as a restarted process would. Another
+  node's agent, reconciling meanwhile, asserts zero `Start` calls and an unchanged record.
+
+  Verify: run on the base. Each fails on an assertion, not on compilation or a panic. Record the failure lines.
+- [ ] 1.3 Start and claim tests:
+  - `TestAgentReplacementClaimsAttachmentBeforeOldStops`;
+  - `TestAgentClaimRetriesAfterConflict`;
+  - `TestAgentStartClaimsDetachingRecordOnSameNode`;
+  - `TestAgentCreatesVolumeDirectoryOnlyOnFirstProvisioning` (`first_provisioning`, `missing`, `different_path`),
+    on the local provider with a temporary volume root;
+  - `TestAgentWaitsOnUnknownVolumeState` (`unknown`, `detaching_other_node`), with literal state values only.
+
+  `detaching_released_agent_own_node` goes into `base-compat/volume_unknown_state_base_test.go.txt` in the change
+  directory, as design.md "Test plan" says. It is not committed to `agent/`.
+
+  Verify:
+  - The claim and directory tests fail on the base on an assertion, except `first_provisioning`. That one passes on
+    the base, which already creates a missing directory. Record it as passing.
+  - `TestAgentWaitsOnUnknownVolumeState/{unknown,detaching_other_node}` pass on the base.
+  - The base-compat subtest is copied into a worktree of 14c693be (`git worktree add`) and run there. It passes:
+    the record is unchanged and `Start` is called zero times.
+  - Record all three results with their commands.
+- [ ] 1.4 Reclaim tests:
+  - `TestAgentReclaimsLegacyRecordOfRunningInstance` (`available_naming_stopped`, `attached_naming_unplaced`);
+  - `TestAgentNeverReclaimsRecordOfAnotherNode`;
+  - `TestAgentConcurrentReclaimOneWins`. It runs on every store backend in M320's recovery-test pattern: the
+    memory store in the plain run, and memory and etcd under `etcd_integration`. Both agents read before either
+    commits, and are released in both orders and together.
+
+  Verify:
+  - On the base, the reclaim test fails on an assertion, and the concurrent test fails in the plain and the tagged
+    run.
+  - `TestAgentNeverReclaimsRecordOfAnotherNode` passes on the base. Record that as the guard it is.
+  - `-race` on the plain run reports no data race.
+- [ ] 1.5 Persistent-volumes tests:
+  - `TestAgentTwoInstancesOnOneNodeMountExclusiveVolume`;
+  - `TestAgentExclusiveVolumeAttachesOnOneNodeOnly`, on the simulator provider, one provider per agent, in both
+    orders and concurrently.
+
+  Verify: run on the base. Record which fail and which pass. The base already allows two instances on one node and
+  keeps a second node out through M320's transaction, so a pass there is expected and recorded as a guard.
+- [ ] 1.6 Storage controller: `TestStorageControllerMigratesDetachingLikeAttached` (`network`, `no_home_node`).
+  Verify: `network` fails on the base (no migration of `detaching`), and `no_home_node` passes there (M320's
+  safeguard). Record both.
+- [ ] 1.7 CLI: `TestVolumeStatusShowsReleasedAndDetachingVolumes` in `cmd/cca`. Verify: run on the base and record
+  the result.
+  - The text renderer already prints `-` for an empty instance, so this may pass on the base. If it does, record it
+    as a guard.
+- [ ] 1.8 Changed existing tests:
+  - `TestAgentNodeLocalAttachFollowsDataNode/data_here` creates the volume's directory in its setup (MODIFIED
+    requirement).
+  - `TestAgentDetachSavesRecordInOneTransaction` is deleted, with its REMOVED requirement (user decision D2). This
+    is a replacement, not a weakening.
+
+  Verify: `go test -count=1 -run TestAgentNodeLocalAttachFollowsDataNode ./agent/` passes on the base, and
+  `grep -rn TestAgentDetachSavesRecordInOneTransaction --include=*.go .` finds nothing.
+- [ ] 1.9 Main-session check of group 1 (verification after a hand-back):
+  - a scratchpad script reruns every group 1 test on the base and on the hand-back commit;
+  - each test's GIVEN, WHEN and THEN is compared with its spec scenario;
+  - every test where an instance must not start counts `Start`.
+
+  Record the findings, with fixed or rejected and one line of reasoning each.
+
+## 2. Flows and schema before the code (lead-developer)
+
+- [ ] 2.1 `design/runtime-invariant-flows.md`: add design.md "Flow text" as Flow 41, and add the notes to Flows 14,
+  26 and 40. Verify:
+  - `grep -n "^## Flow 41\|detaching" design/runtime-invariant-flows.md` finds Flow 41 and the three notes;
+  - Flow 40 no longer says the detach is unconditional.
+- [ ] 2.2 `design/etcd-schema.md` and `design/storage.md`:
+  - the volume state values include `detaching`, with its only writer, the agent of the record's node;
+  - `instance` is absent after a release.
+
+  Verify by grep.
+
+## 3. The record in `types` (lead-developer; design.md decisions 1, 5, 6)
+
+- [ ] 3.1 Add the builders `BuildVolumeHandOverTransaction`, `BuildVolumeReleaseTransaction` and
+  `BuildVolumeReleaseFinalizeTransaction`, and `ReadVolumeRecords`, a one-revision scan of `observed/volume/` that
+  returns its error. Write `TestBuildVolumeHandOverTransaction`, `TestBuildVolumeReleaseTransaction`,
+  `TestBuildVolumeReleaseFinalizeTransaction` and `TestReadVolumeRecords` with them. Verify:
+  - each builder emits one compare per record key (absent = 0) plus the guards design.md "Transaction flows" lists,
+    and exactly the ops listed there;
+  - each stays at most 20 operations, far below 128;
+  - a hand-over with a placement or declaration revision of 0 is refused by construction;
+  - `go test ./types/ -count=1` passes.
+
+## 4. Agent (lead-developer; design.md decisions 2–10, 13, 14)
+
+- [ ] 4.1 The start path (decisions 2, 3):
+  - the decision table with `detaching`;
+  - the claim through `attachExclusiveVolumeForInstance`;
+  - the no-create rule, and the host-path equality check with its undo.
+
+  Verify: the 1.3 tests pass, including `first_provisioning`. The M320 attach tests still pass.
+- [ ] 4.2 The teardown (decisions 4–7):
+  - volume step A after the moved check, with the cycle view (placement result and runtime list) passed in;
+  - the hand-over and the release;
+  - the container-removal closure returns its error;
+  - step B: container check, fresh read, provider detach, finalize;
+  - the shared attachments.
+
+  Remove `detachVolumesForInstance` and `detachSharedVolumeForInstance`. Verify: the 1.2 tests, except the restart
+  cases, and `TestAgentSharedVolumePerInstanceAttachments` pass.
+- [ ] 4.3 The pending set and the sweep (decision 8): on the first cycle of a process and while pending, dropped as
+  design.md says. Verify:
+  - `TestAgentFinishesInterruptedReleaseAfterRestart` (all three subtests) and
+    `TestAgentReleaseRetriedAfterProviderDetachFails` pass;
+  - a test counts the sweep's scans: one on the first cycle, then none while nothing is pending.
+- [ ] 4.4 The running reclaim (decision 9), in `repairRunningVolumeFacts`. Verify: the 1.4 tests pass, plain and with
+  `-tags etcd_integration`.
+- [ ] 4.5 The write guard (decision 14):
+  - `transactionWriters` gains the release, hand-over and finalize commit functions, with their reasons;
+  - `WriteObservedVolume` leaves `nonInstanceTypesWriters`.
+
+  Verify: `go test ./agent/ -count=1` passes, including `TestAgentInstanceWritesAreGuarded` and the audit tests.
+- [ ] 4.6 The two-node and two-instance tests. Verify: the 1.5 tests pass, plain and with `-race`.
+- [ ] 4.7 Graphs (decision "Planned graph changes"): CALL_GRAPH.md (start path, running branch, teardown block, sweep,
+  reverse index) and INSTANCE_LIFECYCLE_GRAPH.md (teardown, running branch). Verify:
+  - every function the diff adds, removes or renames in `agent/` appears in or leaves the reverse index;
+  - `grep -n "detachVolumesForInstance" design/graphs/*.md` finds nothing.
+
+## 5. `WriteObservedVolume` moves to test support (lead-developer; design.md decision 12)
+
+- [ ] 5.1 Move the function unchanged into the new package `types/volumetest`. Its package comment says only tests
+  import it.
+  - Move its test `TestWriteObservedVolumeFailedTransactionLeavesNoKey` with it.
+  - Move the `types` tests that call it to `package types_test` files.
+  - Switch the test callers in `agent` and `controllers` to it.
+
+  Verify:
+  - `go list -deps ./cmd/... | grep types/volumetest` prints nothing;
+  - `grep -rn "WriteObservedVolume" --include=*.go . | grep -v "_test.go" | grep -v "^./types/volumetest/"` prints
+    nothing;
+  - `go vet ./...` reports no import cycle;
+  - `TestObservedVolumeRoundTrip` passes, reading through `types.ReadObservedVolume` what the helper wrote;
+  - `go test ./types/... ./agent/ ./controllers/ -count=1` passes.
+
+## 6. Storage controller and CLI (lead-developer; design.md decisions 10, 11)
+
+- [ ] 6.1 `reconcileVolumeMigration` accepts `detaching` like `attached`. Update BACKUP_GRAPH.md (migration line,
+  `DetachVolume` note, shared-attach paragraph) and CONTROLLER_DATA_FLOW_GRAPH.md (storage read row, instance-gc
+  entry). Verify:
+  - `go test ./controllers/ ./integration/ -count=1` passes;
+  - the 1.6 test passes, both subtests;
+  - `TestVolumeForceDetachOnUnreachableNode` passes unchanged.
+- [ ] 6.2 `TestVolumeStatusShowsReleasedAndDetachingVolumes` passes. Change the renderer only if 1.7 failed on the
+  base. Verify: `go test ./cmd/cca/ -count=1 -run TestVolumeStatus` passes.
+
+## 7. Deploy check strict again (lead-developer, trial by the main session)
+
+- [ ] 7.1 In `test/e2e/volume_recreation_checks.sh`:
+  - for an exclusive volume, `volume_check_attachment` also returns `state` and `instance`;
+  - `volume_check_assert_mount` requires `attached` and the checked instance, before and after the restart;
+  - the bind-mount and marker checks are kept unchanged;
+  - the M326 comment at line 44 is updated;
+  - design/TESTING.md's paragraph on `deploy-run:volume-survives-recreation` says what the check proves now.
+
+  Verify: `bash -n` and `shellcheck` pass on the script.
+- [ ] 7.2 Main session: run the changed check on the deploy VMs before it is committed, with M316's harness
+  (`/home/bozhan/ccattler-handoff/m316/run_volume_check_on_deploy.sh`). The cluster runs the released build.
+  - Record the result. On the released build the strict assertion is expected to fail on `redisdata` before the
+    restart, because its record says `available` or names a replaced instance. That failure is the bug, and it shows
+    the check now sees it.
+  - Record the record's keys as read before the run.
+  - A harness or script defect goes back to the lead developer and is recorded.
+
+## 8. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
+
+- [ ] 8.1 The main session itself:
+  - runs the tests and lint checks, including the etcd tier and `-race` on `./agent/`;
+  - reads the implementation against every requirement in both spec deltas and against design.md decisions 1–14;
+  - checks the failure table row by row;
+  - looks for reachable cases the specs or tests missed, at least these:
+    - a teardown entered again while its record is `detaching`;
+    - two stale instances of one volume torn down in one cycle;
+    - a consumer whose container exited but which is still placed;
+    - a shared and an exclusive volume on one instance;
+    - an agent restart while the pending set is not empty;
+    - a storage-controller migration racing the finalize;
+    - an older agent's unconditional detach during the upgrade.
+  - checks the six implementation-approval conditions in design.md "User decisions", naming the test that holds
+    each invariant. The base-only fixture counts only with its recorded run on the base worktree.
+  - records its findings here, fixed or rejected, with one line of reasoning each.
+  - Then it stops and brings the hand-back and this verification to the user. 9.2 starts only after the user's go.
+
+## 9. Closing checks
+
+- [ ] 9.1 Lint and unit tests:
+  - `gofmt -l agent/ types/ controllers/ cmd/` prints nothing;
+  - `golangci-lint run ./...` and `golangci-lint run --build-tags etcd_integration ./...` report 0 issues;
+  - `go test ./... -count=1` and `go test -tags etcd_integration -short ./... -count=1` pass;
+  - `openspec validate volume-attachment-ownership --strict` passes.
+
+  Record the commit and the results.
+- [ ] 9.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against the specs, the design
+  and this checklist.
+  - It runs the group 1 tests on the base commit and confirms that the ones recorded failing fail there.
+  - `security-audit` is not required: there is no auth, secrets, enrollment or network-facing change.
+  - At most two rounds. After each round, the main session stops and waits for the user's go. Each finding is
+    recorded as fixed or rejected, with one line of reasoning.
+- [ ] 9.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
+  references. Record each finding as fixed or rejected.
+- [ ] 9.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
+  check group is skipped, and every replay case runs. Record:
+  - the run ID;
+  - that the volume instances (airflow's local-path `redisdata` and `pgdata`, whoami's NFS volume) reach `running`;
+  - that `deploy-run:volume-survives-recreation` passed with the strict assertion, before and after the restart;
+  - `redisdata`'s record before and after the run. After the upgrade it is `attached` and names the running redis
+    instance, which shows the D4 reclaim without a manual store edit;
+  - that no agent log line shows a refused release, hand-over or finalize that the run did not provoke.
+
+## Workflow follow-up
+
+- Release with `scripts/release.sh M326 <version>`. Then archive the change, syncing its specs into
+  `openspec/specs/volume-attachment/` and `openspec/specs/persistent-volumes/`.
+- Then M329.

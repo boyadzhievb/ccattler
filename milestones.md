@@ -304,6 +304,38 @@ check looks the volume up by name until M326 restores the instance match. To be 
 Queue position right after M320 confirmed by the user the same day ("M326 immediately after M320 is approved; the
 rest of the queue remains unchanged").
 
+Change: [`volume-attachment-ownership`](openspec/changes/volume-attachment-ownership/), with the checklist in its
+`tasks.md`.
+- **Status:** implementation approved by the user on 2026-12-17 ("Approved. You can proceed with M326 implementation
+  as proposed"), with six review conditions, recorded in design.md. Pushing and release are not approved.
+- **Order:** after M320 (v1.118.0-beta), whose atomic record transaction it builds on; before M329. The rest of the
+  queue is unchanged.
+
+User decisions 2026-12-17, approving the proposal ("Approved for OpenSpec proposal. All six decisions are approved"):
+- **D1:** a starting instance claims an attachment on its node through M320's transaction. It compares the full
+  record and checks the instance's placement. After a conflict it retries from a fresh read.
+- **D2:** a stopping instance releases only its own attachment on its node, and hands it to another instance on the
+  node that declares it. The volume is never available to another node while the provider attachment is active:
+  release (`detaching`), provider detach, then a conditional final write. A crash or a failed detach leaves a
+  recoverable record. The hand-over is guarded by the target's placement and volume declaration too.
+- **D3:** the volumes to release are found from the volume records, not `observed/instance/{id}/service`. A read
+  failure stops the teardown.
+- **D4:** old records are repaired on upgrade by the instance placed with the data, with the same transaction. It
+  never claims a record of another node, never creates an empty directory as proof of data, and keeps M320's home
+  node.
+- **D5:** a release clears the instance and keeps the node, host path and home node.
+- **D6:** exclusive means one node; every instance on that node may mount the volume. Both sides are tested.
+- **Supersession:** M320's unconditional detach is superseded through this change's REMOVED requirement. The
+  archived M320 change is not edited.
+
+Review of the partial proposal, 2026-12-17 ("All four decisions made while writing the specifications are
+acceptable"):
+- a volume's first provisioning may create its directory; recovery never does;
+- `detaching` is shown by `cca get volumes`, and agents of the previous release wait on it, as tests show;
+- graph and flow updates are made during apply;
+- `types.WriteObservedVolume` moves to test support, keeping the record format, with no duplicated serialization, no
+  import cycle and no production API added for tests.
+
 ### Phase 329 — The Storage Demo Exits Before Postgres Is Placed (M329, demo bug)
 
 Found on 2026-12-17 during M320's correctness review (M320 tasks.md 8.2, "Noticed, not caused by M320").
