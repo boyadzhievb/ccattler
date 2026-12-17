@@ -540,13 +540,31 @@ Rules for every test:
     released entry (`n1 /p available -`), a shared entry's attachment (`n2 /s attached redis-ab`) and an empty list
     (no output). Bind-mount and marker checks are untouched; design/TESTING.md says what the check proves now. Not run on
     the deploy VMs (task 7.2 is the main session's).
-- [ ] 7.2 Main session: run the changed check on the deploy VMs before it is committed, with M316's harness
+- [x] 7.2 Main session: run the changed check on the deploy VMs before it is committed, with M316's harness
   (`/home/bozhan/ccattler-handoff/m316/run_volume_check_on_deploy.sh`). The cluster runs the released build.
   - Record the result. On the released build the strict assertion is expected to fail on `redisdata` before the
     restart, because its record says `available` or names a replaced instance. That failure is the bug, and it shows
     the check now sees it.
   - Record the record's keys as read before the run.
   - A harness or script defect goes back to the lead developer and is recorded.
+
+  Evidence (main session, 2026-12-17, as bojan via `ssh bojan@localhost`, from `/home/bojan/m326-volume-check`):
+  - **Scripts.** The check and `local_admin_access.sh` were copied from de73963d, and their sha256 sums match the
+    commit. The lead developer committed 7.1 before this run, which reverses the task's order. Nothing changed after
+    the run, so the committed script is the one run here.
+  - **Build.** Both VMs run `cca` built from 9a3367ac (`vcs.modified=false`). 9a3367ac..14c693be changes nothing
+    under `agent/`, `controllers/`, `types/`, `cmd/` or `storage/`, so this is the released code.
+  - **Record before the run** (probe mode, read only; log
+    `/home/bozhan/ccattler-handoff/m326/volume-check-7.2-probe.log`):
+    - running instance `ae8671c811` (redis) on `cca-deploy-worker-1`; its container binds
+      `/var/lib/cca/volumes/redisdata`;
+    - `redisdata`: state `available`, node `cca-deploy-worker-1`, instance `980a6508c1`,
+      mount_path `/var/lib/cca/volumes/redisdata`, access `exclusive`, size `1Gi`.
+  - **Run** (run mode; log `/home/bozhan/ccattler-handoff/m326/volume-check-7.2-run1.log`): exit 1, as expected.
+    The failure reads "before restart: redisdata is recorded available naming 980a6508c1, want attached naming
+    ae8671c811". The check stopped before the marker and the restart.
+  - **Afterwards:** the record is unchanged, the same instance runs, and no marker is left in the host path.
+  - No harness or script defect.
 
 ## 8. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
 
@@ -566,6 +584,121 @@ Rules for every test:
     each invariant. The base-only fixture counts only with its recorded run on the base worktree.
   - records its findings here, fixed or rejected, with one line of reasoning each.
   - Then it stops and brings the hand-back and this verification to the user. 9.2 starts only after the user's go.
+
+  Evidence (main session, 2026-12-17, hand-back 43666c62..de73963d, checked at de73963d). NOT ticked: F1 and G1
+  wait for the user, and deviations 1–7 are not yet in design.md "Recorded during apply".
+  - **Scripts and logs.** `/tmp/claude-1000/s/081069637853/scratchpad/m326-8.1-tests.sh`, `m326-8.1-harness.sh`
+    and `m326-8.1-spec-tests.sh`. Durable copy of the scripts and every output:
+    `/home/bozhan/ccattler-handoff/m326/main-8.1/`.
+  - **Tests and lint**, all exit 0:
+    - `go test ./... -count=1`: 21 packages ok.
+    - `go test -tags etcd_integration -short -count=1` on agent (41 s), store, store/etcdtest, controllers, types,
+      types/volumetest and integration: ok.
+    - `go test -race ./agent/`: ok, no `DATA RACE`.
+    - `gofmt -l`, `go vet`, `golangci-lint run ./...` (also with `--build-tags etcd_integration`): nothing reported.
+    - `openspec validate volume-attachment-ownership --strict`: valid.
+  - **Harness fix b8ee3f51.** It runs two cycles of the owning node before the record is planted. On a base tree
+    (14c693be plus fdb49e7e's test and scaffolding files and b8ee3f51's test file), both hand-over tests fail on
+    their assertions, not on the harness:
+    - volume_release_test.go:399, "state = available, want attached" and "instance = gate-1, want gate-3";
+    - :403, "provider DetachVolume called 1 times, want 0";
+    - :443, "the release never attempted the hand-over", for `placement_moved` and `declaration_removed`.
+
+    The fix is legitimate and the tests are not inert.
+  - **Tests named by the specs.** All 44 names (31 top-level) were extracted from both spec deltas and run with
+    `-tags etcd_integration`. All pass except two, and both are absent by design:
+    - `TestAgentDetachSavesRecordInOneTransaction` was deleted with its REMOVED requirement (D2);
+    - `TestAgentWaitsOnUnknownVolumeState/detaching_released_agent_own_node` is the base-only fixture. Its run on
+      the base worktree is recorded in 1.3.
+
+    No FAIL, SKIP or panic. The group 1 tests on de73963d: 52 PASS. The concurrent test under etcd (`first`,
+    `second`, `together`), 4 controller tests and the CLI test pass.
+  - **`WriteObservedVolume`.** `go list -deps ./cmd/...` does not include `types/volumetest`, the function exists
+    only in types/volumetest/volumetest.go:23, and only test files import the package.
+  - **The six approval conditions:**
+    1. The release compares only the record. Held by `TestBuildVolumeAttachTransaction`,
+       `TestAgentAttachSavesWholeRecordInOneTransaction` (16 keys), `TestBuildVolumeHandOverTransaction`,
+       `TestAgentHandOverRefusedWhenTargetChanged`, `TestAgentClaimRetriesAfterConflict`,
+       `TestAgentReleaseRefusedWhenRecordChanged`, `TestAgentConcurrentReclaimOneWins` and the claim tests. F1
+       below is a gap in its "a conflict leads to fresh reads and a new decision".
+    2. `detaching` and crash recovery. Held by `TestAgentFinishesInterruptedReleaseAfterRestart` (before and after
+       the provider detach, `consumer_running`, with `assertFinalizeComparesRecord`),
+       `TestAgentWaitsOnUnknownVolumeState/detaching_other_node` and
+       `TestVolumeStatusShowsReleasedAndDetachingVolumes`. The status reason reads "volume V is being detached from
+       node N".
+    3. The base-only fixture counts with its recorded run on the base worktree (1.3).
+    4. A legacy stale record with no consumer is left alone. Partial, see G1.
+    5. One-node exclusivity. Held by `TestAgentTwoInstancesOnOneNodeMountExclusiveVolume` and
+       `TestAgentExclusiveVolumeAttachesOnOneNodeOnly`.
+    6. The deploy check is not weakened: 7.1 requires `attached` naming the instance, and keeps the node, bind and
+       marker checks. Run on the released build in 7.2; the closing evidence comes from 9.4.
+  - **Reachable cases**, all handled by the code:
+    - Teardown entered again while `detaching`: the release transaction is skipped and the hand-over runs from
+      `detaching` (`TestAgentKeepsDetachingWhileContainerRuns`).
+    - Two stale instances of one volume in one cycle: only the named owner releases, and the other leaves the record
+      alone. By reading; no dedicated test.
+    - A consumer whose container exited but which is still placed is a hand-over target (decision 4). Its restart
+      finds the volume ready.
+    - A shared and an exclusive volume on one instance: `TestAgentReleaseFindsVolumesWithoutInstanceServiceKey`.
+    - Restart while pending: the set is lost. The running reclaim, earlier in the same cycle, and the first-cycle
+      sweep recover (`TestAgentFinishesInterruptedReleaseAfterRestart`). A refused sweep hand-over is covered by
+      the running reclaim or by the consumer's own start.
+    - A storage-controller migration racing the finalize: the finalize is refused and the release ends correctly.
+    - An older agent's unconditional detach during the upgrade: the Migration Plan gap. The reclaim repairs it after
+      the upgrade (`TestAgentReclaimsLegacyRecordOfRunningInstance`).
+    - A placed instance is never torn down in the stale loop, so a hand-over target cannot be torn down in the same
+      cycle.
+  - **Findings:**
+    - **F1, OPEN, user decision (the design contradicts itself).** A refused finalize clears the pending entry
+      (agent/volume_release.go:250–253).
+      - Effect: the record stays `detaching`, naming a gone instance, until the agent restarts (first-cycle sweep)
+        or a consumer on the node claims it.
+      - Trigger: a key outside ownership changes between step 4's read and the finalize:
+        - the size Put after a resize (controllers/storage.go:591);
+        - the `last_snapshot` Put after a snapshot (:597);
+        - a type or size change from `cca apply` (:234, :281).
+      - The failure table's row "Finalize refused" (design.md:541) names only the migration and an operator. That
+        premise is incomplete, and the row contradicts decision 6 ("on refusal: no retry, since step 4 of the next
+        attempt reads the new owner", :276) and condition 1.
+      - Impact with the production backends (local, NFS): `cca get volumes` shows `detaching` until the agent
+        restarts, and a consumer on the same node claims it normally. With `cca run`'s simulator, other nodes wait
+        until the restart.
+      - Recommendation: keep the entry pending on a refusal, so the sweep's fresh read either ends the release for
+        a new owner or finishes it. Add a subcase to `TestAgentReleaseRefusedWhenRecordChanged` where the other
+        writer changes only `size`, expecting `available` with the new size. Change the table row as a recorded
+        decision.
+    - **G1, OPEN, user decision (test gap, condition 4).** No test plants a legacy record on the agent's own node
+      with no consumer, restarts the agent and asserts that nothing is written. Two such records: `available` naming
+      a stopped instance, or `attached` naming an unplaced one.
+      - By reading, nothing writes it: the sweep acts only on `detaching`; the reclaim acts only for a running
+        instance that declares the volume; the start acts only for a placed declaring instance; the teardown acts
+        only on records naming the torn-down instance.
+      - Partial evidence: `TestAgentNeverReclaimsRecordOfAnotherNode` and
+        `TestAgentStoppedInstanceCannotReleaseOthersAttachment/{no_instance,other_node}`.
+      - Recommendation: a guard test and a spec scenario.
+    - **F2, rejected.** The reclaim path skips the data-node wait, but node = self with `home_node` ≠ self is not
+      reachable. `home_node` is written only by the attach transaction, when absent, after that wait; network
+      records get none; and no command sets it.
+    - **F3 (deviation 7), recommended for acceptance.** The hand-over from `detaching` ignores the path returned by
+      `AttachVolume`, so decision 5's "under decision 3's rules" path check is missing. The hand-over writes no path,
+      and the consumer's container already mounts the recorded path. The check would only turn a working hand-over
+      into a stuck `detaching`.
+    - **Deviations 1–6 of the lead developer, for design.md "Recorded during apply" (user decision).** The lead
+      developer did not record them. Each matches the decisions' intent:
+      1. The provider attach is undone only if the provider did not hold the volume before, so an old running
+         instance is never detached under. An `IsAttached` error counts as "not held"; the local provider never
+         errors.
+      2. The target's declaration is read with a Get of `KeyDesiredServiceVolume`, for its revision, not through
+         `lookupServiceVolumeMountsFromStore`.
+      3. `BuildVolumeHandOverTransaction` also returns a bool, false when a revision is ≤ 0.
+      4. The pending set is a map dated by cycle, so the sweep skips a retry in the same cycle.
+      5. A `cycleView` parameter, with 8 test call sites updated.
+      6. The path and no-create rules apply only when the data node is this node, the correct reading of
+         decision 3.
+    - **Nit, rejected for now:** CALL_GRAPH.md:414 still says "moves" (plan tense). It is fixed with the next
+      rework if there is one.
+    - **Unreachable, no finding:** a failed shared-volume `DetachVolume` clears the pending entry without retrying
+      the provider, but NFS `DetachVolume` (storage/nfs.go:129) never returns an error.
 
 ## 9. Closing checks
 
