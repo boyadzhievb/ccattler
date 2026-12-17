@@ -39,60 +39,50 @@ func ReadExclusiveVolumeRecord(ctx context.Context, stateStore store.StateStore,
 	return record, nil
 }
 
-// Value returns the value stored at key, empty when the key is absent.
-func (record *ExclusiveVolumeRecord) Value(key string) string {
+// value returns the value stored at key, empty when the key is absent.
+func (record *ExclusiveVolumeRecord) value(key string) string {
 	return string(record.facts[key].Value)
 }
 
-// Has reports whether the key exists in the record.
-func (record *ExclusiveVolumeRecord) Has(key string) bool {
+// has reports whether the key exists in the record.
+func (record *ExclusiveVolumeRecord) has(key string) bool {
 	_, exists := record.facts[key]
 	return exists
 }
 
-// Revision returns the revision the key was read at, 0 when it is absent.
-func (record *ExclusiveVolumeRecord) Revision(key string) int64 {
+// revision returns the revision the key was read at, 0 when it is absent.
+func (record *ExclusiveVolumeRecord) revision(key string) int64 {
 	return record.facts[key].Revision
-}
-
-// Exists reports whether the volume's root key exists.
-func (record *ExclusiveVolumeRecord) Exists() bool {
-	return record.Has(KeyObservedVolume(record.VolumeName))
 }
 
 // State returns the recorded lifecycle state, empty when none is recorded.
 func (record *ExclusiveVolumeRecord) State() VolumeState {
-	return VolumeState(record.Value(KeyObservedVolumeState(record.VolumeName)))
+	return VolumeState(record.value(KeyObservedVolumeState(record.VolumeName)))
 }
 
 // Node returns the node the volume is recorded attached to, empty when none.
 func (record *ExclusiveVolumeRecord) Node() string {
-	return record.Value(KeyObservedVolumeNode(record.VolumeName))
+	return record.value(KeyObservedVolumeNode(record.VolumeName))
 }
 
-// HomeNode returns the node recorded as holding a node-local volume's data.
-func (record *ExclusiveVolumeRecord) HomeNode() string {
-	return record.Value(KeyObservedVolumeHomeNode(record.VolumeName))
+// homeNode returns the node recorded as holding a node-local volume's data.
+func (record *ExclusiveVolumeRecord) homeNode() string {
+	return record.value(KeyObservedVolumeHomeNode(record.VolumeName))
 }
 
-// MigrationSource returns the node the volume was force-detached from.
-func (record *ExclusiveVolumeRecord) MigrationSource() string {
-	return record.Value(KeyObservedVolumeMigrationSource(record.VolumeName))
+// migrationSource returns the node the volume was force-detached from.
+func (record *ExclusiveVolumeRecord) migrationSource() string {
+	return record.value(KeyObservedVolumeMigrationSource(record.VolumeName))
 }
 
 // MountPath returns the recorded host path, empty when none.
 func (record *ExclusiveVolumeRecord) MountPath() string {
-	return record.Value(KeyObservedVolumeMountPath(record.VolumeName))
-}
-
-// Locality returns the recorded locality, empty for a record written before M320.
-func (record *ExclusiveVolumeRecord) Locality() VolumeLocality {
-	return VolumeLocality(record.Value(KeyObservedVolumeLocality(record.VolumeName)))
+	return record.value(KeyObservedVolumeMountPath(record.VolumeName))
 }
 
 // DataNode returns the node that holds the node-local data of this record.
 func (record *ExclusiveVolumeRecord) DataNode() string {
-	return VolumeDataNode(record.HomeNode(), record.Node(), record.MigrationSource())
+	return VolumeDataNode(record.homeNode(), record.Node(), record.migrationSource())
 }
 
 // VolumeDataNode returns the node that holds a node-local volume's data: the
@@ -139,13 +129,13 @@ func BuildVolumeAttachTransaction(record *ExclusiveVolumeRecord, attachment Excl
 	volumeName := record.VolumeName
 	compares := make([]store.Compare, 0, len(ExclusiveVolumeRecordKeys(volumeName))+len(guards))
 	for _, key := range ExclusiveVolumeRecordKeys(volumeName) {
-		compares = append(compares, store.Compare{Key: key, Revision: record.Revision(key)})
+		compares = append(compares, store.Compare{Key: key, Revision: record.revision(key)})
 	}
 	compares = append(compares, guards...)
 	puts := []struct{ key, value string }{
 		{KeyObservedVolume(volumeName), ""},
 		{KeyObservedVolumeState(volumeName), string(VolumeAttached)},
-		{KeyObservedVolumeSize(volumeName), record.Value(KeyObservedVolumeSize(volumeName))},
+		{KeyObservedVolumeSize(volumeName), record.value(KeyObservedVolumeSize(volumeName))},
 		{KeyObservedVolumeNode(volumeName), attachment.NodeID},
 		{KeyObservedVolumeInstance(volumeName), attachment.InstanceID},
 		{KeyObservedVolumeMountPath(volumeName), attachment.MountPath},
@@ -157,14 +147,14 @@ func BuildVolumeAttachTransaction(record *ExclusiveVolumeRecord, attachment Excl
 	if attachment.CapacityBytes > 0 {
 		puts = append(puts, struct{ key, value string }{KeyObservedVolumeCapacityBytes(volumeName), strconv.FormatInt(attachment.CapacityBytes, 10)})
 	}
-	if !IsNetworkLocality(attachment.Locality) && !record.Has(KeyObservedVolumeHomeNode(volumeName)) {
+	if !IsNetworkLocality(attachment.Locality) && !record.has(KeyObservedVolumeHomeNode(volumeName)) {
 		puts = append(puts, struct{ key, value string }{KeyObservedVolumeHomeNode(volumeName), attachment.NodeID})
 	}
 	operations := make([]store.Op, 0, len(puts)+1)
 	for _, put := range puts {
 		operations = append(operations, store.Op{Type: store.OpPut, Key: put.key, Value: []byte(put.value)})
 	}
-	if record.Has(KeyObservedVolumeMigrationSource(volumeName)) {
+	if record.has(KeyObservedVolumeMigrationSource(volumeName)) {
 		operations = append(operations, store.Op{Type: store.OpDelete, Key: KeyObservedVolumeMigrationSource(volumeName)})
 	}
 	return compares, operations
@@ -179,20 +169,20 @@ func BuildVolumeRepairTransaction(record *ExclusiveVolumeRecord, nodeID string, 
 	volumeName := record.VolumeName
 	homeNodeKey, localityKey := KeyObservedVolumeHomeNode(volumeName), KeyObservedVolumeLocality(volumeName)
 	var operations []store.Op
-	if !IsNetworkLocality(locality) && !record.Has(homeNodeKey) {
+	if !IsNetworkLocality(locality) && !record.has(homeNodeKey) {
 		operations = append(operations, store.Op{Type: store.OpPut, Key: homeNodeKey, Value: []byte(nodeID)})
 	}
-	if !record.Has(localityKey) {
+	if !record.has(localityKey) {
 		operations = append(operations, store.Op{Type: store.OpPut, Key: localityKey, Value: []byte(locality)})
 	}
 	if len(operations) == 0 {
 		return nil, nil, false
 	}
 	compares := []store.Compare{
-		{Key: homeNodeKey, Revision: record.Revision(homeNodeKey)},
-		{Key: localityKey, Revision: record.Revision(localityKey)},
-		{Key: KeyObservedVolumeState(volumeName), Revision: record.Revision(KeyObservedVolumeState(volumeName))},
-		{Key: KeyObservedVolumeNode(volumeName), Revision: record.Revision(KeyObservedVolumeNode(volumeName))},
+		{Key: homeNodeKey, Revision: record.revision(homeNodeKey)},
+		{Key: localityKey, Revision: record.revision(localityKey)},
+		{Key: KeyObservedVolumeState(volumeName), Revision: record.revision(KeyObservedVolumeState(volumeName))},
+		{Key: KeyObservedVolumeNode(volumeName), Revision: record.revision(KeyObservedVolumeNode(volumeName))},
 	}
 	return append(compares, guards...), operations, true
 }

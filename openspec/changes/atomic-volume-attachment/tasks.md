@@ -161,21 +161,24 @@ persisted state an older agent leaves, and does not reproduce the interruption.
   - Evidence: types/volume_record.go (`ReadExclusiveVolumeRecord`, `BuildVolumeAttachTransaction`, `BuildVolumeRepairTransaction`, `VolumeDataNode`); `go test ./types/` passes `TestBuildVolumeAttachTransaction` (16 compares + guard, under 128, home node only when absent), `…RefusedAfterChange`, `TestBuildVolumeRepairTransaction`, `TestVolumeDataNodeOrder` (home, node, source).
 ## 4. Agent (lead-developer; design.md decisions 2, 3, 7, 8, 10)
 
-- [ ] 4.1 Replace the state-only read in `ensureVolumesAttachedForInstance` with the record read, then the decision
+- [x] 4.1 Replace the state-only read in `ensureVolumesAttachedForInstance` with the record read, then the decision
   table (design.md decision 3).
   - The attach commits through one transaction with the placement guard. A placement revision of 0 refuses the
     attach.
   - On a refusal the agent calls `DetachVolume`; on an error it does not.
   - Remove `recordVolumeHomeNode` and the separate `migration_source` Delete.
   - Verify: the 1.2–1.4 attach, recovery and data-node tests pass.
-- [ ] 4.2 The home node and locality repair: start-path step 3 and the running branch, once per instance per agent
+  - Evidence: agent/volume_attach.go (`ensureVolumeAttached`, `decideExclusiveAttach`, `attachExclusiveVolumeForInstance`); `recordVolumeHomeNode` and the migration-source Delete are gone from agent/agent.go. `go test -count=1 ./agent/` passes every 1.2–1.4 attach, recovery, data-node and concurrent test; `-tags etcd_integration -run 'TestAgentConcurrentRecovery|TestAgentAttach'` passes on etcd v3.5.16.
+- [x] 4.2 The home node and locality repair: start-path step 3 and the running branch, once per instance per agent
   process, dropped in `cleanupStaleVolumeGateState`. Verify: the repair tests pass, and a running instance's record
   is read only once after a successful repair (counted in the test).
-- [ ] 4.3 The detach goes through the one-transaction `WriteObservedVolume`. Verify:
+  - Evidence: `restoreMissingVolumeFacts`, `repairRunningInstanceVolumeFacts` (once per instance per process, `volumeRepairsChecked`, dropped in `cleanupStaleVolumeGateState`). `TestAgentRestoresMissingHomeNodeOfRunningInstance` and `TestAgentHomeNodeRepairIsConditional` pass; the first counts 0 record scans after the repair.
+- [x] 4.3 The detach goes through the one-transaction `WriteObservedVolume`. Verify:
   `TestAgentDetachSavesRecordInOneTransaction` passes.
-- [ ] 4.4 Update `TestAgentInstanceWritesAreGuarded`'s allow-list (design.md decision 10), and CALL_GRAPH's attach
+  - Evidence: the detach calls the one-transaction `types.WriteObservedVolume`; `TestAgentDetachSavesRecordInOneTransaction/{committed,failed}` pass.
+- [x] 4.4 Update `TestAgentInstanceWritesAreGuarded`'s allow-list (design.md decision 10), and CALL_GRAPH's attach
   flow and reverse index. Verify: `go test ./agent/ -count=1` passes, including the guard test and the audit tests.
-
+  - Evidence: `transactionWriters` now lists `Agent.attachExclusiveVolumeForInstance` and `Agent.restoreMissingVolumeFacts` (1 Transaction each) and no longer `recordVolumeHomeNode`; CALL_GRAPH attach flow and reverse index updated. `go test ./agent/ -count=1` passes, guard and audit tests included.
 ## 5. Storage controller (lead-developer; design.md decisions 4, 5)
 
 - [ ] 5.1 `collectObservedVolumes` reads `home_node` and `locality`. `reconcileVolumeMigration` applies the safeguard

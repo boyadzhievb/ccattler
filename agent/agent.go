@@ -115,6 +115,7 @@ type Agent struct {
 	secretDeliveryWaits      map[string]*secretDeliveryWaitEntry  // secretDeliveryWaits tracks per-instance waiting-for-secrets retry state.
 	volumeStartRefusals      map[string]string                    // volumeStartRefusals maps an instance to the volume refusal reason last logged for it (M316 D2).
 	volumeWarningsChecked    map[string]bool                      // volumeWarningsChecked marks running instances already checked for volumes without a storage backend (M316 D4).
+	volumeRepairsChecked     map[string]bool                      // volumeRepairsChecked marks running instances whose volume records need no home node or locality repair (M320 decision 7).
 	legacyKeyFilePath        string                               // legacyKeyFilePath is the old master key file whose presence is reported.
 	advertiseAddress         string                               // advertiseAddress is this node's LAN-routable IP for cross-host data plane.
 	interval                 time.Duration                        // interval is the period between periodic reconciliation cycles.
@@ -165,6 +166,7 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 		secretDeliveryWaits:      make(map[string]*secretDeliveryWaitEntry),
 		volumeStartRefusals:      make(map[string]string),
 		volumeWarningsChecked:    make(map[string]bool),
+		volumeRepairsChecked:     make(map[string]bool),
 		legacyKeyFilePath:        LegacySecretMasterKeyPath,
 		probeScheduler:           NewProbeScheduler(nodeID, stateStore, runtimeAdapter, defaultAgentReconcileInterval),
 		nodeReporter:             NewNodeReporter(nodeID, stateStore, runtimeAdapter, ""),
@@ -598,6 +600,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 			nodeAgent.reconcileInstanceWithoutRunningContainer(ctx, instanceInfo, runtimeStatus, exists)
 		} else {
 			nodeAgent.warnRunningInstanceWithoutStorage(ctx, instanceInfo)
+			nodeAgent.repairRunningInstanceVolumeFacts(ctx, instanceInfo)
 			if !nodeAgent.replaceContainerOnAnotherImage(ctx, instanceInfo) && !nodeAgent.detectConfigChange(ctx, instanceInfo) {
 				nodeAgent.reconcileResourceChanges(ctx, instanceInfo)
 				nodeAgent.publishRunningInstance(ctx, instanceInfo, runtimeStatus.IP)
@@ -1926,129 +1929,6 @@ func (nodeAgent *Agent) storageProviderForVolume(ctx context.Context, volumeName
 	return nodeAgent.storageProvider
 }
 
-// ensureVolumesAttachedForInstance attaches the declared volumes to this node.
-// (true, nil): all ready; (false, nil): an exclusive volume is on another node,
-// wait (shared never waits, Flow 14); (false, error): failure. declaredVolumes
-// is read once by the gate.
-func (nodeAgent *Agent) ensureVolumesAttachedForInstance(ctx context.Context, instanceInfo placedInstanceInfo, declaredVolumes map[string]string) (bool, error) {
-	for volumeName := range declaredVolumes {
-		volumeStateFact, err := nodeAgent.store.Get(ctx, types.KeyObservedVolumeState(volumeName))
-		if err != nil {
-			return false, nil
-		}
-
-		volumeProvider := nodeAgent.storageProviderForVolume(ctx, volumeName)
-		if volumeProvider.SupportsSharedAttach() {
-			if attachError := nodeAgent.attachSharedVolumeForInstance(ctx, volumeProvider, volumeName, instanceInfo.id); attachError != nil {
-				return false, attachError
-			}
-			continue
-		}
-
-		if !nodeAgent.isNodeLocalVolumeHomeOrUnset(ctx, volumeProvider, volumeName, instanceInfo.id) {
-			return false, nil
-		}
-
-		volumeState := types.VolumeState(volumeStateFact.Value)
-		if volumeState == types.VolumeAttached {
-			if !nodeAgent.isExclusiveVolumeOnThisNode(ctx, volumeName) {
-				return false, nil
-			}
-			if !nodeAgent.isExclusiveVolumeHostPathMissing(ctx, volumeName) {
-				continue
-			}
-			// Attached here without a host path: an interrupted attach (M316 2.5), repeated below.
-		} else if volumeState != types.VolumeAvailable && volumeState != types.VolumeMigrating {
-			return false, nil
-		}
-		if attachError := nodeAgent.attachExclusiveVolumeForInstance(ctx, volumeProvider, volumeName, instanceInfo.id); attachError != nil {
-			return false, attachError
-		}
-	}
-
-	return true, nil
-}
-
-// attachExclusiveVolumeForInstance attaches a ReadWriteOnce volume to this
-// node and records the single node/instance/mount_path attachment facts.
-func (nodeAgent *Agent) attachExclusiveVolumeForInstance(ctx context.Context, volumeProvider storage.StorageProvider, volumeName string, instanceID string) error {
-	if createError := volumeProvider.CreateVolume(ctx, volumeName, 0); createError != nil {
-		return fmt.Errorf("creating volume %s: %w", volumeName, createError)
-	}
-
-	mountPath, err := volumeProvider.AttachVolume(ctx, volumeName, nodeAgent.nodeID)
-	if err != nil {
-		return fmt.Errorf("attaching volume %s: %w", volumeName, err)
-	}
-
-	sizeFact, _ := nodeAgent.store.Get(ctx, types.KeyObservedVolumeSize(volumeName))
-	sizeValue := ""
-	if sizeFact.Value != nil {
-		sizeValue = string(sizeFact.Value)
-	}
-
-	var usedBytes, capacityBytes int64
-	usedBytes, capacityBytes, _ = volumeProvider.VolumeUsage(ctx, volumeName)
-
-	if writeError := types.WriteObservedVolume(ctx, nodeAgent.store, types.Volume{
-		Name:          volumeName,
-		Size:          sizeValue,
-		State:         types.VolumeAttached,
-		Node:          nodeAgent.nodeID,
-		Instance:      instanceID,
-		MountPath:     mountPath,
-		UsedBytes:     usedBytes,
-		CapacityBytes: capacityBytes,
-	}); writeError != nil {
-		return fmt.Errorf("recording the attachment of volume %s: %w", volumeName, writeError)
-	}
-
-	if volumeProvider.NodeLocal() {
-		nodeAgent.recordVolumeHomeNode(ctx, volumeName)
-	}
-
-	if deleteError := nodeAgent.store.Delete(ctx, types.KeyObservedVolumeMigrationSource(volumeName)); deleteError != nil {
-		logging.Default().Error("failed to delete volume migration source", "volume", volumeName, "error", deleteError.Error())
-	}
-	return nil
-}
-
-// isNodeLocalVolumeHomeOrUnset reports whether this node may attach the
-// volume: true for network volumes, and for node-local volumes whose home
-// node is unset or this node (Flow 26). Logs when another node holds the data.
-func (nodeAgent *Agent) isNodeLocalVolumeHomeOrUnset(ctx context.Context, volumeProvider storage.StorageProvider, volumeName string, instanceID string) bool {
-	if !volumeProvider.NodeLocal() {
-		return true
-	}
-	homeNodeFact, getError := nodeAgent.store.Get(ctx, types.KeyObservedVolumeHomeNode(volumeName))
-	if errors.Is(getError, store.ErrKeyNotFound) {
-		return true
-	}
-	if getError != nil {
-		return false
-	}
-	if string(homeNodeFact.Value) == nodeAgent.nodeID {
-		return true
-	}
-	logging.Default().Warn("node-local volume lives on another node, not starting instance here",
-		"volume", volumeName, "home_node", string(homeNodeFact.Value), "instance", instanceID)
-	return false
-}
-
-// recordVolumeHomeNode writes observed/volume/{name}/home_node = this node
-// only if no home node is recorded yet (create-only transaction).
-func (nodeAgent *Agent) recordVolumeHomeNode(ctx context.Context, volumeName string) {
-	homeNodeKey := types.KeyObservedVolumeHomeNode(volumeName)
-	_, transactionError := nodeAgent.store.Transaction(ctx,
-		[]store.Compare{{Key: homeNodeKey, Revision: 0}},
-		[]store.Op{{Type: store.OpPut, Key: homeNodeKey, Value: []byte(nodeAgent.nodeID)}},
-		nil,
-	)
-	if transactionError != nil {
-		logging.Default().Error("failed to record volume home node", "volume", volumeName, "error", transactionError.Error())
-	}
-}
-
 // attachSharedVolumeForInstance attaches a ReadWriteMany volume on this node
 // and records this instance's own attachment fact. It never writes the
 // volume state; StorageController derives it from the attachments.
@@ -2109,25 +1989,6 @@ func (nodeAgent *Agent) lookupVolumeHostMountPath(ctx context.Context, volumeNam
 		return "", fmt.Errorf("no host path recorded for volume %s on this node", volumeName)
 	}
 	return string(mountPathFact.Value), nil
-}
-
-// isExclusiveVolumeHostPathMissing reports whether the exclusive volume has no
-// mount_path fact or an empty one: an interrupted attach (M316 2.5). A read error
-// is not "missing": the start's own host path lookup fails closed on it and
-// names the volume (lookupVolumeHostMountPath).
-func (nodeAgent *Agent) isExclusiveVolumeHostPathMissing(ctx context.Context, volumeName string) bool {
-	mountPathFact, readError := nodeAgent.store.Get(ctx, types.KeyObservedVolumeMountPath(volumeName))
-	if errors.Is(readError, store.ErrKeyNotFound) {
-		return true
-	}
-	return readError == nil && len(mountPathFact.Value) == 0
-}
-
-// isExclusiveVolumeOnThisNode reports whether the observed node fact of an
-// exclusive volume names this node.
-func (nodeAgent *Agent) isExclusiveVolumeOnThisNode(ctx context.Context, volumeName string) bool {
-	nodeFact, nodeErr := nodeAgent.store.Get(ctx, types.KeyObservedVolumeNode(volumeName))
-	return nodeErr == nil && string(nodeFact.Value) == nodeAgent.nodeID
 }
 
 // detachVolumesForInstance finds volumes attached to the given instance and

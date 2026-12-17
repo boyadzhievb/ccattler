@@ -137,31 +137,33 @@ reconcileDesiredInstance(instanceInfo)
 │   │   └── clearInitProgress                    [all passed]
 │
 ├── IF len(declaredVolumes) > 0:
-│   └── ensureVolumesReadyForStart  (volume_gate.go:78) [BAIL if false, revoke token]
-│       ├── publishStatusReason("waiting for volumes")
-│       └── ensureVolumesAttachedForInstance(ctx, instanceInfo, declaredVolumes)  :1933
-│       ├── store.Get(observed/volume/{name}/state)  [missing → wait (BAIL)]
-│       ├── storageProviderForVolume  :1914   [route local vs NFS by type fact]
-│       ├── provider shared (Flow 14) → attachSharedVolumeForInstance :2055
-│       │   ├── provider.CreateVolume + AttachVolume(this node) → mountPath
-│       │   ├── PUT observed/volume/{name}/access = shared
-│       │   └── PUT observed/volume/{name}/attachment/{node}/{instance} = mountPath
-│       │       (never writes state — StorageController derives it)
-│       └── provider exclusive:
-│           ├── isNodeLocalVolumeHomeOrUnset  [Flow 26: NodeLocal() and
-│           │   observed/volume/{name}/home_node is another node → wait (BAIL);
-│           │   store error → wait]
-│           ├── state attached + isExclusiveVolumeOnThisNode :2128 + mount_path recorded → ready
-│           │   (isExclusiveVolumeHostPathMissing :2118: mount_path missing/empty = interrupted attach, M316 2.5
-│           │    → attachExclusiveVolumeForInstance again; a read error of it is not "missing", resolveVolumeMountsForSpec refuses)
-│           ├── state attached to another node → wait (BAIL)
-│           └── state available / migrating / attached here without path → attachExclusiveVolumeForInstance :1974
-│               (returns the WriteObservedVolume error: volumes not ready, start waits, retried next cycle)
-│               ├── provider.CreateVolume            [ensure directory exists, 0777]
-│               ├── provider.AttachVolume            [bind to node, return path]
-│               ├── WriteObservedVolume(attached, node, instance, mount_path)
-│               └── NodeLocal() → recordVolumeHomeNode
-│                   [Txn create-only: observed/volume/{name}/home_node = this node]
+│   └── ensureVolumesReadyForStart  (volume_gate.go) [BAIL if false, revoke token; publishes "waiting for volumes: <reason>" only when not ready]
+│       └── ensureVolumesAttachedForInstance(ctx, instanceInfo, declaredVolumes)  (volume_attach.go) → (notReadyReason, error), per volume in name order
+│           └── ensureVolumeAttached
+│               ├── types.ReadExclusiveVolumeRecord   [ScanPrefixesAtOneRevision over observed/volume/{name}; read error → error, never "no node"]
+│               ├── no recorded state → wait (reason)
+│               ├── storageProviderForVolume          [route local vs NFS by type fact]
+│               ├── provider shared (Flow 14) → attachSharedVolumeForInstance
+│               │   ├── provider.CreateVolume + AttachVolume(this node) → mountPath
+│               │   ├── PUT observed/volume/{name}/access = shared
+│               │   └── PUT observed/volume/{name}/attachment/{node}/{instance} = mountPath
+│               │       (never writes state — StorageController derives it)
+│               └── provider exclusive: decideExclusiveAttach  [M320 decision table, typed exclusiveAttachDecision]
+│                   ├── node-local and data node (home, else node, else migration_source) is another node → wait, reason "holds its data on node N"
+│                   ├── attached here with host path → ready; restoreMissingVolumeFacts (best effort)
+│                   ├── attached to another node → wait
+│                   ├── attached (here without path, or no node) / available / migrating → attachExclusiveVolumeForInstance
+│                   │   ├── placementGuard revision 0 → wait (no claim)
+│                   │   ├── provider.CreateVolume, AttachVolume, VolumeUsage
+│                   │   ├── types.BuildVolumeAttachTransaction → ONE Transaction: compares = 16 record keys at the read revision
+│                   │   │   (absent = 0) + placement/node/{self}/{id}; ops = record keys, locality, home_node (if absent), DEL migration_source
+│                   │   ├── error → return error (outcome unknown, no undo; next cycle rereads)
+│                   │   └── refused → provider.DetachVolume (undo), wait; retried next cycle
+│                   └── other state → wait
+│
+├── (running branch of executeReconciliationCycle) repairRunningInstanceVolumeFacts  [M320; once per instance per process, volumeRepairsChecked]
+│   └── repairRunningVolumeFacts → restoreMissingVolumeFacts: types.BuildVolumeRepairTransaction → ONE Transaction
+│       (compares home_node, locality, state, node + placementGuard; puts home_node (node-local) and locality when absent)
 │
 ├── publishStatusReason("starting")
 ├── buildRuntimeSpecForInstance
@@ -353,14 +355,15 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `warnRunningInstanceWithoutStorage` | `executeReconciliationCycle` running branch (no backend; once per instance, volumeWarningsChecked) |
 | `cleanupStaleVolumeGateState` | `executeReconciliationCycle` (cleanup of volumeStartRefusals, volumeWarningsChecked) |
 | `lookupServiceVolumeMountsFromStore` | `checkVolumeStartGate`, `warnRunningInstanceWithoutStorage`, `detachVolumesForInstance` (returns an error since M316; a read error is no longer "no volumes") |
-| `ensureVolumesAttachedForInstance` | `ensureVolumesReadyForStart` |
+| `ensureVolumesAttachedForInstance` | `ensureVolumesReadyForStart` (volume_attach.go; returns reason, error) |
+| `ensureVolumeAttached` | `ensureVolumesAttachedForInstance` |
+| `decideExclusiveAttach` | `ensureVolumeAttached` |
+| `restoreMissingVolumeFacts` | `ensureVolumeAttached` (attached here), `repairRunningVolumeFacts` |
+| `repairRunningInstanceVolumeFacts` | `executeReconciliationCycle` running branch (once per instance per process) |
+| `repairRunningVolumeFacts` | `repairRunningInstanceVolumeFacts` |
 | `attachSharedVolumeForInstance` | `ensureVolumesAttachedForInstance` (provider supports shared attach) |
-| `attachExclusiveVolumeForInstance` | `ensureVolumesAttachedForInstance` (exclusive volume available, migrating, or attached here without a host path) |
-| `isExclusiveVolumeOnThisNode` | `ensureVolumesAttachedForInstance` |
-| `isExclusiveVolumeHostPathMissing` | `ensureVolumesAttachedForInstance` (volume attached to this node; missing path = interrupted attach, M316 2.5) |
-| `isNodeLocalVolumeHomeOrUnset` | `ensureVolumesAttachedForInstance` (exclusive provider, Flow 26) |
-| `recordVolumeHomeNode` | `attachExclusiveVolumeForInstance` (node-local provider) |
-| `detachVolumesForInstance` | instance stop path; exclusive → DetachVolume + state=available, shared → `detachSharedVolumeForInstance` |
+| `attachExclusiveVolumeForInstance` | `ensureVolumeAttached` (decision attach: one Transaction with the record-wide compare and placementGuard) |
+| `detachVolumesForInstance` | instance stop path; exclusive → DetachVolume + state=available (types.WriteObservedVolume: one unconditional Transaction, M320), shared → `detachSharedVolumeForInstance` |
 | `detachSharedVolumeForInstance` | `detachVolumesForInstance` (deletes own attachment; DetachVolume when node has none left) |
 | `resolveVolumeMountsForSpec` | `reconcileDesiredInstance` (after buildRuntimeSpec; returns an error since M316) |
 | `lookupVolumeHostMountPath` | `resolveVolumeMountsForSpec` |

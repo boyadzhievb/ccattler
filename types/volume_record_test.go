@@ -84,8 +84,8 @@ func TestBuildVolumeAttachTransaction(t *testing.T) {
 				t.Fatalf("compares = %v, want one per record key (%d) plus the guard", compares, len(recordKeys))
 			}
 			for index, key := range recordKeys {
-				if compares[index].Key != key || compares[index].Revision != record.Revision(key) {
-					t.Errorf("compare %d = %v, want %s at revision %d", index, compares[index], key, record.Revision(key))
+				if compares[index].Key != key || compares[index].Revision != record.revision(key) {
+					t.Errorf("compare %d = %v, want %s at revision %d", index, compares[index], key, record.revision(key))
 				}
 			}
 			if total := len(compares) + len(operations); total >= maxTransactionOperationsForTest {

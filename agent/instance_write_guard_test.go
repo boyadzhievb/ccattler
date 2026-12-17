@@ -36,7 +36,8 @@ var transactionWriters = map[string]transactionWriter{
 	"Agent.createInstanceCreatedAtOnce":              {"create-only created-at, with placementGuard", 1},
 	"Agent.markMovedInstancePending":                 {"exception: the source after a move, guarded by observed node and state revisions", 1},
 	"Agent.publishRemovedInstanceState":              {"exception: the stopped write, on the placement/instance/{id} revision the move check read", 1},
-	"Agent.recordVolumeHomeNode":                     {"not an instance key: observed/volume/{name}/home_node, create-only", 1},
+	"Agent.attachExclusiveVolumeForInstance":         {"not an instance key: the volume record, record-wide compare and placementGuard", 1},
+	"Agent.restoreMissingVolumeFacts":                {"not an instance key: create-only home_node and locality, with node, state and placementGuard", 1},
 	"NodeReporter.PublishAliveState":                 {"not an instance key: observed/node/{id}/state", 2},
 	"VXLANReconciler.allocateNextFreeSubnet":         {"not an instance key: network/subnet/ allocation", 1},
 }

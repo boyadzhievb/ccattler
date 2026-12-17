@@ -73,15 +73,20 @@ func (nodeAgent *Agent) publishRefusalReason(ctx context.Context, instanceInfo p
 	return nodeAgent.publishStatusReason(ctx, instanceInfo, reason)
 }
 
-// ensureVolumesReadyForStart publishes "waiting for volumes" and attaches the
-// declared volumes to this node. Returns true when all of them are ready.
+// ensureVolumesReadyForStart attaches the declared volumes to this node and
+// returns true when all of them are ready. When one is not, it publishes the
+// reason ("waiting for volumes: ...") naming what the start waits for.
 func (nodeAgent *Agent) ensureVolumesReadyForStart(ctx context.Context, instanceInfo placedInstanceInfo, declaredVolumes map[string]string) bool {
-	nodeAgent.publishStatusReason(ctx, instanceInfo, "waiting for volumes")
-	volumesReady, attachError := nodeAgent.ensureVolumesAttachedForInstance(ctx, instanceInfo, declaredVolumes)
+	notReadyReason, attachError := nodeAgent.ensureVolumesAttachedForInstance(ctx, instanceInfo, declaredVolumes)
 	if attachError != nil {
 		logging.Default().Error("volume error", "agent", nodeAgent.nodeID, "instance", instanceInfo.id, "error", attachError.Error())
+		notReadyReason = attachError.Error()
 	}
-	return volumesReady
+	if notReadyReason == "" {
+		return true
+	}
+	nodeAgent.publishStatusReason(ctx, instanceInfo, volumeWaitReasonPrefix+notReadyReason)
+	return false
 }
 
 // warnRunningInstanceWithoutStorage logs one warning for a running instance
@@ -111,6 +116,9 @@ func (nodeAgent *Agent) cleanupStaleVolumeGateState(desiredByID map[string]bool)
 		return !desiredByID[instanceID]
 	})
 	maps.DeleteFunc(nodeAgent.volumeWarningsChecked, func(instanceID string, _ bool) bool {
+		return !desiredByID[instanceID]
+	})
+	maps.DeleteFunc(nodeAgent.volumeRepairsChecked, func(instanceID string, _ bool) bool {
 		return !desiredByID[instanceID]
 	})
 }
