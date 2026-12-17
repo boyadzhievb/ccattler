@@ -72,6 +72,8 @@ The store schema for CCattler. Every key lives under a top-level prefix that sep
 │   ├── volume/{name}/node                    # exclusive volume: attached node
 │   ├── volume/{name}/instance                # exclusive volume: mounting instance
 │   ├── volume/{name}/mount_path              # exclusive volume: host mount path
+│   ├── volume/{name}/home_node               # node-local volume: node that holds the data (agent: attach transaction or repair, create-only; Flow 26)
+│   ├── volume/{name}/locality                # node | network (agent: attach transaction or repair; absent = written before M320, counts as node)
 │   ├── volume/{name}/access                  # "shared" when ReadWriteMany (absent = exclusive)
 │   └── volume/{name}/attachment/{node}/{instance}  # shared volume: host mount path (Flow 14)
 │

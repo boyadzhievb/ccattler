@@ -141,12 +141,13 @@ persisted state an older agent leaves, and does not reproduce the interruption.
       store refused, want at least one`. `-race` on the plain run: no data race.
 ## 2. Flows and schema before the code (lead-developer)
 
-- [ ] 2.1 `design/runtime-invariant-flows.md`: add design.md "Flow text" to Flow 26, and replace Flow 40's bullet
+- [x] 2.1 `design/runtime-invariant-flows.md`: add design.md "Flow text" to Flow 26, and replace Flow 40's bullet
   "Interrupted attach (M316 2.5)". Verify: `grep -n "locality" design/runtime-invariant-flows.md` finds Flow 26, and
   Flow 40 no longer says "separate writes".
-- [ ] 2.2 `design/etcd-schema.md`: the observed volume tree lists `home_node` and `locality`, with their writers.
+  - Evidence: `grep -n locality design/runtime-invariant-flows.md` finds Flow 26 (lines 1015–1025); `grep -c 'separate writes'` on the file prints 0 (Flow 40 bullet replaced).
+- [x] 2.2 `design/etcd-schema.md`: the observed volume tree lists `home_node` and `locality`, with their writers.
   Verify: by grep.
-
+  - Evidence: `grep -n 'home_node\|locality' design/etcd-schema.md` lists both keys under observed/volume (lines 75–76) with their writers.
 ## 3. The record in `types` (lead-developer; design.md decisions 1, 3, 9)
 
 - [ ] 3.1 `WriteObservedVolume` writes its keys in one transaction without compares. Verify: its existing tests pass,

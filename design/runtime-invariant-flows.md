@@ -1008,6 +1008,27 @@ scheduler (placement, every path; rebalance already skips volume services):
         → no candidate (unplaced)
 ```
 
+Since M320 the attachment is one record, saved whole or not at all, and a missing home node
+(a record written before M320) is repaired and never migrated:
+
+```
+observed/volume/{name}/locality = node | network  ← agent, in the attach transaction (or the repair);
+                                                    absent = written before M320, treated as node
+data node (node-local) = home_node, else node, else migration_source, else none
+
+agent, exclusive volume (one record read):
+  → node-local and data node is another node → wait, reason names it
+  → attach = provider attach, then ONE transaction:
+      compares: every record key at its read revision (absent = 0) + placement/node/{self}/{id}
+      ops: state, node, instance, mount_path, usage, locality, home_node (if absent), DEL migration_source
+      refused → nothing saved, provider DetachVolume, retry next cycle; error → retry next cycle
+  → attached here, home_node or locality missing → conditional repair (start path, and running instances
+    once per agent process)
+
+storage controller: exclusive, attached, node set, no home_node, locality ≠ network → never migrated
+scheduler: no home_node, not shared, locality ≠ network → pin to the data node (unplaced if down)
+```
+
 Moving a node-local volume's data to another node is an operator action (copy
 the directory, then clear `home_node`); there is no `cca` command for it yet.
 
@@ -2242,9 +2263,10 @@ running branch, no backend: one Warn per running instance whose service declares
   every cycle and never `failed` (the instance controller would replace it) or `stopped`.
 - **What must NOT happen:** a container started with some or none of its declared volumes; a refused restart counted as
   a restart; a reason or warning repeated every cycle.
-- **Interrupted attach (M316 2.5):** the attach saves the volume as separate writes (state, node, then mount_path), so
-  a failure or an agent death between them leaves "attached here, no path". The next cycle repeats the attach (both
-  providers are idempotent for the same node), saves the path and starts once.
+- **Interrupted attach (M316 2.5, M320):** the attach saves the record in one transaction
+  ([Flow 26](#flow-26-node-local-volume-home-node)), so it is whole or absent. A record left by an older agent is
+  repaired: "attached here, no host path" (M316) and "attached, no node" (M320) are attached again under the
+  record-wide compare and the placement guard.
 - **Recovery:** an agent restarted with `--storage-backend` and `--storage-dir` passes the gate; the reason becomes
   "waiting for volumes", then "starting". Instances without volumes start as before; a failed declaration read
   delays them too, because they cannot be told apart from instances with volumes.
