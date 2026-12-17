@@ -270,14 +270,13 @@ reconcileDesiredInstance(instanceInfo)                        :752
 │
 ├── IF len(declaredVolumes) > 0:                             [M316; was: IF storageProvider]
 │   └── ensureVolumesReadyForStart(ctx, instanceInfo, declaredVolumes)   volume_gate.go:77
-│       ├── publishStatusReason(ctx, id, "waiting for volumes")
-│       └── ensureVolumesAttachedForInstance(…, declaredVolumes) :1935
-│       ├── READY → continue
-│       └── NOT READY → revoke token, BAIL
+│       └── ensureVolumesAttachedForInstance(…, declaredVolumes)   (volume_attach.go; → reason, error)
+│       ├── READY → continue (no reason published; "starting" follows)
+│       └── NOT READY → publishStatusReason("waiting for volumes: <cause>") (M320), revoke token, BAIL
 │           (only an EXCLUSIVE volume attached to another node waits forever;
 │            shared/NFS volumes attach on every node with a per-instance
 │            attachment fact — Flow 14. State stays "pulling" with reason
-│            "waiting for volumes" while blocked)
+│            "waiting for volumes: <cause>" while blocked)
 │
 ├── publishStatusReason(ctx, id, "starting")                 :876
 ├── buildRuntimeSpecForInstance(ctx, instanceInfo, image)     :920

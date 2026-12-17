@@ -1029,8 +1029,10 @@ storage controller: exclusive, attached, node set, no home_node, locality ≠ ne
 scheduler: no home_node, not shared, locality ≠ network → pin to the data node (unplaced if down)
 ```
 
-Moving a node-local volume's data to another node is an operator action (copy
-the directory, then clear `home_node`); there is no `cca` command for it yet.
+Moving a node-local volume's data to another node is an operator action: while
+the old node is down, copy the directory, then set `home_node` to the new node
+(do not clear it: the recorded `node` or the `migration_source` still pins the
+volume to the old node without a home node). There is no `cca` command for it yet.
 
 ## Flow 27: Secret Delivery (M174)
 
@@ -2267,8 +2269,9 @@ running branch, no backend: one Warn per running instance whose service declares
   ([Flow 26](#flow-26-node-local-volume-home-node)), so it is whole or absent. A record left by an older agent is
   repaired: "attached here, no host path" (M316) and "attached, no node" (M320) are attached again under the
   record-wide compare and the placement guard.
-- **Recovery:** an agent restarted with `--storage-backend` and `--storage-dir` passes the gate; the reason becomes
-  "waiting for volumes", then "starting". Instances without volumes start as before; a failed declaration read
+- **Recovery:** an agent restarted with `--storage-backend` and `--storage-dir` passes the gate; the reason is
+  `waiting for volumes: <cause>` only while the start waits, and "starting" once the volumes are ready (straight
+  away when they are ready on the first cycle). Instances without volumes start as before; a failed declaration read
   delays them too, because they cannot be told apart from instances with volumes.
 - **Running instances** are not stopped. The agent logs one warning each (once per agent process); their next start is
   refused. The agent prints one startup line when it has no backend.

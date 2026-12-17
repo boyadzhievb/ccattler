@@ -270,6 +270,13 @@ persisted state an older agent leaves, and does not reproduce the interruption.
       - Flow 40's recovery bullet says the reason "becomes 'waiting for volumes', then 'starting'". Now
         `waiting for volumes: <cause>` appears only while the start waits.
       - Rework: correct both texts.
+      - Evidence (lead-developer, 2026-12-17): traced the new Flow 26 procedure (old node N1 down, data copied to N2,
+        `home_node` = N2): `reconcileVolumeMigration` no longer skips (home node set) and migrates an `attached`
+        volume on the unreachable N1 to `migrating`; the scheduler's `pinnedNode` returns the home node first, so
+        the instance is pinned to N2; on N2 `decideExclusiveAttach` takes the data node = home = N2, waits while the
+        record still says attached to N1, then attaches once `migrating` or `available`. Both texts corrected in
+        design/runtime-invariant-flows.md; INSTANCE_LIFECYCLE_GRAPH's "waiting for volumes" lines (ensureVolumesReadyForStart)
+        corrected the same way. CALL_GRAPH and the specs needed no change.
 
 ## 8. Closing checks
 
