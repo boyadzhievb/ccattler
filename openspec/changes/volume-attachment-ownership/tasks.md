@@ -893,6 +893,47 @@ Rules for every test:
     - The main session checked these logs against the report.
 - [ ] 9.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
   references. Record each finding as fixed or rejected.
+  - Round 1, 2026-12-17: a fresh `code-reviewer` (Opus, effort high) on 14c693be..7e294666, run on the user's go.
+    Verdict REQUEST CHANGES: one Medium finding, one finding for the user to decide and one Low. Report:
+    `/home/bozhan/ccattler-handoff/m326/m326-patterns.md`; logs in `/home/bozhan/ccattler-handoff/m326/patterns-9.3/`.
+    - **Codex** was tried once and hit its usage limit (until 2026-12-18 22:18); 0 Codex findings were discarded.
+    - **Commands, all clean:**
+      - `go build ./...`;
+      - `go vet` and `golangci-lint` (plain and with `etcd_integration`) on agent, types and controllers;
+      - `gofmt`.
+    - **Finding 1 (Medium): a pending shared-volume entry is never pruned. Confirmed by the main session; open,
+      waiting for the user's go on a rework.**
+      - Code: `sweepVolumeRecord` (agent/volume_sweep.go:62–64) sets `open` for every attachment of this node,
+        before it skips the placed or running ones. The prune at :50–53 therefore keeps the entry while another
+        instance of the node holds the volume.
+      - Trigger: `deleteSharedAttachment` deletes instance X's attachment, then its scan of the node's remaining
+        attachments fails (agent/volume_release.go:271–274) and marks the volume pending. Instance Y on the same
+        node still uses the volume.
+      - Impact: decision 8 runs the sweep "on every cycle while the set is not empty", so every cycle reads all of
+        `observed/volume/` for as long as Y runs. It clears only when Y's own attachment is released. No data
+        impact: X's attachment is gone, and with Y left no detach is due.
+      - Attribution: the pending set and the sweep are new in M326.
+      - Evidence: the reviewer's probe test (`probe_test.go.txt`, `probe-pending.log`) fails after 20 cycles with
+        the entry still pending, 20 full scans, and X's attachment deleted. The main session read the probe: it
+        uses the production functions, and its only fault is the read under the node-attachment prefix.
+    - **Finding 2: `types/volumetest` does not meet the tagged test-harness exception. Confirmed; goes to the user.**
+      - The exception is in design/Anti-pattern.md "No Dead Code" (M304 D3). The package has no test-only build
+        tag (condition 1), and `go build ./...` compiles it (condition 3).
+      - Condition 2 holds: only test files import it (agent and controllers tests, `types/observed_volume_test.go`).
+      - `go list -deps ./cmd/...` excludes it, but no test or CI step enforces that.
+      - Decision 12, which the user approved, chose this package with `store/etcdtest` as its precedent, but did not
+        address the four conditions: a conflict between an approved decision and a project rule.
+      - Tagging it would also tag its importers, among them agent/agent_test.go (2598 lines). Their unrelated tests
+        would leave the plain `go test ./...` tier.
+    - **Low (recorded only): a call-order slip in the graph.** CALL_GRAPH.md:80 still lists "instance data" in the
+      removal step before volume step B. The code runs `finishVolumeReleases` before
+      `removeInstanceDataIfSupported` (agent/agent.go:1135–1138). M326 moved the volumes out of that line and left
+      "instance data" in it.
+    - **Checked with no finding:**
+      - the four transaction builders share `recordCompares` and `ExclusiveVolumeRecordKeys`;
+      - the moved code is deleted, not wrapped;
+      - every added function has a caller, no magic number or lock was added, and iteration is sorted;
+      - `executeReconciliationCycle` is 120 lines, but it was already 117 at the base.
 - [ ] 9.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
   check group is skipped, and every replay case runs. Record:
   - the run ID;
