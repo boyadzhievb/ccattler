@@ -683,7 +683,40 @@ None.
 
 ## Recorded during apply
 
-(empty)
+**Group 1 check, user decisions (2026-12-17).** Task 1.9 found two places where artifacts disagree. The user decided
+both, approved two test fixes, and sent all four to the lead developer as one rework round. M326's scope and
+acceptance guarantees do not change.
+1. **Concurrent recovery: the race M326 introduces (option B).** As written, "Two agents attempt the recovery" was
+   M320's start race, which M320's own tests cover. Its test passed on the base. The scenario now tests the reclaim
+   against an attach:
+   - Node A's running instance reclaims an old `available` record of node A (decision 9).
+   - Node B's starting instance attaches the same network-backed volume.
+   - The commits run A first, B first, and concurrently. Exactly one conditional transaction commits.
+   - When A wins, the record names A's instance. On the base, A never reclaims, so that case fails there.
+
+   The B-wins case shows only that the store decides between the two record writes. It does not show that A's
+   running instance gave up its mount, and it is not proof that two nodes can mount the volume safely.
+   - The volume is network-backed, and network-backed exclusive volumes exist only in the simulator.
+   - With a node-local volume, B waits for node A.
+   - The running instance's mount comes from the state an older agent left, and this change does not repair it.
+
+   User's words: "The simpler M320 race is already covered by M320 and doesn't justify using M326's acceptance test
+   for the wrong scenario."
+2. **Read failures: every read (option A).** `TestAgentVolumeReadFailureStopsTeardown` fails every read under
+   `observed/volume/` (`Get`, `Scan` and the one-revision scan), as its scenario says. The scenario is not
+   narrowed.
+   - The base dereferences a nil fact when such a `Get` fails (agent/agent.go:2016 at 14c693be), so on the base
+     this test panics.
+   - Exception to task 1.2's "not a panic" rule, for this test only: it runs alone on the base, and the panic is
+     recorded as the base behaviour.
+   - On this change, the test shows the read error stops the teardown without a panic, without starting a
+     container, and with the scenario's THEN.
+
+   User's words: "Do not weaken the scenario to accommodate the old implementation."
+3. **"available" is never saved by any write.** The check catches a committed transaction and a plain `Put`
+   alike.
+4. **The finalize compares all 16 record keys** (`types.ExclusiveVolumeRecordKeys`), not only the state key.
+   - Points 3 and 4 make the tests fail when an implementation bypasses the conditional transaction.
 
 ## Noticed, not in scope
 

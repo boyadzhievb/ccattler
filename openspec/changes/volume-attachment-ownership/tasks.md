@@ -85,6 +85,9 @@ Rules for every test:
   node's agent, reconciling meanwhile, asserts zero `Start` calls and an unchanged record.
 
   Verify: run on the base. Each fails on an assertion, not on compilation or a panic. Record the failure lines.
+  Exception (user decision 2026-12-17, design.md "Recorded during apply" 2): `TestAgentVolumeReadFailureStopsTeardown`
+  fails every read under `observed/volume/`. It runs alone on the base, where it panics on a nil fact
+  (agent/agent.go:2016 at 14c693be). Record that panic as the base behaviour.
 
   Evidence (commit 6b3de2ec; agent/volume_release_test.go, agent/volume_ownership_helpers_test.go). The base is a
   worktree of 14c693be plus only the group 1 test files and the two types scaffolding files (production code
@@ -151,12 +154,13 @@ Rules for every test:
   - `TestAgentReclaimsLegacyRecordOfRunningInstance` (`available_naming_stopped`, `attached_naming_unplaced`);
   - `TestAgentNeverReclaimsRecordOfAnotherNode`;
   - `TestAgentConcurrentReclaimOneWins`. It runs on every store backend in M320's recovery-test pattern: the
-    memory store in the plain run, and memory and etcd under `etcd_integration`. Both agents read before either
-    commits, and are released in both orders and together.
+    memory store in the plain run, and memory and etcd under `etcd_integration`. Node A's running-instance reclaim
+    and node B's attach both read before either commits. They are released A first, B first, and together (scenario
+    changed by the user decision of 2026-12-17, design.md "Recorded during apply" 1).
 
   Verify:
-  - On the base, the reclaim test fails on an assertion, and the concurrent test fails in the plain and the tagged
-    run.
+  - On the base, the reclaim test fails on an assertion. The concurrent test's A-first order fails in the plain and
+    the tagged run, because the base never reclaims. Its B-first and together orders may pass there; record them.
   - `TestAgentNeverReclaimsRecordOfAnotherNode` passes on the base. Record that as the guard it is.
   - `-race` on the plain run reports no data race.
   - Evidence (commit 6b3de2ec; agent/volume_reclaim_test.go). NOT ticked: one verify condition cannot be met, see
@@ -222,8 +226,10 @@ Rules for every test:
 
   Record the findings, with fixed or rejected and one line of reasoning each.
 
-  Evidence (main session, 2026-12-17, hand-back commit 6b3de2ec). NOT ticked: two findings wait for rework and two
-  for the user.
+  Evidence (main session, 2026-12-17, hand-back commit 6b3de2ec). NOT ticked: the four findings below are open.
+  The user decided them on 2026-12-17 (B for concurrent recovery, A for read failures, both fixes approved; design.md
+  "Recorded during apply"). They went to the lead developer as one rework round, and the main session checks the
+  rework before group 2.
   - **Rerun.** `/tmp/claude-1000/s/081069637853/scratchpad/m326-1.9-rerun.sh 6b3de2ec`:
     - It builds a worktree of 14c693be with only the hand-back's test files and the two `types` scaffolding files.
       `git status` there shows 7 new test files and 5 changed files, none of them production code.

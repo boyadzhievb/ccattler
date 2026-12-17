@@ -219,13 +219,26 @@ claim a record `attached` or `detaching` on another node.
 - Test: `TestAgentNeverReclaimsRecordOfAnotherNode`
 
 #### Scenario: Two agents attempt the recovery
-- **GIVEN** a network-backed volume recorded `available` naming a stopped instance, and instances of two services
-  that declare it placed on nodes A and B
-- **WHEN** both agents read the record and then both commit, in either order and concurrently
-- **THEN** exactly one transaction commits, and the record names that node and its instance
-- **AND** the other is refused, undoes its provider attach, saves nothing and starts no container, and in later
-  cycles waits with a reason naming the winner's node
-- **AND** the test runs on every store backend, etcd included
+- **GIVEN** the persisted state an older agent leaves after a replacement:
+  - a network-backed volume (the simulator provider) recorded `available` with node A and its host path, naming a
+    stopped instance;
+  - instance R running on node A with the volume mounted;
+  - instance S of another service that declares the volume, placed on node B
+- **WHEN** A's agent, newly started, reclaims the record for R while B's agent attaches the volume for S, both read
+  the record and then both commit: A first, B first, and concurrently
+- **THEN** exactly one transaction commits
+- **AND** when A's commit wins:
+  - the record says `attached`, node A, instance R;
+  - B is refused, undoes its provider attach, saves nothing and starts no container;
+  - in later cycles, B waits with a reason naming A
+- **AND** when B's commit wins:
+  - the record says `attached`, node B, instance S;
+  - A's reclaim is refused, and in later cycles A writes nothing to the record
+- **AND** the B-wins case shows only that the store decides between the two record writes:
+  - it shows nothing about R's mount, and is no proof that two nodes may mount the volume;
+  - the limitation is specific to the simulator, the only provider of network-backed exclusive volumes;
+  - a node-local volume makes B wait for node A instead
+- **AND** the test runs on every store backend, etcd included, and plants the persisted state
 - Test: `TestAgentConcurrentReclaimOneWins`
 
 ### Requirement: The storage controller migrates a `detaching` volume like an attached one
