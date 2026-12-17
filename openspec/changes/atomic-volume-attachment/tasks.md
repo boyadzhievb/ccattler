@@ -1,0 +1,162 @@
+# Tasks
+
+Milestone M320. See proposal.md. Requirements are in specs/volume-attachment/spec.md (new) and
+specs/persistent-volumes/spec.md; decisions, including the user's D1–D4 of 2026-12-17, are in design.md. Each ticked
+task records its evidence under its checkbox: command and result, commit, or run ID.
+
+Who does what (CLAUDE.md):
+- The `lead-developer` subagent (Sonnet, effort medium) implements groups 1–6 with `openspec-apply-change`.
+- The main session:
+  - writes the records (group 0) and verifies after each hand-back (group 7);
+  - runs the closing checks (group 8);
+  - handles the reviews and the release.
+- The user pushes and dispatches the Deploy Testbed run.
+
+The user's acceptance condition applies to every test where an instance must not start: the test counts the
+runtime's `Start` calls for the instance and asserts zero. A `pending` state alone does not meet it.
+
+D4's distinction applies to every test that plants a record: its name and doc comment say that it plants the
+persisted state an older agent leaves, and does not reproduce the interruption.
+
+## 0. Records (main session, before apply)
+
+- [x] 0.1 milestones.md:
+  - Phase 320 links `openspec/changes/atomic-volume-attachment/` and records D1–D4 (2026-12-17) in one line each.
+  - The M320 table row's text covers the home-node gap too.
+  - Verify: `grep -n "atomic-volume-attachment" milestones.md` finds the link, and
+    `grep "^| M320 " milestones.md | awk -F'|' '{print NF}'` prints `5`.
+  - Evidence (main session, 2026-12-17): the link is at milestones.md:291, followed by D1–D4. The row reads as
+    above; the awk check prints `5`.
+
+## 1. Tests first, recorded failing (lead-developer)
+
+- [ ] 1.1 Scaffolding so the tests compile on the base, with no behaviour: in `types`, add
+  `KeyObservedVolumeLocality`, the typed enum `VolumeLocality` (`node`, `network`) and the exclusive record key list
+  (design.md decision 1). In `agent/volume_gate_test.go`, `volumeFaultStore` gains a Transaction fault and a way to
+  hold a transaction at a barrier. Verify: `go build ./... && go vet ./agent/ ./types/` passes.
+- [ ] 1.2 Agent tests for specs/volume-attachment:
+  - `TestAgentAttachSavesWholeRecordInOneTransaction` (`node_local`, `network`);
+  - `TestAgentAttachRefusedWhenRecordChangedAfterRead` (its three changes);
+  - `TestAgentAttachRefusedAfterPlacementMoved`;
+  - `TestAgentRecoversLegacyRecordAttachedToNoNode`;
+  - `TestAgentRecordReadFailureIsNotMissingNode`;
+  - `TestAgentNodeLocalAttachFollowsDataNode` (`data_elsewhere` with node `available`, node `attached` and migration
+    source only; `data_here`);
+  - `TestAgentRestoresMissingHomeNodeOfRunningInstance` (`node_local`, `network`);
+  - `TestAgentHomeNodeRepairIsConditional`;
+  - `TestAgentDetachSavesRecordInOneTransaction` (`committed`, `failed`).
+
+  Every refusal test compares the whole record key by key before and after, and counts `Start` calls.
+  Verify: each test is run on the base commit and fails on an assertion, not on compilation. Record the failure
+  lines.
+- [ ] 1.3 D4 test 3: `TestAgentConcurrentRecoveryOnlyPlacedNodeClaims` (design.md "Test plan" 3).
+  - It runs on the memory store, plus an `etcd_integration`-tagged run on `store/etcdtest`.
+  - It covers both commit orders and both commits released together. Agent B holds the placement read from before
+    the move.
+  - It asserts the winner is the placed node A, not just one of the two agents.
+  - Verify: it fails on the base in both the plain and the tagged run (`go test -tags etcd_integration -run …`).
+    Record the failure lines.
+- [ ] 1.4 Persistent-volumes tests (D3):
+  - add `TestAgentAttachTransactionFailureSavesNoPartialRecord`;
+  - extend `TestAgentRepairsHalfWrittenExclusiveAttachment` with the whole-record assertion and the D4 doc comment;
+  - delete `TestAgentRetriesExclusiveAttachAfterHostPathWriteFailure` and `TestAgentAttachReturnsVolumeRecordWriteError`.
+    The spec's REMOVED entry records this as replacement by user decision D3, not as weakening.
+
+  Verify: the new test and the extended assertion fail on the base. Record the failure lines.
+- [ ] 1.5 Storage controller tests:
+  - add `TestStorageControllerKeepsVolumeWithoutHomeNodeOnUnreachableNode`, with locality absent and `node`, over
+    several cycles;
+  - seed `locality = network` in the existing migration tests (design.md "Test plan").
+
+  Verify: the new test fails on the base. The changed migration tests still pass on the base, which shows the seed
+  only states their precondition.
+- [ ] 1.6 Scheduler test: `TestSchedulerPinsToDataNodeWhenHomeNodeMissing` (`attachment_node`, `migration_source`,
+  `not_pinned`). Verify: the first two subtests fail on the base; `not_pinned` passes there. Record which.
+
+## 2. Flows and schema before the code (lead-developer)
+
+- [ ] 2.1 `design/runtime-invariant-flows.md`: add design.md "Flow text" to Flow 26, and replace Flow 40's bullet
+  "Interrupted attach (M316 2.5)". Verify: `grep -n "locality" design/runtime-invariant-flows.md` finds Flow 26, and
+  Flow 40 no longer says "separate writes".
+- [ ] 2.2 `design/etcd-schema.md`: the observed volume tree lists `home_node` and `locality`, with their writers.
+  Verify: by grep.
+
+## 3. The record in `types` (lead-developer; design.md decisions 1, 3, 9)
+
+- [ ] 3.1 `WriteObservedVolume` writes its keys in one transaction without compares. Verify: its existing tests pass,
+  and a new types test shows that a failed transaction leaves no key behind.
+- [ ] 3.2 Add the attach transaction builder (compares over the record key list, absent = 0; ops from design.md
+  decision 3) and the data-node function. Verify with types tests:
+  - the builder emits one compare per listed key plus the guard it is given;
+  - the total stays under 128 operations;
+  - the data-node order is home node, then node, then migration source.
+
+## 4. Agent (lead-developer; design.md decisions 2, 3, 7, 8, 10)
+
+- [ ] 4.1 Replace the state-only read in `ensureVolumesAttachedForInstance` with the record read, then the decision
+  table (design.md decision 3).
+  - The attach commits through one transaction with the placement guard. A placement revision of 0 refuses the
+    attach.
+  - On a refusal the agent calls `DetachVolume`; on an error it does not.
+  - Remove `recordVolumeHomeNode` and the separate `migration_source` Delete.
+  - Verify: the 1.2–1.4 attach, recovery and data-node tests pass.
+- [ ] 4.2 The home node and locality repair: start-path step 3 and the running branch, once per instance per agent
+  process, dropped in `cleanupStaleVolumeGateState`. Verify: the repair tests pass, and a running instance's record
+  is read only once after a successful repair (counted in the test).
+- [ ] 4.3 The detach goes through the one-transaction `WriteObservedVolume`. Verify:
+  `TestAgentDetachSavesRecordInOneTransaction` passes.
+- [ ] 4.4 Update `TestAgentInstanceWritesAreGuarded`'s allow-list (design.md decision 10), and CALL_GRAPH's attach
+  flow and reverse index. Verify: `go test ./agent/ -count=1` passes, including the guard test and the audit tests.
+
+## 5. Storage controller (lead-developer; design.md decisions 4, 5)
+
+- [ ] 5.1 `collectObservedVolumes` reads `home_node` and `locality`. `reconcileVolumeMigration` applies the safeguard
+  through the data-node function, and `reconcileVolumeCleanup` deletes `locality`. Update BACKUP_GRAPH's
+  StorageController section and CONTROLLER_DATA_FLOW_GRAPH's volume keys. Verify:
+  - `go test ./controllers/ ./integration/ -count=1` passes;
+  - the 1.5 test passes;
+  - `TestVolumeForceDetachOnUnreachableNode` (integration, simulator) passes unchanged.
+
+## 6. Scheduler (lead-developer; design.md decision 6)
+
+- [ ] 6.1 `applyVolumeHomeNodeConstraints` adds the fallback through the data-node function, skipping shared and
+  `network` volumes. Update SCHEDULING_GRAPH. Verify: the 1.6 test and `go test ./scheduler/ -count=1` pass.
+
+## 7. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
+
+- [ ] 7.1 The main session itself:
+  - runs the tests and lint checks, the etcd tier included;
+  - reads the implementation against every requirement in both spec deltas and against design.md decisions 1–10;
+  - looks for reachable cases the specs or tests missed, at least: a mixed-version record (an old agent writing
+    the home node separately); a record with both node and migration source; a shared volume; an agent without a
+    backend;
+  - records its findings here.
+
+## 8. Closing checks
+
+- [ ] 8.1 Lint and unit tests:
+  - `gofmt -l agent/ types/ controllers/ scheduler/` prints nothing;
+  - `golangci-lint run ./...` and `golangci-lint run --build-tags etcd_integration ./...` report 0 issues;
+  - `go test ./... -count=1` and `go test -tags etcd_integration -short ./... -count=1` pass;
+  - `openspec validate atomic-volume-attachment --strict` passes.
+
+  Record the commit and the results.
+- [ ] 8.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against the specs, design
+  and this checklist. It runs the group 1 tests on the base commit and confirms they fail there.
+  - `security-audit` is not required: there is no auth, secrets, enrollment or network-facing change.
+  - At most two rounds. After each round the main session stops and waits for the user's go. Each finding is
+    recorded as fixed or rejected, with one line of reasoning.
+- [ ] 8.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
+  references. Record each finding as fixed or rejected.
+- [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
+  check group is skipped, and every replay case runs. Record:
+  - the run ID;
+  - that the volume instances (airflow's local-path `redisdata` and `pgdata`, whoami's NFS volume) reach `running`;
+  - that `deploy-run:volume-survives-recreation` passed;
+  - that no instance log line says "holds its data on node" or shows a refused volume claim.
+
+## Workflow follow-up
+
+- Release with `scripts/release.sh M320 <version>`. Then archive the change, syncing its specs into
+  `openspec/specs/volume-attachment/` (new) and `openspec/specs/persistent-volumes/`.
+- Then M326 (detach overwrites the replacement's record), which builds on this record transaction.
