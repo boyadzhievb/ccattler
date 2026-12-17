@@ -6,6 +6,7 @@ package types
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -37,6 +38,44 @@ func ReadExclusiveVolumeRecord(ctx context.Context, stateStore store.StateStore,
 		}
 	}
 	return record, nil
+}
+
+// ReadVolumeRecords reads every volume's record under observed/volume/ in one snapshot, in volume-name order.
+// A shared volume's attachment keys are part of its record (see HasAttachment). A failed read is an error,
+// never an empty list: the teardown stops on it (M326 decision 4).
+func ReadVolumeRecords(ctx context.Context, stateStore store.StateStore) ([]*ExclusiveVolumeRecord, error) {
+	scanResult, scanError := stateStore.ScanPrefixesAtOneRevision(ctx, []string{ScanObservedVolumes})
+	if scanError != nil {
+		return nil, fmt.Errorf("reading the volume records: %w", scanError)
+	}
+	recordsByName := make(map[string]*ExclusiveVolumeRecord)
+	for _, fact := range scanResult.Facts {
+		volumeName, _, _ := strings.Cut(strings.TrimPrefix(fact.Key, ScanObservedVolumes), "/")
+		if !strings.HasPrefix(fact.Key, ScanObservedVolumes) || volumeName == "" {
+			continue
+		}
+		record, known := recordsByName[volumeName]
+		if !known {
+			record = &ExclusiveVolumeRecord{VolumeName: volumeName, facts: make(map[string]store.Fact)}
+			recordsByName[volumeName] = record
+		}
+		record.facts[fact.Key] = fact
+	}
+	volumeNames := make([]string, 0, len(recordsByName))
+	for volumeName := range recordsByName {
+		volumeNames = append(volumeNames, volumeName)
+	}
+	sort.Strings(volumeNames)
+	records := make([]*ExclusiveVolumeRecord, 0, len(volumeNames))
+	for _, volumeName := range volumeNames {
+		records = append(records, recordsByName[volumeName])
+	}
+	return records, nil
+}
+
+// HasAttachment reports whether the record holds the shared attachment key of the instance on the node.
+func (record *ExclusiveVolumeRecord) HasAttachment(nodeID string, instanceID string) bool {
+	return record.has(KeyObservedVolumeAttachment(record.VolumeName, nodeID, instanceID))
 }
 
 // value returns the value stored at key, empty when the key is absent.
@@ -133,11 +172,7 @@ type ExclusiveVolumeAttachment struct {
 // and deletes the migration source when one is recorded.
 func BuildVolumeAttachTransaction(record *ExclusiveVolumeRecord, attachment ExclusiveVolumeAttachment, guards []store.Compare) ([]store.Compare, []store.Op) {
 	volumeName := record.VolumeName
-	compares := make([]store.Compare, 0, len(ExclusiveVolumeRecordKeys(volumeName))+len(guards))
-	for _, key := range ExclusiveVolumeRecordKeys(volumeName) {
-		compares = append(compares, store.Compare{Key: key, Revision: record.revision(key)})
-	}
-	compares = append(compares, guards...)
+	compares := append(recordCompares(record), guards...)
 	puts := []struct{ key, value string }{
 		{KeyObservedVolume(volumeName), ""},
 		{KeyObservedVolumeState(volumeName), string(VolumeAttached)},
@@ -191,4 +226,52 @@ func BuildVolumeRepairTransaction(record *ExclusiveVolumeRecord, nodeID string, 
 		{Key: KeyObservedVolumeNode(volumeName), Revision: record.revision(KeyObservedVolumeNode(volumeName))},
 	}
 	return append(compares, guards...), operations, true
+}
+
+// recordCompares returns one compare per key of the record at the revision read (0 for an absent key).
+func recordCompares(record *ExclusiveVolumeRecord) []store.Compare {
+	keys := ExclusiveVolumeRecordKeys(record.VolumeName)
+	compares := make([]store.Compare, 0, len(keys)+2)
+	for _, key := range keys {
+		compares = append(compares, store.Compare{Key: key, Revision: record.revision(key)})
+	}
+	return compares
+}
+
+// BuildVolumeReleaseTransaction returns the compares and operation that save state detaching on a record
+// attached to this node, keeping node and instance (M326 decision 6, step 1). It compares every record key at
+// the revision read, so a changed record refuses it.
+func BuildVolumeReleaseTransaction(record *ExclusiveVolumeRecord) ([]store.Compare, []store.Op) {
+	return recordCompares(record), []store.Op{
+		{Type: store.OpPut, Key: KeyObservedVolumeState(record.VolumeName), Value: []byte(VolumeDetaching)},
+	}
+}
+
+// BuildVolumeReleaseFinalizeTransaction returns the compares and operations that finish a release: state
+// available and the instance deleted; node, host path, home node and locality stay (M326 decision 6, step 6).
+// It compares every record key at the revisions of the fresh read.
+func BuildVolumeReleaseFinalizeTransaction(record *ExclusiveVolumeRecord) ([]store.Compare, []store.Op) {
+	return recordCompares(record), []store.Op{
+		{Type: store.OpPut, Key: KeyObservedVolumeState(record.VolumeName), Value: []byte(VolumeAvailable)},
+		{Type: store.OpDelete, Key: KeyObservedVolumeInstance(record.VolumeName)},
+	}
+}
+
+// BuildVolumeHandOverTransaction returns the compares and operations that hand the record to another
+// instance placed on this node: state attached and the target instance. Besides the record it compares the
+// target's placement and its service's declaration of the volume at the revisions read (M326 decision 5).
+// The last result is false when either revision is 0: the target is then not known to qualify, so no
+// hand-over exists.
+func BuildVolumeHandOverTransaction(record *ExclusiveVolumeRecord, nodeID string, targetInstanceID string, placementRevision int64,
+	declarationKey string, declarationRevision int64) ([]store.Compare, []store.Op, bool) {
+	if placementRevision <= 0 || declarationRevision <= 0 {
+		return nil, nil, false
+	}
+	compares := append(recordCompares(record),
+		store.Compare{Key: KeyPlacementNodeInstance(nodeID, targetInstanceID), Revision: placementRevision},
+		store.Compare{Key: declarationKey, Revision: declarationRevision})
+	return compares, []store.Op{
+		{Type: store.OpPut, Key: KeyObservedVolumeState(record.VolumeName), Value: []byte(VolumeAttached)},
+		{Type: store.OpPut, Key: KeyObservedVolumeInstance(record.VolumeName), Value: []byte(targetInstanceID)},
+	}, true
 }

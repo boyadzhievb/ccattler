@@ -394,7 +394,7 @@ Rules for every test:
 
 ## 3. The record in `types` (lead-developer; design.md decisions 1, 5, 6)
 
-- [ ] 3.1 Add the builders `BuildVolumeHandOverTransaction`, `BuildVolumeReleaseTransaction` and
+- [x] 3.1 Add the builders `BuildVolumeHandOverTransaction`, `BuildVolumeReleaseTransaction` and
   `BuildVolumeReleaseFinalizeTransaction`, and `ReadVolumeRecords`, a one-revision scan of `observed/volume/` that
   returns its error. Write `TestBuildVolumeHandOverTransaction`, `TestBuildVolumeReleaseTransaction`,
   `TestBuildVolumeReleaseFinalizeTransaction` and `TestReadVolumeRecords` with them. Verify:
@@ -403,6 +403,13 @@ Rules for every test:
   - each stays at most 20 operations, far below 128;
   - a hand-over with a placement or declaration revision of 0 is refused by construction;
   - `go test ./types/ -count=1` passes.
+  - Evidence (lead-developer): types/volume_record.go (builders, `ReadVolumeRecords`, `HasAttachment`, shared
+    `recordCompares` now also used by `BuildVolumeAttachTransaction`) and types/volume_release_record_test.go.
+    `go test ./types/ -count=1` passes. Each builder's test checks one compare per record key at its revision
+    (release and finalize exactly 16; hand-over 16 + placement + declaration), the exact operations, at most 20
+    operations in all, and that a changed record (or placement, or declaration) refuses the transaction in the
+    memory store. `BuildVolumeHandOverTransaction` returns a third result, false for a revision of 0 (refused by
+    construction; design.md lists no return values, so this is how "by construction" is expressed).
 
 ## 4. Agent (lead-developer; design.md decisions 2–10, 13, 14)
 
