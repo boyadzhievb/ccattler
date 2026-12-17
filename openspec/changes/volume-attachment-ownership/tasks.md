@@ -839,13 +839,21 @@ Rules for every test:
 
 ## 9. Closing checks
 
-- [ ] 9.1 Lint and unit tests:
+- [x] 9.1 Lint and unit tests:
   - `gofmt -l agent/ types/ controllers/ cmd/` prints nothing;
   - `golangci-lint run ./...` and `golangci-lint run --build-tags etcd_integration ./...` report 0 issues;
   - `go test ./... -count=1` and `go test -tags etcd_integration -short ./... -count=1` pass;
   - `openspec validate volume-attachment-ownership --strict` passes.
 
   Record the commit and the results.
+  - Done 2026-12-17 by the main session on c571522e, with a clean tree. The code is the same as 56ee73cb; the later
+    commits change only tasks.md. Script: `/tmp/claude-1000/s/633193911877/scratchpad/m326-9.1-checks.sh`. Logs:
+    `/home/bozhan/ccattler-handoff/m326/main-9.1/`. Every command exited 0:
+    - gofmt printed nothing;
+    - golangci-lint reported 0 issues, plain and with `etcd_integration`;
+    - `go test ./...`: 21 packages ok, 0 FAIL;
+    - the etcd tier over all packages: 22 ok, 0 FAIL (etcd v3.5.16);
+    - `openspec validate --strict`: valid.
 - [x] 9.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against the specs, the design
   and this checklist.
   - It runs the group 1 tests on the base commit and confirms that the ones recorded failing fail there.
