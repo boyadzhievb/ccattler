@@ -781,6 +781,48 @@ happen, because only the attach transaction writes `home_node`, and only after t
       hand-over compares all 16 record keys, `mount_path` included, and writes no path. The target's container
       mounts the recorded `mount_path` (`lookupVolumeHostMountPath`).
 
+**Patterns review 9.3, user decisions (2026-12-17).** The review found one Medium defect, one conflict with a project
+rule, and one Low graph slip. The user approved all three as one consolidated rework round, followed by the main
+session's independent check and a targeted patterns re-review of these findings and their fixes. M326's functional
+requirements do not change, and the specs stay as they are. Codex is recorded as unavailable (usage limit), not as a
+failed review. No push or release is approved.
+1. **A pending shared-volume entry clears when the removed instance's teardown is done (decision 8).**
+   - Before: the sweep kept a shared volume's entry while any attachment of this node existed, the attachments of
+     placed or running instances included. A transient failure of the scan after a successful attachment delete
+     therefore left the entry pending for as long as another instance on the node used the volume. Every cycle then
+     read all of `observed/volume/`.
+   - Now: an attachment of an instance that is placed here or has a container is not pending teardown work. User's
+     words: "another instance using the volume does not mean the removed instance still has pending teardown work."
+     Only an attachment that the sweep deletes, or defers within this cycle, keeps the entry.
+   - A regression test, kept from the reviewer's 20-cycle probe, follows this sequence:
+     1. two instances on one node share a volume;
+     2. the first is removed and its attachment deleted;
+     3. the follow-up scan fails once, and the volume goes pending;
+     4. the store heals while the second instance keeps using the volume.
+
+     It checks four things:
+     - the entry clears;
+     - the second instance's attachment stays;
+     - the provider never detaches the volume while the second instance uses it;
+     - after the store heals, the sweep reads all records at most once for the finished teardown.
+
+     It fails before the fix and passes after it.
+2. **An untagged test-support package is allowed when only tests import it (option (a)).**
+   - `types/volumetest` stays untagged. Tagging it would also tag its importers, and the tests in
+     agent/agent_test.go would leave the ordinary `go test ./...` run.
+   - User's words: "I don't want every test in `agent/agent_test.go` to disappear from ordinary test runs just to
+     satisfy the build-tag convention."
+   - The invariant: no production executable depends on the package. `go build ./...` compiling the package on its
+     own does not break it.
+   - The exception becomes enforceable. An automated test fails when a production Go file (any non-`_test.go` file
+     outside the package) imports it, or when a release executable's dependency graph contains it. The release
+     executables are every `go build` target and tag set in `.github/workflows/release.yml`.
+   - The exception and its test are documented next to M304 D3 in design/Anti-pattern.md "No Dead Code", and in
+     design/TESTING.md, the project's test-package convention.
+3. **CALL_GRAPH teardown order.** The removal line no longer lists instance data before volume step B. The graph
+   shows `removeInstanceDataIfSupported` after `finishVolumeReleases`, as agent/agent.go runs them. Only the graph
+   changes.
+
 ## Noticed, not in scope
 
 - containerd `Status` maps any load error to `ErrNotFound` (containerd.go:145).

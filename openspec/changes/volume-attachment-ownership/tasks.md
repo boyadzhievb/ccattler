@@ -631,7 +631,7 @@ Rules for every test:
     5. One-node exclusivity. Held by `TestAgentTwoInstancesOnOneNodeMountExclusiveVolume` and
        `TestAgentExclusiveVolumeAttachesOnOneNodeOnly`.
     6. The deploy check is not weakened: 7.1 requires `attached` naming the instance, and keeps the node, bind and
-       marker checks. Run on the released build in 7.2; the closing evidence comes from 9.4.
+       marker checks. Run on the released build in 7.2; the closing evidence comes from 9.7.
   - **Reachable cases**, all handled by the code:
     - Teardown entered again while `detaching`: the release transaction is skipped and the hand-over runs from
       `detaching` (`TestAgentKeepsDetachingWhileContainerRuns`).
@@ -934,7 +934,37 @@ Rules for every test:
       - the moved code is deleted, not wrapped;
       - every added function has a caller, no magic number or lock was added, and iteration is sorted;
       - `executeReconciliationCycle` is 120 lines, but it was already 117 at the base.
-- [ ] 9.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
+  - User decisions 2026-12-17: one consolidated rework of all three, with option (a) for finding 2. Recorded in
+    design.md "Patterns review 9.3, user decisions". Tasks 9.4–9.6.
+- [ ] 9.4 Patterns rework round (lead developer), test-first. Each new test runs before its fix and is recorded
+  failing; the specs do not change.
+  - **Finding 1:**
+    - A regression test from the reviewer's 20-cycle probe (`patterns-9.3/probe_test.go.txt`), following the
+      sequence in design.md. It asserts:
+      - the entry clears;
+      - the second instance's attachment stays;
+      - the provider detaches the volume zero times;
+      - after the store heals, there is at most one full read of `observed/volume/`.
+    - Then the sweep fix, decision 8 as amended.
+  - **Finding 2:** a guard test that fails when:
+    - a production Go file imports `types/volumetest`; or
+    - a release executable's dependency graph contains it. The release executables are every `go build` target and
+      tag set in release.yml, and the test also fails when release.yml has one it does not check.
+
+    The test is shown to fail on a planted violation, which is then removed. The exception is documented in
+    design/Anti-pattern.md and design/TESTING.md.
+  - **Low:** the CALL_GRAPH.md teardown order, graph only.
+  - Verify: gofmt; golangci-lint plain and with `etcd_integration`; `go test ./...`; the etcd tier on the changed
+    packages; `-race` on agent; `openspec validate --strict`.
+- [ ] 9.5 Main-session check of the 9.4 rework, the same way as 8.3:
+  - the regression test fails on the commit before the fix and passes after it;
+  - the second instance's attachment is preserved, and the provider never detaches it;
+  - the dependency guard catches a production import and a release dependency, each planted in a scratch worktree;
+  - the reruns of the 9.4 checks;
+  - findings recorded here.
+- [ ] 9.6 Targeted patterns re-review: `code-reviewer` rechecks the three 9.3 findings and their fixes on the 9.4
+  diff. This is round 2 of 9.3, the last one allowed. The main session stops after it and reports.
+- [ ] 9.7 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
   check group is skipped, and every replay case runs. Record:
   - the run ID;
   - that the volume instances (airflow's local-path `redisdata` and `pgdata`, whoami's NFS volume) reach `running`;
