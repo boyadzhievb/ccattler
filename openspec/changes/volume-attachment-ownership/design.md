@@ -705,8 +705,9 @@ acceptance guarantees do not change.
 2. **Read failures: every read (option A).** `TestAgentVolumeReadFailureStopsTeardown` fails every read under
    `observed/volume/` (`Get`, `Scan` and the one-revision scan), as its scenario says. The scenario is not
    narrowed.
-   - The base dereferences a nil fact when such a `Get` fails (agent/agent.go:2016 at 14c693be), so on the base
-     this test panics.
+   - The base dereferences a nil fact when such a `Get` fails (agent/agent.go:2023 at 14c693be, `sizeFact.Value`
+     after the failed `Get` at :2021), so on the base this test panics. Citation corrected 2026-12-17 by the main
+     session: it first said :2016; the rerun of task 1.9 shows the panic at :2023.
    - Exception to task 1.2's "not a panic" rule, for this test only: it runs alone on the base, and the panic is
      recorded as the base behaviour.
    - On this change, the test shows the read error stops the teardown without a panic, without starting a

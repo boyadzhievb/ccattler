@@ -65,7 +65,7 @@ Rules for every test:
       and the `puts` of every logged write. No group 1 test holds a scan; the transaction hold is the existing
       `commitBarrier`.
     - `failReadsUnder("observed/volume/")` is not used for the read-failure test: on the base it makes the old
-      `detachVolumesForInstance` dereference a nil fact (agent/agent.go:2016), a panic instead of an assertion. The
+      `detachVolumesForInstance` dereference a nil fact (agent/agent.go:2023), a panic instead of an assertion. The
       scan hook fails only the one-revision scans, which is what the new teardown reads with.
 - [x] 1.2 Release and hand-over tests, from the five spec requirements on stopping, release, hand-over and discovery:
   - `TestAgentStoppedInstanceCannotReleaseOthersAttachment` (`other_instance`, `other_node`, `no_instance`)
@@ -87,7 +87,7 @@ Rules for every test:
   Verify: run on the base. Each fails on an assertion, not on compilation or a panic. Record the failure lines.
   Exception (user decision 2026-12-17, design.md "Recorded during apply" 2): `TestAgentVolumeReadFailureStopsTeardown`
   fails every read under `observed/volume/`. It runs alone on the base, where it panics on a nil fact
-  (agent/agent.go:2016 at 14c693be). Record that panic as the base behaviour.
+  (agent/agent.go:2023 at 14c693be). Record that panic as the base behaviour.
 
   Evidence (commit 6b3de2ec; agent/volume_release_test.go, agent/volume_ownership_helpers_test.go). The base is a
   worktree of 14c693be plus only the group 1 test files and the two types scaffolding files (production code
@@ -299,10 +299,52 @@ Rules for every test:
       volume_attachment_test.go:96 does for the attach.
     - OPEN, user decision. `TestAgentVolumeReadFailureStopsTeardown` fails only the one-revision scan. The
       scenario says "fails every read under `observed/volume/`". This follows 1.2's rule "no panic on the base",
-      but the base dereferences a nil fact when a `Get` there fails (agent/agent.go:2016 at 14c693be). The two
+      but the base dereferences a nil fact when a `Get` there fails (agent/agent.go:2023 at 14c693be). The two
       artifacts disagree.
     - Rejected: a finalize-error test (design.md "Failure cases"). Condition 2 is shown by the planted restart
       state, and no scenario names that case.
+
+  Rework check (main session, 2026-12-17, hand-back commit 025ed3e5). NOT ticked: finding R1 below is open.
+  - **Rerun.** `/tmp/claude-1000/s/081069637853/scratchpad/m326-1.9b-rerun.sh 025ed3e5`, outputs in
+    `/tmp/claude-1000/s/081069637853/scratchpad/m326-1.9b/`:
+    - The base worktree differs from 14c693be only in test files and the two `types` scaffolding files.
+    - The pass/fail lists of the base and the hand-back are identical. Every changed test fails on the base on an
+      assertion; the guards still pass, `ExclusiveVolumeAttachesOnOneNodeOnly` with its new harness included.
+    - The read-failure test, run alone on the base, panics at agent/agent.go:2023 (`base-readfailure-alone.log`).
+      It panics at the same line on the hand-back, since group 1 changes no production code. It runs last in the
+      package, so the other results are complete.
+    - The concurrent test fails in every order and on every backend (plain: memory; `etcd_integration`: memory
+      and etcd). Each fails on "A's reclaim never reached its commit", and `first` also on "B won although A's
+      commit was released first". The log reports both at volume_reclaim_test.go:184, the caller of the helpers;
+      the source lines are :214 and :241.
+    - `go test -race -count=3` of the six reworked tests, the read-failure test left out: no `DATA RACE`.
+  - **Read against the scenarios.** The concurrent test matches the rewritten scenario:
+    - A's reclaim runs through `executeReconciliationCycle` after `startAgentProcess`.
+    - Both commits are held only after both agents have read the record.
+    - Exactly one committed transaction is counted.
+    - When A wins: B made no write to the record, undid its provider attach, started nothing, and later waits
+      naming node-1.
+    - When B wins: A made no write to the record, and later cycles write nothing. Nothing is asserted about R's
+      mount.
+
+    The read-failure test fails every read under `observed/volume/` and counts `Start` of the only instance on
+    the node.
+  - **Findings of the first check:**
+    - Concurrent recovery: fixed, per the user's option B.
+    - `putsStateAvailable`: fixed, a plain put counts.
+    - `assertFinalizeComparesRecord`: fixed, all 16 keys.
+    - Read failures: fixed, per the user's option A.
+  - **Citations:** agent/agent.go:2016 corrected to :2023 here, in 1.1, 1.2 and design.md "Recorded during apply"
+    2. The test's doc comment (volume_release_test.go) still says :2016.
+  - **New finding R1, OPEN, rework.** `assertFinalizeComparesRecord` (agent/volume_release_test.go:256) checks
+    only the first write that saves `available`, then returns.
+    - An implementation that finalizes correctly and later saves `available` again with a plain `Put`, or with a
+      partial compare, passes both `FinishesInterruptedReleaseAfterRestart` cases.
+    - Its doc comment says a plain put fails it, and points 3 and 4 of "Recorded during apply" say the tests fail
+      on such a bypass.
+    - Fix: check every write that puts `available`. A plain put fails. Every transaction must compare all 16
+      keys, and at least one must have committed.
+    - Also fix the :2016 doc comment. Then rerun both cases on the base.
 
 ## 2. Flows and schema before the code (lead-developer)
 
