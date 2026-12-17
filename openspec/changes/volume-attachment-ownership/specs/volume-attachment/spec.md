@@ -154,7 +154,8 @@ node.
   new size, and the provider no longer holds the volume
 - **AND** when the fresh record shows another owner or state, the release ends with no provider detach and no write
   (`before_available`)
-- Test: `TestAgentReleaseRefusedWhenRecordChanged/size_before_available`
+- Test: `TestAgentReleaseRefusedWhenRecordChanged/size_before_available`,
+  `TestAgentReleaseRefusedWhenRecordChanged/before_available`
 
 #### Scenario: The store fails the release
 - **GIVEN** a record `attached` to node N naming A

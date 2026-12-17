@@ -486,12 +486,14 @@ func TestAgentHandsOverAttachmentToInstanceOnSameNode(t *testing.T) {
 // TestAgentHandOverRefusedWhenTargetChanged: spec volume-attachment, "The other instance stops qualifying
 // before the commit". The other consumer is placed elsewhere, or its declaration is deleted, between the read
 // and the hand-over commit: the hand-over is refused, the record keeps its values and the old container
-// stays in that cycle; the next cycle releases the volume.
+// stays in that cycle; the next cycle releases the volume (checked only in the placement_moved and
+// declaration_removed subcases). The mount_path_changed subcase changes only the record's host path: the
+// hand-over is refused, the record keeps the other writer's values, and neither instance is stopped or restarted.
 func TestAgentHandOverRefusedWhenTargetChanged(t *testing.T) {
 	for _, testCase := range []struct {
 		name     string                                         // name of the subcase
 		change   func(t *testing.T, factStore store.StateStore) // change makes the other consumer stop qualifying, or changes the record
-		onlyPath bool                                           // onlyPath says only mount_path changes: the next cycle hands over from a fresh read
+		onlyPath bool                                           // onlyPath says only mount_path changes between the read and the commit: the refused cycle keeps the other writer's values and stops or restarts neither the old instance nor the target
 	}{
 		{name: "placement_moved", change: func(t *testing.T, factStore store.StateStore) {
 			movePlacementOf(t, factStore, ownershipOtherConsumerID, volumeGateNodeID, attachmentOtherNodeID)
