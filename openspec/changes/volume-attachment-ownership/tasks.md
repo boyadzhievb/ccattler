@@ -1027,8 +1027,34 @@ Rules for every test:
       package comment names the guard.
     - **Findings: none.** The test's setup does not assert that X's attachment is gone after the cycle. The fault
       fails reads only, so the delete cannot fail and the pending entry can only come from the scan; not a gap.
-- [ ] 9.6 Targeted patterns re-review: `code-reviewer` rechecks the three 9.3 findings and their fixes on the 9.4
+- [x] 9.6 Targeted patterns re-review: `code-reviewer` rechecks the three 9.3 findings and their fixes on the 9.4
   diff. This is round 2 of 9.3, the last one allowed. The main session stops after it and reports.
+  - Round 2, 2026-12-17: the 9.3 `code-reviewer` (Opus, effort high) was resumed on 55cfe121..56ee73cb.
+    - Verdict APPROVE: all three 9.3 findings are resolved and no new finding was admitted.
+    - Report: `/home/bozhan/ccattler-handoff/m326/patterns-9.6/report.md`; logs are in the same folder.
+  - **Finding 1: resolved** (agent/volume_sweep.go:64–71).
+    - The reviewer ran the regression test on 2846ee62: it fails at :99 and :108 (`regression-on-2846ee62.log`).
+    - On HEAD, the sweep, release, hand-over and shared tests pass with `-count=3` (`agent-head.log`).
+    - The reviewer found no lost teardown work:
+      - a failed delete of X's attachment stays open and is retried;
+      - a stale X with a surviving container is marked pending again by its own teardown.
+  - **Finding 2: resolved, option (a).**
+    - The guard covers all 4 `go build` lines of release.yml with their tags, and an unreadable line or a missing
+      one fails it.
+    - All three main-session plants fail it as recorded in 9.5.
+    - The four guard tests pass (`guard-head.log`).
+    - The exception text, the TESTING.md row and the package comment match the guard.
+  - **Low: resolved.** CALL_GRAPH.md:80–87 now matches agent.go.
+  - **Codex:** tried once, hit the usage limit again (until 2026-12-18 22:18; `codex-start.log`). It is recorded as
+    unavailable, not as failed, and 0 Codex findings were discarded.
+  - **Main-session verification of the report:**
+    - The cited logs exist and show what the report says: the regression fails before the fix; agent and guard
+      tests are ok at HEAD; gofmt is clean; lint, plain and etcd, reports 0 issues.
+    - volume_sweep.go:60–72 and CALL_GRAPH.md:80–87 match the report.
+    - The tree is clean, and only the master worktree is left.
+    - No finding to fix or reject.
+  - 9.3 stays unticked for the same reason as 9.2: Codex did not run on it, and the user decides whether it runs
+    later.
 - [ ] 9.7 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
   check group is skipped, and every replay case runs. Record:
   - the run ID;
