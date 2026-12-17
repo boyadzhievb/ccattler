@@ -297,7 +297,7 @@ persisted state an older agent leaves, and does not reproduce the interruption.
     - `go test ./... -count=1` passes in all 20 packages. The etcd tier passes in all 21.
     - `openspec validate --strict` reports the change valid.
     - The two flaky tests of 7.1 passed in this run. They stay recorded as test bugs.
-- [ ] 8.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against the specs, design
+- [x] 8.2 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff, against the specs, design
   and this checklist. It runs the group 1 tests on the base commit and confirms they fail there.
   - `security-audit` is not required: there is no auth, secrets, enrollment or network-facing change.
   - At most two rounds. After each round the main session stops and waits for the user's go. Each finding is
@@ -318,6 +318,13 @@ persisted state an older agent leaves, and does not reproduce the interruption.
       - Logs: /tmp/claude-1000/s/181440488008/scratchpad/m320-storage-demo.txt and
         /tmp/claude-1000/s/181440488008/scratchpad/m320-storage-demo-base.txt.
       - It goes to the user (bugs first).
+  - User decision 2026-12-17, accepting round 1 as complete:
+    - Opus correctness review: passed. Independent verification: passed. Codex: unavailable because of usage
+      limits. The Codex part is not rerun after 2026-12-18.
+    - The four corrections in design.md "Recorded during apply" are confirmed, with the guarantees listed there.
+    - The two test bugs from 7.1 go to bug bundle 10 as M327 (`TestAgentPostStartHookExecutedAfterStart`) and
+      M328 (`TestClusterScaleCountsUnitRequestShortage`). The storage demo is M329, right after M326. None of
+      them is attributed to M320.
 - [ ] 8.3 Patterns review: a separate `code-reviewer` run on the diff, against design/Anti-pattern.md and its
   references. Record each finding as fixed or rejected.
 - [ ] 8.4 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no

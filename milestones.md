@@ -340,6 +340,29 @@ check looks the volume up by name until M326 restores the instance match. To be 
 Queue position right after M320 confirmed by the user the same day ("M326 immediately after M320 is approved; the
 rest of the queue remains unchanged").
 
+### Phase 329 — The Storage Demo Exits Before Postgres Is Placed (M329, demo bug)
+
+Found on 2026-12-17 during M320's correctness review (M320 tasks.md 8.2, "Noticed, not caused by M320").
+- **Seen:** `cca demo-storage` printed "Could not determine which node runs postgres. Exiting." and stopped, so the
+  node failure and volume migration it is meant to show never ran. The status printed just before it shows four
+  pending containers, 0 instances on every node and `pgdata` `available` on no node.
+  - The same output came from bad80bc0 (before M320) and from the M320 code. Logs from M320's review are in the
+    session scratchpad (`m320-storage-demo.txt`, `m320-storage-demo-base.txt`); the reproduction is repeated here.
+- **Code:** after `lang.Apply` the demo waits `types.DefaultPostStartupSettleTime` (2 s, cmd/cca/command_run.go:619).
+  It then calls `findNodeRunningService` (cmd/cca/command_chaos.go:148) once, which needs a running postgres
+  instance with a placement (command_run.go:530–533).
+- **Likely cause, not verified:** the scheduler's initial placement grace period (`initialPlacementGracePeriod`,
+  10 s, scheduler/scheduler.go:30, since M135) holds placement past the demo's 2 s wait. The demo log shows
+  "initial placement grace period started duration=10s pending_instances=4".
+- **Wanted (user decision 2026-12-17):**
+  - Find whether the cause is the demo's own discovery (a script defect) or a real storage-controller or placement
+    defect. A product defect is split out and fixed as a product bug.
+  - The demo shows the node failure, the volume migration and the rescheduled postgres end to end.
+  - The demo does not count as passing while it fails.
+
+User decision 2026-12-17 (after M320's review round 1): its own demo/testbed bug milestone, right after M326. It is
+not attributed to M320, because it fails the same way on the code before M320. To be proposed as an OpenSpec change.
+
 ### Phase 321 — The Ansible Control-Plane Roles Run a Root Script From a Shared Temporary Path (M321, security bug)
 
 Found on 2026-12-16 by M316's round-2 security audit (Opus high), and confirmed in the code by the main session.
@@ -601,6 +624,43 @@ Found on 2026-12-16 in the "Test" workflow of the v1.116.0-beta release, run 497
 User decision 2026-12-16 ("Decision: approved"): filed as a test-only bug milestone. User decision 2026-12-16
 ("Decision: M293 + M297 + M315 in bundle 10"): it ships in bug bundle 10, with its own scope unchanged. To be
 proposed as an OpenSpec change.
+
+### Phase 327 — Post-Start Hook Test Checks the Hook Outside Its Wait (M327, test bug)
+
+Found on 2026-12-17 during M320's main-session verification (M320 tasks.md 7.1).
+- **Seen:** `TestAgentPostStartHookExecutedAfterStart` (agent/agent_test.go:2439) failed in a `go test -race ./...`
+  run on 8ffe74a7 with "expected post_start hook to be executed" (agent/agent_test.go:2472).
+  - Alone with `-race` it passes 40 of 40 times, both on bad80bc0 (before M320) and on 8ffe74a7.
+  - M320 changes nothing between `runtime.Start` and the hook (agent/agent.go:960–971).
+- **Defect in the test:** the `waitFor` waits only until the simulator runtime reports the container running. The
+  test then reads the exec calls outside the wait, while the agent runs the hook after `Start` returns. This
+  breaks the CLAUDE.md rule "Integration test assertions must be inside `waitFor`".
+- **Wanted (user decision 2026-12-17):** test-only. The check for the hook's exec call moves inside the wait
+  condition. The old test is not rerun hoping for green.
+
+User decision 2026-12-17 (after M320's review round 1): ships in bug bundle 10. To be proposed with the bundle's
+OpenSpec change.
+
+### Phase 328 — Unit-Request Shortage Test Times Out Without a Code Change (M328, test bug)
+
+Found on 2026-12-17 during M320's main-session verification (M320 tasks.md 7.1).
+- **Seen:** `TestClusterScaleCountsUnitRequestShortage` (integration/resource_request_units_test.go:77) timed out
+  in the etcd tier (`go test -race -short -tags etcd_integration ./...`) on 8ffe74a7. The message was "timed out
+  waiting for: the 64Gi instance is unplaced with insufficient_capacity, has no placement and is demand for a
+  node" (`resourceUnitsTestTimeout`, 10 s per wait).
+  - The test uses the memory store and declares no volume.
+  - The plain race run of the same commit passed it.
+  - Alone with `-race` and the etcd tag it passes 8 of 8 times, both on bad80bc0 and on 8ffe74a7.
+- **Not known yet:** whether the test's wait is too tight for a loaded machine or the scheduler or runner
+  sometimes fails to converge.
+- **Wanted (user decision 2026-12-17):**
+  - Reproduce first, for example with the full integration package under `-race` or with CPU pressure, then
+    classify.
+  - Never raise the timeout to make it pass.
+  - A production scheduling or state-management defect is split out as its own prioritized product bug.
+
+User decision 2026-12-17 (after M320's review round 1): ships in bug bundle 10, for reproduction and
+classification. To be proposed with the bundle's OpenSpec change.
 
 ### Phase 299 — The Tenant Garbage Collector Is Documented but Never Runs (M299, bug)
 
@@ -1659,7 +1719,9 @@ priority, the two kept separately identifiable; the position proposed by the mai
 the same day). M323, M324 and M325 were filed on 2026-12-16 (user decisions after M316's review round 1). They go
 after bundle 11 until the user sets their priority (order confirmed by the user 2026-12-16); M325 is low priority,
 after M323 and M324. **M326 goes right after M320** (filed 2026-12-16 by user decision: a volume bookkeeping bug next
-to M320's; the position proposed by the main session was confirmed by the user the same day).
+to M320's; the position proposed by the main session was confirmed by the user the same day). **M329 goes right
+after M326** (user decision 2026-12-17, after M320's review round 1: "File a separate demo/testbed bug milestone,
+after M326").
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
@@ -1680,11 +1742,13 @@ changelog bullet per milestone from its own row. Open design questions stay with
 8. M256 + M257 + M258: placement and autoscaling algorithms (the data-structures and M243 reviews).
 9. M289 + M290 + M295: multi-node networking (open: `vxlan` as the default; whether `cca init` offers a free
    range); one two-node check by hand covers all three.
-10. M293 + M297 + M315: tests that fail without a code change (reproduce first, then decide test or product).
+10. M293 + M297 + M315 + M327 + M328: tests that fail without a code change (reproduce first, then decide test or product).
     M315 joined on 2026-12-16 (user decision). Before the bundle's scope is final, M293 and M297 are classified;
     a stateful-controller defect (M293) or a real key leak (M297) is split out as its own prioritized bug. M315
     stays test-only and needs no reproduction runs; if its corrected wait never converges, work stops for a
-    possible storage-controller defect.
+    possible storage-controller defect. M327 and M328 joined on 2026-12-17 (user decision after M320's review
+    round 1). M327 is test-only, like M315. M328 is reproduced and classified like M293: a production scheduling
+    or state-management defect is split out as its own prioritized bug, and the timeout is not raised.
 11. M299 alone: wire the tenant garbage collector into tenant deletion, or remove it (the user's decision).
 
 After the bundles: M323, M324 and M325 (priority open), then M264, M302, M300, then M281.
@@ -1699,6 +1763,7 @@ After the bundles: M323, M324 and M325 (priority open), then M264, M302, M300, t
 | M316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes | 316 | Bug fix (found 2026-12-14 during M312): an agent started without `--storage-backend` started instances that declare a volume with nothing mounted and no warning, so their data was lost when the container was recreated. **BREAKING:** such an instance now does not start on that agent. Its status reason names the missing flags, the agent logs it, and it starts once the agent has a backend. The start also waits, instead of running without the mount, when the volume declarations cannot be read or a volume's host path cannot be resolved. Instances without volumes run as before. Migration: give the agent `--storage-backend` (`local` or `nfs`) and `--storage-dir <path>`, either through the new `cca init` flags of the same names (a pair, no default) or in the agent unit you manage. Configure storage before restarting the agent: an orderly agent stop ends its containers, and without a backend the instances with volumes do not start again and show `pending` with that reason. A container that survived an unclean agent failure keeps running, and the agent logs a warning naming it. Data written so far is in the container, not in the volume. `cca agent --storage-dir` without `--storage-backend` is now refused. |
 | M320 — A Volume Recorded as Attached to No Node Is Never Usable Again | 320 | Bug fix (found 2026-12-16 during M316): the agent saved an exclusive volume's attachment as separate store writes. A failed write or an agent crash between them could leave the volume attached to no node, and its instance stayed `pending` until the store was repaired by hand. A local volume's home node was saved in a further write whose failure was only logged, and without it a node failure could start the instance on another node against an empty directory. The whole attachment, home node included, is now saved in one write that only the node the instance is placed on can make. Such volumes recover by themselves, and a volume without a home node stays on its node until the agent records one. |
 | M326 — A Restarted Instance Leaves Its Volume Marked Available While In Use | 326 | Bug fix (found 2026-12-16 by M316's volume recreation check): after `cca restart` or a rollout of an instance with an exclusive volume, when the replacement started on the same node before the old instance was removed, removing the old instance marked the volume `available`. `cca get volumes` then showed an in-use volume as available and named the stopped instance. The volume now stays attached to the running instance. |
+| M329 — The Storage Demo Exits Before Postgres Is Placed | 329 | Demo bug (found 2026-12-17 during M320's review): the storage demo printed "Could not determine which node runs postgres" and exited, on M320 and on the build before it, so the volume failover it should show never ran. The demo now shows the failover, or the cause is a product defect and is fixed as one. |
 | M317 — SSH Calls Inside Test Loops Skip Services | 317 | Testbed bug (found 2026-12-16): the health check's endpoint check and the cluster test's VIP, DNS and HTTP checks called SSH inside a loop that read its service list from stdin, so the first SSH call swallowed the list and only the first service was checked, while the run reported every service verified. Every service in each loop is now checked, with a test that proves it. |
 | M319 — An Instance Shows `pulling` Long After Its Image Pull | 319 | Bug fix (found 2026-12-16 during M316): after a successful image pull, an instance held by a later step (init steps, the volume attach, a secret-mount error, a refused volume mount) kept the state `pulling` until it started, while its status reason named the real cause. The state now reflects the step that holds the start. |
 | M321 — The Ansible Control-Plane Roles Run a Root Script From a Shared Temporary Path | 321 | Security fix (found by the M316 security audit, 2026-12-16): the Ansible control-plane roles ran `cca init -o /tmp/cca-init` and then ran `/tmp/cca-init/setup.sh` as root, skipping the init when that file already existed. A local user who created that directory first could get a script of their choice run as root, or read or replace the cluster CA keys. The output directory is now created safely, its owner and permissions are checked, and a file someone else left there is never run. |
@@ -1727,6 +1792,8 @@ After the bundles: M323, M324 and M325 (priority open), then M264, M302, M300, t
 | M293 — Stateful Ordered-Startup Test Times Out Without a Code Change | 293 | Test bug (found 2026-12-02): `TestStatefulServiceThreeInstancesOrderedStartup` timed out waiting for the first stateful instance in a race run, on code that had just passed. The cause (the test or the stateful controller) is found and fixed. |
 | M297 — Token Signing Key Test Fails Without a Code Change | 297 | Test bug (found 2026-12-07 during M230): `TestTokenSigningKeyNeverExposed` failed once in a race run of the api package, on code that then passed. The cause (the test or a real key leak) is found and fixed. |
 | M315 — Two-Volume Storage Test Compares Instances Outside Its Wait | 315 | Test bug (found 2026-12-16 in the v1.116.0-beta release run, seen 4 times since 2026-10-30): `TestMultipleServicesIndependentVolumes` compared the two volumes' instances after a wait that checked only their state, so it could fail on correct code. The wait now requires both volumes attached to different, non-empty instances; no product code changes. |
+| M327 — Post-Start Hook Test Checks the Hook Outside Its Wait | 327 | Test bug (found 2026-12-17 during M320): `TestAgentPostStartHookExecutedAfterStart` checked the hook's exec call after a wait that only checked that the instance was running, so it could fail on correct code. The check is now inside the wait. |
+| M328 — Unit-Request Shortage Test Times Out Without a Code Change | 328 | Test bug (found 2026-12-17 during M320): `TestClusterScaleCountsUnitRequestShortage` timed out once under the full race and etcd load, on code that passes it alone. The cause (the test, or a scheduling or state defect) is found and fixed, without raising the timeout. |
 | M299 — The Tenant Garbage Collector Is Documented but Never Runs | 299 | Bug fix (found 2026-12-08 during M296): `tenant.GarbageCollector` has no production caller, while design/multi-tenancy.md describes tenant garbage collection as running. It is either wired into tenant deletion or removed, with the docs matching. |
 | M323 — Init Steps Run Without the Service's Volumes | 323 | Bug fix (found 2026-12-16 during M316): init steps ran without the service's volumes mounted, and before the volumes were attached, so an init step that prepared data on a volume, such as a schema migration, wrote it outside the volume. Init steps now get the same volume mounts as the main container. |
 | M324 — `cca apply` Accepts a Mount of an Undeclared Volume | 324 | Bug fix (found 2026-12-16 during M316): `cca apply` accepted a service that mounts a volume with no `volume` declaration, and its instances then waited indefinitely. Apply now refuses such a mount and names the volume. |

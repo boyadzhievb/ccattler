@@ -356,7 +356,16 @@ do. Its `deploy-run:volume-survives-recreation` exercises the new transaction on
 
 None of these entries changes a requirement. They correct design text that the implementation showed to be
 inaccurate or incomplete. Each was recorded by the main session on 2026-12-17, in the verification after the
-hand-back (tasks 7.1). The user confirms or overrides them at the first review stop.
+hand-back (tasks 7.1).
+
+User decision 2026-12-17, at the stop after review round 1: the four entries are confirmed, based on the main
+session's verification and the reviewer's assessment. They are implementation clarifications and do not weaken the
+requirements. These guarantees must still hold:
+- Attachment metadata is committed atomically, including the home node.
+- Concurrent recovery cannot let a second agent overwrite the legitimate owner. The compare covers the complete
+  record, including absent keys.
+- An incomplete legacy record cannot cause a migration to an arbitrary node or a start against an empty directory.
+- Detach becomes atomic without taking on M326's conditional-detach semantics.
 
 - **Test plan: six migration tests describe network volumes, not five.** `TestStorageControllerNoSnapshotWithoutProvider`
   also migrates a volume that has no home node. It gets the same `locality = network` seed as the other five.
