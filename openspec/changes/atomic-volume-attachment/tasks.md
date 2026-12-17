@@ -112,6 +112,28 @@ persisted state an older agent leaves, and does not reproduce the interruption.
     `attachment_node` fails ("node-2 down: placed on "node-1", volume_home_node_unavailable reason false, want unplaced with that reason");
     `migration_source` fails ("placed on "node-1", want only the migration source node-2"); `not_pinned` passes
     (`network`, `shared`, `no_node_no_source`), as expected.
+- [ ] 1.7 Main-session check of group 1 (CLAUDE.md verification after a hand-back), and its rework.
+  - Main session, 2026-12-17, on cc23eb09:
+    - Only `types/keys_volume.go` and `types/state.go` change outside tests (the 1.1 scaffolding).
+    - `/tmp/claude-1000/s/181440488008/scratchpad/m320-run-group1.sh` reruns every group 1 test. It gives the
+      results recorded in 1.2–1.6, with no panic: the agent tests fail, the concurrent test fails 3/3 on memory and
+      6/6 with the etcd tag, the controller test fails both subtests, the five seeded migration tests pass,
+      `attachment_node` and `migration_source` fail, and `not_pinned` passes.
+    - The spec wording matches what the tests fix: the reason names the read failure (spec line 89) and node X (line
+      103), and later cycles make no further write (line 122).
+    - Judgment calls of the hand-back, accepted:
+      - all five migration tests seeded, as design.md "Test plan" names them;
+      - the `failPuts` helpers that only the two removed tests used are deleted;
+      - the message wording is the spec's;
+      - agent B is driven through `reconcileDesiredInstance` with its stale placement revision.
+  - Finding F1 (fix): in `TestAgentConcurrentRecoveryOnlyPlacedNodeClaims/*/placed_node_commits_first`, only B is
+    held. B's record read can therefore come after A's commit, and then B never reaches a transaction. The spec's
+    WHEN ("both agents read the record and then both commit") is not guaranteed in that order. The check "only a
+    refused transaction" also passes when B made no transaction at all.
+    - Rework: hold both agents at their commit in every order, so both reads come before either commit, then
+      release them in the case's order. The write log records each transaction's outcome. The test asserts that B
+      attempted the attach transaction, that it was refused, and that none of B's transactions committed.
+    - Verify: the strengthened test still fails on the base, plain and with the etcd tag.
 ## 2. Flows and schema before the code (lead-developer)
 
 - [ ] 2.1 `design/runtime-invariant-flows.md`: add design.md "Flow text" to Flow 26, and replace Flow 40's bullet
