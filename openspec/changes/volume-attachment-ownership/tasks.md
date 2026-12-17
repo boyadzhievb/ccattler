@@ -980,12 +980,53 @@ Rules for every test:
     - **Checks.** gofmt clean; `golangci-lint run ./...` and with `--build-tags etcd_integration`: 0 issues;
       `go test ./... -count=1`: 21 ok, 0 FAIL; `-tags etcd_integration -short` on agent and types: ok; `go test -race ./agent/`:
       ok, 0 DATA RACE; `openspec validate volume-attachment-ownership --strict`: valid.
-- [ ] 9.5 Main-session check of the 9.4 rework, the same way as 8.3:
+- [x] 9.5 Main-session check of the 9.4 rework, the same way as 8.3:
   - the regression test fails on the commit before the fix and passes after it;
   - the second instance's attachment is preserved, and the provider never detaches it;
   - the dependency guard catches a production import and a release dependency, each planted in a scratch worktree;
   - the reruns of the 9.4 checks;
   - findings recorded here.
+  - Done 2026-12-17 on 56ee73cb. Script `/tmp/claude-1000/s/633193911877/scratchpad/m326-9.5-checks.sh`; logs in
+    `/home/bozhan/ccattler-handoff/m326/main-9.5/`. Scratch worktrees were removed, and only the master worktree is
+    left.
+    - **Before and after.**
+      - On 2846ee62, the test-only commit, the regression test fails at volume_sweep_test.go:99 (still pending
+        after 20 healthy cycles) and :108 (20 full reads, want at most 1).
+      - At 56ee73cb it passes 5 times out of 5 (`-count=5`).
+    - **The surviving attachment, by mutation in scratch worktrees.**
+      - Deleting every attachment of the node in the sweep fails the test's setup at :84, since the first-cycle sweep
+        removes an attachment of a placed instance.
+      - Deleting them only while an entry is pending gets past the setup and fails at :102 ("the surviving
+        instance's attachment was deleted") and :105 (DetachVolume called 1 time, want 0). Both assertions bite.
+    - **Reading the fix (agent/volume_sweep.go:63–71).**
+      - An attachment of a placed or running instance is skipped before `open` is set. The exclusive `detaching`
+        branch is unchanged.
+      - Reachable cases, all handled:
+        - X's attachment delete failed: X is neither placed nor running, so the next sweep deletes it and clears the
+          entry.
+        - X placed here again: its attachment belongs to a placed instance, so the entry is dropped and X's start
+          owns it.
+        - Y leaves later: Y's own teardown deletes its attachment and detaches when none is left.
+      - No teardown work is dropped. A pending entry left by a failed provider detach with no attachment left was
+        already dropped before the fix (`open` false); round 1 of 9.2 discarded it.
+    - **The guard, with plants in scratch worktrees:**
+      - an untagged import in agent fails the import test and the release test for ./cmd/cca with no tag,
+        `cloudprovider` and `ebpf`;
+      - an `ebpf`-tagged import in agent fails the import test, and the release test for the `ebpf` build only, so
+        the release test follows the tags;
+      - an import in a new package nothing imports fails the import test only; the release test passes.
+    - **Reruns at 56ee73cb, all exit 0:**
+      - gofmt; `go vet ./...`;
+      - `golangci-lint`, plain and with `etcd_integration`;
+      - `go test ./...` (0 FAIL);
+      - the etcd tier on agent, types (volumetest included), controllers, store and integration;
+      - `-race` on agent (0 DATA RACE);
+      - `openspec validate --strict`.
+    - **The 9.4 evidence note matches its logs and commits.** The docs were read: the Anti-pattern.md exception
+      states the three conditions, the guard names and the package list; TESTING.md has one row; the volumetest
+      package comment names the guard.
+    - **Findings: none.** The test's setup does not assert that X's attachment is gone after the cycle. The fault
+      fails reads only, so the delete cannot fail and the pending entry can only come from the scan; not a gap.
 - [ ] 9.6 Targeted patterns re-review: `code-reviewer` rechecks the three 9.3 findings and their fixes on the 9.4
   diff. This is round 2 of 9.3, the last one allowed. The main session stops after it and reports.
 - [ ] 9.7 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
