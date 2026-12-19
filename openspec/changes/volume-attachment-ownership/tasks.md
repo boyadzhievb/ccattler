@@ -568,7 +568,7 @@ Rules for every test:
 
 ## 8. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
 
-- [ ] 8.1 The main session itself:
+- [x] 8.1 The main session itself:
   - runs the tests and lint checks, including the etcd tier and `-race` on `./agent/`;
   - reads the implementation against every requirement in both spec deltas and against design.md decisions 1–14;
   - checks the failure table row by row;
@@ -587,6 +587,8 @@ Rules for every test:
 
   Evidence (main session, 2026-12-17, hand-back 43666c62..de73963d, checked at de73963d). NOT ticked: F1 and G1
   wait for the user, and deviations 1–7 are not yet in design.md "Recorded during apply".
+  Ticked 2026-12-19 (user go): the user settled F1, G1 and deviations 1–7 on 2026-12-17 (below, and design.md
+  "Recorded during apply"); 8.2 did the rework and 8.3 checked it.
   - **Scripts and logs.** `/tmp/claude-1000/s/081069637853/scratchpad/m326-8.1-tests.sh`, `m326-8.1-harness.sh`
     and `m326-8.1-spec-tests.sh`. Durable copy of the scripts and every output:
     `/home/bozhan/ccattler-handoff/m326/main-8.1/`.
