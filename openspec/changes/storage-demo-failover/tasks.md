@@ -1,0 +1,122 @@
+# Tasks
+
+Milestone M329. See proposal.md.
+- **Requirements:** specs/demo-commands/spec.md.
+- **Decisions:** design.md D1–D5; D1 is the user's decision of 2026-12-19.
+- **Base commit:** the commit that adds this change (0ee1e996 plus the M330 filing and this proposal).
+- **Evidence:** each ticked task records its evidence under its checkbox: command and result, commit, or run ID.
+
+Who does what (CLAUDE.md):
+- **The `lead-developer` subagent** (Sonnet, effort medium) implements groups 1–3 with `openspec-apply-change`.
+- **The main session:** writes the records (group 0), verifies after each hand-back (group 4), runs the closing
+  checks (group 5), and handles the reviews and the release.
+- **The user** pushes and dispatches the Deploy Testbed run.
+
+Rules for every test:
+- **Inside the wait:** every assertion on a fact that changes over time is inside the `waitFor` (or the scenario's
+  own deadline) that checks that same fact (CLAUDE.md anti-pattern rules).
+- **The grace period stays on:** no test sets the scheduler's grace period to zero (design.md D2).
+- **No rerun until green:** a test that fails and passes without a code change is recorded as a test bug.
+
+## 0. Records (main session, before apply)
+
+- [x] 0.1 milestones.md, Phase 329: link `openspec/changes/storage-demo-failover/`, the status (proposal in review,
+  not approved for implementation) and the order (after M330, user decision 2026-12-19). Verify:
+  `grep -n "storage-demo-failover" milestones.md` finds the link, and
+  `grep "^| M329 " milestones.md | awk -F'|' '{print NF}'` prints `5`; `openspec validate storage-demo-failover
+  --strict` passes.
+  - Evidence (main session, 2026-12-19): the link is at milestones.md:329 with status and order; the reproduction
+    and the user's decisions are recorded above it in Phase 329; Phase 330 and the M330 table row are filed. The
+    awk check prints `5` for M329 and M330. `openspec validate storage-demo-failover --strict` → "Change
+    'storage-demo-failover' is valid".
+  - User decision 2026-12-19: "commit both proposals locally. This approves recording the designs, not starting
+    implementation or pushing to origin." M330 committed first (6ffbfba4), this change second. Conditions kept: M330's
+    30 s resync on a real `cca server` stays to be verified; 0.2 stays open; M330 stays ahead of M329;
+    `demo-distributed` and the other demos stay out of scope; the binary test with the shipped timings (1.3, 2.5)
+    stays.
+- [ ] 0.2 The user approves the change for implementation. Record the date and the user's words. Apply starts only
+  after this.
+
+## 1. Tests first, recorded failing (lead-developer)
+
+- [ ] 1.1 Scaffolding without behaviour change, so the group 1 tests compile on the base: move the body of
+  `executeStorageDemoCommand` and `simulateStorageNodeFailureAndWatchRecovery` into
+  `runStorageDemoScenario(ctx, storageDemoTimings, io.Writer) (storageDemoOutcome, error)` and
+  `runStorageDemoCommand(ctx, storageDemoTimings, io.Writer) int` (design.md D2, D4), with
+  `defaultStorageDemoTimings()`. Keep, for now, the simulated cluster autoscaler, the 2 s settle, the single
+  `findNodeRunningService` look and its "Could not determine …" line, which still returns no error and exit 0.
+  Apply non-zero timing overrides only through the existing setters. Verify: `cca demo-storage` prints the same
+  output as on the base (diff of two runs, apart from IDs and timestamps), and `go build ./cmd/cca/` passes.
+- [ ] 1.2 In-package tests in `cmd/cca/command_run_storage_demo_test.go`, one per spec scenario, with shortened
+  timings (grace about 1 s, lease about 2 s, heartbeat about 200 ms, resync about 1 s, poll 100 ms):
+  `TestStorageDemoCompletesVolumeFailover`, `TestStorageDemoRegistersOnlyItsOwnNodes`,
+  `TestStorageDemoFailsWhenPostgresNeverRuns`, `TestStorageDemoFailsWhenFailoverDoesNotComplete`,
+  `TestStorageDemoInterruptedBeforeFailoverReportsNeither`. Record each on the 1.1 commit: fails on an assertion
+  (no build error) and the first failing assertion, or passes and why (the interrupt test may pass on the base;
+  then it is a guard, recorded as such). Verify: `go test ./cmd/cca/ -run TestStorageDemo -count=1 -v` output
+  saved, path recorded.
+- [ ] 1.3 Binary test `TestStorageDemoCommandShowsVolumeFailover` in `cmd/cca/command_demo_storage_test.go`
+  (`package main_test`, uses `ccaBinaryPath`, skipped with `-short`): waits for the completion line within the sum
+  of the shipped deadlines plus a margin, sends SIGINT, expects exit 0. Record it failing on the base: the process
+  exits by itself after "Could not determine …" without the completion line. Verify: the saved `-v` output.
+
+## 2. Implementation (lead-developer)
+
+- [ ] 2.1 D1: remove the simulated cluster autoscaler from the storage demo's controller list only. Verify:
+  `TestStorageDemoRegistersOnlyItsOwnNodes` passes; `grep -n NewClusterAutoscaleController cmd/cca/command_run.go`
+  still shows the other demos' lines.
+- [ ] 2.2 D3: `observeStorageDemoState` and discovery that polls until `storageDemoDiscoveryDeadline`; delete
+  `findNodeRunningService` and the 2 s settle before discovery. Replace the borrowed `types.DefaultEtcdDialTimeout`
+  with `storageDemoKillDelay`. Each new constant has a comment with its arithmetic (design.md D2). Verify: the
+  discovery half of `TestStorageDemoCompletesVolumeFailover` and `TestStorageDemoFailsWhenPostgresNeverRuns` pass.
+- [ ] 2.3 The failover watch up to `storageDemoFailoverDeadline`, and the completion line naming `pgdata`, the failed
+  node and the new node; then the existing status loop. Verify: `TestStorageDemoCompletesVolumeFailover` passes in
+  full.
+- [ ] 2.4 D4: `storageDemoStepError` for each step in design.md "Failure cases"; `runStorageDemoCommand` prints
+  `Storage demo failed: <step>: <observed>` and returns `storageDemoFailureExitCode`; `main.go` exits with the
+  returned code; an interrupt prints neither line. Verify: `TestStorageDemoFailsWhenFailoverDoesNotComplete`,
+  `TestStorageDemoFailsWhenPostgresNeverRuns` (exit code and line) and
+  `TestStorageDemoInterruptedBeforeFailoverReportsNeither` pass.
+- [ ] 2.5 Verify the shipped command: `TestStorageDemoCommandShowsVolumeFailover` passes; record its run time.
+
+## 3. Documentation and call graph (lead-developer)
+
+- [ ] 3.1 design/graphs/CALL_GRAPH.md: a "Storage demo" entry with the scenario's call order (setup, apply,
+  discovery, kill, failover watch, completion or failure) and the keys it reads (design.md "Store keys").
+  Verify: every function named in the entry exists (`grep -n "func <name>" cmd/cca/*.go`).
+- [ ] 3.2 design/TESTING.md, demo table: the storage demo row names its tests, and says the demo exits non-zero
+  when the failover is not shown. website/examples.md: one line on what the demo prints at the end. Verify:
+  `bash scripts/build-website.sh` builds without error, if docs/ is committed output it is regenerated.
+
+## 4. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
+
+- [ ] 4.1 The main session itself:
+  - runs `go test ./cmd/cca/ -count=1`, `go test -race ./cmd/cca/ -run TestStorageDemo -count=1`, gofmt and
+    golangci-lint, instead of relying on the report;
+  - reads the implementation against every requirement and scenario in specs/demo-commands/spec.md and against
+    design.md D1–D5 and the failure table;
+  - looks for reachable cases the spec or tests missed, at least: a store read error on every poll; postgres
+    `running` on its original node again after the kill (a restarted agent, not a failover); `pgdata` naming the
+    new node but the old instance;
+  - records its findings here, each fixed or rejected with one line of reasoning.
+
+## 5. Closing checks
+
+- [ ] 5.1 Lint and unit tests: `gofmt -l cmd/` prints nothing; `golangci-lint run ./...` reports 0 issues;
+  `go test ./... -count=1` and `go test -tags etcd_integration -short ./... -count=1` pass;
+  `openspec validate storage-demo-failover --strict` passes. Record the commit and results.
+- [ ] 5.2 Manual run on the dev host: `cca demo-storage` built from the closing commit, interrupted after the
+  completion line. Record the output path and the line.
+- [ ] 5.3 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff against the spec, the
+  design and this checklist; it runs the group 1 tests on the base commit and confirms that the ones recorded
+  failing fail there. Then the patterns review against design/Anti-pattern.md and its references. `security-audit`
+  is not required: no auth, secrets, enrollment or network-facing change. At most two rounds; after each round the
+  main session stops and waits for the user's go. Each finding is recorded as fixed or rejected, with one line of
+  reasoning.
+- [ ] 5.4 A full Deploy Testbed run (job summary says `full run`) on the closing commit, dispatched by the user.
+  Record the run ID and its result.
+
+## Workflow follow-up
+
+- Release with `scripts/release.sh M329 <version>` (or as a bundle with M330, if the user decides so), then archive
+  this change with its specs synced.
