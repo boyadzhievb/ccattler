@@ -321,7 +321,7 @@ Rules for every test:
 
   For comparison, the base binary (7e10f702) printed 252 `auto-node` lines and grew to 9 nodes
   (`demo_distributed_base.txt`).
-- [ ] 6.3 Independent review: `code-reviewer` (Opus, effort high) reviews the milestone diff against both specs, the
+- [x] 6.3 Independent review: `code-reviewer` (Opus, effort high) reviews the milestone diff against both specs, the
   design and this checklist. It runs the group 1 tests on the base commit and confirms that the ones recorded failing
   fail there. Then comes the patterns review against design/Anti-pattern.md and its references. `security-audit`
   is not required: nothing in this change touches auth, secrets, enrollment or the network. At most two rounds;
@@ -356,8 +356,29 @@ Rules for every test:
     - **P5 (confirmed):** CONTROLLER_DATA_FLOW_GRAPH.md:847 still lists `runReconcileSelectLoop (watch/resync)` as
       a caller of `executeReconciliationCycle`. The resync and deadline paths now call it from
       `runFullCycleAfterDrain` (runner.go:491).
-  - **Status:** waits for the user's go on the rework. Proposed: lead-developer fixes P1–P5, with no behaviour
-    change. The main session checks the result. Round 2 is a patterns check of the rework diff only.
+  - **User decision (2026-12-19):** "yes, fix P1–P5 and run the round 2 patterns check".
+
+  **Rework 7f19eedc (lead-developer):** P1–P5 are fixed, as follows:
+  - P1: `deadlineAfterFirstCycle` and `fixedDeadlineUntilPassed` replace the copied closures;
+  - P2: `waitForConditionWithin` in event_projector_replay_overflow_test.go, using the named 10 ms poll constant;
+  - P3: `assertPlaced`;
+  - P4: the receiver is renamed `deadlineTimer`;
+  - P5: the graph row now names the watch path and `runFullCycleAfterDrain` (resync, deadline).
+
+  **Main-session check:**
+  - `gofmt -l controllers scheduler`: empty.
+  - `golangci-lint run ./...`: 0 issues.
+  - `go test -race ./controllers/ ./scheduler/ ./cmd/cca/ -count=1`: all ok (verify/`rework_race.txt`).
+  - Reading the diff: the only change in runner.go is the receiver rename. Each helper computes the same deadline
+    and the same "passed" value as the closure it replaces, and no assertion was removed. Polling went from 5 ms to
+    10 ms, which no timing assertion depends on: the gaps come from the cycle start times the controller records.
+
+  **Round 2 (patterns, rework diff fba055c5..7f19eedc only; code-reviewer Opus high): APPROVE, no admitted
+  finding.**
+  - P1–P5 are all resolved. There is no behaviour change and no test is weakened.
+  - The Codex adversarial review (`--base fba055c5 --scope branch`) approved with 0 findings.
+  - Report: /tmp/claude-1000/s/067747076047/scratchpad/m330/review2/patterns.md.
+  - This was the last of the two allowed review rounds, so 6.3 is closed.
 - [ ] 6.4 A full Deploy Testbed run (the job summary says `full run`) on the closing commit, dispatched by the user.
   Record the run ID and the result. From `cca-deploy-ctrl`'s `cca-server` journal of that run, record the
   "initial placement grace period started" and "grace period expired" lines. The expiry must come within 1 s of
