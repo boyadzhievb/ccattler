@@ -3185,7 +3185,13 @@ Closing record:
   legacy record (`available`, naming the stopped instance) became `attached`, naming the running redis; same
   directory (inode unchanged), marker readable, no other node claims it. The start path claimed it, because the
   agent stops its containers on a graceful stop; the running-instance reclaim is covered by unit tests.
-- **Release:** v1.119.0-beta, tag on d9a5ce49.
+- **Release runs (v1.119.0-beta, tag on d9a5ce49):**
+  - Release 50479629172 passed. The release was published 2026-12-19 11:07Z with 23 assets, neither draft nor
+    prerelease.
+  - Install Script Test 50479629214 passed: ShellCheck, Debian 12, Ubuntu 24.04, RHEL 9 and macOS.
+  - Push runs on 0c04c225: Test 50479629095, CodeQL 50479629166, Pages 50479629077 and Trivy 50479629442 passed.
+  - E2E did not run: every file changed since 860c1da1 is in its ignored paths. Its last run, 50120742449 on
+    860c1da1, passed.
 
 ### Backlog
 
