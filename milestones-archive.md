@@ -3193,6 +3193,67 @@ Closing record:
   - E2E did not run: every file changed since 860c1da1 is in its ignored paths. Its last run, 50120742449 on
     860c1da1, passed.
 
+### Phase 330 — Instances Held by the Initial Placement Grace Period Read as a Capacity Shortage (M330, bug)
+
+Found on 2026-12-19 while reproducing M329 (main session, on 0ee1e996). Logs and the experiment diff are in that
+session's scratchpad (`m329-repro-1.txt`, `m329-exp-1.txt`, `m329-exp-2.txt`, `m329-experiment.diff`).
+- **Seen:** on a fresh cluster the scheduler holds the first placement for `initialPlacementGracePeriod` (10 s,
+  scheduler/scheduler.go:30, since M135). While it holds, it still writes `derived/scheduler/unplaced/{id}/reason`
+  for every held instance (:142), and `classifyUnplacedReason` (:1085) gives `insufficient_capacity` although the
+  nodes have room.
+- **Consequence:** the cluster autoscaler counts `insufficient_capacity` as demand and asks for one node per held
+  instance (controllers/clusterscale.go:304). In the local simulation modes, the only ones that run it today (the
+  demos and the in-memory `cca apply`; `cca server` does not, M260), it adds agentless `auto-node-N` nodes. After
+  the grace period the instances are placed on those nodes and stay `pending` forever. `cca demo-storage` (M329)
+  and `cca demo-distributed` both show it. On every cluster, the held instances' unplaced reason names a capacity
+  shortage that does not exist.
+- **Also seen, not yet verified on `cca server`:** the 10 s grace period ended only after 30 s in the demo. The
+  scheduler checks the deadline only when it reconciles. Node heartbeats are under `lease/`, which it does not
+  watch, so on a quiet cluster the next cycle is the runner's 30 s resync (controllers/runner.go:31).
+  - **Checked on `cca server` on 2026-12-19** (deploy cluster, `cca-deploy-ctrl` journal of today's run): the grace
+    period started at 09:12:14.572 with 1 pending instance and ended at 09:12:24.588 with 6, so 10.016 s. Something
+    in the scheduler's watched prefixes woke it 16 ms after the deadline. I have not found what that was:
+    `workload_count` puts are skipped when unchanged, and lease writes are not watched. So the 30 s delay is not
+    what happens on every cluster. It happens when nothing the scheduler watches changes after the grace period
+    starts, as in the demo. One sample only.
+- **Wanted:** to be scoped with the user in the OpenSpec proposal. An instance held by the grace period is not
+  reported or counted as a capacity shortage, and placement starts when the grace period ends, not at the next
+  resync, or the delay is shown to be bounded and documented.
+
+User decision 2026-12-19 ("file M330 before M329"): its own product bug milestone, split out of M329 as M329's
+"Wanted" requires. To be proposed as an OpenSpec change.
+
+User decisions 2026-12-19 on the scope:
+- **D1, option A:** a new unplaced reason, `initial_placement_grace_period`, also when no node is alive. The
+  autoscaler doesn't count it.
+- **D2, option A:** a controller can tell the runner when it needs its next cycle, and the scheduler uses that for
+  the grace deadline. The deadline is recomputed from persisted facts after a restart.
+
+**Change:** [openspec/changes/archive/2026-12-19-placement-grace-deadline/](openspec/changes/archive/2026-12-19-placement-grace-deadline/).
+Released in v1.120.0-beta (2026-12-19), before M329.
+
+Closing record:
+- **Recorded during apply:** the main session checked the lead-developer hand-back before the reviews (tasks.md 5.1,
+  4ce96cc9), including the user's acceptance condition that a timer firing during a cycle must not lose the deadline
+  wake (`TestRunnerDeadlinePassedDuringRunningCycleIsNotLost`).
+- **Reviews:** Opus, effort high. `security-audit` was not required: no auth, secrets, enrollment or network-facing
+  change.
+  - Correctness (6.3): `code-reviewer` approved with no finding in round 1; Codex approved with 0 findings. On the
+    base, the recorded tests failed as recorded (8 runner, 13 scheduler, 1 simulated cluster).
+  - Patterns (6.3): round 1 requested changes P1–P5 (copied test closures and helpers, a receiver shadowing its
+    field, a stale graph row), all maintainability. The user approved one rework (7f19eedc). Round 2 approved: all
+    five resolved, Codex 0 findings.
+- **Specs:** two new capabilities, `controller-runner` (5 requirements, 10 scenarios) and `initial-placement`
+  (5 requirements, 17 scenarios). 29 of 29 specs pass strict validation.
+- **Manual run (6.2):** `cca demo-distributed` from the closing commit: 0 `auto-node` nodes (252 on the base); the
+  grace period held 10.005 s.
+- **Closing run:** Deploy Testbed 50521513059 (full run on 301dd7da): adversarial replay 51 passed, 0 failed. The
+  `cca-server` journal shows the grace period started 18:10:03.095654 and expired 18:10:13.097191 (start +
+  10.0015 s), with no `auto-node` line. Push CI on 301dd7da passed: Test 50521484792, E2E 50521484751, CodeQL
+  50521484747, Trivy 50521484772, Pages 50521484759.
+- **Release:** tag v1.120.0-beta on bcc5f36c, the release bookkeeping commit. Between 301dd7da and the tag only
+  CLAUDE.md, tasks.md and website/changelog.md changed, no code. Release CI runs are recorded after the push.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
