@@ -71,20 +71,27 @@ func (gateStore *watchGateStore) recordedWatches() []recordedWatch {
 	return append([]recordedWatch(nil), gateStore.watches...)
 }
 
-// waitForProjectorCondition polls check until it holds, failing the test with
-// description after projectorReplayTimeout.
-func waitForProjectorCondition(t *testing.T, description string, check func() bool) {
+// waitForConditionWithin polls check until it holds, failing the test with
+// description after timeout.
+func waitForConditionWithin(t *testing.T, timeout time.Duration, description string, check func() bool) {
 	t.Helper()
-	deadline := time.After(projectorReplayTimeout)
+	deadline := time.After(timeout)
 	pollTicker := time.NewTicker(projectorReplayPollInterval)
 	defer pollTicker.Stop()
 	for !check() {
 		select {
 		case <-deadline:
-			t.Fatalf("timed out after %s waiting for %s", projectorReplayTimeout, description)
+			t.Fatalf("timed out after %s waiting for %s", timeout, description)
 		case <-pollTicker.C:
 		}
 	}
+}
+
+// waitForProjectorCondition polls check until it holds, failing the test with
+// description after projectorReplayTimeout.
+func waitForProjectorCondition(t *testing.T, description string, check func() bool) {
+	t.Helper()
+	waitForConditionWithin(t, projectorReplayTimeout, description, check)
 }
 
 // receiveMergedKey reads mergedChannel until an event for key arrives,

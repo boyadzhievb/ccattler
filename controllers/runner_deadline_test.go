@@ -166,27 +166,44 @@ func startDeadlineTestRunner(t *testing.T, testControllers ...Controller) (
 	return factStore, cancelRunner, finished
 }
 
-// waitForCondition polls condition until it holds or the timeout passes, and
-// fails the test with description then.
-func waitForCondition(t *testing.T, description string, condition func() bool) {
-	t.Helper()
-	timeout := time.NewTimer(deadlineTestWaitTimeout)
-	defer timeout.Stop()
-	pollTicker := time.NewTicker(5 * time.Millisecond)
-	defer pollTicker.Stop()
-	for !condition() {
-		select {
-		case <-timeout.C:
-			t.Fatalf("timed out waiting for: %s", description)
-		case <-pollTicker.C:
+// deadlineAfterFirstCycle returns a decide function that reports the distance
+// after the first cycle's start once and no deadline afterwards.
+func deadlineAfterFirstCycle(distance time.Duration) func(int, time.Time) time.Time {
+	return func(cycleIndex int, cycleStart time.Time) time.Time {
+		if cycleIndex == 0 {
+			return cycleStart.Add(distance)
 		}
+		return time.Time{}
+	}
+}
+
+// fixedDeadlineUntilPassed returns a decide function that fixes a deadline the
+// distance after the first cycle's start and reports it until a cycle starts
+// at or after it. A non-nil onEvaluated gets whether the deadline had passed.
+func fixedDeadlineUntilPassed(distance time.Duration, onEvaluated func(passed bool)) func(int, time.Time) time.Time {
+	var fixedDeadline time.Time
+	var deadlineMutex sync.Mutex
+	return func(cycleIndex int, cycleStart time.Time) time.Time {
+		deadlineMutex.Lock()
+		defer deadlineMutex.Unlock()
+		if cycleIndex == 0 {
+			fixedDeadline = cycleStart.Add(distance)
+		}
+		passed := !cycleStart.Before(fixedDeadline)
+		if onEvaluated != nil {
+			onEvaluated(passed)
+		}
+		if passed {
+			return time.Time{}
+		}
+		return fixedDeadline
 	}
 }
 
 // waitForCycles waits until the controller has run at least count cycles.
 func waitForCycles(t *testing.T, testController *deadlineTestController, count int) {
 	t.Helper()
-	waitForCondition(t, fmt.Sprintf("%s runs %d cycles", testController.controllerName, count), func() bool {
+	waitForConditionWithin(t, deadlineTestWaitTimeout, fmt.Sprintf("%s runs %d cycles", testController.controllerName, count), func() bool {
 		return len(testController.cycleSnapshot()) >= count
 	})
 }
@@ -218,12 +235,7 @@ func assertGapWithin(t *testing.T, description string, gap time.Duration, lowest
 func TestRunnerReconcilesControllerAtReportedDeadline(t *testing.T) {
 	testController := &deadlineTestController{
 		controllerName: "deadline-basic", watchPrefix: "test/deadline/basic/",
-		decide: func(cycleIndex int, cycleStart time.Time) time.Time {
-			if cycleIndex == 0 {
-				return cycleStart.Add(300 * time.Millisecond)
-			}
-			return time.Time{}
-		},
+		decide: deadlineAfterFirstCycle(300 * time.Millisecond),
 	}
 	startDeadlineTestRunner(t, testController)
 
@@ -241,21 +253,9 @@ func TestRunnerReconcilesControllerAtReportedDeadline(t *testing.T) {
 // TestRunnerWatchedChangeBeforeDeadlineRunsAtOnceAndKeepsReportedDeadline:
 // spec controller-runner, "A watched change before the deadline".
 func TestRunnerWatchedChangeBeforeDeadlineRunsAtOnceAndKeepsReportedDeadline(t *testing.T) {
-	var fixedDeadline time.Time
-	var deadlineMutex sync.Mutex
 	testController := &deadlineTestController{
 		controllerName: "deadline-watch", watchPrefix: "test/deadline/watch/",
-		decide: func(cycleIndex int, cycleStart time.Time) time.Time {
-			deadlineMutex.Lock()
-			defer deadlineMutex.Unlock()
-			if cycleIndex == 0 {
-				fixedDeadline = cycleStart.Add(time.Second)
-			}
-			if cycleStart.Before(fixedDeadline) {
-				return fixedDeadline
-			}
-			return time.Time{}
-		},
+		decide: fixedDeadlineUntilPassed(time.Second, nil),
 	}
 	factStore, _, _ := startDeadlineTestRunner(t, testController)
 
@@ -286,7 +286,7 @@ func TestRunnerControllerWithoutDeadlinesRunsOnlyOnEventsAndResync(t *testing.T)
 	plainController := &plainTestController{watchPrefix: "test/deadline/plain/"}
 	startDeadlineTestRunner(t, plainController)
 
-	waitForCondition(t, "the plain controller runs its first cycle", func() bool {
+	waitForConditionWithin(t, deadlineTestWaitTimeout, "the plain controller runs its first cycle", func() bool {
 		return plainController.cycleTotal() >= 1
 	})
 	pauseFor(deadlineTestQuietWindow)
@@ -314,12 +314,7 @@ func TestRunnerKeepsEachControllerDeadlineSeparately(t *testing.T) {
 	}
 	controllerB := &deadlineTestController{
 		controllerName: "deadline-b", watchPrefix: "test/deadline/b/",
-		decide: func(cycleIndex int, cycleStart time.Time) time.Time {
-			if cycleIndex == 0 {
-				return cycleStart.Add(300 * time.Millisecond)
-			}
-			return time.Time{}
-		},
+		decide: deadlineAfterFirstCycle(300 * time.Millisecond),
 	}
 	factStore, _, _ := startDeadlineTestRunner(t, controllerA, controllerB)
 
@@ -420,25 +415,16 @@ func TestRunnerPassedDeadlineIsRateLimited(t *testing.T) {
 // "A deadline that passes during a running cycle is not lost" (the user's
 // acceptance condition, 2026-12-19).
 func TestRunnerDeadlinePassedDuringRunningCycleIsNotLost(t *testing.T) {
-	var fixedDeadline time.Time
 	var passedInCycle []bool
 	var stateMutex sync.Mutex
 	testController := &deadlineTestController{
 		controllerName: "deadline-in-cycle", watchPrefix: "test/deadline/incycle/",
 		cycleWork: 200 * time.Millisecond,
-		decide: func(cycleIndex int, cycleStart time.Time) time.Time {
+		decide: fixedDeadlineUntilPassed(300*time.Millisecond, func(passed bool) {
 			stateMutex.Lock()
 			defer stateMutex.Unlock()
-			if cycleIndex == 0 {
-				fixedDeadline = cycleStart.Add(300 * time.Millisecond)
-			}
-			passed := !cycleStart.Before(fixedDeadline)
 			passedInCycle = append(passedInCycle, passed)
-			if passed {
-				return time.Time{}
-			}
-			return fixedDeadline
-		},
+		}),
 	}
 	factStore, _, _ := startDeadlineTestRunner(t, testController)
 
@@ -461,21 +447,9 @@ func TestRunnerDeadlinePassedDuringRunningCycleIsNotLost(t *testing.T) {
 // TestRunnerSameDeadlineReportedRepeatedlyWakesOnce: spec controller-runner,
 // "The same deadline reported after several cycles wakes once".
 func TestRunnerSameDeadlineReportedRepeatedlyWakesOnce(t *testing.T) {
-	var fixedDeadline time.Time
-	var deadlineMutex sync.Mutex
 	testController := &deadlineTestController{
 		controllerName: "deadline-once", watchPrefix: "test/deadline/once/",
-		decide: func(cycleIndex int, cycleStart time.Time) time.Time {
-			deadlineMutex.Lock()
-			defer deadlineMutex.Unlock()
-			if cycleIndex == 0 {
-				fixedDeadline = cycleStart.Add(500 * time.Millisecond)
-			}
-			if cycleStart.Before(fixedDeadline) {
-				return fixedDeadline
-			}
-			return time.Time{}
-		},
+		decide: fixedDeadlineUntilPassed(500*time.Millisecond, nil),
 	}
 	factStore, _, _ := startDeadlineTestRunner(t, testController)
 
@@ -502,12 +476,7 @@ func TestRunnerSameDeadlineReportedRepeatedlyWakesOnce(t *testing.T) {
 func TestRunnerDeadlineCycleWithoutChangesCommitsNothing(t *testing.T) {
 	testController := &deadlineTestController{
 		controllerName: "deadline-quiet", watchPrefix: "test/deadline/quiet/",
-		decide: func(cycleIndex int, cycleStart time.Time) time.Time {
-			if cycleIndex == 0 {
-				return cycleStart.Add(300 * time.Millisecond)
-			}
-			return time.Time{}
-		},
+		decide: deadlineAfterFirstCycle(300 * time.Millisecond),
 	}
 	factStore, _, _ := startDeadlineTestRunner(t, testController)
 
@@ -532,12 +501,7 @@ func TestRunnerDeadlineCycleWithoutChangesCommitsNothing(t *testing.T) {
 func TestRunnerShutdownStopsPendingDeadline(t *testing.T) {
 	testController := &deadlineTestController{
 		controllerName: "deadline-shutdown", watchPrefix: "test/deadline/shutdown/",
-		decide: func(cycleIndex int, cycleStart time.Time) time.Time {
-			if cycleIndex == 0 {
-				return cycleStart.Add(500 * time.Millisecond)
-			}
-			return time.Time{}
-		},
+		decide: deadlineAfterFirstCycle(500 * time.Millisecond),
 	}
 	_, cancelRunner, runDone := startDeadlineTestRunner(t, testController)
 

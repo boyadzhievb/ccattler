@@ -390,11 +390,11 @@ func newDeadlineWakeTimer(controller Controller) *deadlineWakeTimer {
 
 // pendingWake returns the channel that fires at the reported deadline, nil
 // when no wake is pending.
-func (wakeTimer *deadlineWakeTimer) pendingWake() <-chan time.Time {
-	if wakeTimer == nil {
+func (deadlineTimer *deadlineWakeTimer) pendingWake() <-chan time.Time {
+	if deadlineTimer == nil {
 		return nil
 	}
-	return wakeTimer.wakeChannel
+	return deadlineTimer.wakeChannel
 }
 
 // rearmControllerDeadline replaces the pending wake with one for the
@@ -403,31 +403,31 @@ func (wakeTimer *deadlineWakeTimer) pendingWake() <-chan time.Time {
 // keeps at most one pending wake, and a fire that landed during the cycle is
 // dropped here: the report of the cycle that just ended is the record of the
 // deadline, not the timer (Go 1.23 timers leave no stale value after Reset).
-func (wakeTimer *deadlineWakeTimer) rearmControllerDeadline() {
-	if wakeTimer == nil {
+func (deadlineTimer *deadlineWakeTimer) rearmControllerDeadline() {
+	if deadlineTimer == nil {
 		return
 	}
-	deadline := wakeTimer.deadlineController.NextReconcileDeadline()
+	deadline := deadlineTimer.deadlineController.NextReconcileDeadline()
 	if deadline.IsZero() {
-		wakeTimer.stop()
+		deadlineTimer.stop()
 		return
 	}
 	wakeDelay := max(time.Until(deadline), minimumDeadlineWakeDelay)
-	if wakeTimer.wakeTimer == nil {
-		wakeTimer.wakeTimer = time.NewTimer(wakeDelay)
+	if deadlineTimer.wakeTimer == nil {
+		deadlineTimer.wakeTimer = time.NewTimer(wakeDelay)
 	} else {
-		wakeTimer.wakeTimer.Reset(wakeDelay)
+		deadlineTimer.wakeTimer.Reset(wakeDelay)
 	}
-	wakeTimer.wakeChannel = wakeTimer.wakeTimer.C
+	deadlineTimer.wakeChannel = deadlineTimer.wakeTimer.C
 }
 
 // stop cancels the pending wake, if any.
-func (wakeTimer *deadlineWakeTimer) stop() {
-	if wakeTimer == nil || wakeTimer.wakeTimer == nil {
+func (deadlineTimer *deadlineWakeTimer) stop() {
+	if deadlineTimer == nil || deadlineTimer.wakeTimer == nil {
 		return
 	}
-	wakeTimer.wakeTimer.Stop()
-	wakeTimer.wakeChannel = nil
+	deadlineTimer.wakeTimer.Stop()
+	deadlineTimer.wakeChannel = nil
 }
 
 // runReconcileSelectLoop drives the controller's reconcile loop, waiting for

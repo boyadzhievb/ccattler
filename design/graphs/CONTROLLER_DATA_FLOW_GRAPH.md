@@ -844,5 +844,5 @@ The node agent is NOT a controller — it runs its own loop (1s ticker + watch e
 | `dropUnchangedPuts` | attemptSingleReconciliation (after enforceWriteDomain, before validateAndCapChanges; M266 D2) |
 | `forwardWatchUntilBroken` | EventProjector.watchPrefixWithReconnect (per watch; M298 D5) |
 | `forwardWatchEvents` | setupControllerWatches (goroutine per prefix) |
-| `executeReconciliationCycle` | runControllerLoop (initial), runReconcileSelectLoop (watch/resync) |
+| `executeReconciliationCycle` | runControllerLoop (initial), runReconcileSelectLoop (watch), runFullCycleAfterDrain (resync, deadline) |
 | `scanFactsForController` | attemptSingleReconciliation |

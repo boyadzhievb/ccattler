@@ -110,6 +110,15 @@ func assertNotPlaced(t *testing.T, changes []controllers.Change) {
 	}
 }
 
+// assertPlaced fails unless the changes place the instance; circumstance
+// completes the failure message.
+func assertPlaced(t *testing.T, changes []controllers.Change, instanceID string, circumstance string) {
+	t.Helper()
+	if _, placed := putValueOf(changes, types.KeyPlacementInstance(instanceID)); !placed {
+		t.Errorf("%s was not placed %s", instanceID, circumstance)
+	}
+}
+
 // assertUnplacedReason fails unless the changes put the reason for the instance.
 func assertUnplacedReason(t *testing.T, changes []controllers.Change, instanceID string, want types.UnplacedReason) {
 	t.Helper()
@@ -139,9 +148,7 @@ func TestSchedulerPlacesOnceGracePeriodHasPassed(t *testing.T) {
 		[]struct{ k, v string }{graceStartFact(graceTestStart)})
 
 	changes := reconcileAt(t, placementScheduler, &now, graceTestStart.Add(graceTestPeriod), facts)
-	if _, placed := putValueOf(changes, types.KeyPlacementInstance("web-1")); !placed {
-		t.Error("web-1 was not placed once the grace period had passed")
-	}
+	assertPlaced(t, changes, "web-1", "once the grace period had passed")
 }
 
 // TestRestartedSchedulerContinuesStoredGracePeriod: spec initial-placement, "A
@@ -157,9 +164,7 @@ func TestRestartedSchedulerContinuesStoredGracePeriod(t *testing.T) {
 	assertGraceStartNotWritten(t, heldChanges)
 
 	placedChanges := reconcileAt(t, restartedScheduler, &now, graceTestStart.Add(graceTestPeriod), facts)
-	if _, placed := putValueOf(placedChanges, types.KeyPlacementInstance("web-1")); !placed {
-		t.Error("web-1 was not placed at T + 10 s")
-	}
+	assertPlaced(t, placedChanges, "web-1", "at T + 10 s")
 }
 
 // TestSchedulerBoundsFutureOrUnreadableGraceStart: spec initial-placement, "A
@@ -186,9 +191,7 @@ func TestSchedulerBoundsFutureOrUnreadableGraceStart(t *testing.T) {
 			rewrittenFacts := combineEntries(aliveNodeFacts(2), pendingWebInstanceFacts("web-1"),
 				[]struct{ k, v string }{graceStartFact(graceTestStart)})
 			laterChanges := reconcileAt(t, placementScheduler, &now, graceTestStart.Add(graceTestPeriod), rewrittenFacts)
-			if _, placed := putValueOf(laterChanges, types.KeyPlacementInstance("web-1")); !placed {
-				t.Error("web-1 was not placed at T + 10 s after the start was rewritten")
-			}
+			assertPlaced(t, laterChanges, "web-1", "at T + 10 s after the start was rewritten")
 		})
 	}
 }
@@ -224,9 +227,7 @@ func TestSchedulerDoesNotHoldWithExistingPlacementsAndDeletesGraceStart(t *testi
 		})
 
 	changes := reconcileAt(t, placementScheduler, &now, graceTestStart.Add(time.Second), facts)
-	if _, placed := putValueOf(changes, types.KeyPlacementInstance("web-2")); !placed {
-		t.Error("web-2 was not placed in the same cycle")
-	}
+	assertPlaced(t, changes, "web-2", "in the same cycle")
 	if !hasDeleteOf(changes, types.KeyDerivedSchedulerInitialPlacementGraceStartedAt()) {
 		t.Error("the leftover grace start was not deleted")
 	}
@@ -251,9 +252,7 @@ func TestSchedulerDoesNotRestartGracePeriodAfterItEnded(t *testing.T) {
 	withNodeFacts := combineEntries(aliveNodeFacts(1), pendingWebInstanceFacts("web-1"),
 		[]struct{ k, v string }{graceStartFact(graceTestStart)})
 	placedChanges := reconcileAt(t, placementScheduler, &now, graceTestStart.Add(27*time.Second), withNodeFacts)
-	if _, placed := putValueOf(placedChanges, types.KeyPlacementInstance("web-1")); !placed {
-		t.Error("web-1 was not placed on the new node after the hold had ended")
-	}
+	assertPlaced(t, placedChanges, "web-1", "on the new node after the hold had ended")
 }
 
 // TestSchedulerStartsNewGracePeriodAfterWaitingInstancesWereGone: spec
