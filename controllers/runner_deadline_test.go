@@ -30,10 +30,6 @@ const (
 
 	// deadlineTestQuietWindow is how long a count that must stay put is watched.
 	deadlineTestQuietWindow = 2 * time.Second
-
-	// deadlineTestMinimumDelay is the least time between two deadline wakes of
-	// one controller (the runner's minimum wake delay, M330 D2).
-	deadlineTestMinimumDelay = 50 * time.Millisecond
 )
 
 // deadlineTestCycle is one recorded reconcile cycle of a test controller.
@@ -407,15 +403,15 @@ func TestRunnerPassedDeadlineIsRateLimited(t *testing.T) {
 	waitForCycles(t, testController, 1)
 	pauseFor(time.Second)
 	cycles := testController.cycleSnapshot()
-	maximumCycles := int(time.Second/deadlineTestMinimumDelay) + 1
+	maximumCycles := int(time.Second/minimumDeadlineWakeDelay) + 1
 	if len(cycles) < 5 || len(cycles) > maximumCycles {
 		t.Errorf("cycles in 1 s = %d, want between 5 and %d", len(cycles), maximumCycles)
 	}
 	for cycleIndex := 1; cycleIndex < len(cycles); cycleIndex++ {
 		gap := cycles[cycleIndex].startedAt.Sub(cycles[cycleIndex-1].startedAt)
-		if gap < deadlineTestMinimumDelay {
+		if gap < minimumDeadlineWakeDelay {
 			t.Errorf("cycles %d and %d start %v apart, want at least %v",
-				cycleIndex-1, cycleIndex, gap, deadlineTestMinimumDelay)
+				cycleIndex-1, cycleIndex, gap, minimumDeadlineWakeDelay)
 		}
 	}
 }
@@ -454,7 +450,7 @@ func TestRunnerDeadlinePassedDuringRunningCycleIsNotLost(t *testing.T) {
 	waitForCycles(t, testController, 3)
 	cycles := testController.cycleSnapshot()
 	assertGapWithin(t, "cycle after the one that ran across the deadline",
-		cycles[2].startedAt.Sub(cycles[1].endedAt), 0, deadlineTestMinimumDelay+deadlineTestTolerance)
+		cycles[2].startedAt.Sub(cycles[1].endedAt), 0, minimumDeadlineWakeDelay+deadlineTestTolerance)
 	stateMutex.Lock()
 	defer stateMutex.Unlock()
 	if len(passedInCycle) < 3 || passedInCycle[1] || !passedInCycle[2] {

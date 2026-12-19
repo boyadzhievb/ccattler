@@ -26,6 +26,12 @@ const (
 	// consecutive reconciliation cycles for a single controller.
 	defaultControllerDebounceInterval = 50 * time.Millisecond
 
+	// minimumDeadlineWakeDelay is the least time between a cycle and the
+	// deadline wake that follows it, so a controller that keeps reporting an
+	// overdue deadline gets at most one deadline cycle per 50 ms instead of a
+	// tight loop (M330 D2). It does not stop a controller from asking again.
+	minimumDeadlineWakeDelay = 50 * time.Millisecond
+
 	// defaultControllerResyncInterval is the period between forced full
 	// reconciliation cycles independent of watch events.
 	defaultControllerResyncInterval = 30 * time.Second
@@ -358,8 +364,76 @@ func (controllerRunner *Runner) forwardWatchEvents(watchCtx context.Context, wat
 	}
 }
 
+// deadlineWakeTimer is the one timer of a controller loop that wakes a
+// DeadlineController at the deadline it reported last (M330 D2). A nil
+// *deadlineWakeTimer belongs to a controller without deadlines: every method
+// then does nothing, so such a controller pays no timer and no allocation.
+type deadlineWakeTimer struct {
+	// deadlineController is the controller asked for its deadline.
+	deadlineController DeadlineController
+	// wakeTimer is the single pending wake, nil until a deadline is first armed.
+	wakeTimer *time.Timer
+	// wakeChannel is wakeTimer's channel while a wake is pending, else nil, so
+	// a select on it never fires without a deadline.
+	wakeChannel <-chan time.Time
+}
+
+// newDeadlineWakeTimer returns the timer of a controller that reports
+// deadlines, and nil for any other controller.
+func newDeadlineWakeTimer(controller Controller) *deadlineWakeTimer {
+	deadlineController, reportsDeadlines := controller.(DeadlineController)
+	if !reportsDeadlines {
+		return nil
+	}
+	return &deadlineWakeTimer{deadlineController: deadlineController}
+}
+
+// pendingWake returns the channel that fires at the reported deadline, nil
+// when no wake is pending.
+func (wakeTimer *deadlineWakeTimer) pendingWake() <-chan time.Time {
+	if wakeTimer == nil {
+		return nil
+	}
+	return wakeTimer.wakeChannel
+}
+
+// rearmControllerDeadline replaces the pending wake with one for the
+// controller's latest report: none for the zero time, else after
+// max(deadline - now, minimumDeadlineWakeDelay). Re-arming a single timer
+// keeps at most one pending wake, and a fire that landed during the cycle is
+// dropped here: the report of the cycle that just ended is the record of the
+// deadline, not the timer (Go 1.23 timers leave no stale value after Reset).
+func (wakeTimer *deadlineWakeTimer) rearmControllerDeadline() {
+	if wakeTimer == nil {
+		return
+	}
+	deadline := wakeTimer.deadlineController.NextReconcileDeadline()
+	if deadline.IsZero() {
+		wakeTimer.stop()
+		return
+	}
+	wakeDelay := max(time.Until(deadline), minimumDeadlineWakeDelay)
+	if wakeTimer.wakeTimer == nil {
+		wakeTimer.wakeTimer = time.NewTimer(wakeDelay)
+	} else {
+		wakeTimer.wakeTimer.Reset(wakeDelay)
+	}
+	wakeTimer.wakeChannel = wakeTimer.wakeTimer.C
+}
+
+// stop cancels the pending wake, if any.
+func (wakeTimer *deadlineWakeTimer) stop() {
+	if wakeTimer == nil || wakeTimer.wakeTimer == nil {
+		return
+	}
+	wakeTimer.wakeTimer.Stop()
+	wakeTimer.wakeChannel = nil
+}
+
 // runReconcileSelectLoop drives the controller's reconcile loop, waiting for
-// watch triggers or periodic resync timers. Applies debouncing between cycles.
+// watch triggers, the periodic resync timer or the controller's reported
+// deadline. Applies debouncing between cycles. After every cycle, whatever
+// started it, the deadline timer is re-armed from the controller's report.
 func (controllerRunner *Runner) runReconcileSelectLoop(ctx context.Context, controller Controller, reconcileTrigger chan struct{}, watchLost chan struct{}, watchEventBuffer *deltaBuffer) error {
 	var resyncTicker *time.Ticker
 	var resyncChannel <-chan time.Time
@@ -368,20 +442,20 @@ func (controllerRunner *Runner) runReconcileSelectLoop(ctx context.Context, cont
 		resyncChannel = resyncTicker.C
 		defer resyncTicker.Stop()
 	}
+	deadlineTimer := newDeadlineWakeTimer(controller)
+	defer deadlineTimer.stop()
 
 	for {
+		deadlineTimer.rearmControllerDeadline()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-watchLost:
 			return fmt.Errorf("watch channel closed for controller %s, restarting", controller.Name())
 		case <-resyncChannel:
-			if watchEventBuffer != nil {
-				watchEventBuffer.drain()
-			}
-			if err := controllerRunner.executeReconciliationCycle(ctx, controller, nil); err != nil {
-				logging.Default().Error("resync error", "controller", controller.Name(), "error", err.Error())
-			}
+			controllerRunner.runFullCycleAfterDrain(ctx, controller, watchEventBuffer, "resync error")
+		case <-deadlineTimer.pendingWake():
+			controllerRunner.runFullCycleAfterDrain(ctx, controller, watchEventBuffer, "deadline reconcile error")
 		case <-reconcileTrigger:
 			if controllerRunner.debounce > 0 {
 				timer := time.NewTimer(controllerRunner.debounce)
@@ -404,6 +478,18 @@ func (controllerRunner *Runner) runReconcileSelectLoop(ctx context.Context, cont
 				logging.Default().Error("reconcile error", "controller", controller.Name(), "error", err.Error())
 			}
 		}
+	}
+}
+
+// runFullCycleAfterDrain discards the buffered watch events and runs one full
+// reconciliation cycle without a delta, as a resync or a deadline wake does.
+// A cycle error is logged with errorMessage and does not stop the loop.
+func (controllerRunner *Runner) runFullCycleAfterDrain(ctx context.Context, controller Controller, watchEventBuffer *deltaBuffer, errorMessage string) {
+	if watchEventBuffer != nil {
+		watchEventBuffer.drain()
+	}
+	if err := controllerRunner.executeReconciliationCycle(ctx, controller, nil); err != nil {
+		logging.Default().Error(errorMessage, "controller", controller.Name(), "error", err.Error())
 	}
 }
 

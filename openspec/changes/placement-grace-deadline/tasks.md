@@ -135,13 +135,24 @@ Rules for every test:
     grace period is set to 1 s on the scheduler in that list.
 ## 2. Runner deadline (lead-developer)
 
-- [ ] 2.1 D2: `rearmControllerDeadline`, the per-loop timer, the `minimumDeadlineWakeDelay` constant with its
+- [x] 2.1 D2: `rearmControllerDeadline`, the per-loop timer, the `minimumDeadlineWakeDelay` constant with its
   comment, a deadline cycle run as a full cycle, and the timer stopped on shutdown. Verify: every 1.2 test passes;
   `go test -race ./controllers/ -count=1` passes.
-- [ ] 2.2 Check the unchanged path: no extra allocation or timer for controllers without the interface. Run
+  - **Done 2026-12-19 (commit: "M330: runner deadline timer"):** `deadlineWakeTimer` in controllers/runner.go with
+    `rearmControllerDeadline`, `minimumDeadlineWakeDelay` (50 ms), a deadline wake that runs a full cycle (shared
+    with the resync in `runFullCycleAfterDrain`), the timer stopped by `defer`. The group 1.2 tests now use the
+    production constant. All 10 pass: `go test ./controllers/ -run 'TestRunner.*Deadline|TestRunnerControllerWithout'
+    -count=1 -v`; under `-race`, output `/tmp/claude-1000/s/067747076047/scratchpad/m330/runner_tests_green_race.txt`; `go test -race ./controllers/ -count=1`
+    ok.
+- [x] 2.2 Check the unchanged path: no extra allocation or timer for controllers without the interface. Run
   `go test ./controllers/ -run TestRunnerControllerWithout -count=5`, and read the diff of
   `runReconcileSelectLoop`. Record both.
 
+  - **Result:** `go test ./controllers/ -run TestRunnerControllerWithout -count=5` ok. Diff of
+    `runReconcileSelectLoop`: `newDeadlineWakeTimer` returns a nil pointer for a controller without the interface
+    (one type assertion per loop start, no timer, no allocation); each method is a nil-receiver return; the select
+    gets one more case on `pendingWake()`, a nil channel for such a controller, which never fires; the resync
+    branch moved into `runFullCycleAfterDrain`, same calls and log text.
 ## 3. Scheduler hold (lead-developer)
 
 - [ ] 3.1 D3: `decideInitialPlacementHold` from the persisted start, following the table in design.md, with the
