@@ -150,8 +150,8 @@ The instance was created but not yet scheduled to a node.
 4. **Scheduler not running** — Is the server process healthy? `cca status`
 
 ```bash
-# See unplaced instances and reasons
-cca watch derived/unplaced/
+# Stream unplaced reasons as the scheduler records them (new and changed reasons only)
+cca watch derived/scheduler/unplaced/
 ```
 
 ### Stuck in `pulling`

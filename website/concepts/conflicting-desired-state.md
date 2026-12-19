@@ -57,8 +57,8 @@ fails, re-reads the record on its next cycle, and waits while the volume is atta
 
 When two requirements cannot both be satisfied, CCattler does not pick a winner silently. It keeps the facts as
 they are, makes no change that would break one of them, and records the condition that is not met. An instance
-that no node can take, for example, stays unplaced with its reason in
-`derived/scheduler/unplaced/{id}/reason`:
+that no node can take, for example, stays unplaced, and the scheduler records why in
+`derived/scheduler/unplaced/{id}/reason`. This streams the reasons as they are recorded:
 
 ```bash
 cca watch derived/scheduler/unplaced/
