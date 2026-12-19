@@ -301,7 +301,7 @@ User decisions 2026-12-19 on the scope:
   the grace deadline. The deadline is recomputed from persisted facts after a restart.
 
 **Change:** [openspec/changes/placement-grace-deadline/](openspec/changes/placement-grace-deadline/). Status:
-proposal recorded (user review 2026-12-19), not approved for implementation (tasks.md 0.2 open). Order:
+implementation approved 2026-12-19 (tasks.md 0.2), in progress. Order:
 before M329.
 
 ### Phase 329 — The Storage Demo Exits Before Postgres Is Placed (M329, demo bug)

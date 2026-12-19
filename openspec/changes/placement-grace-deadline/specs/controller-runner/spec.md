@@ -71,6 +71,14 @@ stop a controller from asking again.
   1 s divided by the minimum delay, plus one cycles
 - Test: `TestRunnerPassedDeadlineIsRateLimited`
 
+#### Scenario: A deadline that passes during a running cycle is not lost
+- **GIVEN** a controller with a deadline 300 ms after its first cycle, which evaluates the deadline at the start of
+  each cycle and then works for 200 ms, and reports the deadline again whenever it evaluated it as not yet passed
+- **WHEN** a watched change starts a cycle 200 ms after the first, so the deadline passes while that cycle runs
+- **THEN** another cycle starts within the minimum delay plus 200 ms after that cycle ends, and in it the
+  controller evaluates the deadline as passed
+- Test: `TestRunnerDeadlinePassedDuringRunningCycleIsNotLost`
+
 #### Scenario: The same deadline reported after several cycles wakes once
 - **GIVEN** a controller that reports the same deadline, 500 ms after its first cycle, after every cycle until that
   deadline has passed, and none after

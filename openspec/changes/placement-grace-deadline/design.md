@@ -78,8 +78,16 @@ added these clarifications, worked into D2, D3, the failure table and the migrat
     doesn't stop a misbehaving controller from asking again; that's a bug in the controller.
   - **One pending wake:** stopping the old timer before arming the new one means a controller never has more than
     one pending deadline wake. Reporting the same deadline after several watch-triggered cycles re-arms the same
-    single timer and adds no wake. If the timer fired while a cycle was running, the `Stop` result is checked and
-    the channel drained, so a stale fire isn't taken as a new wake.
+    single timer and adds no wake. With go.mod at Go 1.26, timer channels follow the Go 1.23 semantics: after `Stop`
+    or `Reset`, no stale value is received, so no manual drain is needed.
+  - **A deadline that passes during a cycle is not lost** (the user's acceptance condition, 2026-12-19).
+    - A fire that lands while a cycle runs is dropped by the re-arm. That's safe because the timer is always re-armed
+      from the report of the cycle that just finished.
+    - If that cycle evaluated the grace period before the deadline, it still held, so it reports the same deadline,
+      now passed. The runner arms the minimum delay, and a cycle follows about 50 ms later.
+    - If the cycle saw the deadline as passed, it acted on it and reports no deadline.
+    - So the dropped fire is never the only record of the deadline. The deadline lives in the controller's report,
+      not in the timer. `TestRunnerDeadlinePassedDuringRunningCycleIsNotLost` covers it.
   - **When the timer fires:** the loop drains the delta buffer and runs a full cycle (`deltaEvents` nil), exactly as
     on a resync. It is the same `executeReconciliationCycle`: one snapshot read, input key guards, conflict retry.
     A proposal of nothing commits nothing.
@@ -152,7 +160,7 @@ added these clarifications, worked into D2, D3, the failure table and the migrat
 
 ### D4 — Tests
 
-- **The runner,** `controllers/runner_deadline_test.go`: the nine runner tests of specs/controller-runner,
+- **The runner,** `controllers/runner_deadline_test.go`: the ten runner tests of specs/controller-runner,
   including the multi-controller test and the single-wake test, with fake `DeadlineController`s that count and
   timestamp their cycles, on the memory store, with the resync set to 1 h.
   Timings are wide enough for `-race` on CI: a tolerance of 200 ms on a 300 ms deadline. Tests assert counts only

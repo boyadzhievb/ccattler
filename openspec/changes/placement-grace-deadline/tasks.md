@@ -43,8 +43,21 @@ Rules for every test:
       `TestRunnerSameDeadlineReportedRepeatedlyWakesOnce`;
     - the placeable definition, with `TestSchedulerStartsNoHoldForInvalidRequestsOnly`;
     - design.md D2, D3, the failure table and the migration plan.
-- [ ] 0.2 The user approves the change for implementation. Record the date and the user's words. Apply starts only
+- [x] 0.2 The user approves the change for implementation. Record the date and the user's words. Apply starts only
   after this.
+  - **Approved 2026-12-19:** "**M330 implementation is approved.** ... Proceed with M330 task 0.2 and implementation
+    groups 1–6."
+  - **Confirmed in the same message:**
+    - each controller has its own deadline and timer;
+    - at most one pending wake per controller;
+    - placeable uses the existing scheduler filter;
+    - the start persists until placement and is removed when the waiting instances are deleted;
+    - the clock-skew and upgrade behaviour.
+  - **Added acceptance condition:** a deadline that passes while a watch-triggered cycle runs must not lose its
+    wake. Recorded before apply as a scenario in specs/controller-runner (under "An overdue deadline is
+    throttled"), with `TestRunnerDeadlinePassedDuringRunningCycleIsNotLost`, and in design.md D2.
+  - **Boundaries:** M330 before M329; no M329 implementation; main-session verification before the reviews; no
+    push or release implied.
 
 ## 1. Tests first, recorded failing (lead-developer)
 
