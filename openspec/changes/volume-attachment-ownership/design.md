@@ -823,6 +823,23 @@ failed review. No push or release is approved.
    shows `removeInstanceDataIfSupported` after `finishVolumeReleases`, as agent/agent.go runs them. Only the graph
    changes.
 
+### Closing run 9.7 (user decision, 2026-12-19)
+
+Run 50463160531 is a full passing run, but it starts from an empty etcd store and empty node-local volumes, so it
+cannot show D4. The user chose a manual in-place upgrade on the deploy VMs. 9.7 does not close with D4 marked "not
+shown". User's reason: "M326 specifically repairs legacy attachment ownership. We should demonstrate that repair
+against preserved real storage, not infer it from a clean deployment or unit tests alone."
+- The run's other four 9.7 results stay recorded as passed. D4 is pending real-node verification.
+- Required evidence:
+  1. Deploy `v1.118.0` with redis and write a marker into its persistent volume.
+  2. Record the volume record, instance ID, host path, node and marker.
+  3. Replace the binaries with baa76f4c without wiping etcd, containers or volume data.
+  4. Restart the agent and let normal reconciliation run.
+  5. Verify: the legacy attachment is reclaimed; the record becomes `attached` and names the new instance; the
+     original host path is kept; redis mounts the existing directory, not a new empty one; the original marker is
+     still readable; no other node claims the volume.
+- Capture the records before and after and the relevant agent logs. 9.7 closes when the upgrade succeeds.
+
 ## Noticed, not in scope
 
 - containerd `Status` maps any load error to `ErrNotFound` (containerd.go:145).

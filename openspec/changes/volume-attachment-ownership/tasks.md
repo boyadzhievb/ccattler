@@ -1076,6 +1076,27 @@ Rules for every test:
     instance, which shows the D4 reclaim without a manual store edit;
   - that no agent log line shows a refused release, hand-over or finalize that the run did not provoke.
 
+  Evidence (main session, 2026-12-19; logs under `/home/bozhan/ccattler-handoff/m326/closing-9.7/`):
+  - **Run 50463160531** on baa76f4c, workflow_dispatch, attempt 1. Run summary inputs: `RUN_KIND: full`, workloads
+    `airflow,whoami,whoami-multiport,gate-tls` (the default), `SKIP_CHECKS` empty, replay of all cases. The deploy
+    and replay steps passed, so the summary reads "This is a **full run** and it passed". **Passed.**
+  - **Volume instances running** (final cluster status in the run log): redis `17ec770717` on worker-1
+    (`redisdata`, `attached`), metadata-db `d531dc1c0b` on ctrl (`pgdata`, `attached`), whoami `a6f02938fa` on
+    worker-1 and `bb114c5c8f` on ctrl (`persistent-nfs-volume`, shared, `attached` with both attachments).
+    **Passed.**
+  - **`deploy-run:volume-survives-recreation`**, strict assertion: "before restart: redisdata is attached naming
+    909b100a2c"; "after restart: redisdata is attached naming 17ec770717", both binding
+    `/var/lib/cca/volumes/redisdata` at `/data` on worker-1, and the marker survived. **Passed.**
+  - **Agent logs:** the cca-agent journals of all three VMs since 08:04 UTC contain no volume line except the
+    startup "storage enabled" lines, so no refused release, hand-over or finalize and no reclaim retry. The
+    WARN/ERROR lines are startup probes, agent restarts (`context canceled`) and the replay's `dummy://nginx` image.
+    **Passed.**
+  - **`redisdata`'s record before and after: D4 not shown, pending real-node verification.** The item assumed an
+    in-place upgrade. `cluster_test.sh` cleans state first (it deletes `/var/lib/etcd`, every container and the
+    node-local volume data), so the 7.2 record (`available`, naming `980a6508c1`) was erased and redis `1c0220ef01`
+    created a new record at 08:07:21. User decision 2026-12-19 (design.md "Closing run 9.7"): D4 is shown by a
+    manual in-place upgrade on the deploy VMs; 9.7 closes when that succeeds. Its evidence goes below.
+
 ## Workflow follow-up
 
 - Release with `scripts/release.sh M326 <version>`. Then archive the change, syncing its specs into
