@@ -138,7 +138,7 @@ Rules for every test:
 - [x] 2.1 D2: `rearmControllerDeadline`, the per-loop timer, the `minimumDeadlineWakeDelay` constant with its
   comment, a deadline cycle run as a full cycle, and the timer stopped on shutdown. Verify: every 1.2 test passes;
   `go test -race ./controllers/ -count=1` passes.
-  - **Done 2026-12-19 (commit: "M330: runner deadline timer"):** `deadlineWakeTimer` in controllers/runner.go with
+  - **Done 2026-12-19 (commit 938f8dd4):** `deadlineWakeTimer` in controllers/runner.go with
     `rearmControllerDeadline`, `minimumDeadlineWakeDelay` (50 ms), a deadline wake that runs a full cycle (shared
     with the resync in `runFullCycleAfterDrain`), the timer stopped by `defer`. The group 1.2 tests now use the
     production constant. All 10 pass: `go test ./controllers/ -run 'TestRunner.*Deadline|TestRunnerControllerWithout'
@@ -159,7 +159,7 @@ Rules for every test:
   grace change first in the bookkeeping budget. The scan prefix is added to `Watch()`. `firstPendingSeenAt` is
   removed, and the start and expiry logs follow D3. Verify: the 1.3 tests of the hold and of the start's lifetime
   pass.
-  - **Done 2026-12-19 (commit: "M330: scheduler hold from the persisted start"):** `decideInitialPlacementHold`
+  - **Done 2026-12-19 (commit 4afda393):** `decideInitialPlacementHold`
     in scheduler/scheduler.go follows the D3 table; the grace put or delete comes first in the bookkeeping budget
     (`bookkeepingBudget = 40 - len(hold.changes)`); `Watch()` has the new prefix; `firstPendingSeenAt` is gone;
     the start and expiry logs follow D3. The new key's prefix is also added to the scheduler's write domain in
@@ -186,7 +186,7 @@ Rules for every test:
   the persisted start, the deadline and the reason, replacing "0 in tests" where it is now wrong.
   design/etcd-schema.md: the new key and its writer, and the scheduler's watch row. Verify: every function named
   exists (`grep -n "func <name>"`).
-  - **Done 2026-12-19 (commit: "M330: docs and graphs"):** Flow 42 appended to design/runtime-invariant-flows.md
+  - **Done 2026-12-19 (commit c7e978ea):** Flow 42 appended to design/runtime-invariant-flows.md
     (and a clause at the scheduler line of the unplaced reasons); design/scheduler-rebalancing.md §1 (persisted
     start, deadline, reason, "placeable", upgrade; "0 in tests" now reads "most unit tests set 0");
     design/etcd-schema.md (the key in the derived tree and the scheduler's watch row). Every function named exists:
