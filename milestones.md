@@ -264,6 +264,30 @@ User decision 2026-12-16 ("File the stale `pulling` state as a separate mileston
 milestone. M316 does not change the start order (design.md of `agent-volumes-fail-closed`). The user named M318,
 which bundle 7 already holds. To be proposed as an OpenSpec change.
 
+### Phase 330 — Instances Held by the Initial Placement Grace Period Read as a Capacity Shortage (M330, bug)
+
+Found on 2026-12-19 while reproducing M329 (main session, on 0ee1e996). Logs and the experiment diff are in that
+session's scratchpad (`m329-repro-1.txt`, `m329-exp-1.txt`, `m329-exp-2.txt`, `m329-experiment.diff`).
+- **Seen:** on a fresh cluster the scheduler holds the first placement for `initialPlacementGracePeriod` (10 s,
+  scheduler/scheduler.go:30, since M135). While it holds, it still writes `derived/scheduler/unplaced/{id}/reason`
+  for every held instance (:142), and `classifyUnplacedReason` (:1085) gives `insufficient_capacity` although the
+  nodes have room.
+- **Consequence:** the cluster autoscaler counts `insufficient_capacity` as demand and asks for one node per held
+  instance (controllers/clusterscale.go:304). In the local simulation modes, the only ones that run it today (the
+  demos and the in-memory `cca apply`; `cca server` does not, M260), it adds agentless `auto-node-N` nodes. After
+  the grace period the instances are placed on those nodes and stay `pending` forever. `cca demo-storage` (M329)
+  and `cca demo-distributed` both show it. On every cluster, the held instances' unplaced reason names a capacity
+  shortage that does not exist.
+- **Also seen, not yet verified on `cca server`:** the 10 s grace period ended only after 30 s in the demo. The
+  scheduler checks the deadline only when it reconciles. Node heartbeats are under `lease/`, which it does not
+  watch, so on a quiet cluster the next cycle is the runner's 30 s resync (controllers/runner.go:31).
+- **Wanted:** to be scoped with the user in the OpenSpec proposal. An instance held by the grace period is not
+  reported or counted as a capacity shortage, and placement starts when the grace period ends, not at the next
+  resync, or the delay is shown to be bounded and documented.
+
+User decision 2026-12-19 ("file M330 before M329"): its own product bug milestone, split out of M329 as M329's
+"Wanted" requires. To be proposed as an OpenSpec change.
+
 ### Phase 329 — The Storage Demo Exits Before Postgres Is Placed (M329, demo bug)
 
 Found on 2026-12-17 during M320's correctness review (M320 tasks.md 8.2, "Noticed, not caused by M320").
@@ -1652,7 +1676,8 @@ after bundle 11 until the user sets their priority (order confirmed by the user 
 after M323 and M324. **M326 goes right after M320** (filed 2026-12-16 by user decision: a volume bookkeeping bug next
 to M320's; the position proposed by the main session was confirmed by the user the same day). **M329 goes right
 after M326** (user decision 2026-12-17, after M320's review round 1: "File a separate demo/testbed bug milestone,
-after M326").
+after M326"). **M330 goes right before M329** (user decision 2026-12-19: "file M330 before M329", a product defect
+found while reproducing M329).
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. The table rows
@@ -1712,6 +1737,7 @@ After the bundles: M323, M324 and M325 (priority open), then M264, M302, M300, t
 | M288 — A Changed Service Command Never Reaches Running Instances | 288 | Bug fix (found in M286 task 1.1, 2026-11-30): re-applying a service with a changed `command` updated the store, but running instances kept the old command until something else restarted them. A changed command now rolls out like the other configuration changes. |
 | M245 — A Full Per-Node Service Reads as a Capacity Shortage | 245 | Bug fix (found in M241): when every matching node already ran a per-node service, the scheduler reported `insufficient_capacity`, so the cluster-scale controller asked for a node and rollout reasons named a capacity stall that did not exist. This case now has its own reason, which cluster scaling ignores. |
 | M247 — Drain Ignores the Budget of Per-Node Services | 247 | Bug fix (found in M241): a drain read the configured count, which is 0 for per-node services, so their `max_unavailable` never limited a drain. |
+| M330 — Instances Held by the Initial Placement Grace Period Read as a Capacity Shortage | 330 | Bug fix (found 2026-12-19 while reproducing M329): during the scheduler's 10 s initial placement grace period, every held instance was recorded as unplaced for `insufficient_capacity` although the nodes had room. The simulated cluster autoscaler in the demos and the in-memory `cca apply` added an agentless node per held instance, and the instances were then placed on those nodes and never started. The held instances no longer read as a capacity shortage. |
 | M261 — Error Status and Unplaced Reason Shown Wrongly | 261 | Bug fix (found in the M243 testbed run, 2026-11-23): an apply refused for a schema error answered HTTP 403 (forbidden) instead of a bad-request status, and `cca status`, `cca describe service` and `cca get instances` showed no reason for instances the scheduler could not place. Schema errors now answer 400 or 422, and the unplaced reason (for example `insufficient_capacity`) is shown. |
 | M318 — Node Status Shows Every Node Empty | 318 | Bug fix (found 2026-12-14 during M312): `cca status`, `cca describe node` and `cca get nodes` showed every node with all its CPU and memory free, because the stored available values were written once at registration and never updated; placement was not affected. Each node now shows its real use. |
 | M256 — Zone-Spread Placement Picks the Wrong Node | 256 | Bug fix (found in the data-structures review, 2026-11-23): with zone spread, the scheduler took the first node of an allowed zone in the heap's internal order instead of the least-loaded one, and when the allowed zones were full it placed the instance in a zone already over its skew. It now picks the least-loaded node in the allowed zones and otherwise leaves the instance unplaced. |
