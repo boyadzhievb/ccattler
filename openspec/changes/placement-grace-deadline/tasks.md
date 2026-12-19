@@ -1,0 +1,143 @@
+# Tasks
+
+Milestone M330. See proposal.md.
+- **Requirements:** specs/initial-placement/spec.md and specs/controller-runner/spec.md.
+- **Decisions:** design.md D1–D4. D1 and D2 are the user's decisions of 2026-12-19.
+- **Base commit:** the commit that adds this change.
+- **Evidence:** each ticked task records its evidence under its checkbox: command and result, commit, or run ID.
+
+Who does what (CLAUDE.md):
+- **The `lead-developer` subagent** (Sonnet, effort medium) implements groups 1–4 with `openspec-apply-change`.
+- **The main session:** writes the records (group 0), verifies after each hand-back (group 5), runs the closing
+  checks (group 6), and handles the reviews and the release.
+- **The user** pushes and dispatches the Deploy Testbed run.
+
+Rules for every test:
+- **Inside the wait:** every assertion on a fact or a count that changes over time is inside the `waitFor` that checks
+  it. Counts that must stay put are checked after a stated quiet window.
+- **The grace period stays on:** no new test sets the grace period to zero.
+- **No rerun until green:** a timing test that fails and passes without a code change is recorded as a test bug.
+
+## 0. Records (main session, before apply)
+
+- [x] 0.1 milestones.md, Phase 330: link `openspec/changes/placement-grace-deadline/`, the status (proposal in
+  review, not approved for implementation), and the user's decisions D1 and D2 of 2026-12-19. Verify:
+  `grep -n "placement-grace-deadline" milestones.md` finds the link; `openspec validate placement-grace-deadline
+  --strict` passes.
+  - **Done 2026-12-19:** milestones.md Phase 330 links the change; `openspec validate placement-grace-deadline
+    --strict` reports "Change 'placement-grace-deadline' is valid".
+  - **The user's review, 2026-12-19:** "Approved for local commit ... Keep task 0.2 open. This approval is for the
+    proposal and milestone documentation only, **not implementation**."
+  - **What the review approved, with conditions:**
+    - placeable instances only, defined as valid, readable and evaluable requirements;
+    - the expired start kept until the first placement, and cleaned up when the waiting instances are deleted;
+    - only the start time persisted;
+    - the 50 ms throttle, with tests for no tight loop, no duplicate wake, and the minimum interval;
+    - clock skew in both directions, documented;
+    - the upgrade as a one-time compatibility case.
+  - **Clarification required before the commit:** D2's semantics across controllers, with a multi-controller test.
+  - **Worked into the change before the commit:**
+    - the spec requirement "Each controller has one registered deadline", with
+      `TestRunnerKeepsEachControllerDeadlineSeparately`;
+    - "An overdue deadline is throttled, and wakes are not queued twice", with
+      `TestRunnerSameDeadlineReportedRepeatedlyWakesOnce`;
+    - the placeable definition, with `TestSchedulerStartsNoHoldForInvalidRequestsOnly`;
+    - design.md D2, D3, the failure table and the migration plan.
+- [ ] 0.2 The user approves the change for implementation. Record the date and the user's words. Apply starts only
+  after this.
+
+## 1. Tests first, recorded failing (lead-developer)
+
+- [ ] 1.1 Scaffolding without behaviour change, so the group 1 tests compile on the base:
+  - the `DeadlineController` interface (design.md D2), which the runner does not use yet;
+  - `types.UnplacedInitialPlacementGracePeriod`, the new key function and scan prefix (D1, D3), unused by the
+    scheduler;
+  - `Scheduler.NextReconcileDeadline()` returning the zero time;
+  - `currentRebalanceTime` renamed `currentSchedulerTime`.
+
+  Verify: `go build ./...` passes, and `go test ./scheduler/ ./controllers/ -count=1` passes unchanged.
+- [ ] 1.2 Runner tests in `controllers/runner_deadline_test.go`, one per scenario in specs/controller-runner.
+  Record each on the 1.1 commit: it fails on an assertion (not a build error), with its first failing assertion.
+  Or it passes, with the reason; `TestRunnerControllerWithoutDeadlinesRunsOnlyOnEventsAndResync` is expected to
+  pass, as a guard. Verify: `go test ./controllers/ -run 'TestRunner.*Deadline|TestRunnerControllerWithout' -count=1
+  -v`, with the output saved and its path recorded.
+- [ ] 1.3 Scheduler tests in `scheduler/initial_placement_test.go` and `scheduler/initial_placement_runner_test.go`,
+  and `TestClusterAutoscaleIgnoresGracePeriodReason` in clusterscale_test.go, one per scenario in
+  specs/initial-placement. Record each as in 1.2. The cluster-scaling test is expected to pass, as a guard. Verify:
+  the saved `-v` output.
+- [ ] 1.4 `TestSimulatedClusterAddsNoNodesDuringGracePeriod` in `cmd/cca/simulated_cluster_grace_test.go` (design.md
+  D4). Record it failing on the base with `auto-node-*` facts written. Verify: the saved `-v` output.
+
+## 2. Runner deadline (lead-developer)
+
+- [ ] 2.1 D2: `rearmControllerDeadline`, the per-loop timer, the `minimumDeadlineWakeDelay` constant with its
+  comment, a deadline cycle run as a full cycle, and the timer stopped on shutdown. Verify: every 1.2 test passes;
+  `go test -race ./controllers/ -count=1` passes.
+- [ ] 2.2 Check the unchanged path: no extra allocation or timer for controllers without the interface. Run
+  `go test ./controllers/ -run TestRunnerControllerWithout -count=5`, and read the diff of
+  `runReconcileSelectLoop`. Record both.
+
+## 3. Scheduler hold (lead-developer)
+
+- [ ] 3.1 D3: `decideInitialPlacementHold` from the persisted start, following the table in design.md, with the
+  grace change first in the bookkeeping budget. The scan prefix is added to `Watch()`. `firstPendingSeenAt` is
+  removed, and the start and expiry logs follow D3. Verify: the 1.3 tests of the hold and of the start's lifetime
+  pass.
+- [ ] 3.2 D1: the `holding` input to `emitUnplacedDemandFacts` and `classifyUnplacedReason`, in the order of D1.
+  Verify: the 1.3 reason tests pass.
+- [ ] 3.3 The deadline report: `NextReconcileDeadline` returns the deadline of the last cycle. Verify: the two
+  runner-and-scheduler tests and `TestSimulatedClusterAddsNoNodesDuringGracePeriod` pass;
+  `go test -race ./scheduler/ ./controllers/ ./cmd/cca/ -count=1` passes.
+
+## 4. Documentation and graphs (lead-developer)
+
+- [ ] 4.1 Flow 42 in design/runtime-invariant-flows.md (design.md "Flow"). In design/scheduler-rebalancing.md §1:
+  the persisted start, the deadline and the reason, replacing "0 in tests" where it is now wrong.
+  design/etcd-schema.md: the new key and its writer, and the scheduler's watch row. Verify: every function named
+  exists (`grep -n "func <name>"`).
+- [ ] 4.2 SCHEDULING_GRAPH.md (the hold tree, the classification order, the watch prefixes) and
+  CONTROLLER_DATA_FLOW_GRAPH.md §1 (the deadline timer, the constant table, and the `min_healthy_time` note). Verify:
+  the line numbers cited match the code at the closing commit.
+- [ ] 4.3 Lists of unplaced reasons: design/milestones/m78-capacity-state-machine.md is history, so leave it. Update
+  any current doc that lists the reasons; record which files were checked.
+
+## 5. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
+
+- [ ] 5.1 The main session itself:
+  - runs `go test -race ./controllers/ ./scheduler/ ./cmd/cca/ -count=1`, gofmt and golangci-lint, rather than
+    relying on the report;
+  - reads the implementation against every requirement and scenario in both specs, and against D1–D4, the failure
+    table and the budget section;
+  - looks for reachable cases the spec or tests missed, at least:
+    - a watch-loss restart of the controller loop with a deadline pending;
+    - a conflict retry in the deadline cycle;
+    - an HA leader change during a hold;
+    - a hold whose only pending services have unreadable requests;
+    - the timer firing during the debounce of a watch trigger;
+    - the timer firing while a cycle runs: a stale fire must not become a second wake;
+    - two controllers with deadlines: one controller's report or wake must not touch the other's;
+  - records its findings here, each fixed or rejected with one line of reasoning.
+
+## 6. Closing checks
+
+- [ ] 6.1 Lint and unit tests: `gofmt -l` prints nothing; `golangci-lint run ./...` and `golangci-lint run
+  --build-tags etcd_integration ./...` report 0 issues; `go test ./... -count=1` and
+  `go test -race -short -tags etcd_integration ./... -count=1` pass (the tag needs `ETCD_BIN`). `openspec validate
+  placement-grace-deadline --strict` passes. Record the commit and the results.
+- [ ] 6.2 Manual run: `cca demo-distributed`, built from the closing commit and run until its instances are
+  `running`, writes no `auto-node-*`. Record the output path and the count of `auto-node` lines, which must be 0.
+- [ ] 6.3 Independent review: `code-reviewer` (Opus, effort high) reviews the milestone diff against both specs, the
+  design and this checklist. It runs the group 1 tests on the base commit and confirms that the ones recorded failing
+  fail there. Then comes the patterns review against design/Anti-pattern.md and its references. `security-audit`
+  is not required: nothing in this change touches auth, secrets, enrollment or the network. At most two rounds;
+  after each round the main session stops and waits for the user's go. Each finding is recorded as fixed or
+  rejected, with one line of reasoning.
+- [ ] 6.4 A full Deploy Testbed run (the job summary says `full run`) on the closing commit, dispatched by the user.
+  Record the run ID and the result. From `cca-deploy-ctrl`'s `cca-server` journal of that run, record the
+  "initial placement grace period started" and "grace period expired" lines. The expiry must come within 1 s of
+  start + 10 s.
+
+## Workflow follow-up
+
+- Release with `scripts/release.sh M330 <version>`, or bundled with M329 if the user decides so, then archive this
+  change with its specs synced.

@@ -281,12 +281,28 @@ session's scratchpad (`m329-repro-1.txt`, `m329-exp-1.txt`, `m329-exp-2.txt`, `m
 - **Also seen, not yet verified on `cca server`:** the 10 s grace period ended only after 30 s in the demo. The
   scheduler checks the deadline only when it reconciles. Node heartbeats are under `lease/`, which it does not
   watch, so on a quiet cluster the next cycle is the runner's 30 s resync (controllers/runner.go:31).
+  - **Checked on `cca server` on 2026-12-19** (deploy cluster, `cca-deploy-ctrl` journal of today's run): the grace
+    period started at 09:12:14.572 with 1 pending instance and ended at 09:12:24.588 with 6, so 10.016 s. Something
+    in the scheduler's watched prefixes woke it 16 ms after the deadline. I have not found what that was:
+    `workload_count` puts are skipped when unchanged, and lease writes are not watched. So the 30 s delay is not
+    what happens on every cluster. It happens when nothing the scheduler watches changes after the grace period
+    starts, as in the demo. One sample only.
 - **Wanted:** to be scoped with the user in the OpenSpec proposal. An instance held by the grace period is not
   reported or counted as a capacity shortage, and placement starts when the grace period ends, not at the next
   resync, or the delay is shown to be bounded and documented.
 
 User decision 2026-12-19 ("file M330 before M329"): its own product bug milestone, split out of M329 as M329's
 "Wanted" requires. To be proposed as an OpenSpec change.
+
+User decisions 2026-12-19 on the scope:
+- **D1, option A:** a new unplaced reason, `initial_placement_grace_period`, also when no node is alive. The
+  autoscaler doesn't count it.
+- **D2, option A:** a controller can tell the runner when it needs its next cycle, and the scheduler uses that for
+  the grace deadline. The deadline is recomputed from persisted facts after a restart.
+
+**Change:** [openspec/changes/placement-grace-deadline/](openspec/changes/placement-grace-deadline/). Status:
+proposal recorded (user review 2026-12-19), not approved for implementation (tasks.md 0.2 open). Order:
+before M329.
 
 ### Phase 329 — The Storage Demo Exits Before Postgres Is Placed (M329, demo bug)
 
