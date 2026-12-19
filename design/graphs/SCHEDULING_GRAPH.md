@@ -533,8 +533,8 @@ RemoveNode(nodeID)                                               [cache.go:94]
 |---|---|---|
 | `placement/instance/{id}` | nodeID | `placeBatchedInstances` :1366, `placeOneGroup` :2257, `buildRebalanceMoveChanges` :911 |
 | `placement/node/{nodeID}/{id}` | "" | `placeBatchedInstances` :1367, `placeOneGroup` :2258, `buildRebalanceMoveChanges` :913 |
-| `derived/scheduler/unplaced/{id}/reason` | reason string (incl. `invalid_resource_request` and `initial_placement_grace_period`, M330) | `buildUnplacedFactChanges` :1162 (put only while the instance waits and the stored value differs; the filter is `emitUnplacedDemandFacts` :1022 over `selectInstancesWaitingForPlacement` :1008, 3g.1, M262; at most 40 unplaced changes per cycle with the deletes, D4) |
-| `derived/scheduler/unplaced/{id}/requirements` | JSON | `buildUnplacedFactChanges` :1162 (put only while the instance waits and the stored value differs; the filter is `emitUnplacedDemandFacts` :1022 over `selectInstancesWaitingForPlacement` :1008, 3g.1, M262; at most 40 unplaced changes per cycle with the deletes, D4) |
+| `derived/scheduler/unplaced/{id}/reason` | reason string (incl. `invalid_resource_request` and `initial_placement_grace_period`, M330) | `buildUnplacedFactChanges` :1238 (put only while the instance waits and the stored value differs; the filter is `emitUnplacedDemandFacts` :1091 over `selectInstancesWaitingForPlacement` :1077, 3g.1, M262; at most 40 unplaced changes per cycle with the deletes, D4) |
+| `derived/scheduler/unplaced/{id}/requirements` | JSON | `buildUnplacedFactChanges` :1238 (put only while the instance waits and the stored value differs; the filter is `emitUnplacedDemandFacts` :1091 over `selectInstancesWaitingForPlacement` :1077, 3g.1, M262; at most 40 unplaced changes per cycle with the deletes, D4) |
 | `derived/scheduler/invalid_resource_request/{svc}` | `{key}={value}` of the unreadable request | `buildInvalidResourceRequestChanges` resource_requests.go:96; read by `/api/status` → `cca status` "Resources:" line (M243 D5) |
 | `derived/scheduler/initial_placement_grace/started_at` | Unix milliseconds | `decideInitialPlacementHold` :229 (when missing, unreadable or in the future while a hold applies; first in the bookkeeping budget, M330 D3) |
 | `derived/instance/{id}/controller_stopped` | "true" | `attemptPreemptions` :329 (only a victim whose stop makes room, D12) |
@@ -594,12 +594,12 @@ RemoveNode(nodeID)                                               [cache.go:94]
 | `newPreemptionReservations` | scheduler.go:345 | attemptPreemptions |
 | `preemptionReservations.reserve` | scheduler.go:359 | attemptPreemptions (the only writer of reservations, P-N3) |
 | `allowedPreemptionNodes` | scheduler.go:421 | findPreemptionVictim (same node set as placement, review round 2 I1) |
-| `selectInstancesWaitingForPlacement` | scheduler.go:1008 | Reconcile (waiting set, input of emitUnplacedDemandFacts and cleanupStaleUnplacedFacts, M262 D1) |
-| `emitUnplacedDemandFacts` | scheduler.go:1022 | Reconcile |
-| `extractStoredUnplacedValues` | scheduler.go:1055 | Reconcile (input of emitUnplacedDemandFacts: unchanged unplaced facts are not re-put, 3g.1) |
-| `classifyUnplacedReason` | scheduler.go:1077 | emitUnplacedDemandFacts (invalid request checked first) |
-| `countConstraintMatchingNodes` | scheduler.go:1110 | classifyUnplacedReason |
-| `buildUnplacedFactChanges` | scheduler.go:1162 | emitUnplacedDemandFacts |
+| `selectInstancesWaitingForPlacement` | scheduler.go:1077 | Reconcile (waiting set, input of emitUnplacedDemandFacts and cleanupStaleUnplacedFacts, M262 D1) |
+| `emitUnplacedDemandFacts` | scheduler.go:1091 | Reconcile |
+| `extractStoredUnplacedValues` | scheduler.go:1125 | Reconcile (input of emitUnplacedDemandFacts: unchanged unplaced facts are not re-put, 3g.1) |
+| `classifyUnplacedReason` | scheduler.go:1149 | emitUnplacedDemandFacts (invalid request first, then the hold reason, M330) |
+| `countConstraintMatchingNodes` | scheduler.go:1186 | classifyUnplacedReason |
+| `buildUnplacedFactChanges` | scheduler.go:1238 | emitUnplacedDemandFacts |
 | `buildUnplacedRequirements` | scheduler.go:1183 | buildUnplacedFactChanges |
 | `cleanupStaleUnplacedFacts` | scheduler.go:1207 | Reconcile |
 | `extractExistingUnplacedInstanceIDs` | scheduler.go:1230 | cleanupStaleUnplacedFacts |
