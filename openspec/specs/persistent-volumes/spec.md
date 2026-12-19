@@ -53,6 +53,8 @@ and a declared volume SHALL never be left out of the container.
 - **WHEN** a marker file is written into `/data` and the user runs `cca restart` on the instance
 - **THEN** before and after the restart, the container's `/data` is a bind mount whose source is the volume's
   recorded host path; afterwards a different container runs the service, and it reads the marker back
+- **AND** after the restart, the volume's record says `attached`, on the replacement's node, and names the
+  replacement instance
 - Check: `deploy-run:volume-survives-recreation`
 
 #### Scenario: The restart of an exited container is refused
@@ -218,3 +220,23 @@ After enrolment, `cca join` SHALL print, below the agent command it prints, a no
 - **WHEN** `cca join` enrols a node
 - **THEN** its output names `--storage-backend` and `--storage-dir` after the agent start command
 - Test: `TestJoinOutputNamesStorageFlags`
+
+### Requirement: An exclusive volume belongs to one node, and every instance on that node may mount it
+An exclusive volume SHALL be attached to at most one node at a time. Every instance placed on that node whose service
+declares the volume MAY mount it, at the same host path, including an instance and its replacement during
+start-new-then-stop-old. The record's instance is bookkeeping of the claim, not a per-instance lock.
+
+#### Scenario: Two instances on the same node
+- **GIVEN** an exclusive local volume V, and instances A and B on node N whose services declare V
+- **WHEN** N's agent reconciles both
+- **THEN** both containers are started, and both specs mount V's recorded host path
+- **AND** the record says `attached`, node N, naming one of them
+- Test: `TestAgentTwoInstancesOnOneNodeMountExclusiveVolume`
+
+#### Scenario: Two nodes
+- **GIVEN** a network-backed exclusive volume (the simulator provider), and instances that declare it placed on
+  nodes N and M
+- **WHEN** both agents reconcile, in either order and concurrently
+- **THEN** exactly one node attaches and starts its instance; the other writes nothing to the record, starts
+  nothing, and its reason names the first node
+- Test: `TestAgentExclusiveVolumeAttachesOnOneNodeOnly`

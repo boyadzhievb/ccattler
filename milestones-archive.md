@@ -3094,6 +3094,99 @@ implementation"):
   - E2E did not run: every file changed since 9a3367ac is in its ignored paths. Its last run, 50039223232 on
     9a3367ac, passed.
 
+### Phase 326 — A Restarted Instance Leaves Its Volume Marked Available While In Use (M326, bug)
+
+Found on 2026-12-16 by M316's new check `deploy-run:volume-survives-recreation`, on the deploy cluster (an older
+`dev` build; the code paths are unchanged on master). Evidence: M316 tasks.md 8.3.2, log
+`/home/bozhan/ccattler-handoff/m316/volume-check-run2.log`.
+- **Seen:** `cca restart` on airflow's `redis` instance (exclusive local volume `redisdata`). The replacement
+  `b4bdb5a1c1` started on the same node, with `/data` bound to the volume's host path and the data intact. But
+  `cca get volumes` then showed `redisdata` with state `available`, still naming the stopped instance `20868ddb18`.
+- **Cause, from the worker's agent log and the code:**
+  - The replacement started first (19:58:46.433). The volume was still recorded as attached to this node with a host
+    path, so the agent skipped the attach (agent/agent.go:1955–1959), and the record kept the old instance.
+  - About 0.4 s later the old container's removal ran `detachVolumesForInstance` (agent/agent.go:2136, called at
+    :1113). For an exclusive volume it detaches and writes state `available`, without checking whether another
+    instance on the node still uses the volume.
+- **Who is affected:** any restart or rollout of an instance with an exclusive volume whose replacement lands on the
+  same node before the old one is removed. Start-new-then-stop-old does this by design.
+- **Impact:**
+  - `cca get volumes` misreports an in-use volume as available and names a stopped instance.
+  - Unverified, inferred from the code and not tested (record it as verified only after a test shows it): a volume
+    recorded as available can be attached by a second instance on the same node, so two containers would write to
+    one exclusive volume.
+- **Timing-dependent (M316 run 3, same day):** the record came out correct, `attached` with the new instance
+  `310e7a282f`. It was still `available` from run 2, so the new instance really attached it. Then the old instance's
+  detach stopped early ("failed to look up service for volume detach … key not found") and wrote nothing. Starting
+  from a correct `attached` record, the attach is skipped again and the record keeps the old instance.
+- **Not M316's:** the attach skip and the detach are both at base 4bdd4350, and M316 changed neither for this case.
+- **Wanted:**
+  - After a replacement, the record names the running instance and keeps the state `attached`.
+  - The detach of a stopped instance leaves a volume alone while another instance on the node still uses it.
+  - A regression test reproduces the order (replacement starts, then the old instance is removed) and asserts the
+    record.
+  - An interrupted or skipped attach cannot leave stale instance ownership.
+  - The deploy check gets back its strict part: the record names the new instance.
+  - The second-instance attach is tested, not only inferred from the code (user decision 2026-12-16).
+
+User decision 2026-12-16 ("File M326 and change the check to look up by volume name"): its own milestone. M316's
+check looks the volume up by name until M326 restores the instance match. To be proposed as an OpenSpec change.
+Queue position right after M320 confirmed by the user the same day ("M326 immediately after M320 is approved; the
+rest of the queue remains unchanged").
+
+Change: [`volume-attachment-ownership`](openspec/changes/archive/2026-12-19-volume-attachment-ownership/), with the
+checklist in its `tasks.md`. Implementation approved by the user on 2026-12-17 ("Approved. You can proceed with M326
+implementation as proposed"), with six review conditions, recorded in design.md.
+
+User decisions 2026-12-17, approving the proposal ("Approved for OpenSpec proposal. All six decisions are approved"):
+- **D1:** a starting instance claims an attachment on its node through M320's transaction. It compares the full
+  record and checks the instance's placement. After a conflict it retries from a fresh read.
+- **D2:** a stopping instance releases only its own attachment on its node, and hands it to another instance on the
+  node that declares it. The volume is never available to another node while the provider attachment is active:
+  release (`detaching`), provider detach, then a conditional final write. A crash or a failed detach leaves a
+  recoverable record. The hand-over is guarded by the target's placement and volume declaration too.
+- **D3:** the volumes to release are found from the volume records, not `observed/instance/{id}/service`. A read
+  failure stops the teardown.
+- **D4:** old records are repaired on upgrade by the instance placed with the data, with the same transaction. It
+  never claims a record of another node, never creates an empty directory as proof of data, and keeps M320's home
+  node.
+- **D5:** a release clears the instance and keeps the node, host path and home node.
+- **D6:** exclusive means one node; every instance on that node may mount the volume. Both sides are tested.
+- **Supersession:** M320's unconditional detach is superseded through this change's REMOVED requirement. The
+  archived M320 change is not edited.
+
+Review of the partial proposal, 2026-12-17 ("All four decisions made while writing the specifications are
+acceptable"):
+- a volume's first provisioning may create its directory; recovery never does;
+- `detaching` is shown by `cca get volumes`, and agents of the previous release wait on it, as tests show;
+- graph and flow updates are made during apply;
+- `types.WriteObservedVolume` moves to test support, keeping the record format, with no duplicated serialization, no
+  import cycle and no production API added for tests.
+
+Closing record:
+- **Recorded during apply:** the main session's check of the hand-back found F1 (a refused finalize stays pending)
+  and G1 (a stale record with no consumer is left alone), and seven unrecorded choices. The user approved all of
+  them on 2026-12-17 as one rework round (design.md "Recorded during apply").
+- **Reviews:** Opus, effort high. `security-audit` was not required: no auth, secrets, enrollment or network-facing
+  change. Codex hit its usage limit each time; the user decided on 2026-12-17 that it is not rerun.
+  - Correctness (9.2): `code-reviewer` approved with no finding, in round 1 and its follow-up.
+  - Patterns (9.3): round 1 requested changes: a pending shared-volume entry was never pruned (Medium), the untagged
+    `types/volumetest` against the test-harness exception, and a CALL_GRAPH order slip (Low). The user approved one
+    rework, with option (a) for the package (allowed untagged, with a guard test that release builds exclude it).
+    Round 2 approved: all three resolved.
+- **Specs:** `volume-attachment` gains 10 requirements and drops "A detach is saved in one unconditional write"
+  (superseded, D2); its node-local attach requirement waits for a missing directory. `persistent-volumes` gains
+  "An exclusive volume belongs to one node, and every instance on that node may mount it", and its recreation
+  scenario asserts the record names the replacement. 27 of 27 specs pass strict validation.
+- **Closing run:** Deploy Testbed 50463160531 (full run on baa76f4c): volume instances `running`,
+  `deploy-run:volume-survives-recreation` passed with the strict assertion, no refused release, hand-over or
+  finalize in the agents' journals.
+- **D4 on preserved storage:** a manual in-place upgrade v1.118.0-beta → baa76f4c on the deploy VMs, 2026-12-19. The
+  legacy record (`available`, naming the stopped instance) became `attached`, naming the running redis; same
+  directory (inode unchanged), marker readable, no other node claims it. The start path claimed it, because the
+  agent stops its containers on a graceful stop; the running-instance reclaim is covered by unit tests.
+- **Release:** v1.119.0-beta, tag on d9a5ce49.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
