@@ -212,6 +212,14 @@ func KeyDerivedSchedulerRebalanced(instanceID string) string {
 	return ScanDerivedSchedulerRebalanced + instanceID
 }
 
+// KeyDerivedSchedulerInitialPlacementGraceStartedAt returns the store path of
+// the Unix-millisecond time the scheduler started holding the first placement
+// of the cluster (M330 D3).
+// Path: derived/scheduler/initial_placement_grace/started_at
+func KeyDerivedSchedulerInitialPlacementGraceStartedAt() string {
+	return ScanDerivedSchedulerInitialPlacementGrace + "started_at"
+}
+
 // KeyDerivedSchedulerInvalidResourceRequest returns the store path the
 // scheduler writes for a service whose stored request it cannot parse; the
 // value is "{key}={value}" of the unreadable fact (M243 D5).

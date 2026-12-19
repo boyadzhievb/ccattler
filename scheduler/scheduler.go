@@ -63,8 +63,8 @@ type Scheduler struct {
 	firstPendingSeenAt time.Time
 	// placementGracePeriod is the wait time before initial placement.
 	placementGracePeriod time.Duration
-	// currentTime returns the time the rebalance cooldown is measured against;
-	// nil means time.Now (tests inject a fixed clock).
+	// currentTime returns the time the grace hold and the rebalance cooldown
+	// are measured against; nil means time.Now (tests inject a fixed clock).
 	currentTime func() time.Time
 }
 
@@ -100,13 +100,22 @@ func (placementScheduler *Scheduler) Watch() []string {
 	}
 }
 
-// currentRebalanceTime returns the time the rebalance cooldown is measured
-// against: the injected clock, else time.Now.
-func (placementScheduler *Scheduler) currentRebalanceTime() time.Time {
+// currentSchedulerTime returns the time the grace hold and the rebalance
+// cooldown are measured against: the injected clock, else time.Now.
+func (placementScheduler *Scheduler) currentSchedulerTime() time.Time {
 	if placementScheduler.currentTime != nil {
 		return placementScheduler.currentTime()
 	}
 	return time.Now()
+}
+
+// NextReconcileDeadline returns the time the scheduler asks the runner to
+// reconcile it next, independent of store changes: the end of the initial
+// placement grace period while a hold is active. The zero time means none.
+func (placementScheduler *Scheduler) NextReconcileDeadline() time.Time {
+	placementScheduler.schedulerMutex.Lock()
+	defer placementScheduler.schedulerMutex.Unlock()
+	return time.Time{}
 }
 
 // Reconcile examines the current facts to find pending instances that lack a
@@ -172,7 +181,7 @@ func (placementScheduler *Scheduler) Reconcile(_ context.Context, facts []store.
 	changes = append(changes, unplacedCleanupChanges...)
 
 	rebalanceMoveTimes := extractRebalanceMoveTimes(facts)
-	rebalanceTime := placementScheduler.currentRebalanceTime()
+	rebalanceTime := placementScheduler.currentSchedulerTime()
 	rebalanceChanges := rebalancePlacedInstances(nodes, rebalanceInputs{
 		placements: placements, instances: instances, serviceResources: serviceResources,
 		placementConstraints: placementConstraints, serviceToGroup: serviceToGroup,

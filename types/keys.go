@@ -189,4 +189,8 @@ const (
 	// ScanDerivedSchedulerRebalanced scans the scheduler's last rebalance move
 	// time per instance, the anti-flap cooldown (M267 D4).
 	ScanDerivedSchedulerRebalanced = PrefixDerived + "/scheduler/rebalanced/"
+
+	// ScanDerivedSchedulerInitialPlacementGrace scans the scheduler's persisted
+	// start of the initial placement grace period (M330 D3).
+	ScanDerivedSchedulerInitialPlacementGrace = PrefixDerived + "/scheduler/initial_placement_grace/"
 )

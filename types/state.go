@@ -373,6 +373,11 @@ const (
 	// request cannot be parsed, so its size is unknown and it is not placed
 	// (M243 D5). Cluster scaling does not count it as demand for a node.
 	UnplacedInvalidResourceRequest UnplacedReason = "invalid_resource_request"
+
+	// UnplacedInitialPlacementGracePeriod means the scheduler holds the first
+	// placement of a cluster so agents can register (M330 D1). It is not a
+	// capacity shortage: cluster scaling does not count it as demand.
+	UnplacedInitialPlacementGracePeriod UnplacedReason = "initial_placement_grace_period"
 )
 
 // RolloutState is the state of a service's image rollout, stored in

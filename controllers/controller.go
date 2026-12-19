@@ -10,6 +10,7 @@ package controllers
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/boyadzhievb/ccattler/store"
 )
@@ -87,4 +88,18 @@ type DeltaController interface {
 // duplicate external calls on CAS retry.
 type PostCommitController interface {
 	ExecutePostCommitOperations(ctx context.Context) error
+}
+
+// DeadlineController is an optional interface for controllers whose decisions
+// depend on the passage of time. After every reconciliation cycle the runner
+// asks for the controller's next deadline and runs a full cycle of that
+// controller at that time, without a store change (M330 D2). The zero time
+// means no deadline, and each report replaces the controller's previous one.
+type DeadlineController interface {
+	Controller
+
+	// NextReconcileDeadline returns the deadline computed by the controller's
+	// last cycle, or the zero time when it has none. It must be safe to call
+	// from the runner's goroutine after a cycle.
+	NextReconcileDeadline() time.Time
 }
