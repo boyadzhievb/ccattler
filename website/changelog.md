@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.118.0-beta <Badge type="tip" text="latest" /> {#v1-118-0-beta}
+## v1.119.0-beta <Badge type="tip" text="latest" /> {#v1-119-0-beta}
+
+**2026-12-19** — A Restarted Instance Leaves Its Volume Marked Available While In Use.
+
+- **A Restarted Instance Leaves Its Volume Marked Available While In Use** (M326) — Bug fix (found 2026-12-16 by M316's volume recreation check): after `cca restart` or a rollout of an instance with an exclusive volume, when the replacement started on the same node before the old instance was removed, removing the old instance marked the volume `available`. `cca get volumes` then showed an in-use volume as available and named the stopped instance. The volume now stays attached to the running instance.
+
+---
+
+## v1.118.0-beta {#v1-118-0-beta}
 
 **2026-12-17** — A Volume Recorded as Attached to No Node Is Never Usable Again.
 

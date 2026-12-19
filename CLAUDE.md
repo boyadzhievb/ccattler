@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M320 — A Volume Recorded as Attached to No Node Is Never Usable Again (v1.118.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M326 — A Restarted Instance Leaves Its Volume Marked Available While In Use (v1.119.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 
