@@ -453,3 +453,25 @@ func TestClusterAutoscaleIgnoresUnplacedFactsOfInstancesNotWaiting(t *testing.T)
 		})
 	}
 }
+
+// TestClusterAutoscaleIgnoresGracePeriodReason: spec initial-placement,
+// "Held instances ask for no node". web-1 waits with the grace period reason
+// and requirements, with and without an alive node; no capacity request.
+func TestClusterAutoscaleIgnoresGracePeriodReason(t *testing.T) {
+	factStore := storelib.NewMemoryStore()
+	autoscaleController := NewClusterAutoscaleController(infra.NewSimulatorInfraProvider(factStore), factStore)
+	facts := []storelib.Fact{
+		pendingInstanceStateFact("web-1"),
+		{Key: types.KeyDerivedSchedulerUnplacedReason("web-1"), Value: []byte(types.UnplacedInitialPlacementGracePeriod)},
+		{Key: types.KeyDerivedSchedulerUnplacedRequirements("web-1"), Value: []byte(`{"cpu":1000,"memory":512,"service":"web"}`)},
+	}
+	storelib.SortFacts(facts)
+
+	changes, reconcileError := autoscaleController.Reconcile(context.Background(), facts)
+	if reconcileError != nil {
+		t.Fatalf("Reconcile failed: %v", reconcileError)
+	}
+	if capacityChanges := filterCapacityRequestChanges(changes); len(capacityChanges) != 0 {
+		t.Fatalf("a held instance asked for a node: %d capacity request changes", len(capacityChanges))
+	}
+}

@@ -61,7 +61,7 @@ Rules for every test:
 
 ## 1. Tests first, recorded failing (lead-developer)
 
-- [ ] 1.1 Scaffolding without behaviour change, so the group 1 tests compile on the base:
+- [x] 1.1 Scaffolding without behaviour change, so the group 1 tests compile on the base:
   - the `DeadlineController` interface (design.md D2), which the runner does not use yet;
   - `types.UnplacedInitialPlacementGracePeriod`, the new key function and scan prefix (D1, D3), unused by the
     scheduler;
@@ -69,18 +69,70 @@ Rules for every test:
   - `currentRebalanceTime` renamed `currentSchedulerTime`.
 
   Verify: `go build ./...` passes, and `go test ./scheduler/ ./controllers/ -count=1` passes unchanged.
-- [ ] 1.2 Runner tests in `controllers/runner_deadline_test.go`, one per scenario in specs/controller-runner.
+  - **Done 2026-12-19, commit 59b9d54f:** `go build ./...` passes; `go test ./scheduler/ ./controllers/ ./types/
+    -count=1` passes unchanged; `golangci-lint run ./...` 0 issues.
+- [x] 1.2 Runner tests in `controllers/runner_deadline_test.go`, one per scenario in specs/controller-runner.
   Record each on the 1.1 commit: it fails on an assertion (not a build error), with its first failing assertion.
   Or it passes, with the reason; `TestRunnerControllerWithoutDeadlinesRunsOnlyOnEventsAndResync` is expected to
   pass, as a guard. Verify: `go test ./controllers/ -run 'TestRunner.*Deadline|TestRunnerControllerWithout' -count=1
   -v`, with the output saved and its path recorded.
-- [ ] 1.3 Scheduler tests in `scheduler/initial_placement_test.go` and `scheduler/initial_placement_runner_test.go`,
+  - **Tests in `controllers/runner_deadline_test.go`; output `/tmp/claude-1000/s/067747076047/scratchpad/m330/runner_tests_base.txt`, run with no runner
+    change (the 1.1 behaviour).** First failing assertion of each:
+    - `TestRunnerReconcilesControllerAtReportedDeadline`: "timed out waiting for: deadline-basic runs 2 cycles".
+    - `TestRunnerWatchedChangeBeforeDeadlineRunsAtOnceAndKeepsReportedDeadline`: "deadline-watch runs 3 cycles"
+      (the watch-started second cycle passes; the deadline cycle never comes).
+    - `TestRunnerControllerWithoutDeadlinesRunsOnlyOnEventsAndResync`: **passes**, the expected guard.
+    - `TestRunnerKeepsEachControllerDeadlineSeparately`: "deadline-a runs 3 cycles".
+    - `TestRunnerReplacesDeadlineWithNewestReport`: the nearer-deadline case fails with "deadline-replace runs 3
+      cycles"; the no-deadline case **passes** (guard: with no timer nothing runs at the 2 s mark either).
+    - `TestRunnerPassedDeadlineIsRateLimited`: "cycles in 1 s = 1, want between 5 and 21". The lower bound
+      (5 cycles) is mine, from design.md D2 ("still gets cycles"), so the test fails on the base; the upper bound
+      and the 50 ms gap are the spec's.
+    - `TestRunnerDeadlinePassedDuringRunningCycleIsNotLost`: "deadline-in-cycle runs 3 cycles".
+    - `TestRunnerSameDeadlineReportedRepeatedlyWakesOnce`: "deadline-once runs 5 cycles".
+    - `TestRunnerDeadlineCycleWithoutChangesCommitsNothing`: "deadline-quiet runs 2 cycles".
+    - `TestRunnerShutdownStopsPendingDeadline`: **passes** on the base: no timer exists, so none can fire after the
+      cancel; it guards task 2.1.
+  - The tests use a local `deadlineTestMinimumDelay` (50 ms) because `minimumDeadlineWakeDelay` does not exist
+    before 2.1; 2.1 switches them to the production constant.
+- [x] 1.3 Scheduler tests in `scheduler/initial_placement_test.go` and `scheduler/initial_placement_runner_test.go`,
   and `TestClusterAutoscaleIgnoresGracePeriodReason` in clusterscale_test.go, one per scenario in
   specs/initial-placement. Record each as in 1.2. The cluster-scaling test is expected to pass, as a guard. Verify:
   the saved `-v` output.
-- [ ] 1.4 `TestSimulatedClusterAddsNoNodesDuringGracePeriod` in `cmd/cca/simulated_cluster_grace_test.go` (design.md
+  - **Output `/tmp/claude-1000/s/067747076047/scratchpad/m330/scheduler_tests_base.txt`.** Tests in `scheduler/initial_placement_test.go`,
+    `scheduler/initial_placement_runner_test.go` and `controllers/clusterscale_test.go`. First failing assertion:
+    - `TestSchedulerHoldsFirstPlacementAndRecordsGraceStart`: "grace start = "" (written false)".
+    - `TestSchedulerPlacesOnceGracePeriodHasPassed`: "web-1 was not placed once the grace period had passed" (the
+      base ignores the stored start and holds from its own first call).
+    - `TestRestartedSchedulerContinuesStoredGracePeriod`: "web-1 was not placed at T + 10 s".
+    - `TestSchedulerBoundsFutureOrUnreadableGraceStart`: both cases, "grace start = "" (written false)".
+    - `TestSchedulerStartsNoHoldForInvalidRequestsOnly`: **passes** on the base: the base persists nothing and the
+      reason is `invalid_resource_request` either way. It guards the narrowing of "placeable" in 3.1.
+    - `TestSchedulerDoesNotHoldWithExistingPlacementsAndDeletesGraceStart`: "the leftover grace start was not
+      deleted".
+    - `TestSchedulerDoesNotRestartGracePeriodAfterItEnded`: the two `no_nodes` cycles pass on the base; it fails on
+      a last step I added, "web-1 was not placed on the new node after the hold had ended" (a fresh scheduler
+      starts a new in-memory hold).
+    - `TestSchedulerStartsNewGracePeriodAfterWaitingInstancesWereGone`: "the grace start was not deleted after the
+      waiting instances were gone".
+    - `TestHeldInstanceReportsGracePeriodReason`: reason is "insufficient_capacity".
+    - `TestHeldInstanceReportsGracePeriodReasonWithoutNodes`: reason is "no_nodes".
+    - `TestHeldInstanceWithUnreadableRequestKeepsInvalidReason`: web-1's reason is "insufficient_capacity" (the
+      `api-1` assertion on `invalid_resource_request` passes).
+    - `TestSchedulerReportsGraceDeadlineOnlyWhileHolding`: "deadline while holding = 0001-01-01".
+    - `TestRunnerPlacesHeldInstancesAtGraceDeadlineWithoutStoreChanges`: "timed out waiting for: web-1 is placed
+      at the grace deadline".
+    - `TestRunnerReportsNoNodesAtGraceDeadlineThenPlacesOnNewNode`: "no_nodes reported 10ms after the hold started,
+      want about 1s".
+    - `TestClusterAutoscaleIgnoresGracePeriodReason`: **passes**, the expected guard.
+- [x] 1.4 `TestSimulatedClusterAddsNoNodesDuringGracePeriod` in `cmd/cca/simulated_cluster_grace_test.go` (design.md
   D4). Record it failing on the base with `auto-node-*` facts written. Verify: the saved `-v` output.
 
+  - **Output `/tmp/claude-1000/s/067747076047/scratchpad/m330/simulated_cluster_base.txt`:** fails on the base with "auto-node facts were written during the
+    hold, before every instance ran: 28 keys, first observed/node/auto-node-1". (Without the early check the run
+    reached 4 auto-nodes and the hold ended only after 30 s, the resync.) The controller set is `coreControllers()`
+    plus `NewClusterAutoscaleController(infra.NewSimulatorInfraProvider(...))`, the set of the local demos; the
+    grace period is set to 1 s on the scheduler in that list.
 ## 2. Runner deadline (lead-developer)
 
 - [ ] 2.1 D2: `rearmControllerDeadline`, the per-loop timer, the `minimumDeadlineWakeDelay` constant with its
