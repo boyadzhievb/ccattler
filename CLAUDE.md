@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M326 — A Restarted Instance Leaves Its Volume Marked Available While In Use (v1.119.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M330 — Instances Held by the Initial Placement Grace Period Read as a Capacity Shortage (v1.120.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 

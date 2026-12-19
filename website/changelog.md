@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.119.0-beta <Badge type="tip" text="latest" /> {#v1-119-0-beta}
+## v1.120.0-beta <Badge type="tip" text="latest" /> {#v1-120-0-beta}
+
+**2026-12-19** — Instances Held by the Initial Placement Grace Period Read as a Capacity Shortage.
+
+- **Instances Held by the Initial Placement Grace Period Read as a Capacity Shortage** (M330) — Bug fix (found 2026-12-19 while reproducing M329): during the scheduler's 10 s initial placement grace period, every held instance was recorded as unplaced for `insufficient_capacity` although the nodes had room. The simulated cluster autoscaler in the demos and the in-memory `cca apply` added an agentless node per held instance, and the instances were then placed on those nodes and never started. The held instances no longer read as a capacity shortage.
+
+---
+
+## v1.119.0-beta {#v1-119-0-beta}
 
 **2026-12-19** — A Restarted Instance Leaves Its Volume Marked Available While In Use.
 
