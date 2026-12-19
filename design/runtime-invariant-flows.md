@@ -185,7 +185,7 @@ A single IP (`--advertise-address`) propagates to:
 
 - **One parser** (M243): every reader uses `types.ParseCPUMillicores` (millicores; bare = cores) and `types.ParseMemoryBytes` (bytes; bare = bytes). Behaviour: `openspec/specs/resource-requests`.
 - **Effective first, then desired**: the agent, the scheduler (`extractServiceResourcesFromFacts`, which watches `effective/service/`), eviction and the vertical autoscaler's current value, through one rule: `types.CollectEffectiveFirstResourceValues` (the agent applies it per key). Per-kind behaviour comes from one table keyed by `types.ResourceKind` (`types.ResourceKindSpecs`). An unreadable effective value does not fall back to desired.
-- **Scheduler**: requests in millicores and MiB rounded up against the node's remaining capacity; no fit → unplaced `insufficient_capacity` (cluster scaling, rollout reason, deadline rollback). The unplaced reason and requirements live only while the instance waits (pending, not controller-stopped, no placement): the scheduler deletes them for every other stored ID (placed, stopped, any other state, removed); its unplaced puts and deletes together are capped at 40 changes per cycle (puts first, lowest IDs first, the rest in later cycles) so placements keep room in the runner's 60-change budget, and cluster scaling counts only instances that still wait (M262). An unreadable stored value → `invalid_resource_request`, no placement, preemption or rebalance, running instances count 0, `derived/scheduler/invalid_resource_request/{svc}` shown by `cca status`.
+- **Scheduler**: requests in millicores and MiB rounded up against the node's remaining capacity; no fit → unplaced `insufficient_capacity` (cluster scaling, rollout reason, deadline rollback); while the first placement of a cluster is held, the reason is `initial_placement_grace_period`, which cluster scaling ignores (Flow 42, M330). The unplaced reason and requirements live only while the instance waits (pending, not controller-stopped, no placement): the scheduler deletes them for every other stored ID (placed, stopped, any other state, removed); its unplaced puts and deletes together are capped at 40 changes per cycle (puts first, lowest IDs first, the rest in later cycles) so placements keep room in the runner's 60-change budget, and cluster scaling counts only instances that still wait (M262). An unreadable stored value → `invalid_resource_request`, no placement, preemption or rebalance, running instances count 0, `derived/scheduler/invalid_resource_request/{svc}` shown by `cca status`.
 - **Rebalance** (M267): a move goes only to a node whose remaining capacity, after the cycle's placements, preemption reservations and earlier moves, covers the instance's requests (the same check as placement) and that has no pressure marker; a moved instance stays for `rebalanceMoveCooldown` (10 min); see Flow 35.
 - **Preemption** (D12): one lower-priority victim per requester, and only one whose stop makes room: its node's remaining CPU and memory plus its requests cover the requester's, on a node the requester's constraints allow. No such victim → nothing is stopped and the requester stays `insufficient_capacity`.
 - **Other readers on a parse error** (logged once): agent → no limit for that resource; eviction → the instance stays a candidate in normal order, credited 0 MiB freed (never immune); autoscaler → no recommendation (logged only for a service with a vertical policy for that resource); tenant usage → left out.
@@ -2353,3 +2353,50 @@ Sweep (first cycle of a process; every cycle while pending), per record detachin
   agent repeats the provider detach (every provider returns nil for a volume it does not hold) and finalizes.
 - Behaviour: `openspec/specs/volume-attachment`, `openspec/specs/persistent-volumes` (M326). Calls:
   [graphs/CALL_GRAPH.md](graphs/CALL_GRAPH.md) "teardownStaleInstance".
+
+## Flow 42: Initial placement hold and its deadline (M330)
+
+**Chain:** `Runner.runReconcileSelectLoop` → `Scheduler.Reconcile` → `decideInitialPlacementHold` →
+`emitUnplacedDemandFacts` / `classifyUnplacedReason`; then `deadlineWakeTimer.rearmControllerDeadline` →
+`Scheduler.NextReconcileDeadline`.
+
+```
+Cluster with no placements, grace period G (10 s), scheduler S, runner loop of S (its own timer).
+
+apply → placeable pending instances, no placements, no started_at
+  cycle 1 (watch):  S reads no started_at → PUT derived/scheduler/initial_placement_grace/started_at = now (ms)
+                    no placement; unplaced reason = initial_placement_grace_period for every held instance
+                    (invalid_resource_request keeps precedence; alive nodes or none)
+                    NextReconcileDeadline = now + G
+  after the cycle:  the runner re-arms S's timer for max(deadline − now, 50 ms); one timer, at most one wake
+  other cycles before the deadline (S's own put, agents, any watched change): hold continues, no change,
+                    the same deadline is reported again, the one timer is re-armed, no extra wake
+
+deadline, nothing changed in the store:
+  timer fires → full cycle of S only (the other controllers do not run)
+  started_at + G <= now → not holding, started_at stays:
+      nodes alive → place, the unplaced facts of placed instances go (cleanup)
+      no node     → reason no_nodes (cluster scaling counts it now); the hold does not start again
+                    because started_at exists; a node that arrives is used at once
+  NextReconcileDeadline = none
+
+first placement exists, or no placeable instance waits (also: the waiting instances were deleted)
+  → DELETE started_at; a later first instance starts a new hold
+
+server restart, leader change: the new S reads started_at and holds until start + G;
+  its runner learns the deadline from the first cycle's report (timers are never persisted)
+```
+
+- **Invariants:**
+  - A hold ends at its deadline on an unchanged store: the deadline is in the scheduler's report, not in a timer
+    or in memory. A deadline that passes while a cycle runs is reported again by that cycle (it still held when it
+    read the clock) and the runner arms the minimum delay, so it is never lost.
+  - Each controller has its own deadline and timer; one controller's report never changes another's.
+  - `started_at` is written only by the scheduler, first in its bookkeeping budget, in the runner's transaction.
+  - Only placeable instances (valid, readable resource request) start or keep a hold.
+  - Cluster scaling counts only `insufficient_capacity` and `no_nodes`; a held instance asks for no node.
+- **Clock skew:** a start in the future is rewritten as now (one more hold of at most G); a leader clock ahead
+  shortens the remaining hold. The hold is an optimisation, not a safety property.
+- Behaviour: `initial-placement` and `controller-runner` (change `placement-grace-deadline`, M330; synced to `openspec/specs/` when archived). Calls:
+  [graphs/SCHEDULING_GRAPH.md](graphs/SCHEDULING_GRAPH.md) and
+  [graphs/CONTROLLER_DATA_FLOW_GRAPH.md](graphs/CONTROLLER_DATA_FLOW_GRAPH.md) §1.

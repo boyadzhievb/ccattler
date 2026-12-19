@@ -32,52 +32,60 @@ Scheduler.Reconcile(ctx, facts)                                  :123
 ├── extractServicePriorities(facts)                              :134/:241 → map[svc]int
 ├── extractStatefulServices(facts)                               :135/:477 → map[svc]bool
 │
-├── findUnplacedPendingInstances(instances, placements)          :138/:1429 → []instanceID
-├── excludeInvalidRequestInstances(unplaced, instances, invalid) :139 [resource_requests.go:75]
+├── findUnplacedPendingInstances(instances, placements)          :152/:1505 → []instanceID
+├── excludeInvalidRequestInstances(unplaced, instances, invalid) :153 [resource_requests.go:75]
 │   └── → placeableUnplaced (instances of invalid services are never placed nor preempt)
-├── buildInvalidResourceRequestChanges(facts, invalid)           :140 [resource_requests.go:96]
+├── buildInvalidResourceRequestChanges(facts, invalid)           :160 [resource_requests.go:96]
 │   ├── PUT derived/scheduler/invalid_resource_request/{svc} = "{key}={value}" (when changed)
 │   └── DELETE it for services no longer invalid
 │
-├── shouldDeferInitialPlacement(placements, unplaced, nodes)     :142/:197
-│   ├── existing placements > 0 → false (scale-up, not first boot)
-│   ├── gracePeriod <= 0 → false (tests)
-│   ├── first call → record firstPendingSeenAt, return true
-│   ├── elapsed < gracePeriod → true (still waiting)
-│   └── elapsed >= gracePeriod → false (proceed)
+├── currentTime = currentSchedulerTime()                         :154/:110  (injected clock, else time.Now; the hold
+│   and the rebalance cooldown both read it, M330)
+├── decideInitialPlacementHold(facts, placements, placeableUnplaced, nodes, currentTime) :155/:229
+│   │   → hold{holding, deadline, changes}; Reconcile stores hold.deadline in nextReconcileDeadline (under
+│   │   schedulerMutex) for NextReconcileDeadline :120, which the runner asks after every cycle (M330 D2);
+│   │   its change is first in the bookkeeping budget: bookkeepingBudget = 40 − len(hold.changes)
+│   ├── findStoredFactValue(facts, derived/scheduler/initial_placement_grace/started_at) :279
+│   ├── placements > 0, no placeable instance waits, or gracePeriod <= 0
+│   │   → not holding; DELETE started_at if stored (heldInPreviousCycle = false)
+│   ├── started_at missing, not a number, or after now
+│   │   → holding, deadline now + grace; PUT started_at = now (Unix ms); WARN "initial placement grace period started"
+│   ├── now < started_at + grace → holding, deadline started_at + grace; no change
+│   └── now >= started_at + grace → not holding; started_at stays (no new hold while it exists);
+│       INFO "grace period expired" once, in the first cycle after a held one
 │
-├── attemptPlacements(placeableUnplaced, nodes, ...)             :145/:946
+├── IF NOT hold.holding AND placeableUnplaced non-empty:
+│   attemptPlacements(placeableUnplaced, nodes, ...)             :165/:1015
 │   [full tree in §2]
 │
-├── collectPlacedInstanceIDs(changes)                            :151/:992 → map[instanceID]bool
+├── collectPlacedInstanceIDs(changes)                            :171/:1061 → map[instanceID]bool
 │
-├── attemptPreemptions(placeableUnplaced, placed, nodes, changes, inputs) :153/:278
+├── attemptPreemptions(placeableUnplaced, placed, nodes, changes, inputs) :173/:346
 │   → (preemptionChanges, preemptions: the reservations, nil without a requester; M267 B1)
 │   [full tree in §5]
 │
-├── selectInstancesWaitingForPlacement(unplaced, placed)         :163/:1008 → waiting (unplaced \ placed, sorted;
+├── selectInstancesWaitingForPlacement(unplaced, placed)         :183/:1077 → waiting (unplaced \ placed, sorted;
 │   computed once, input of both unplaced-fact steps below, M262 D1)
 │
 ├── emitUnplacedDemandFacts(waiting, nodes, ..., invalid, extractStoredUnplacedValues(facts),
-│       maxSchedulerBookkeepingChangesPerCycle) :164/:1022 → unplacedChanges (puts first in the shared budget, M262 D4)
+│       hold.holding, bookkeepingBudget) :184/:1091 → unplacedChanges (puts first in the shared budget, M262 D4)
 │   [full tree in §6]
 │
-├── cleanupStaleUnplacedFacts(facts, waiting, maxSchedulerBookkeepingChangesPerCycle − len(unplacedChanges)) :170/:1207
+├── cleanupStaleUnplacedFacts(facts, waiting, bookkeepingBudget − len(unplacedChanges)) :190/:1283
 │   → unplacedCleanupChanges
 │
-├── rebalanceMoveTimes = extractRebalanceMoveTimes(facts)        :174/:586  (M267 D4)
-├── rebalanceTime = currentRebalanceTime()                       :175/:105  (injected clock, else time.Now)
-├── rebalancePlacedInstances(nodes, rebalanceInputs{...})        :176/:648
+├── rebalanceMoveTimes = extractRebalanceMoveTimes(facts)        :194/:655  (M267 D4)
+├── rebalancePlacedInstances(nodes, rebalanceInputs{...})        :195/:717  (cooldown and move time from currentTime)
 │   [full tree in §4; pinned = extractRebalancePinnedServices(facts, stateful, invalid) :180;
-│    nodesUnderPressure = extractNodesUnderPressure(facts, nodes) :181/:632 (M267 D1);
-│    recentlyMoved = findInstancesInRebalanceCooldown(moveTimes, now) :182/:597 (M267 D4);
+│    nodesUnderPressure = extractNodesUnderPressure(facts, nodes) :701 (M267 D1);
+│    recentlyMoved = findInstancesInRebalanceCooldown(moveTimes, now) :666 (M267 D4);
 │    thisCycleChanges = changes, preemptions (M267 B1)]
-├── cleanupGoneInstanceRebalanceFacts(moveTimes, instances, budget) :186/:611  (M267 D4, R2-2)
+├── cleanupGoneInstanceRebalanceFacts(moveTimes, instances, budget) :205/:680  (M267 D4, R2-2)
 │   └── DELETE derived/scheduler/rebalanced/{id} of instances no longer known, sorted,
-│       within budget = maxSchedulerBookkeepingChangesPerCycle − unplaced puts − unplaced deletes (the
+│       within budget = bookkeepingBudget − unplaced puts − unplaced deletes (the
 │       shared bookkeeping budget, so a cycle without placements stays ≤ 51); a live instance's fact stays
 │
-└── detectAndLogNodePressure(nodes, placements, instances, ...)  :189/:919
+└── detectAndLogNodePressure(nodes, placements, instances, ...)  :208/:988
     └── FOR EACH alive node:
         ├── cpuPercent = usedCPU * 100 / availCPU
         ├── memPercent = usedMemory * 100 / availMemory
@@ -86,7 +94,7 @@ Scheduler.Reconcile(ctx, facts)                                  :123
 
 ### Watch Prefixes
 ```
-Scheduler.Watch()                                                :86
+Scheduler.Watch()                                                :90
 └── returns:
     ├── placement/instance/          [own placements]
     ├── observed/node/               [node state, resources, labels]
@@ -102,8 +110,11 @@ Scheduler.Watch()                                                :86
     │                                 would be a create-only CAS, M243 D5]
     ├── derived/node/                [eviction's derived/node/{id}/pressure: no rebalance move onto that node,
     │                                 M267 D1; read-only, so the runner adds no input guards for it]
-    └── derived/scheduler/rebalanced/ [own move times, the anti-flap cooldown; deleted with the instance,
-                                      M267 D4; in the scheduler's write domain (topological_sort.go)]
+    ├── derived/scheduler/rebalanced/ [own move times, the anti-flap cooldown; deleted with the instance,
+    │                                 M267 D4; in the scheduler's write domain (topological_sort.go)]
+    └── derived/scheduler/initial_placement_grace/ [own persisted start of the initial placement hold, read by
+                                      decideInitialPlacementHold; the scheduler's put wakes it once, harmless;
+                                      in the write domain (topological_sort.go), M330 D3]
 ```
 
 ## 2. Placement Pipeline (attemptPlacements)
@@ -369,23 +380,26 @@ attemptPreemptions(unplaced, placed, nodes, thisCycleChanges, inputs) :278
 
 ### emitUnplacedDemandFacts → signal autoscaler
 ```
-emitUnplacedDemandFacts(waiting, nodes, instances, ..., invalid, stored, changeBudget) :1022
-│   changeBudget = maxSchedulerBookkeepingChangesPerCycle (40, scheduler.go:50), shared with cleanup (M262 D4)
-│   waiting = selectInstancesWaitingForPlacement(unplaced, placedInThisCycle) :1008
+emitUnplacedDemandFacts(waiting, nodes, instances, ..., invalid, stored, holding, changeBudget) :1091
+│   changeBudget = bookkeepingBudget = maxSchedulerBookkeepingChangesPerCycle (40, scheduler.go:50) − the grace
+│   put or delete (taken first, M330 D3), shared with cleanup (M262 D4)
+│   waiting = selectInstancesWaitingForPlacement(unplaced, placedInThisCycle) :1077
 │   stored = extractStoredUnplacedValues(facts) :1055  (derived/scheduler/unplaced/ is a watched prefix,
 │   so the scheduler's own last writes are in its input)
-├── countAliveNodes(nodes)                                       :1032/:1064
+├── countAliveNodes(nodes)                                       :1134
 │
 └── FOR EACH waiting instance (sorted):
-    ├── classifyUnplacedReason(info, alive, nodes, constraints, invalid) :1036/:1077
+    ├── classifyUnplacedReason(info, alive, nodes, constraints, invalid, holding) :1149
     │   ├── service request unreadable → "invalid_resource_request" (checked FIRST, so it is never
     │   │   "no_nodes", which cluster scaling counts as demand; filterInsufficientCapacityDemand
     │   │   is an allow-list and ignores it, M243 D5)
+    │   ├── holding → "initial_placement_grace_period" (second, with or without an alive node; cluster scaling
+    │   │   ignores it for the same reason, M330 D1)
     │   ├── aliveCount == 0 → "no_nodes"
     │   ├── countConstraintMatchingNodes() == 0 → "volume_home_node_unavailable" | "unsatisfiable_constraint" :1098/:1110
     │   └── else → "insufficient_capacity" (a request no node's remaining cpu/MiB covers)
     │
-    └── buildUnplacedFactChanges(instanceID, reason, requirements) :1038/:1162
+    └── buildUnplacedFactChanges(instanceID, reason, requirements) :1238
         ├── PUT derived/scheduler/unplaced/{id}/reason = reason
         ├── PUT derived/scheduler/unplaced/{id}/requirements = JSON {cpu millicores, memory MiB}
         │   (encoding/json on a struct: deterministic bytes)
@@ -511,16 +525,18 @@ RemoveNode(nodeID)                                               [cache.go:94]
 | `desired/group/{grp}/process/{svc}` | compiler | `extractServiceGroupMemberships` :2157 |
 | `derived/scheduler/unplaced/{id}/*` | self | `extractStoredUnplacedValues` (compare before put, 3g.1), `extractExistingUnplacedInstanceIDs` :1230 |
 | `derived/node/{id}/pressure` | eviction controller | `extractNodesUnderPressure` :632 (no rebalance move onto the node, M267 D1) |
-| `derived/scheduler/rebalanced/{id}` | self | `extractRebalanceMoveTimes` :586 (move cooldown, M267 D4) |
+| `derived/scheduler/rebalanced/{id}` | self | `extractRebalanceMoveTimes` :655 (move cooldown, M267 D4) |
+| `derived/scheduler/initial_placement_grace/started_at` | self | `decideInitialPlacementHold` :229 via `findStoredFactValue` :279 (Unix ms of the hold's start, M330 D3) |
 
 ### Writes
 | Key Pattern | Value | Written By |
 |---|---|---|
 | `placement/instance/{id}` | nodeID | `placeBatchedInstances` :1366, `placeOneGroup` :2257, `buildRebalanceMoveChanges` :911 |
 | `placement/node/{nodeID}/{id}` | "" | `placeBatchedInstances` :1367, `placeOneGroup` :2258, `buildRebalanceMoveChanges` :913 |
-| `derived/scheduler/unplaced/{id}/reason` | reason string (incl. `invalid_resource_request`) | `buildUnplacedFactChanges` :1162 (put only while the instance waits and the stored value differs; the filter is `emitUnplacedDemandFacts` :1022 over `selectInstancesWaitingForPlacement` :1008, 3g.1, M262; at most 40 unplaced changes per cycle with the deletes, D4) |
+| `derived/scheduler/unplaced/{id}/reason` | reason string (incl. `invalid_resource_request` and `initial_placement_grace_period`, M330) | `buildUnplacedFactChanges` :1162 (put only while the instance waits and the stored value differs; the filter is `emitUnplacedDemandFacts` :1022 over `selectInstancesWaitingForPlacement` :1008, 3g.1, M262; at most 40 unplaced changes per cycle with the deletes, D4) |
 | `derived/scheduler/unplaced/{id}/requirements` | JSON | `buildUnplacedFactChanges` :1162 (put only while the instance waits and the stored value differs; the filter is `emitUnplacedDemandFacts` :1022 over `selectInstancesWaitingForPlacement` :1008, 3g.1, M262; at most 40 unplaced changes per cycle with the deletes, D4) |
 | `derived/scheduler/invalid_resource_request/{svc}` | `{key}={value}` of the unreadable request | `buildInvalidResourceRequestChanges` resource_requests.go:96; read by `/api/status` → `cca status` "Resources:" line (M243 D5) |
+| `derived/scheduler/initial_placement_grace/started_at` | Unix milliseconds | `decideInitialPlacementHold` :229 (when missing, unreadable or in the future while a hold applies; first in the bookkeeping budget, M330 D3) |
 | `derived/instance/{id}/controller_stopped` | "true" | `attemptPreemptions` :329 (only a victim whose stop makes room, D12) |
 | `derived/scheduler/rebalanced/{id}` | RFC3339 move time | `buildRebalanceMoveChanges` :910 (in the move's group; cooldown, M267 D4) |
 
@@ -530,7 +546,8 @@ RemoveNode(nodeID)                                               [cache.go:94]
 | `placement/node/{oldNode}/{id}` | `buildRebalanceMoveChanges` :912 |
 | `derived/scheduler/unplaced/{id}/{reason,requirements}` | `cleanupStaleUnplacedFacts` :1207 (every stored ID not in this cycle's waiting set: placed, stopped, controller-stopped, other state, removed; M262 D1; within what the puts left of the 40-change budget, D4) |
 | `derived/scheduler/invalid_resource_request/{svc}` | `buildInvalidResourceRequestChanges` (request readable again) |
-| `derived/scheduler/rebalanced/{id}` | `cleanupGoneInstanceRebalanceFacts` :624 (instance no longer known; within what the unplaced facts left of their 40-change budget, M267 D4, R2-2) |
+| `derived/scheduler/initial_placement_grace/started_at` | `decideInitialPlacementHold` :229 (placements exist, no placeable instance waits, or the grace period is 0; M330 D3) |
+| `derived/scheduler/rebalanced/{id}` | `cleanupGoneInstanceRebalanceFacts` :680 (instance no longer known; within what the unplaced facts left of their 40-change budget, M267 D4, R2-2) |
 
 ## DSL Syntax → Fact Keys → Constraint Fields
 
@@ -551,9 +568,12 @@ RemoveNode(nodeID)                                               [cache.go:94]
 
 | Function | File:Line | Called By |
 |---|---|---|
-| `Scheduler.Reconcile` | scheduler.go:123 | Runner.executeReconciliationCycle |
-| `Scheduler.Watch` | scheduler.go:86 | Runner.setupControllerWatches |
-| `shouldDeferInitialPlacement` | scheduler.go:197 | Reconcile |
+| `Scheduler.Reconcile` | scheduler.go:137 | Runner.executeReconciliationCycle |
+| `Scheduler.Watch` | scheduler.go:90 | Runner.setupControllerWatches |
+| `Scheduler.NextReconcileDeadline` | scheduler.go:120 | deadlineWakeTimer.rearmControllerDeadline (runner.go:406; M330 D2) |
+| `currentSchedulerTime` | scheduler.go:110 | Reconcile |
+| `decideInitialPlacementHold` | scheduler.go:229 | Reconcile |
+| `findStoredFactValue` | scheduler.go:279 | decideInitialPlacementHold |
 | `extractNodeInfoFromFacts` | scheduler.go:1703 | Reconcile |
 | `extractInstanceInfoFromFacts` | scheduler.go:1669 | Reconcile |
 | `extractPlacementsFromFacts` | scheduler.go:1761 | Reconcile |
@@ -595,11 +615,10 @@ RemoveNode(nodeID)                                               [cache.go:94]
 | `countServiceInstancesPerNode` | scheduler.go:1444 | attemptPlacements, executeRebalanceMoves |
 | `buildRebalanceMoveChanges` | scheduler.go:907 | executeRebalanceMoves |
 | `transferRemainingCapacity` | scheduler.go:740 | executeRebalanceMoves (M267 D1) |
-| `extractNodesUnderPressure` | scheduler.go:632 | Reconcile (→ rebalanceInputs.nodesUnderPressure, M267 D1) |
+| `extractNodesUnderPressure` | scheduler.go:701 | Reconcile (→ rebalanceInputs.nodesUnderPressure, M267 D1) |
 | `buildRebalanceCandidateNodes` | scheduler.go:677 | rebalancePlacedInstances (M267 B1) |
-| `Scheduler.currentRebalanceTime` | scheduler.go:105 | Reconcile (M267 D4) |
-| `extractRebalanceMoveTimes` | scheduler.go:586 | Reconcile (M267 D4) |
-| `findInstancesInRebalanceCooldown` | scheduler.go:597 | Reconcile (→ rebalanceInputs.recentlyMoved, M267 D4) |
+| `extractRebalanceMoveTimes` | scheduler.go:655 | Reconcile (M267 D4) |
+| `findInstancesInRebalanceCooldown` | scheduler.go:666 | Reconcile (→ rebalanceInputs.recentlyMoved, M267 D4) |
 | `cleanupGoneInstanceRebalanceFacts` | scheduler.go:611 | Reconcile (M267 D4; budget shared with the unplaced facts, R2-2) |
 | `candidateFitsRequests` | node_heap.go:92 | buildNodeHeap, selectRebalanceTarget, stopMakesRoom, NodeCapacityCache.RecordPlacement (M267 D1) |
 | `detectAndLogNodePressure` | scheduler.go:919 | Reconcile |
@@ -636,7 +655,7 @@ RemoveNode(nodeID)                                               [cache.go:94]
 | `RemoveNode` | cache.go:94 | placeBatchedInstances (per-node) |
 | `buildNodeHeap` | node_heap.go:66 | NewNodeCapacityCache |
 | `selectFromHeap` | node_heap.go:101 | BestNode |
-| `countAliveNodes` | scheduler.go:1064 | shouldDeferInitialPlacement, emitUnplacedDemandFacts |
+| `countAliveNodes` | scheduler.go:1134 | decideInitialPlacementHold, emitUnplacedDemandFacts |
 | `satisfiesRequireLabelsForNode` | scheduler.go:1137 | countConstraintMatchingNodes |
 | `toleratesRestrictionsForNode` | scheduler.go:1149 | countConstraintMatchingNodes |
 | `types.CollectEffectiveFirstResourceValues` | types/resource_kind.go:120 | extractServiceResourcesFromFacts (and controllers.collectResourceQuantities) |
@@ -649,12 +668,12 @@ RemoveNode(nodeID)                                               [cache.go:94]
 
 | Constant | Value | File:Line | Used By |
 |---|---|---|---|
-| `initialPlacementGracePeriod` | 10s | scheduler.go:30 | shouldDeferInitialPlacement |
+| `initialPlacementGracePeriod` | 10s | scheduler.go:30 | NewScheduler (the default `placementGracePeriod` that decideInitialPlacementHold reads) |
 | `maxRebalanceMovesPerCycle` | 2 | scheduler.go:33 | executeRebalanceMoves |
 | `rebalanceLoadImbalanceThreshold` | 2 | scheduler.go:36 | rebalancePlacedInstances |
 | `rebalanceMoveCooldown` | 10m | scheduler.go:40 | findInstancesInRebalanceCooldown (M267 D4) |
 | `nodeAllocationPressurePercent` | 80 | scheduler.go:43 | detectAndLogNodePressure |
-| `maxSchedulerBookkeepingChangesPerCycle` | 40 | scheduler.go:50 | Reconcile → emitUnplacedDemandFacts, cleanupStaleUnplacedFacts (M262 D4), cleanupGoneInstanceRebalanceFacts (M267 R2-2) |
+| `maxSchedulerBookkeepingChangesPerCycle` | 40 | scheduler.go:50 | Reconcile (− the grace change) → emitUnplacedDemandFacts, cleanupStaleUnplacedFacts (M262 D4), cleanupGoneInstanceRebalanceFacts (M267 R2-2) |
 | `unplacedFactsPerInstance` | 2 | scheduler.go:54 | cleanupStaleUnplacedFacts |
 | `maxPreemptionsPerCycle` | 3 | scheduler.go:229 | attemptPreemptions |
 | `types.ResourceKindSpec.RequestKeySuffix` | `/resources/cpu`, `/resources/memory` | types/resource_kind.go:37 | types.SplitServiceResourceKey |

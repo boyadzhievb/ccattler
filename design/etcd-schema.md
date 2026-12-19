@@ -103,6 +103,7 @@ The store schema for CCattler. Every key lives under a top-level prefix that sep
 │   ├── node/{nodeID}/drain/initiator         # who initiated the drain
 │   ├── node/{nodeID}/drain/complete          # drain completion marker
 │   ├── node/{nodeID}/pressure                # node pressure state
+│   ├── scheduler/initial_placement_grace/started_at  # Unix millis the scheduler began holding the first placement; the hold ends at start + grace period (scheduler only, M330, Flow 42)
 │   └── credential/{instance-id}/{identity}/  # broker credential lifecycle
 │
 ├── placement/                      # scheduling decisions (written by scheduler)
@@ -249,7 +250,7 @@ Each controller watches only the prefixes it cares about:
 | Controller | Watches |
 |------------|---------|
 | Instance controller | `desired/service/`, `effective/service/`, `observed/instance/`, `derived/instance/`, `placement/` |
-| Scheduler | `placement/`, `observed/node/`, `observed/instance/`, `desired/service/`, `effective/service/` (resources, M243), `derived/scheduler/invalid_resource_request/`, `derived/node/` (pressure, M267), `derived/scheduler/rebalanced/` (own move times, the 10 min move cooldown, M267 D4) |
+| Scheduler | `placement/`, `observed/node/`, `observed/instance/`, `desired/service/`, `effective/service/` (resources, M243), `derived/scheduler/invalid_resource_request/`, `derived/node/` (pressure, M267), `derived/scheduler/rebalanced/` (own move times, the 10 min move cooldown, M267 D4), `derived/scheduler/initial_placement_grace/` (own start of the initial placement hold, M330) |
 | Network controller | `observed/instance/`, `placement/`, `desired/service/` |
 | Storage controller | `desired/volume/`, `observed/volume/`, `placement/` |
 | Autoscaler | `observed/telemetry/`, `desired/service/`, `effective/service/` |

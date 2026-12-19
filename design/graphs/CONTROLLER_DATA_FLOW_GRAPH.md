@@ -9,82 +9,98 @@ without reading controller source files.
 
 ### Runner.Run → entry point
 ```
-Runner.Run(ctx)                                              :207
+Runner.Run(ctx)                                              :213
 ├── IF eventLog != nil:
 │   └── EventProjector.Run(ctx)                              [goroutine]
 │
 └── FOR EACH controller:
-    └── runSingleController(ctx, controller)                 :249
+    └── runSingleController(ctx, controller)                 :255
         └── [retry loop with backoff: 100ms, 500ms, 1s, 2s, 5s, 30s]
-            └── runControllerLoop(ctx, controller)           :285
-                ├── setupControllerWatches(ctx, ctrl, ...)   :311
+            └── runControllerLoop(ctx, controller)           :291
+                ├── setupControllerWatches(ctx, ctrl, ...)   :317
                 │   └── FOR EACH prefix in ctrl.Watch():
                 │       ├── store.Watch(ctx, prefix)
-                │       └── forwardWatchEvents(ctx, ch, ...) [goroutine]  :324
+                │       └── forwardWatchEvents(ctx, ch, ...) [goroutine]  :330
                 │
-                ├── executeReconciliationCycle(ctx, ctrl, nil) [initial]  :420
+                ├── executeReconciliationCycle(ctx, ctrl, nil) [initial]  :506
                 │
-                └── runReconcileSelectLoop(ctx, ctrl, ...)   :363
-                    └── SELECT:
-                        ├── watchLost → restart controller
-                        ├── resyncChannel (30s) → full reconcile
-                        └── reconcileTrigger → debounce(50ms) → reconcile
+                └── runReconcileSelectLoop(ctx, ctrl, ...)   :437
+                    ├── deadlineTimer = newDeadlineWakeTimer(ctrl)   :383  nil unless ctrl is a DeadlineController
+                    │   (M330 D2: one timer per controller loop; a nil timer costs nothing); stopped by defer
+                    └── LOOP:
+                        ├── deadlineTimer.rearmControllerDeadline()  :406  FIRST in every iteration, so after the
+                        │   initial cycle and after every cycle, whatever started it:
+                        │   ctrl.NextReconcileDeadline() zero → stop; else Reset(max(deadline − now,
+                        │   minimumDeadlineWakeDelay)). One timer = at most one pending wake; a fire that landed
+                        │   during a cycle is dropped here, the cycle's report is the record (no manual drain, Go 1.23)
+                        └── SELECT:
+                            ├── ctx.Done → return (the pending wake is stopped)
+                            ├── watchLost → restart controller
+                            ├── resyncChannel (30s) → runFullCycleAfterDrain :487 → full reconcile
+                            ├── deadlineTimer.pendingWake() → runFullCycleAfterDrain :487 → full reconcile of THIS
+                            │   controller only (delta buffer drained, deltaEvents nil)
+                            └── reconcileTrigger → debounce(50ms) → reconcile
 ```
+
+Controllers that implement `DeadlineController` (controllers/controller.go; today the scheduler, `Scheduler.NextReconcileDeadline`
+scheduler.go:120, the end of the initial placement hold, M330) are woken at their own reported deadline. Each loop has
+its own timer, so one controller's report never changes another's.
 
 ### executeReconciliationCycle → the core loop
 ```
-executeReconciliationCycle(ctx, controller, deltaEvents)     :420
+executeReconciliationCycle(ctx, controller, deltaEvents)     :506
 └── FOR attempt 0..maxReconciliationAttempts(5):
-    └── attemptSingleReconciliation(ctx, ctrl, events)       :480
-        ├── scanFactsForController(ctx, ctrl)                :609
+    └── attemptSingleReconciliation(ctx, ctrl, events)       :566
+        ├── scanFactsForController(ctx, ctrl)                :695
         │   └── store.ScanPrefixesAtOneRevision(ctx, ctrl.Watch())  [one read, one revision, M265]
         │       ├── etcd: one read-only Txn, one sorted range per prefix   store/etcd.go:253
         │       └── memory: every prefix under one read lock               store/memory.go:306
         │
         ├── store.SortFacts(allFacts)
         │
-        ├── computeReconciliationChanges(ctx, ctrl, ...)     :533
-        │   ├── invokeControllerReconcile(ctx, ctrl, ...)    :544
+        ├── computeReconciliationChanges(ctx, ctrl, ...)     :619
+        │   ├── invokeControllerReconcile(ctx, ctrl, ...)    :630
         │   │   ├── IF DeltaController + deltaEvents:
         │   │   │   └── ctrl.ReconcileDelta(ctx, facts, events)
         │   │   │       └── ErrDeltaFallback → fallback below
         │   │   └── ctrl.Reconcile(ctx, facts)
         │   └── metricsCollector.RecordReconciliation(...)   [if collector set]
         │
-        ├── enforceWriteDomain(ctrlName, changes)            :697
+        ├── enforceWriteDomain(ctrlName, changes)            :783
         │   └── drop changes outside controllerOutputPrefixes
         │
-        ├── dropUnchangedPuts(changes, allFacts)             :722
+        ├── dropUnchangedPuts(changes, allFacts)             :808
         │   └── drop puts whose scanned value is byte-equal (M266 D2);
         │       nothing left → executePendingPostCommitOperations, no transaction
         │
-        ├── validateAndCapChanges(ctrlName, changes)         :563
-        │   ├── sortChangesByGroupAndKey(changes)            :752
-        │   ├── findDuplicateChangeKey(changes)              :806
+        ├── validateAndCapChanges(ctrlName, changes)         :649
+        │   ├── sortChangesByGroupAndKey(changes)            :838
+        │   ├── findDuplicateChangeKey(changes)              :892
         │   └── IF > 60 changes:
-        │       └── takeWholeGroups(changes, 60)             :768
+        │       └── takeWholeGroups(changes, 60)             :854
         │
-        ├── buildReconciliationTransaction(...)              :622
+        ├── buildReconciliationTransaction(...)              :708
         │   ├── per-change revision guards (CAS)
-        │   └── appendInputKeyGuards(...)                    :660
+        │   └── appendInputKeyGuards(...)                    :746
         │       └── guards input keys within write domain
         │
         ├── store.Transaction(ctx, compares, ops, nil)
         │   ├── succeeded → commit, break
         │   └── conflict → exponential backoff (10ms–500ms) + retry
         │
-        └── executePendingPostCommitOperations(ctx, ctrl)    :594
+        └── executePendingPostCommitOperations(ctx, ctrl)    :680
 ```
 
 ### Constants
 | Name | Value | File:Line |
 |---|---|---|
 | `defaultControllerDebounceInterval` | 50ms | runner.go:27 |
-| `defaultControllerResyncInterval` | 30s | runner.go:31 |
-| `reconcileRetryBaseDelayMs` | 10 | runner.go:35 |
-| `reconcileRetryMaxDelayMs` | 500 | runner.go:39 |
-| `MaxTransactionChanges` | 60 | runner.go:56 |
-| `defaultMaxReconciliationAttempts` | 5 | runner.go:413 |
+| `minimumDeadlineWakeDelay` | 50ms | runner.go:33 (least delay of a deadline wake after a cycle; bounds an overdue deadline, M330 D2) |
+| `defaultControllerResyncInterval` | 30s | runner.go:37 |
+| `reconcileRetryBaseDelayMs` | 10 | runner.go:41 |
+| `reconcileRetryMaxDelayMs` | 500 | runner.go:45 |
+| `MaxTransactionChanges` | 60 | runner.go:62 |
+| `defaultMaxReconciliationAttempts` | 5 | runner.go:499 |
 
 ---
 
@@ -157,8 +173,8 @@ See INSTANCE_LIFECYCLE_GRAPH.md §1 for full call tree.
 
 See SCHEDULING_GRAPH.md for full call tree.
 
-**Watch:** `placement/instance/`, `observed/node/`, `observed/instance/`, `desired/service/`, `desired/group/`, `derived/scheduler/unplaced/`, `observed/volume/`, `derived/instance/`, `effective/service/` (M243), `derived/scheduler/invalid_resource_request/` (M243)
-**Writes:** `placement/instance/{id}`, `placement/node/{nodeID}/{id}`, `derived/scheduler/unplaced/{id}/*`, `derived/scheduler/invalid_resource_request/{svc}` (M243), `derived/instance/{id}/*`
+**Watch:** `placement/instance/`, `observed/node/`, `observed/instance/`, `desired/service/`, `desired/group/`, `derived/scheduler/unplaced/`, `observed/volume/`, `derived/instance/`, `effective/service/` (M243), `derived/scheduler/invalid_resource_request/` (M243), `derived/scheduler/initial_placement_grace/` (M330)
+**Writes:** `placement/instance/{id}`, `placement/node/{nodeID}/{id}`, `derived/scheduler/unplaced/{id}/*`, `derived/scheduler/invalid_resource_request/{svc}` (M243), `derived/scheduler/initial_placement_grace/started_at` (M330), `derived/instance/{id}/*`
 
 ---
 
@@ -328,7 +344,7 @@ apply (applyInstanceLimitCheck.inspect, api/handler_scale.go:180)
 └── collectIgnoredMaxExtraWarnings                           [api/apply_max_extra_warning.go:16]  stateful/per-node max_extra (D14)
 ```
 
-No fact changes when an instance's `min_healthy_time` ends; the runner's periodic resync (`defaultControllerResyncInterval`, 30 s, runner.go) gives the pass that counts it, as it does for the progress deadline, so a rollout step may count an instance up to 30 s after its window ends.
+No fact changes when an instance's `min_healthy_time` ends; the runner's periodic resync (`defaultControllerResyncInterval`, 30 s, runner.go) gives the pass that counts it, as it does for the progress deadline, so a rollout step may count an instance up to 30 s after its window ends. A possible follow-up (not done in M330): the rollout controller could implement `DeadlineController` (§1) and report the end of the window.
 
 **Watch:** `desired/service/`, `effective/service/`, `observed/instance/`, `derived/instance/`, `derived/service/`, `derived/scheduler/unplaced/`, `placement/instance/`
 **Writes:** `derived/service/{svc}/rollout/{state,previous_image,target_image,revision,history/{rev},failures,surge_allowance,reason,rollback_reason,progress_at,started_at,running_new,rolled_back_image,rolled_back_at}`, `observed/instance/{id}/state`, `desired/service/{svc}/image`
@@ -624,7 +640,7 @@ SortControllersByDependency(controllers)                     :164
 |---|---|
 | `intent-resolver` | `effective/service/` |
 | `instance` | `observed/instance/`, `derived/instance/` |
-| `scheduler` | `placement/`, `derived/scheduler/unplaced/`, `derived/scheduler/invalid_resource_request/`, `derived/instance/` |
+| `scheduler` | `placement/`, `derived/scheduler/unplaced/`, `derived/scheduler/invalid_resource_request/`, `derived/scheduler/rebalanced/`, `derived/scheduler/initial_placement_grace/`, `derived/instance/` |
 | `endpoint` | `endpoint/` |
 | `failure` | `observed/instance/`, `derived/instance/`, `derived/crash-loop/` |
 | `node-failure` | `observed/node/`, `derived/instance/` |

@@ -19,8 +19,9 @@ and the cluster required manual intervention (virsh force-off + restart).
 ### 1. Initial Placement Grace Period
 
 **What:** The scheduler waits `initialPlacementGracePeriod` (10 seconds)
-after first seeing pending instances with no existing placements before
-placing anything.
+after first seeing placeable pending instances with no existing placements
+before placing anything. The start of the wait is a fact, and the runner wakes
+the scheduler at its end (Flow 42, M330).
 
 **Why:** On a fresh cluster, the server starts and agents register over
 several seconds. Without the grace period, the scheduler sees the first
@@ -28,15 +29,26 @@ agent and immediately places everything there. Waiting 10 seconds allows
 all agents to register so the least-loaded algorithm can spread evenly.
 
 **When it activates:**
-- Zero existing placements in the store AND pending instances exist
+- Zero existing placements in the store AND placeable pending instances exist (readable, valid resource
+  request; an instance with an `invalid_resource_request` starts no hold)
 - Does NOT activate during scale-up (existing placements present)
 - Does NOT activate during rolling restart (existing placements present)
-- Resets after placement completes
+- Does not start again once it ended with no node: the start fact stays until placement begins or no placeable
+  instance waits any more
 
 **Implementation:**
-- `Scheduler.firstPendingSeenAt` tracks when pending instances first appeared
-- `Scheduler.placementGracePeriod` is configurable (default 10s, 0 in tests)
-- Logs `WARN` when grace period starts and `INFO` when it expires
+- `derived/scheduler/initial_placement_grace/started_at` (Unix milliseconds) is the persisted start, written by
+  `decideInitialPlacementHold` when it is missing, unreadable or in the future, and deleted when placements exist
+  or nothing placeable waits. A restarted server or a new leader continues the hold from it. Clock skew shortens
+  or restarts one hold (at most one more grace period); the hold is an optimisation, not a safety property.
+- `Scheduler.NextReconcileDeadline` reports the end of the hold; the runner wakes only the scheduler then
+  (`DeadlineController`), so the hold ends at its deadline, not at the next resync.
+- While held, an instance's unplaced reason is `initial_placement_grace_period` (with or without an alive node),
+  which cluster scaling does not count as demand. After the hold the reason is the real one (`no_nodes`,
+  `insufficient_capacity`, ...); `invalid_resource_request` keeps precedence.
+- `Scheduler.placementGracePeriod` is configurable (default 10s; most unit tests set 0)
+- Logs `WARN` when the start is written and `INFO` when the hold expires
+- Upgrade: a hold in progress during an upgrade lasts up to one more grace period, once.
 
 ### Soft service spread (initial placement)
 

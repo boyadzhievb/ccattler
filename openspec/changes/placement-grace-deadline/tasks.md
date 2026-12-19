@@ -182,16 +182,37 @@ Rules for every test:
     `TestSimulatedClusterAddsNoNodesDuringGracePeriod` passes (was failing with 28 auto-node keys on the base).
 ## 4. Documentation and graphs (lead-developer)
 
-- [ ] 4.1 Flow 42 in design/runtime-invariant-flows.md (design.md "Flow"). In design/scheduler-rebalancing.md §1:
+- [x] 4.1 Flow 42 in design/runtime-invariant-flows.md (design.md "Flow"). In design/scheduler-rebalancing.md §1:
   the persisted start, the deadline and the reason, replacing "0 in tests" where it is now wrong.
   design/etcd-schema.md: the new key and its writer, and the scheduler's watch row. Verify: every function named
   exists (`grep -n "func <name>"`).
-- [ ] 4.2 SCHEDULING_GRAPH.md (the hold tree, the classification order, the watch prefixes) and
+  - **Done 2026-12-19 (commit: "M330: docs and graphs"):** Flow 42 appended to design/runtime-invariant-flows.md
+    (and a clause at the scheduler line of the unplaced reasons); design/scheduler-rebalancing.md §1 (persisted
+    start, deadline, reason, "placeable", upgrade; "0 in tests" now reads "most unit tests set 0");
+    design/etcd-schema.md (the key in the derived tree and the scheduler's watch row). Every function named exists:
+    `grep -n "func .*<name>("` finds one definition each for `decideInitialPlacementHold`, `findStoredFactValue`,
+    `NextReconcileDeadline`, `currentSchedulerTime`, `rearmControllerDeadline`, `newDeadlineWakeTimer`,
+    `runFullCycleAfterDrain`, `pendingWake`.
+- [x] 4.2 SCHEDULING_GRAPH.md (the hold tree, the classification order, the watch prefixes) and
   CONTROLLER_DATA_FLOW_GRAPH.md §1 (the deadline timer, the constant table, and the `min_healthy_time` note). Verify:
   the line numbers cited match the code at the closing commit.
-- [ ] 4.3 Lists of unplaced reasons: design/milestones/m78-capacity-state-machine.md is history, so leave it. Update
+  - **Done (same commit):** SCHEDULING_GRAPH.md: the hold tree, the classification order, the watch prefix, the
+    writes, deletes and reads tables, the reverse index and constants, and the line numbers of the §1 tree and the
+    functions I touched, taken from the code at this commit. CONTROLLER_DATA_FLOW_GRAPH.md §1: the select-loop tree
+    with the deadline timer, `minimumDeadlineWakeDelay` in the constants table, every runner line number shifted by
+    this change, the scheduler's watch and write lists and its write-domain row, and the `min_healthy_time` note
+    pointing at `DeadlineController` as a possible follow-up. The other line numbers of SCHEDULING_GRAPH.md §2-§6
+    were not re-derived. They were not touched by this change, and the main session's closing pass should re-check
+    them against the closing commit.
+- [x] 4.3 Lists of unplaced reasons: design/milestones/m78-capacity-state-machine.md is history, so leave it. Update
   any current doc that lists the reasons; record which files were checked.
 
+  - **Checked** (`grep -rln "insufficient_capacity\|unsatisfiable_constraint\|no_nodes"` over `*.md`): milestones.md,
+    milestones-archive.md and design/milestones/m78-capacity-state-machine.md are history, left alone; the
+    design/dsl-reference.md:156 and openspec/specs/{resource-requests,service-rollout} uses name one reason in
+    one scenario, not the list, left alone; design/scheduler-rebalancing.md, runtime-invariant-flows.md and both
+    graphs updated. Go code that lists reasons: clusterscale.go:282 (allow-list, no change) and the rollout text
+    (no change).
 ## 5. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
 
 - [ ] 5.1 The main session itself:
