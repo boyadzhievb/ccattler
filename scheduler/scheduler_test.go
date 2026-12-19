@@ -991,9 +991,10 @@ func TestControllerInterface(t *testing.T) {
 	}
 	// derived/instance/ for controller_stopped (M241 2i.2); effective/service/ and
 	// the invalid-request facts (M243 D4, D5); derived/node/ for the pressure
-	// marker (M267 D1); derived/scheduler/rebalanced/ for the move cooldown (M267 D4).
-	if len(placementScheduler.Watch()) != 12 {
-		t.Fatalf("expected 12 watch prefixes, got %d", len(placementScheduler.Watch()))
+	// marker (M267 D1); derived/scheduler/rebalanced/ for the move cooldown (M267 D4);
+	// derived/scheduler/initial_placement_grace/ for the persisted hold start (M330 D3).
+	if len(placementScheduler.Watch()) != 13 {
+		t.Fatalf("expected 13 watch prefixes, got %d", len(placementScheduler.Watch()))
 	}
 }
 
@@ -1428,8 +1429,14 @@ func TestGracePeriodNotAppliedWithExistingPlacements(t *testing.T) {
 	}
 }
 
+// TestGracePeriodExpiresAndPlaces: the first cycle writes the hold's start (M330
+// D3); fed back as a stored fact, a cycle after the grace period places.
 func TestGracePeriodExpiresAndPlaces(t *testing.T) {
-	placementScheduler := &Scheduler{placementGracePeriod: 1 * time.Millisecond}
+	currentTime := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	placementScheduler := &Scheduler{
+		placementGracePeriod: 1 * time.Millisecond,
+		currentTime:          func() time.Time { return currentTime },
+	}
 	facts := buildFacts(
 		kv(types.KeyObservedInstanceService("aaa"), "web"),
 		kv(types.KeyObservedInstanceState("aaa"), "pending"),
@@ -1440,9 +1447,19 @@ func TestGracePeriodExpiresAndPlaces(t *testing.T) {
 	if len(filterPlacementChanges(changes)) != 0 {
 		t.Fatal("first call should defer")
 	}
-	time.Sleep(5 * time.Millisecond)
+	startedAtValue, startWritten := putValueOf(changes, types.KeyDerivedSchedulerInitialPlacementGraceStartedAt())
+	if !startWritten {
+		t.Fatal("first call did not write the grace start")
+	}
+	factsWithStart := buildFacts(
+		kv(types.KeyObservedInstanceService("aaa"), "web"),
+		kv(types.KeyObservedInstanceState("aaa"), "pending"),
+		kv(types.KeyObservedNodeState("node-1"), "alive"),
+		kv(types.KeyDerivedSchedulerInitialPlacementGraceStartedAt(), startedAtValue),
+	)
+	currentTime = currentTime.Add(5 * time.Millisecond)
 	// Second call after grace period expires
-	changes, _ = placementScheduler.Reconcile(context.Background(), facts)
+	changes, _ = placementScheduler.Reconcile(context.Background(), factsWithStart)
 	if len(filterPlacementChanges(changes)) != 1 {
 		t.Fatalf("expected 1 placement after grace period, got %d", len(filterPlacementChanges(changes)))
 	}

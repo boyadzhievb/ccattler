@@ -59,8 +59,12 @@ const (
 type Scheduler struct {
 	// schedulerMutex protects mutable state accessed during Reconcile.
 	schedulerMutex sync.Mutex
-	// firstPendingSeenAt tracks when pending instances first appeared with no placements.
-	firstPendingSeenAt time.Time
+	// nextReconcileDeadline is the end of the active initial placement hold,
+	// computed by the last Reconcile from facts; zero when no hold is active.
+	nextReconcileDeadline time.Time
+	// heldInPreviousCycle is whether the last Reconcile held the first
+	// placement. It only decides when the expiry is logged; no decision reads it.
+	heldInPreviousCycle bool
 	// placementGracePeriod is the wait time before initial placement.
 	placementGracePeriod time.Duration
 	// currentTime returns the time the grace hold and the rebalance cooldown
@@ -97,6 +101,7 @@ func (placementScheduler *Scheduler) Watch() []string {
 		types.ScanDerivedSchedulerInvalidResourceRequests, // own invalid-request facts, deleted once fixed (M243 D5)
 		types.ScanDerivedNodes,                            // eviction's pressure marker: no rebalance move onto such a node (M267 D1)
 		types.ScanDerivedSchedulerRebalanced,              // own move times: the anti-flap cooldown, deleted with the instance (M267 D4)
+		types.ScanDerivedSchedulerInitialPlacementGrace,   // own persisted start of the initial placement hold (M330 D3)
 	}
 }
 
@@ -115,7 +120,7 @@ func (placementScheduler *Scheduler) currentSchedulerTime() time.Time {
 func (placementScheduler *Scheduler) NextReconcileDeadline() time.Time {
 	placementScheduler.schedulerMutex.Lock()
 	defer placementScheduler.schedulerMutex.Unlock()
-	return time.Time{}
+	return placementScheduler.nextReconcileDeadline
 }
 
 // Reconcile examines the current facts to find pending instances that lack a
@@ -146,9 +151,15 @@ func (placementScheduler *Scheduler) Reconcile(_ context.Context, facts []store.
 
 	unplaced := findUnplacedPendingInstances(instances, placements)
 	placeableUnplaced := excludeInvalidRequestInstances(unplaced, instances, invalidResourceRequests)
-	changes := buildInvalidResourceRequestChanges(facts, invalidResourceRequests)
+	currentTime := placementScheduler.currentSchedulerTime()
+	hold := placementScheduler.decideInitialPlacementHold(facts, placements, placeableUnplaced, nodes, currentTime)
+	placementScheduler.nextReconcileDeadline = hold.deadline
+	// The grace change comes first in the bookkeeping budget (M330 D3).
+	bookkeepingBudget := maxSchedulerBookkeepingChangesPerCycle - len(hold.changes)
+	changes := hold.changes
+	changes = append(changes, buildInvalidResourceRequestChanges(facts, invalidResourceRequests)...)
 
-	if placementScheduler.shouldDeferInitialPlacement(placements, unplaced, nodes) {
+	if hold.holding {
 		// Grace period active — skip placement but still emit unplaced demand facts
 	} else if len(placeableUnplaced) > 0 {
 		changes = append(changes, attemptPlacements(
@@ -173,64 +184,105 @@ func (placementScheduler *Scheduler) Reconcile(_ context.Context, facts []store.
 	unplacedChanges := emitUnplacedDemandFacts(
 		waitingInstanceIDs, nodes, instances,
 		serviceResources, placementConstraints, invalidResourceRequests,
-		extractStoredUnplacedValues(facts), maxSchedulerBookkeepingChangesPerCycle,
+		extractStoredUnplacedValues(facts), hold.holding, bookkeepingBudget,
 	)
 	changes = append(changes, unplacedChanges...)
 	unplacedCleanupChanges := cleanupStaleUnplacedFacts(
-		facts, waitingInstanceIDs, maxSchedulerBookkeepingChangesPerCycle-len(unplacedChanges))
+		facts, waitingInstanceIDs, bookkeepingBudget-len(unplacedChanges))
 	changes = append(changes, unplacedCleanupChanges...)
 
 	rebalanceMoveTimes := extractRebalanceMoveTimes(facts)
-	rebalanceTime := placementScheduler.currentSchedulerTime()
 	rebalanceChanges := rebalancePlacedInstances(nodes, rebalanceInputs{
 		placements: placements, instances: instances, serviceResources: serviceResources,
 		placementConstraints: placementConstraints, serviceToGroup: serviceToGroup,
 		placedInThisCycle: placedInThisCycle, thisCycleChanges: changes, preemptions: preemptions,
 		pinnedServices:     extractRebalancePinnedServices(facts, statefulServices, invalidResourceRequests),
 		nodesUnderPressure: extractNodesUnderPressure(facts, nodes),
-		recentlyMoved:      findInstancesInRebalanceCooldown(rebalanceMoveTimes, rebalanceTime),
-		moveTimestamp:      rebalanceTime.UTC().Format(time.RFC3339),
+		recentlyMoved:      findInstancesInRebalanceCooldown(rebalanceMoveTimes, currentTime),
+		moveTimestamp:      currentTime.UTC().Format(time.RFC3339),
 	})
 	changes = append(changes, rebalanceChanges...)
 	changes = append(changes, cleanupGoneInstanceRebalanceFacts(rebalanceMoveTimes, instances,
-		maxSchedulerBookkeepingChangesPerCycle-len(unplacedChanges)-len(unplacedCleanupChanges))...)
+		bookkeepingBudget-len(unplacedChanges)-len(unplacedCleanupChanges))...)
 
 	detectAndLogNodePressure(nodes, placements, instances, serviceResources)
 
 	return changes, nil
 }
 
-// shouldDeferInitialPlacement returns true when the scheduler should wait
-// for more agents to register before placing the first batch of instances.
-// See design/scheduler-rebalancing.md for the full rationale.
-func (placementScheduler *Scheduler) shouldDeferInitialPlacement(
+// initialPlacementHold is the scheduler's decision about holding the first
+// placement of a cluster for one cycle.
+type initialPlacementHold struct {
+	// holding is whether placement waits for the grace period to pass.
+	holding bool
+	// deadline is the end of the hold; zero when not holding.
+	deadline time.Time
+	// changes is the put or delete of the persisted grace start, if any.
+	changes []controllers.Change
+}
+
+// decideInitialPlacementHold decides whether the first placement waits for
+// agents to register, from the persisted grace start (M330 D3): no hold once
+// placements exist, no placeable instance waits or the grace period is zero;
+// else a hold until start + grace period, the start written as now when it is
+// missing, unreadable or in the future. See design/scheduler-rebalancing.md.
+func (placementScheduler *Scheduler) decideInitialPlacementHold(
+	facts []store.Fact,
 	existingPlacements map[string]string,
-	unplaced []string,
+	placeableUnplaced []string,
 	nodes map[string]*schedulerNodeInfo,
-) bool {
-	if len(existingPlacements) > 0 || len(unplaced) == 0 {
-		placementScheduler.firstPendingSeenAt = time.Time{}
-		return false
+	currentTime time.Time,
+) initialPlacementHold {
+	startedAtKey := types.KeyDerivedSchedulerInitialPlacementGraceStartedAt()
+	storedStart, startStored := findStoredFactValue(facts, startedAtKey)
+	if len(existingPlacements) > 0 || len(placeableUnplaced) == 0 || placementScheduler.placementGracePeriod <= 0 {
+		placementScheduler.heldInPreviousCycle = false
+		if !startStored {
+			return initialPlacementHold{}
+		}
+		return initialPlacementHold{changes: []controllers.Change{{Type: store.OpDelete, Key: startedAtKey}}}
 	}
-	if placementScheduler.placementGracePeriod <= 0 {
-		return false
-	}
-	if placementScheduler.firstPendingSeenAt.IsZero() {
-		placementScheduler.firstPendingSeenAt = time.Now()
+
+	startedAtMillis, parseError := strconv.ParseInt(storedStart, 10, 64)
+	if !startStored || parseError != nil || startedAtMillis > currentTime.UnixMilli() {
+		placementScheduler.heldInPreviousCycle = true
 		logging.Default().Warn("scheduler: initial placement grace period started",
 			"duration", placementScheduler.placementGracePeriod.String(),
-			"pending_instances", strconv.Itoa(len(unplaced)),
+			"pending_instances", strconv.Itoa(len(placeableUnplaced)),
+			"alive_nodes", strconv.Itoa(countAliveNodes(nodes)),
+			"stored_start", storedStart)
+		return initialPlacementHold{
+			holding:  true,
+			deadline: currentTime.Add(placementScheduler.placementGracePeriod),
+			changes: []controllers.Change{{
+				Type: store.OpPut, Key: startedAtKey, Value: []byte(strconv.FormatInt(currentTime.UnixMilli(), 10)),
+			}},
+		}
+	}
+
+	deadline := time.UnixMilli(startedAtMillis).Add(placementScheduler.placementGracePeriod)
+	if currentTime.Before(deadline) {
+		placementScheduler.heldInPreviousCycle = true
+		return initialPlacementHold{holding: true, deadline: deadline}
+	}
+	if placementScheduler.heldInPreviousCycle {
+		logging.Default().Info("scheduler: grace period expired, proceeding with placement",
+			"pending_instances", strconv.Itoa(len(placeableUnplaced)),
 			"alive_nodes", strconv.Itoa(countAliveNodes(nodes)))
-		return true
+		placementScheduler.heldInPreviousCycle = false
 	}
-	if time.Since(placementScheduler.firstPendingSeenAt) < placementScheduler.placementGracePeriod {
-		return true
+	return initialPlacementHold{}
+}
+
+// findStoredFactValue returns the value of the fact stored under key and
+// whether it exists.
+func findStoredFactValue(facts []store.Fact, key string) (string, bool) {
+	for _, fact := range store.FactsWithPrefix(facts, key) {
+		if fact.Key == key {
+			return string(fact.Value), true
+		}
 	}
-	logging.Default().Info("scheduler: grace period expired, proceeding with placement",
-		"pending_instances", strconv.Itoa(len(unplaced)),
-		"alive_nodes", strconv.Itoa(countAliveNodes(nodes)))
-	placementScheduler.firstPendingSeenAt = time.Time{}
-	return false
+	return "", false
 }
 
 // maxPreemptionsPerCycle limits how many instances the scheduler preempts in a
@@ -1044,13 +1096,14 @@ func emitUnplacedDemandFacts(
 	placementConstraints map[string]*servicePlacementConstraint,
 	invalidResourceRequests map[string]string,
 	storedUnplacedValues map[string]string,
+	holding bool,
 	changeBudget int,
 ) []controllers.Change {
 	aliveCount := countAliveNodes(nodes)
 	var changes []controllers.Change
 	for _, instanceID := range waitingInstanceIDs {
 		instanceInfo := instances[instanceID]
-		reason := classifyUnplacedReason(instanceInfo, aliveCount, nodes, placementConstraints, invalidResourceRequests)
+		reason := classifyUnplacedReason(instanceInfo, aliveCount, nodes, placementConstraints, invalidResourceRequests, holding)
 		var instanceChanges []controllers.Change
 		for _, change := range buildUnplacedFactChanges(instanceID, instanceInfo, reason, serviceResources, placementConstraints) {
 			if storedValue, stored := storedUnplacedValues[change.Key]; stored && storedValue == string(change.Value) {
@@ -1090,16 +1143,22 @@ func countAliveNodes(nodes map[string]*schedulerNodeInfo) int {
 
 // classifyUnplacedReason determines why an instance could not be placed. An
 // unreadable resource request is checked first, so it never reads as no_nodes,
-// which cluster scaling counts as demand for a node (M243 D5).
+// which cluster scaling counts as demand for a node (M243 D5). While the
+// initial placement hold is active the reason is the hold, whether or not a
+// node is alive, so cluster scaling does not count the instance (M330 D1).
 func classifyUnplacedReason(
 	instanceInfo *schedulerInstanceInfo,
 	aliveCount int,
 	nodes map[string]*schedulerNodeInfo,
 	placementConstraints map[string]*servicePlacementConstraint,
 	invalidResourceRequests map[string]string,
+	holding bool,
 ) types.UnplacedReason {
 	if instanceInfo != nil && invalidResourceRequests[instanceInfo.service] != "" {
 		return types.UnplacedInvalidResourceRequest
+	}
+	if holding {
+		return types.UnplacedInitialPlacementGracePeriod
 	}
 	if aliveCount == 0 {
 		return types.UnplacedNoNodes

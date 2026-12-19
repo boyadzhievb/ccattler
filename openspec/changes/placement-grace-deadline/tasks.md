@@ -155,16 +155,31 @@ Rules for every test:
     branch moved into `runFullCycleAfterDrain`, same calls and log text.
 ## 3. Scheduler hold (lead-developer)
 
-- [ ] 3.1 D3: `decideInitialPlacementHold` from the persisted start, following the table in design.md, with the
+- [x] 3.1 D3: `decideInitialPlacementHold` from the persisted start, following the table in design.md, with the
   grace change first in the bookkeeping budget. The scan prefix is added to `Watch()`. `firstPendingSeenAt` is
   removed, and the start and expiry logs follow D3. Verify: the 1.3 tests of the hold and of the start's lifetime
   pass.
-- [ ] 3.2 D1: the `holding` input to `emitUnplacedDemandFacts` and `classifyUnplacedReason`, in the order of D1.
+  - **Done 2026-12-19 (commit: "M330: scheduler hold from the persisted start"):** `decideInitialPlacementHold`
+    in scheduler/scheduler.go follows the D3 table; the grace put or delete comes first in the bookkeeping budget
+    (`bookkeepingBudget = 40 - len(hold.changes)`); `Watch()` has the new prefix; `firstPendingSeenAt` is gone;
+    the start and expiry logs follow D3. The new key's prefix is also added to the scheduler's write domain in
+    controllers/topological_sort.go (without it the runner drops the put). The 1.3 hold and lifetime tests pass,
+    output `/tmp/claude-1000/s/067747076047/scratchpad/m330/scheduler_tests_green.txt`.
+  - **Two existing tests changed, because they encoded the in-memory start:** `TestControllerInterface` (13 watch
+    prefixes, one more) and `TestGracePeriodExpiresAndPlaces` (now feeds the written start back as a stored fact
+    and steps an injected clock instead of `time.Sleep`). No other existing test changed.
+- [x] 3.2 D1: the `holding` input to `emitUnplacedDemandFacts` and `classifyUnplacedReason`, in the order of D1.
   Verify: the 1.3 reason tests pass.
-- [ ] 3.3 The deadline report: `NextReconcileDeadline` returns the deadline of the last cycle. Verify: the two
+  - **Done (same commit):** `emitUnplacedDemandFacts` and `classifyUnplacedReason` take `holding`; the order is
+    invalid request, then the grace reason, then today's reasons. The 1.3 reason tests pass.
+- [x] 3.3 The deadline report: `NextReconcileDeadline` returns the deadline of the last cycle. Verify: the two
   runner-and-scheduler tests and `TestSimulatedClusterAddsNoNodesDuringGracePeriod` pass;
   `go test -race ./scheduler/ ./controllers/ ./cmd/cca/ -count=1` passes.
 
+  - **Done (same commit):** `Reconcile` stores the computed deadline under `schedulerMutex`;
+    `NextReconcileDeadline` returns it. `go test ./controllers/ ./scheduler/ ./cmd/cca/ ./types/ -count=1` ok;
+    `go test -race ./controllers/ ./scheduler/ ./cmd/cca/ -count=1` ok; `golangci-lint run ./...` 0 issues;
+    `TestSimulatedClusterAddsNoNodesDuringGracePeriod` passes (was failing with 28 auto-node keys on the base).
 ## 4. Documentation and graphs (lead-developer)
 
 - [ ] 4.1 Flow 42 in design/runtime-invariant-flows.md (design.md "Flow"). In design/scheduler-rebalancing.md §1:
