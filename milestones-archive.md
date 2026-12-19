@@ -3251,8 +3251,14 @@ Closing record:
   `cca-server` journal shows the grace period started 18:10:03.095654 and expired 18:10:13.097191 (start +
   10.0015 s), with no `auto-node` line. Push CI on 301dd7da passed: Test 50521484792, E2E 50521484751, CodeQL
   50521484747, Trivy 50521484772, Pages 50521484759.
-- **Release:** tag v1.120.0-beta on bcc5f36c, the release bookkeeping commit. Between 301dd7da and the tag only
-  CLAUDE.md, tasks.md and website/changelog.md changed, no code. Release CI runs are recorded after the push.
+- **Release runs (v1.120.0-beta, tag on bcc5f36c):** the tag is on the release bookkeeping commit; between 301dd7da
+  and the tag only CLAUDE.md, tasks.md and website/changelog.md changed, no code.
+  - Release 50525308307 passed. The release was published 2026-12-19 18:46Z with 23 assets, neither draft nor
+    prerelease.
+  - Install Script Test 50525308235 passed: ShellCheck, Debian 12, Ubuntu 24.04, RHEL 9 and macOS.
+  - Push runs on a096a9c7: Test 50525308118, CodeQL 50525308127, Pages 50525308225 and Trivy 50525308227 passed.
+  - E2E did not run: every file changed since 301dd7da is in its ignored paths. Its last run, 50521484751 on
+    301dd7da, passed.
 
 ### Backlog
 
