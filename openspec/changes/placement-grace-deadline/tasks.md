@@ -292,8 +292,35 @@ Rules for every test:
   --build-tags etcd_integration ./...` report 0 issues; `go test ./... -count=1` and
   `go test -race -short -tags etcd_integration ./... -count=1` pass (the tag needs `ETCD_BIN`). `openspec validate
   placement-grace-deadline --strict` passes. Record the commit and the results.
-- [ ] 6.2 Manual run: `cca demo-distributed`, built from the closing commit and run until its instances are
+
+  **Run 2026-12-19 at 4ce96cc9 by the main session.** Outputs are in
+  /tmp/claude-1000/s/067747076047/scratchpad/m330/verify/.
+  - `gofmt -l $(git ls-files '*.go')`: empty.
+  - `golangci-lint run ./...`: 0 issues.
+  - `golangci-lint run --build-tags etcd_integration ./...`: 0 issues.
+  - `openspec validate placement-grace-deadline --strict`: valid.
+  - `go test ./... -count=1`: exit 0, 21 packages ok (`full2.txt`).
+    - The first attempt (`full.txt`) failed `TestCLIServerDependentCommands/get_nodes`. This was a test-environment
+      fault caused by the main session itself: two `cca demo-distributed` runs of 6.2 were listening on
+      127.0.0.1:9770 at the same time. The test's CLI therefore read the demo's node-1..3 instead of the test
+      server's `local` node. Nothing in the code changed:
+      - `go test ./cmd/cca/ -count=1` alone passed (`cmdcca_rerun.txt`);
+      - the full rerun with no demo running passed (`full2.txt`).
+  - **Open:** `go test -race -short -tags etcd_integration ./... -count=1` was not run. There is no etcd binary on
+    this machine (`ETCD_BIN` unset, no `etcd` on `PATH`). It is left to CI `test.yml`, which provides `ETCD_BIN`, on
+    the user's push. 6.1 stays unticked until that job passes.
+- [x] 6.2 Manual run: `cca demo-distributed`, built from the closing commit and run until its instances are
   `running`, writes no `auto-node-*`. Record the output path and the count of `auto-node` lines, which must be 0.
+
+  **Run 2026-12-19:** the binary was built from 4ce96cc9, and `timeout 60 cca demo-distributed` was run
+  (`demo_distributed.txt`).
+  - It printed 0 `auto-node` lines.
+  - The hold started at 17:28:31.685 and expired at 17:28:41.690 (10.005 s).
+  - In the final status, 10 of 10 instances are `running` on node-2 and node-3. node-1 is `unreachable`, because the
+    demo kills it on purpose.
+
+  For comparison, the base binary (7e10f702) printed 252 `auto-node` lines and grew to 9 nodes
+  (`demo_distributed_base.txt`).
 - [ ] 6.3 Independent review: `code-reviewer` (Opus, effort high) reviews the milestone diff against both specs, the
   design and this checklist. It runs the group 1 tests on the base commit and confirms that the ones recorded failing
   fail there. Then comes the patterns review against design/Anti-pattern.md and its references. `security-audit`
