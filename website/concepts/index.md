@@ -51,6 +51,7 @@ If you know Kubernetes, here's how CCattler maps:
 - [Facts & State](/concepts/facts) — the fact-based state model
 - [Reconciliation](/concepts/reconciliation) — how the loop works
 - [Controllers](/concepts/controllers) — rule engines that close the gap
+- [Conflicting Desired State](/concepts/conflicting-desired-state) — what happens when two desired states compete for one resource
 - [Networking](/concepts/networking) — service discovery, VIPs, DNS
 - [Security](/concepts/security) — zero-trust security model
 - [Ecosystem Comparison](/concepts/ecosystem-comparison) — where CCattler fits among orchestrators and management layers

@@ -34,6 +34,7 @@ export default defineConfig({
             { text: 'Facts & State', link: '/concepts/facts' },
             { text: 'Reconciliation', link: '/concepts/reconciliation' },
             { text: 'Controllers', link: '/concepts/controllers' },
+            { text: 'Conflicting Desired State', link: '/concepts/conflicting-desired-state' },
             { text: 'Networking', link: '/concepts/networking' },
             { text: 'Security', link: '/concepts/security' },
             { text: 'Ecosystem Comparison', link: '/concepts/ecosystem-comparison' },
