@@ -215,7 +215,7 @@ Rules for every test:
     (no change).
 ## 5. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
 
-- [ ] 5.1 The main session itself:
+- [x] 5.1 The main session itself:
   - runs `go test -race ./controllers/ ./scheduler/ ./cmd/cca/ -count=1`, gofmt and golangci-lint, rather than
     relying on the report;
   - reads the implementation against every requirement and scenario in both specs, and against D1–D4, the failure
@@ -229,6 +229,62 @@ Rules for every test:
     - the timer firing while a cycle runs: a stale fire must not become a second wake;
     - two controllers with deadlines: one controller's report or wake must not touch the other's;
   - records its findings here, each fixed or rejected with one line of reasoning.
+
+  **Main-session verification, 2026-12-19,** at 9370b616, after the lead-developer hand-back. Outputs are in
+  /tmp/claude-1000/s/067747076047/scratchpad/m330/verify/.
+
+  Checks run by the main session:
+  - `gofmt -l` on the changed Go files: empty.
+  - `golangci-lint run ./...`: 0 issues.
+  - `go test -race ./controllers/ ./scheduler/ ./cmd/cca/ ./types/ -count=1`: all ok (`race.txt`).
+  - Repeat runs:
+    - the 10 runner deadline tests, `go test -race ... -count=5`: ok (`runner_repeat.txt`);
+    - the scheduler grace tests, `-race -count=5`: ok (`sched_repeat.txt`);
+    - `TestSimulatedClusterAddsNoNodesDuringGracePeriod`, `-count=3`: ok (`sim_repeat.txt`).
+
+  Read against the specs and design:
+  - runner.go `deadlineWakeTimer`: re-armed first in every loop iteration; nil for controllers without the
+    interface; one `time.Timer`, so one pending wake; full cycle of that controller only; stopped by `defer`.
+  - scheduler.go `decideInitialPlacementHold`: matches the D3 table, uses the existing filter
+    (`placeableUnplaced`), and its change goes first in the 40-change budget. The reason ranks after
+    `invalid_resource_request`. `NextReconcileDeadline` and `Reconcile` both hold `schedulerMutex`.
+  - Other readers of the reason: rollout_plan.go `describeWaitingInstance` prints it generically, and
+    clusterscale.go:282 is an allow-list. No other code switches on unplaced reasons.
+
+  Cases checked:
+  - **Watch-loss restart:** the loop returns, `defer` stops the timer, and the restarted loop arms it from the
+    first cycle's report. OK.
+  - **Conflict retry:** `Reconcile` reruns, and the deadline is the last attempt's. OK.
+  - **HA leader change:** the new leader's scheduler reads the stored `started_at`
+    (`TestRestartedSchedulerContinuesStoredGracePeriod`). OK.
+  - **Only unreadable requests pending:** no hold (`TestSchedulerStartsNoHoldForInvalidRequestsOnly`). OK.
+  - **Timer fires during the debounce:** the cycle after the debounce starts after the deadline and sees it as
+    passed. The re-arm drops the fire. OK.
+  - **Timer fires during a cycle:** covered by `TestRunnerDeadlinePassedDuringRunningCycleIsNotLost`. OK.
+  - **Two controllers:** each loop has its own timer (`TestRunnerKeepsEachControllerDeadlineSeparately`). OK.
+
+  Findings:
+  - **Fixed (885bb04a, lead-developer rework):** SCHEDULING_GRAPH.md reverse-index rows of touched functions cited
+    stale lines: `emitUnplacedDemandFacts` :1022 instead of :1091, `classifyUnplacedReason` :1077 instead of
+    :1149, and their neighbours. Rechecked against the code: all match.
+  - **Rejected as out of scope:** the other stale reverse-index rows of SCHEDULING_GRAPH.md. There were 80 at the
+    base 7e10f702 and 72 at 9370b616, so this drift predates M330.
+  - **Accepted as designed (failure table, "Store error in the snapshot read"):** suppose the snapshot read keeps
+    failing after the grace deadline has passed, as during an etcd outage that starts during a hold. `Reconcile`
+    is not called, the last deadline stays, and the scheduler retries every 50 ms, logging two errors per attempt
+    until the store returns. The approved design states this retry. No change without the user's decision.
+  - **Accepted, stricter than the spec scenario:**
+    - `TestRunnerPassedDeadlineIsRateLimited` also requires at least 5 cycles in 1 s;
+    - `TestSchedulerDoesNotRestartGracePeriodAfterItEnded` adds a last step that places at once once a node is
+      alive.
+
+    Both tighten the scenario and weaken nothing.
+  - **Accepted, needed and in scope:** controllers/topological_sort.go:90 adds the new prefix to the scheduler's
+    write domain. Without it, the runner drops the put. That is how the "single writer" fencing in design.md is
+    enforced.
+  - **Accepted:** two existing tests changed, `TestControllerInterface` (13 watch prefixes) and
+    `TestGracePeriodExpiresAndPlaces` (injected clock instead of the in-memory start). They encoded the removed
+    in-memory start.
 
 ## 6. Closing checks
 
