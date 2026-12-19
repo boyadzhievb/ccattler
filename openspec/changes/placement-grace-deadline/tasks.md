@@ -327,6 +327,37 @@ Rules for every test:
   is not required: nothing in this change touches auth, secrets, enrollment or the network. At most two rounds;
   after each round the main session stops and waits for the user's go. Each finding is recorded as fixed or
   rejected, with one line of reasoning.
+
+  **Round 1 (2026-12-19, range 7e10f702..e65aea28, code-reviewer Opus high, two runs in parallel).** Reports and
+  outputs are in /tmp/claude-1000/s/067747076047/scratchpad/m330/review1/ (`correctness.md`, `patterns.md`,
+  `base_*.txt`, `head_race_*.txt`).
+  - **Correctness: APPROVE, no admitted finding.** The Codex adversarial review (`--base 7e10f702 --scope branch`)
+    approved with 0 findings.
+    - On the base, the recorded tests fail as recorded: 8 runner tests (including
+      `TestRunnerDeadlinePassedDuringRunningCycleIsNotLost`), 13 scheduler tests, and the simulated cluster ("28
+      keys, first observed/node/auto-node-1"). The 4 guards pass.
+    - The base used was 59b9d54f plus the bbe3898b tests, because 1.2 records on the 1.1 commit and the tests do
+      not compile on 7e10f702. The main session checked the outputs: 8+13+1 FAIL, 33 PASS on head with `-race`,
+      and the 4 packages ok.
+    - The reviewer traced the in-cycle timer fire in the runner code itself, not only in the test: the late fire
+      is dropped by `Reset` (Go 1.26 timers), and the re-arm from the cycle's report restores the wake.
+  - **Patterns: REQUEST CHANGES, 5 findings, all maintainability.** None affects correctness. Codex approved with
+    0. The main session confirmed each one in the code:
+    - **P1 (confirmed):** the one-shot `decide` closure (`if cycleIndex == 0`) is copied 7 times in
+      controllers/runner_deadline_test.go (:222, :251, :318, :432, :471, :506, :536). The fixed-deadline closure is
+      copied at :245-261 and :465-481. Fix: helper functions that return the closures.
+    - **P2 (confirmed):** `waitForCondition` (runner_deadline_test.go:171) is a third copy of
+      `waitForProjectorCondition` (event_projector_replay_overflow_test.go:76) and of `waitForStoreCondition`
+      (scheduler), with a hard-coded 5 ms poll. Fix: reuse the existing helper, or one shared helper.
+    - **P3 (confirmed):** the placed-instance assertion is copied 5 times in scheduler/initial_placement_test.go
+      (:142, :160, :189, :227, :254), next to `assertNotPlaced`. Fix: `assertPlaced`.
+    - **P4 (confirmed):** the receiver `wakeTimer` of `deadlineWakeTimer` shadows its field `wakeTimer`, so the code
+      reads `wakeTimer.wakeTimer` (controllers/runner.go:416-429). Fix: rename the receiver to `deadlineTimer`.
+    - **P5 (confirmed):** CONTROLLER_DATA_FLOW_GRAPH.md:847 still lists `runReconcileSelectLoop (watch/resync)` as
+      a caller of `executeReconciliationCycle`. The resync and deadline paths now call it from
+      `runFullCycleAfterDrain` (runner.go:491).
+  - **Status:** waits for the user's go on the rework. Proposed: lead-developer fixes P1–P5, with no behaviour
+    change. The main session checks the result. Round 2 is a patterns check of the rework diff only.
 - [ ] 6.4 A full Deploy Testbed run (the job summary says `full run`) on the closing commit, dispatched by the user.
   Record the run ID and the result. From `cca-deploy-ctrl`'s `cca-server` journal of that run, record the
   "initial placement grace period started" and "grace period expired" lines. The expiry must come within 1 s of
