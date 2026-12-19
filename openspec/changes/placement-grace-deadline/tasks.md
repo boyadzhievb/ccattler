@@ -288,7 +288,7 @@ Rules for every test:
 
 ## 6. Closing checks
 
-- [ ] 6.1 Lint and unit tests: `gofmt -l` prints nothing; `golangci-lint run ./...` and `golangci-lint run
+- [x] 6.1 Lint and unit tests: `gofmt -l` prints nothing; `golangci-lint run ./...` and `golangci-lint run
   --build-tags etcd_integration ./...` report 0 issues; `go test ./... -count=1` and
   `go test -race -short -tags etcd_integration ./... -count=1` pass (the tag needs `ETCD_BIN`). `openspec validate
   placement-grace-deadline --strict` passes. Record the commit and the results.
@@ -309,6 +309,10 @@ Rules for every test:
   - **Open:** `go test -race -short -tags etcd_integration ./... -count=1` was not run. There is no etcd binary on
     this machine (`ETCD_BIN` unset, no `etcd` on `PATH`). It is left to CI `test.yml`, which provides `ETCD_BIN`, on
     the user's push. 6.1 stays unticked until that job passes.
+  - **Closed 2026-12-19:** CI Test run 50521484792 on 301dd7da (after the push) passed. Its step "Test with race
+    detector (with the etcd tier)" ran `go test -race -short -count=1 -timeout=10m -tags etcd_integration ./...`:
+    0 `--- FAIL`, and controllers, scheduler and cmd/cca all ok. The lint, build, govulncheck and audit jobs also
+    passed. Log: ~/ccattler-handoff/m330/test-50521484792.log.
 - [x] 6.2 Manual run: `cca demo-distributed`, built from the closing commit and run until its instances are
   `running`, writes no `auto-node-*`. Record the output path and the count of `auto-node` lines, which must be 0.
 
@@ -379,10 +383,28 @@ Rules for every test:
   - The Codex adversarial review (`--base fba055c5 --scope branch`) approved with 0 findings.
   - Report: /tmp/claude-1000/s/067747076047/scratchpad/m330/review2/patterns.md.
   - This was the last of the two allowed review rounds, so 6.3 is closed.
-- [ ] 6.4 A full Deploy Testbed run (the job summary says `full run`) on the closing commit, dispatched by the user.
+- [x] 6.4 A full Deploy Testbed run (the job summary says `full run`) on the closing commit, dispatched by the user.
   Record the run ID and the result. From `cca-deploy-ctrl`'s `cca-server` journal of that run, record the
   "initial placement grace period started" and "grace period expired" lines. The expiry must come within 1 s of
   start + 10 s.
+
+  **Closing run: Deploy Testbed Cluster 50521513059.** The user dispatched it 2026-12-19 18:08Z on 301dd7da
+  (checkout 301dd7da6471, binary built from source in the run). Log: ~/ccattler-handoff/m330/run-50521513059.log.
+  - **Result:** success.
+    - `run_kind=full`: workload `airflow,whoami,whoami-multiport,gate-tls` (the default), `skip_checks=` empty,
+      `run_adversarial=true`, `adversarial_cases=` empty (every case).
+    - The run summary reports RUN_KIND full, DEPLOY_OUTCOME success and REPLAY_OUTCOME success.
+    - The adversarial replay reports "51 passed, 0 failed, 0 skipped". There is no FAIL marker in the log.
+  - **`cca-server` journal on cca-deploy-ctrl since 18:00Z:**
+    ```
+    18:10:03.095 WARN  scheduler: initial placement grace period started duration=10s pending_instances=1 alive_nodes=3 stored_start=
+    18:10:13.096 INFO  scheduler: grace period expired, proceeding with placement pending_instances=6 alive_nodes=3
+    ```
+    - The journal timestamps are 18:10:03.095654 and 18:10:13.097191, so the expiry comes at start + 10.0015 s,
+      within the required 1 s. The `stored_start=` field exists only in M330, which confirms the build.
+    - 0 `auto-node` lines in that journal.
+  - **Other push CI on 301dd7da, all success:** Test 50521484792, E2E Cluster Test 50521484751, CodeQL 50521484747,
+    Trivy 50521484772, Pages 50521484759.
 
 ## Workflow follow-up
 
