@@ -1067,7 +1067,7 @@ Rules for every test:
   - 9.3 stayed unticked for the same reason as 9.2 until the user decided, 2026-12-17: "Codex is not accessible".
     Codex stays recorded as unavailable, not as a failed review. 9.3 closes on round 1 and this round 2, which
     approved.
-- [ ] 9.7 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
+- [x] 9.7 Closing run: a full Deploy Testbed run (M231 rule) on the final commit. Its job summary says `full run`, no
   check group is skipped, and every replay case runs. Record:
   - the run ID;
   - that the volume instances (airflow's local-path `redisdata` and `pgdata`, whoami's NFS volume) reach `running`;
@@ -1096,6 +1096,38 @@ Rules for every test:
     node-local volume data), so the 7.2 record (`available`, naming `980a6508c1`) was erased and redis `1c0220ef01`
     created a new record at 08:07:21. User decision 2026-12-19 (design.md "Closing run 9.7"): D4 is shown by a
     manual in-place upgrade on the deploy VMs; 9.7 closes when that succeeds. Its evidence goes below.
+  - **D4 on preserved real storage: manual in-place upgrade v1.118.0-beta → baa76f4c, 2026-12-19 09:10–09:18 UTC.
+    Passed.** Logs `d4-1` … `d4-9` in the same directory; driver
+    `/tmp/claude-1000/s/659468145127/scratchpad/m326_d4_upgrade.sh` (phases run as bojan).
+    - Binaries: old `cca-ebpf` from the v1.118.0-beta release tarball (sha256 checked; build info `-tags=ebpf`,
+      `vcs.revision=f86fec0b`; prints `cca v1.118.0-beta`); new built from a clean clone at baa76f4c
+      (`-tags=ebpf`, `vcs.modified=false`; prints `cca dev`).
+    - Old deploy: `cluster_test.sh --env deploy --skip-build --workload airflow --dataplane ebpf --skip-checks
+      node-failure,multiport,warmzero,gate-tls` on v1.118.0-beta passed (exit 0; its volume check passed, the bug
+      depends on timing). Probe: redis `597660547c` on worker-1, record `attached` naming it.
+    - Legacy record made on the old build: one `cca restart 597660547c` → replacement `8c640ef50d` on worker-1 and
+      the record `available`, node worker-1, `instance` `597660547c` (stopped), `/var/lib/cca/volumes/redisdata`
+      (the M326 bug, as in 7.2).
+    - Before the upgrade (09:17:30): that record; `8c640ef50d` running, binding `/var/lib/cca/volumes/redisdata` at
+      `/data`; host directory on worker-1 inode 251182, born 09:12:28; marker `d4-marker-21452` =
+      `d4-8c640ef50d-911413293`, written through `cca exec` and read on the host and in the container. No
+      `redisdata` directory and no redis task on ctrl or worker-2. (The check's own marker is removed by the check,
+      `volume_recreation_checks.sh:180`.)
+    - Upgrade (Step 7 mirror, etcd, containers and volume data kept): agents stopped 09:17:43, server stopped,
+      binary installed on all three VMs, server started, agents started 09:17:51.
+    - After (09:17:53, the first poll): record `attached`, node worker-1, `instance` `8c640ef50d`, same host path,
+      `nodes` `[cca-deploy-worker-1]` only. Redis `8c640ef50d` running with the bind source
+      `/var/lib/cca/volumes/redisdata`; same directory (inode 251182, birth 09:12:28 unchanged, not recreated); the
+      marker reads `d4-8c640ef50d-911413293` on the host and in the container. Agent journals: no volume line
+      but the startup "storage enabled" lines on any node, no WARN about a reclaim, no other node names
+      `redisdata`.
+    - **Which path claimed: the start path (D1/D4 for a placed instance).** On a graceful stop the agent stops its
+      containers (`performAgentShutdownCleanup` → `containerdRuntime.StopAll`, `cmd/cca/command_agent.go:560`): no
+      redis task while the agents were stopped, the task PID went from 77354 to 79537, and the new agent logged
+      "starting instance instance=8c640ef50d service=redis" at 09:17:51.854. The once-per-process running reclaim
+      (`repairRunningInstanceVolumeFacts`) is reached only when containers outlive the agent (a non-graceful exit).
+      An ordinary upgrade does not reach it, and this run does not show it; it is covered by
+      `agent/volume_reclaim_test.go`.
 
 ## Workflow follow-up
 
