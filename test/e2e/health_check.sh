@@ -117,10 +117,11 @@ warn() {
     WARNINGS=$((WARNINGS + 1))
 }
 
-ssh_vm() {
-    local vm_name="$1"; shift
-    (cd "$VMHERD_DIR" && "$VMHERD_BIN" ssh "$vm_name" -- "$@")
-}
+# Remote calls and the Check 9 endpoint check (M317).
+# shellcheck source=test/e2e/node_ssh.sh
+source "$SCRIPT_DIR/node_ssh.sh"
+# shellcheck source=test/e2e/service_checks.sh
+source "$SCRIPT_DIR/service_checks.sh"
 
 # Admin API reads use the control plane's local token (M280 CR-H1).
 # shellcheck source=test/e2e/local_admin_access.sh
@@ -408,47 +409,7 @@ done
 
 # ---- Check 9: Endpoint reachability ----
 log "Check 9: Endpoint reachability"
-if [[ -n "$STATUS_JSON" ]]; then
-    networking_count=$(echo "$STATUS_JSON" | jq '.networking | length // 0' 2>/dev/null || echo 0)
-    if [[ "$networking_count" -gt 0 && -z "$ACTIVE_AGENT_NODE" ]]; then
-        warn "no node with an active agent to send the endpoint requests from"
-    elif [[ "$networking_count" -gt 0 ]]; then
-        log "  Sending requests from $ACTIVE_AGENT_NODE"
-        endpoint_failures=0
-        while read -r svc_name svc_vip svc_port; do
-            if [[ -z "$svc_vip" ]] || [[ "$svc_vip" == "null" ]]; then
-                log "  $svc_name: no VIP assigned, skipping"
-                continue
-            fi
-            http_status=$(ssh_vm "$ACTIVE_AGENT_NODE" \
-                "curl -sf -o /dev/null -w '%{http_code}' --connect-timeout 5 http://${svc_vip}:${svc_port}/" \
-                2>/dev/null | tr -d "'\n\r" || true)
-            http_status="${http_status:-000}"
-            if [[ "$http_status" =~ ^[23] ]]; then
-                log "  $svc_name (${svc_vip}:${svc_port}): HTTP $http_status — ok"
-            elif [[ "$http_status" == "000" ]]; then
-                tcp_ok=$(ssh_vm "$ACTIVE_AGENT_NODE" \
-                    "timeout 5 bash -c 'echo > /dev/tcp/${svc_vip}/${svc_port}' 2>/dev/null && echo yes || echo no" \
-                    2>/dev/null | tr -d '\n\r' || true)
-                if [[ "$tcp_ok" == "yes" ]]; then
-                    log "  $svc_name (${svc_vip}:${svc_port}): TCP open (non-HTTP service)"
-                else
-                    log "  $svc_name (${svc_vip}:${svc_port}): unreachable"
-                    endpoint_failures=$((endpoint_failures + 1))
-                fi
-            else
-                log "  $svc_name (${svc_vip}:${svc_port}): HTTP $http_status"
-            fi
-        done < <(echo "$STATUS_JSON" | jq -r '.networking[] | "\(.service) \(.vip) \(.port)"' 2>/dev/null)
-        if [[ "$endpoint_failures" -gt 0 ]]; then
-            warn "$endpoint_failures endpoint(s) unreachable"
-        fi
-    else
-        log "  No networking entries in status"
-    fi
-else
-    log "  Skipped (no status JSON)"
-fi
+check_endpoint_reachability "$STATUS_JSON"
 
 # ---- Check 10: Container drift (debug API) ----
 log "Check 10: Container drift"

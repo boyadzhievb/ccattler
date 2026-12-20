@@ -150,6 +150,12 @@ set_skipped_check_groups "$SKIP_CHECKS_ARGUMENT" || exit 1
 # shellcheck source=test/e2e/local_admin_access.sh
 source "$SCRIPT_DIR/local_admin_access.sh"
 
+# Remote calls (ssh_vm, vm_has_active_agent) and the per-service checks (M317).
+# shellcheck source=test/e2e/node_ssh.sh
+source "$SCRIPT_DIR/node_ssh.sh"
+# shellcheck source=test/e2e/service_checks.sh
+source "$SCRIPT_DIR/service_checks.sh"
+
 # --upgrade implies --keep-data: upgrade tests must not wipe volumes or etcd.
 if [[ "$UPGRADE_TEST" == "true" ]]; then
     KEEP_DATA=true
@@ -358,26 +364,6 @@ wait_for_port() {
         sleep 2
     done
     fail "Timed out waiting for $label (${timeout}s)"
-}
-
-ssh_vm() {
-    local vm_name="$1"; shift
-    if [[ "$BAREMETAL" != "true" ]]; then
-        (cd "$VMHERD_DIR" && "$VMHERD_BIN" ssh "$vm_name" -- "$@")
-    else
-        local ip="${NODE_IPS[$vm_name]}"
-        [[ -n "$ip" ]] || fail "Unknown node: $vm_name (not in NODE_IPS)"
-        ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${SSH_USER}@${ip}" "$@"
-    fi
-}
-
-# Succeeds when cca-agent is active on the node. Only agent nodes program the
-# VIP data plane; the bare-metal control-plane node runs no agent.
-vm_has_active_agent() {
-    local vm_name="$1"
-    local agent_state
-    agent_state=$(ssh_vm "$vm_name" "systemctl is-active cca-agent 2>/dev/null" || echo "inactive")
-    [[ "$agent_state" == "active" ]]
 }
 
 count_containers() {
@@ -1208,70 +1194,7 @@ for vm in "${VM_NAMES[@]}"; do
 done
 
 NET_JSON=$(fetch_cluster_status)
-VIP_SERVICES=$(echo "$NET_JSON" | jq -r '.networking[] | "\(.service) \(.vip) \(.port) \(.dns)"' 2>/dev/null || echo "")
-
-if [[ -n "$VIP_SERVICES" ]]; then
-    VIP_PASS=true
-    DNS_PASS=true
-
-    while IFS=' ' read -r svc_name svc_vip svc_port svc_dns; do
-        [[ -z "$svc_name" ]] && continue
-
-        # Test VIP connectivity from nodes running an agent (agents install DNAT rules).
-        for vm in "${VM_NAMES[@]}"; do
-            if ! vm_has_active_agent "$vm"; then
-                log "  VIP $svc_vip:$svc_port ($svc_name) skipped on $vm (no agent)"
-                continue
-            fi
-            vip_reachable=false
-            for attempt in 1 2 3; do
-                nc_out=$(ssh_vm "$vm" "nc -zv -w5 $svc_vip $svc_port 2>&1" || true)
-                if grep -q "succeeded\|open" <<<"$nc_out"; then
-                    vip_reachable=true
-                    break
-                fi
-                [[ $attempt -lt 3 ]] && sleep 5
-            done
-            if [[ "$vip_reachable" == "true" ]]; then
-                log "  VIP $svc_vip:$svc_port ($svc_name) reachable from $vm"
-            else
-                log "  WARNING: VIP $svc_vip:$svc_port ($svc_name) NOT reachable from $vm (nc: $nc_out)"
-                VIP_PASS=false
-            fi
-        done
-
-        # Test DNS resolution from each node (short name via search domain).
-        short_name="${svc_name}"
-        for vm in "${VM_NAMES[@]}"; do
-            resolved=$(ssh_vm "$vm" "dig +short $svc_dns @\$(grep nameserver /etc/resolv.conf | head -1 | awk '{print \$2}') 2>/dev/null" || echo "")
-            if [[ -z "$resolved" ]]; then
-                resolved=$(ssh_vm "$vm" "getent hosts $svc_dns 2>/dev/null | awk '{print \$1}'" || echo "")
-            fi
-            if [[ "$resolved" == "$svc_vip" ]]; then
-                log "  DNS $svc_dns -> $resolved (correct) from $vm"
-            elif [[ -n "$resolved" ]]; then
-                log "  WARNING: DNS $svc_dns -> $resolved (expected $svc_vip) from $vm"
-                DNS_PASS=false
-            else
-                log "  WARNING: DNS $svc_dns unresolvable from $vm"
-                DNS_PASS=false
-            fi
-        done
-    done <<< "$VIP_SERVICES"
-
-    if [[ "$VIP_PASS" == "true" ]]; then
-        log "All VIPs reachable from all nodes"
-    else
-        fail "Some VIPs unreachable cross-node — DNAT rules may be missing"
-    fi
-    if [[ "$DNS_PASS" == "true" ]]; then
-        log "All service DNS names resolve correctly from all nodes"
-    else
-        log "WARNING: Some DNS names did not resolve (non-fatal)"
-    fi
-else
-    log "WARNING: No networking entries in status — skipping VIP/DNS checks"
-fi
+check_vip_reachability_and_dns "$NET_JSON"
 
 # ---- Step 5.8: HTTP traffic through VIP ----
 # Verify actual HTTP responses flow through VIPs for services that speak HTTP.
@@ -1284,85 +1207,8 @@ fi
 
 log "Validating HTTP traffic through VIPs..."
 
-HTTP_PORTS_REGEX="^(80|443|8080|8443|8000|3000|9090)$"
-FAST_START_SERVICES="whoami"
-
 NET_JSON=$(fetch_cluster_status)
-VIP_SERVICES=$(echo "$NET_JSON" | jq -r '.networking[] | "\(.service) \(.vip) \(.port)"' 2>/dev/null || echo "")
-
-if [[ -n "$VIP_SERVICES" ]]; then
-    HTTP_HARD_PASS=true
-    HTTP_SOFT_PASS=true
-    HTTP_TESTED=0
-
-    while IFS=' ' read -r svc_name svc_vip svc_port; do
-        [[ -z "$svc_name" ]] && continue
-
-        if ! [[ "$svc_port" =~ $HTTP_PORTS_REGEX ]]; then
-            log "  Skipping $svc_name ($svc_vip:$svc_port) — non-HTTP port (TCP-verified in Step 5.7)"
-            continue
-        fi
-
-        HTTP_TESTED=$((HTTP_TESTED + 1))
-        IS_FAST_START=false
-        if grep -qw "$svc_name" <<<"$FAST_START_SERVICES"; then
-            IS_FAST_START=true
-        fi
-
-        http_test_count=0
-        for vm in "${VM_NAMES[@]}"; do
-            if ! vm_has_active_agent "$vm"; then
-                log "  HTTP $svc_name skipped on $vm (no agent)"
-                continue
-            fi
-            [[ $http_test_count -ge 2 ]] && break
-            http_test_count=$((http_test_count + 1))
-            HTTP_CODE=$(ssh_vm "$vm" "curl -sf -o /dev/null -w '%{http_code}' --connect-timeout 5 http://${svc_vip}:${svc_port}/ 2>/dev/null" 2>/dev/null || echo "000")
-            if [[ "$HTTP_CODE" =~ ^[23] ]]; then
-                log "  HTTP $HTTP_CODE from $vm -> $svc_name ($svc_vip:$svc_port)"
-            else
-                log "  WARNING: HTTP $HTTP_CODE from $vm -> $svc_name ($svc_vip:$svc_port)"
-                if [[ "$IS_FAST_START" == "true" ]]; then
-                    HTTP_HARD_PASS=false
-                else
-                    HTTP_SOFT_PASS=false
-                fi
-            fi
-        done
-
-        if [[ "$svc_name" == "whoami" ]]; then
-            WHOAMI_CHECK_NODE=""
-            for vm in "${VM_NAMES[@]}"; do
-                if vm_has_active_agent "$vm"; then
-                    WHOAMI_CHECK_NODE="$vm"
-                    break
-                fi
-            done
-            WHOAMI_BODY=$(ssh_vm "${WHOAMI_CHECK_NODE:-${VM_NAMES[0]}}" "curl -sf --connect-timeout 5 http://${svc_vip}:${svc_port}/ 2>/dev/null" || echo "")
-            if grep -qi "hostname" <<<"$WHOAMI_BODY"; then
-                log "  whoami response body contains hostname — container reachable"
-            elif [[ -n "$WHOAMI_BODY" ]]; then
-                log "  whoami response body received (no hostname field): $(echo "$WHOAMI_BODY" | head -3)"
-            else
-                log "  FAIL: whoami returned empty body — data plane broken"
-                HTTP_HARD_PASS=false
-            fi
-        fi
-    done <<< "$VIP_SERVICES"
-
-    if [[ "$HTTP_TESTED" -eq 0 ]]; then
-        log "No HTTP-capable VIP services deployed — TCP validation sufficient"
-    elif [[ "$HTTP_HARD_PASS" == "true" && "$HTTP_SOFT_PASS" == "true" ]]; then
-        log "HTTP traffic through all HTTP-capable VIPs verified ($HTTP_TESTED services)"
-    elif [[ "$HTTP_HARD_PASS" == "false" ]]; then
-        fail "Fast-start service HTTP check failed — data plane is broken (see warnings above)"
-    else
-        log "WARNING: Some slow-start VIPs did not return valid HTTP responses"
-        log "  (Slow-start services may need more initialization time — data plane validated via TCP in Step 5.7)"
-    fi
-else
-    log "WARNING: No networking entries in status — skipping HTTP traffic checks"
-fi
+check_http_through_vips "$NET_JSON"
 
 # ---- Step 5.9: Cross-node path assertion ----
 # Curl the whoami VIP from worker-2 — proves traffic crosses nodes through VIP
