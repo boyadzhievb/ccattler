@@ -290,8 +290,19 @@ Rules for every test:
       - the deadline comments still count a 30 s resync, which M330 made unnecessary (the values stay valid);
       - `startStorageDemoAgentsWithNodeContexts` stays in command_run.go;
       - several long lines.
-- [ ] 5.4 A full Deploy Testbed run (job summary says `full run`) on the closing commit, dispatched by the user.
+- [x] 5.4 A full Deploy Testbed run (job summary says `full run`) on the closing commit, dispatched by the user.
   Record the run ID and its result.
+  - **Closing run: Deploy Testbed Cluster 50619758882.** The user dispatched it 2026-12-20 11:34Z on a9f4711a. Log:
+    ~/ccattler-handoff/m329/run-50619758882.log.
+  - **Result:** success.
+    - `run_kind=full`: workload `airflow,whoami,whoami-multiport,gate-tls` (the default), `skip_checks=` empty,
+      `run_adversarial=true`, `adversarial_cases=` empty (every case).
+    - The run summary reports RUN_KIND full, DEPLOY_OUTCOME success and REPLAY_OUTCOME success.
+    - The adversarial replay reports "51 passed, 0 failed, 0 skipped". The only "FAIL" text in the log is the
+      setting name `CHECK_NODE_FAILURE: true`.
+  - **Other push CI on a9f4711a, all success:** Test 50619750492, E2E Cluster Test 50619750441, CodeQL 50619750490,
+    Trivy 50619750425, Pages 50619750488.
+  - The commits after a9f4711a only change tasks.md records.
 
 ## Workflow follow-up
 
