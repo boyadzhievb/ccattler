@@ -338,6 +338,26 @@ Rules for every test:
     - `go test ./integration/ -count=1 -run 'TestE2EServiceLoopsReachEveryService|TestE2EEndpointReadyDeadline…|
       TestDocCrossCheck|TestWorstCase|TestDeadlineViolations'` → ok. gofmt clean, golangci-lint 0 issues.
       shellcheck on service_checks.sh shows only the old SC2034.
+  - Round 2, the final targeted review (`code-reviewer`, Opus, correctness + patterns, on 84d4c2d3..11cea55e):
+    REQUEST CHANGES, 1 Medium. Report in the session scratchpad, m335-review2/.
+    - The sum formula matches the agent's order (probes.go:166-171, 310-316).
+    - The comments, the design text and the CI coverage of every service are correct.
+    - The anti-patterns, GoF and data-structures-and-algorithms checklists are clean: linear loops, fixed order, every
+      new function has a caller.
+    - Codex (job review-mxvxzbo2-wk2aqp) approved with no findings.
+    - **P2 (Medium), CONFIRMED by the main session, decision pending with the user.** The budget ignores
+      `success_threshold`.
+      - The agent writes `StartupProbeSucceeded` and `ReadinessProbeReady` only after `config.successThreshold`
+        passes in a row (agent/probes.go:232 and :329), one period apart.
+      - The DSL parses the setting (lang/parser.go:508), compiles it (lang/compiler.go:1537), and the agent loads it
+        (probes.go:462).
+      - Trigger: `success_threshold 6` in the webserver's readiness block. The real worst case is then ≥ 650 + 30 +
+        5 × 10 = 730 s, over 720 s, while the test computes 700 s and passes. The reviewer reproduced this in a
+        throwaway worktree.
+      - Today every workload uses 1: wordpress.cca sets 1 explicitly (:75, :133, :161), and the rest take the default
+        (parser.go:463, probes.go:35). The deadline holds now; the guarantee for future edits does not.
+      - The fix adds a term D4 does not list, (success threshold − 1) × period for each probe, so it needs the user's
+        decision. This was the last review round allowed.
 - [ ] 5.4 M335's closing full Deploy Testbed run on the final commit (default workloads including Airflow, no check
   group skipped, every replay case). Its job summary says `full run`. Record the run ID, the readiness lines (with
   `webserver`), and the VIP lines from every agent node (check `deploy-run:vip-after-ready-endpoints`).
