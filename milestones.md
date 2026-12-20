@@ -302,8 +302,8 @@ not attributed to M320, because it fails the same way on the code before M320. T
 User decision 2026-12-19: M330 is filed and goes before M329; the storage demo drops the simulated cluster
 autoscaler, which it does not need, so M329 does not depend on M330.
 
-**Change:** [openspec/changes/storage-demo-failover/](openspec/changes/storage-demo-failover/). Status: proposal in
-review, not approved for implementation. Order: after M330.
+**Change:** [openspec/changes/storage-demo-failover/](openspec/changes/storage-demo-failover/). Status: approved for
+implementation by the user on 2026-12-20 (tasks.md 0.2); D1 stays. M330 is released, so M329 is next.
 
 ### Phase 321 — The Ansible Control-Plane Roles Run a Root Script From a Shared Temporary Path (M321, security bug)
 

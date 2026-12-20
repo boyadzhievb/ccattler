@@ -34,8 +34,22 @@ Rules for every test:
     30 s resync on a real `cca server` stays to be verified; 0.2 stays open; M330 stays ahead of M329;
     `demo-distributed` and the other demos stay out of scope; the binary test with the shipped timings (1.3, 2.5)
     stays.
-- [ ] 0.2 The user approves the change for implementation. Record the date and the user's words. Apply starts only
+  - Condition "M330's 30 s resync on a real `cca server`", answered 2026-12-20 (wording from the user's decision of
+    that day): Deploy Testbed Cluster 50521513059 (full run on 301dd7da, M330's closing run) verifies M330's
+    placement grace deadline on a real server. It does not prove a 30 s periodic resync: M330's deadline ends the
+    grace period by itself, so placement no longer waits for the resync. `cca-server` journal on cca-deploy-ctrl:
+    "initial placement grace period started duration=10s" at 18:10:03.095654, "grace period expired, proceeding
+    with placement" at 18:10:13.097191, so the expiry comes at start + 10.0015 s (tolerance 1 s); 0 `auto-node`
+    lines. Source: openspec/changes/archive/2026-12-19-placement-grace-deadline/tasks.md 6.4.
+- [x] 0.2 The user approves the change for implementation. Record the date and the user's words. Apply starts only
   after this.
+  - Recheck on master with M330 (main session, 2026-12-20, e91c6ffb): `cca demo-storage` still prints "Could not
+    determine which node runs postgres. Exiting." about 2 s after the apply, with postgres `pending` and `pgdata`
+    `available`, and exits 0. So the defect remains and the scope still applies.
+  - User decision 2026-12-20: "Approve all three decisions: M329 can proceed to implementation, D1 stays, and run
+    50521513059 should be recorded as evidence." On D1: "This is a product-quality and demonstration-clarity
+    decision, not a workaround for M330." Also: "Do not weaken the tests to accommodate the old behavior." and "No
+    push or release approval is implied."
 
 ## 1. Tests first, recorded failing (lead-developer)
 
