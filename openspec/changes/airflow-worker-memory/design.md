@@ -213,3 +213,10 @@ workers one at a time. That rollout is exactly the case the guard checks. Rollba
   IDs `m341-<mode>-w<wave>-r<n>` become `m341-<mode>-<stamp>-w<wave>-r<n>`, a failed trigger fails the check, and the
   judgement requires the expected number of runs (main-session verification V1, tasks.md 4.2). Without the stamp a
   second invocation on the same cluster judged the first one's runs.
+- **Sizing judges the worker rollout on memory only (2026-12-20, the user: "yes, judge on memory only and record
+  it"):** with V2's message the guard shows the extra worker of a rollout is also short of CPU on every node (it
+  requests 1000m; the scheduler sees 700m, 550m and 300m free). So no memory and concurrency choice can satisfy D2's
+  "the guard places every instance in the worker rollout" while the worker CPU request is unchanged, and that request
+  is M336's task 3.7. For tasks.md 2.4 and 3.1 a candidate fits when the steady state places every instance, no node
+  is short of memory for the rollout's extra worker, and no other case gets a new violation. The rollout's CPU
+  shortfall is recorded and left to M336 3.7; M341 does not change any CPU request.

@@ -107,7 +107,9 @@ Rules:
   Record the per-worker report and the host CPU.
 - [ ] 2.4 Sizing runs (D2): worker at `instances 1`, `memory 2560Mi`, concurrency 2, 3 and 4, one run each. Record
   B, peak working set per run, T, and m(c) for each c. Then run M336's guard with the worker at m(c) for each c, and
-  record which c fit the steady state and the worker rollout without new violations elsewhere.
+  record which c fit the steady state and the worker rollout without new violations elsewhere. The worker rollout
+  is judged on memory only (user decision 2026-12-20, design.md "Recorded decisions"): no node short of memory for
+  the extra worker; its CPU shortfall is recorded and left to M336 task 3.7.
 - [ ] 2.5 The user approves the worker memory and concurrency from the 2.4 table. Record the date and the user's
   words. If no c ≥ 2 fits, stop here with the table (D2).
 
@@ -117,8 +119,9 @@ Rules:
   with a comment naming M341 and the sizing runs. Set the measured B and T in the D3 test, with comments as the spec
   requires.
   Verify: `go test ./integration/ -run 'AirflowWorkerMemory|NodeMemoryShortfall|DefaultWorkloadsFit' -count=1 -v`.
-  The memory test passes, the guard's steady state and `[rollout of "worker"]` cases place every instance, and no
-  rollout case reports a violation missing from the base list (1.2).
+  The memory test passes, the guard's steady state places every instance, `[rollout of "worker"]` names no node short
+  of memory (its CPU shortfall stays, for M336 task 3.7; design.md "Recorded decisions"), and no rollout case reports
+  a violation missing from the base list (1.2).
 - [x] 3.2 `test/e2e/airflow_dag_load.sh` (D1): modes, sampling, judgement, cleanup, trap, `timeout` on every
   `cca exec`. Verify: the self-test from 1.3 passes, and `bash -n` and `shellcheck` are clean. Runs right after
   group 1, before group 2 (user decision 2026-12-20, design.md "Recorded decisions").
