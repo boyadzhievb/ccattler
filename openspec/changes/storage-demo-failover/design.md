@@ -70,6 +70,10 @@ zero grace period cannot be asked for through this value; no caller needs it, an
 period. The shipped command builds `defaultStorageDemoTimings()`. The runner is started through a small variant of
 `startControllerRunner` that applies a non-zero resync; the existing helper and its other callers stay as they are.
 
+Clarification, user decision 2026-12-20 (not a design change): `storageDemoTimings` also carries `factStore` and
+`statusAPIListenAddress`, test hooks that do not change the shipped command's behaviour; an empty status API address
+starts no status API, so tests never bind 127.0.0.1:9770.
+
 ### D3. Observation reads facts, not a single lookup
 `observeStorageDemoState(ctx, factStore) (storageDemoObservation, error)` reads, in one pass each poll:
 instances (`types.ListInstances`), their placements (`placement/instance/{id}`), the nodes and their states, and
