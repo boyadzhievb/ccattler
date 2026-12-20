@@ -345,7 +345,7 @@ Rules for every test:
     - The anti-patterns, GoF and data-structures-and-algorithms checklists are clean: linear loops, fixed order, every
       new function has a caller.
     - Codex (job review-mxvxzbo2-wk2aqp) approved with no findings.
-    - **P2 (Medium), CONFIRMED by the main session, decision pending with the user.** The budget ignores
+    - **P2 (Medium), CONFIRMED by the main session; the user decided on 2026-12-20: fix it, keep 720 s, main-session verification instead of a third round (design.md D4).** The budget ignores
       `success_threshold`.
       - The agent writes `StartupProbeSucceeded` and `ReadinessProbeReady` only after `config.successThreshold`
         passes in a row (agent/probes.go:232 and :329), one period apart.

@@ -138,6 +138,27 @@ timeout.
   - The user's words: "the automated configuration test must fail whenever a future workload's calculated worst case
     exceeds 720 seconds. For example, increasing the readiness delay by 90 seconds must fail CI rather than silently
     making the workload incompatible with the Deploy Testbed deadline."
+- **Recorded decision (2026-12-20, the user, final review round 2, finding P2).** The budget also counts
+  consecutive successes.
+  - Why: the agent writes `StartupProbeSucceeded` and `ReadinessProbeReady` only after `success_threshold` passes in
+    a row, one period apart (agent/probes.go:232, :329). The DSL accepts the setting (lang/parser.go:508).
+  - Each probe gets T_extra = (success threshold − 1) × its period, startup and readiness each on their own and
+    still in sequence:
+    - startup: initial delay + every × failure threshold + (success threshold − 1) × every;
+    - readiness: initial delay + every + (success threshold − 1) × every.
+  - Today's workloads all use 1, so they still come to 700 s, and the deadline stays **720 s**.
+  - The user's acceptance conditions:
+    - regression coverage for `success_threshold 6` on the webserver's readiness probe;
+    - startup and readiness thresholds both covered;
+    - the guard rejects anything over 720 s;
+    - today's workloads still come to 700 s;
+    - every workload file is still covered.
+  - The process exception the user approved: no third review round. The main session verifies on its own (red
+    without the fix, green with it) and records it in tasks.md.
+  - Note on the example: the user's message gave "+30 s, 730 s" for `success_threshold 6`. By the stated formula
+    the extra term is (6 − 1) × 10 = 50 s. Under this test's conservative counting the case comes to 750 s. 730 s is
+    the reviewer's tighter real-time bound (650 + 30 + 50), which counts one startup interval and one readiness
+    period fewer. Both exceed 720 s, so the acceptance outcome is the same. The formula is applied as stated.
 - The self-test overrides both constants after sourcing the file, so its cases run in about a second. There is no
   environment-variable override in production.
 
