@@ -219,6 +219,25 @@ Rules for every test:
   is not required: no auth, secrets, enrollment or network-facing change. At most two rounds; after each round the
   main session stops and waits for the user's go. Each finding is recorded as fixed or rejected, with one line of
   reasoning.
+  - Correctness review, round 1 (code-reviewer, Opus, effort high, 2026-12-20, on 732d1a91..b55f3d85, docs/
+    skipped):
+    - Verdict APPROVE, with no Critical, High or Medium finding. The Codex adversarial review (job
+      review-mxvqjbr2-56qydp, base 732d1a91) returned "approve" with no material findings.
+    - Base run: 789b13de with the test files from bad3d20e, in a temporary worktree that has since been removed.
+      - Fail as recorded: CompletesVolumeFailover (:113), FailsWhenPostgresNeverRuns (:212),
+        FailsWhenFailoverDoesNotComplete (:237, 120 s) and CommandShowsVolumeFailover (:81, exit 0 after "Could not
+        determine…").
+      - Pass as recorded guards: RegistersOnlyItsOwnNodes and InterruptedBeforeFailoverReportsNeither.
+      - The strengthened test from 93a9ed3d does not compile on the base because it uses `storageDemoNodeSet`. Its
+        new assertions come after the :113 check, so the recorded failure stands.
+    - On b55f3d85: `go test ./cmd/cca/ -count=1` → ok (77.2 s). `go test -race ./cmd/cca/ -run TestStorageDemo
+      -count=1` → 6/6 pass, no data race.
+    - The reviewer agrees with rejecting R1 and R2. N1 is not a finding: `nodeCapacityCPU` is the override that
+      design.md names under its test plan, and the other two fields don't change shipped behaviour. The reviewer
+      suggests a decision note in design.md D2 for `factStore` and `statusAPIListenAddress` (the user decides,
+      because design.md is frozen).
+    - Main-session check 2026-12-20: the scratchpad outputs (m329-review1/{base-fast,base-binary,head-race,
+      codex-result}.txt) match the report, and the worktree list and the tree are clean.
 - [ ] 5.4 A full Deploy Testbed run (job summary says `full run`) on the closing commit, dispatched by the user.
   Record the run ID and its result.
 
