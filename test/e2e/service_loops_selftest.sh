@@ -31,6 +31,9 @@ NODE_NAMES=(ctrl worker-1 worker-2)   # ctrl runs no agent
 AGENT_NODES=(worker-1 worker-2)
 declare -A NODE_IPS=([ctrl]=192.0.2.10 [worker-1]=192.0.2.20 [worker-2]=192.0.2.30)
 SSH_USER=tester
+PASSING_CASE_DEADLINE_SECONDS=3600   # a case expected to pass never reaches this
+TIMEOUT_CASE_DEADLINE_SECONDS=1      # a case expected to time out ends within one second tick
+DEFAULT_POLL_CAP=20                  # polls past this fail the case, so no case can spin to the deadline
 
 # log, fail and warn are what the scripts define: fail exits, warn marks the health check unhealthy.
 log() { echo "$*"; }
@@ -108,6 +111,11 @@ FAKE_SSH
 fetch_cluster_status() {
     local poll_number poll_file
     poll_number=$(( $(cat "$FAKE_POLL_DIR/poll_count" 2>/dev/null || echo 0) + 1 ))
+    if [[ "$poll_number" -gt "$FAKE_POLL_CAP" ]]; then
+        echo "FAKE POLL CAP EXCEEDED: more than $FAKE_POLL_CAP status polls" >&2
+        kill -TERM "$FAKE_CASE_PID"   # end the case now: a failed fetch would only make the wait poll again
+        return 1
+    fi
     echo "$poll_number" > "$FAKE_POLL_DIR/poll_count"
     poll_file="$FAKE_POLL_DIR/poll.$poll_number.json"
     [[ -f "$poll_file" ]] || poll_file="$(printf '%s\n' "$FAKE_POLL_DIR"/poll.*.json | sort -V | tail -1)"
@@ -141,7 +149,11 @@ run_case_checks() {
         PATH="$FAKE_BIN_DIR:$PATH"
         VM_NAMES=("${NODE_NAMES[@]}"); ACTIVE_AGENT_NODE=worker-1
         HEALTHY=true; WARNINGS=0; VIP_RETRY_PAUSE_SECONDS=0
-        ENDPOINT_READY_DEADLINE_SECONDS=1; ENDPOINT_READY_POLL_SECONDS=0   # no sleeps in the self-test
+        # No sleeps in the self-test. The deadline is far beyond any case's polls, so whole-second SECONDS
+        # ticks cannot time out a passing case; a timeout case sets CASE_READY_DEADLINE_SECONDS itself.
+        ENDPOINT_READY_DEADLINE_SECONDS="${CASE_READY_DEADLINE_SECONDS:-$PASSING_CASE_DEADLINE_SECONDS}"
+        ENDPOINT_READY_POLL_SECONDS=0
+        FAKE_POLL_CAP="${CASE_POLL_CAP:-$DEFAULT_POLL_CAP}"; FAKE_CASE_PID=$BASHPID
         for check_function in "$@"; do "$check_function" "$status_json"; done
         echo "HEALTHY=$HEALTHY"
     ) > "$case_dir/output" 2>&1
@@ -162,6 +174,7 @@ case_problems() {
     status="$(cat "$case_dir/status")"
     if [[ "$expected_status" == "zero" && "$status" != "0" ]]; then echo "exit status $status, want 0"; fi
     if [[ "$expected_status" == "nonzero" && "$status" == "0" ]]; then echo "exit status 0, want non-zero"; fi
+    if grep -q 'FAKE POLL CAP EXCEEDED' "$case_dir/output"; then echo "the fake status API was polled past its cap"; fi
     if grep -q '^UNANSWERED' "$case_dir/calls"; then echo "a call the fakes cannot answer: $(grep -m1 '^UNANSWERED' "$case_dir/calls")"; fi
     while IFS='|' read -r expected_node expected_prefix; do
         [[ -z "$expected_node" ]] && continue
@@ -393,7 +406,8 @@ case_endpoint_never_ready() {
     printf '%s\n' "+Endpoint readiness timeout after 1 s: whoami has no ready endpoint on VIP port 80" \
         "+desired 1, running 0" "+state=starting startup=failing readiness=unknown status_reason=startup probe failing" \
         "-unreachable" "-NOT reachable" "-DNAT" > "$WORK_DIR/$case_name/want_output"
-    case_wait_then_vips $case_name nonzero none "" none
+    CASE_READY_DEADLINE_SECONDS=$TIMEOUT_CASE_DEADLINE_SECONDS CASE_POLL_CAP=1000000 \
+        case_wait_then_vips $case_name nonzero none "" none
 }
 
 # case_vip_unreachable_after_ready: all endpoints ready; the third VIP fails from worker-2.
@@ -403,6 +417,18 @@ case_vip_unreachable_after_ready() {
     { vip_probe_calls 0; vip_probe_calls 1; vip_probe_calls 2; } > "$WORK_DIR/$case_name/want_calls"
     printf '%s\n' "+VIP unreachable although its endpoint was ready: whoami from worker-2" \
         "-whoami from worker-1" "-Endpoint readiness timeout" > "$WORK_DIR/$case_name/want_output"
+    case_wait_then_vips $case_name nonzero "$LAST_VIP" worker-2 1
+}
+
+# case_vip_unreachable_scaled_to_zero: the third service has desired 0 (its wait
+# was skipped) and its VIP fails from worker-2: still a failure, worded as skipped.
+case_vip_unreachable_scaled_to_zero() {
+    local case_name=vip-unreachable-scaled-to-zero
+    write_poll_status $case_name 1 ready ready zero
+    { vip_probe_calls 0; vip_probe_calls 1; vip_probe_calls 2; } > "$WORK_DIR/$case_name/want_calls"
+    printf '%s\n' "+whoami from worker-2 (endpoint wait skipped: desired count 0)" \
+        "-VIP unreachable although its endpoint was ready: whoami" "-whoami from worker-1" \
+        "-Endpoint readiness timeout" > "$WORK_DIR/$case_name/want_output"
     case_wait_then_vips $case_name nonzero "$LAST_VIP" worker-2 1
 }
 
@@ -423,6 +449,7 @@ case_vip_allocated_late
 case_scaled_to_zero_not_awaited
 case_endpoint_never_ready
 case_vip_unreachable_after_ready
+case_vip_unreachable_scaled_to_zero
 
 if [[ "$FAILURES" -gt 0 ]]; then
     echo "$FAILURES case(s) failed"

@@ -111,6 +111,23 @@ wait_for_ready_service_endpoints() {
     done
 }
 
+# fail_vip_unreachable fails with one message per kind of unreachable VIP.
+# Arguments: awaited entries, "--", then entries whose endpoint wait was skipped.
+fail_vip_unreachable() {
+    local -a awaited_entries=() skipped_entries=()
+    while [[ "$1" != "--" ]]; do awaited_entries+=("$1"); shift; done
+    shift
+    skipped_entries=("$@")
+    local message=""
+    if [[ ${#awaited_entries[@]} -gt 0 ]]; then
+        message="VIP unreachable although its endpoint was ready: $(printf '%s, ' "${awaited_entries[@]}" | sed 's/, $//')"
+    fi
+    if [[ ${#skipped_entries[@]} -gt 0 ]]; then
+        message+="${message:+; }VIP unreachable: $(printf '%s, ' "${skipped_entries[@]}" | sed 's/, $//')"
+    fi
+    fail "$message"
+}
+
 # check_vip_reachability_and_dns tests every service's VIP and DNS name from
 # every node with an active agent. Argument: the cluster status JSON.
 check_vip_reachability_and_dns() {
@@ -120,7 +137,9 @@ check_vip_reachability_and_dns() {
 if [[ -n "$VIP_SERVICES" ]]; then
     VIP_PASS=true
     DNS_PASS=true
-    vip_failures=()   # "service from node" for each VIP still unreachable after the retries
+    vip_failures=()   # "service from node" for each awaited service's VIP still unreachable after the retries
+    skipped_wait_failures=()   # the same for services whose endpoint wait was skipped (desired 0)
+    zero_desired_services=$(jq -r '.services[]? | select(.desired == 0) | .name' <<< "$status_json" 2>/dev/null || echo "")
 
     while IFS=' ' read -r svc_name svc_vip svc_port svc_dns; do
         [[ -z "$svc_name" ]] && continue
@@ -145,7 +164,11 @@ if [[ -n "$VIP_SERVICES" ]]; then
             else
                 log "  WARNING: VIP $svc_vip:$svc_port ($svc_name) NOT reachable from $vm (nc: $nc_out)"
                 VIP_PASS=false
-                vip_failures+=("$svc_name from $vm")
+                if grep -qxF -- "$svc_name" <<< "$zero_desired_services"; then
+                    skipped_wait_failures+=("$svc_name from $vm (endpoint wait skipped: desired count 0)")
+                else
+                    vip_failures+=("$svc_name from $vm")
+                fi
             fi
         done
 
@@ -171,7 +194,7 @@ if [[ -n "$VIP_SERVICES" ]]; then
     if [[ "$VIP_PASS" == "true" ]]; then
         log "All VIPs reachable from all nodes"
     else
-        fail "VIP unreachable although its endpoint was ready: $(printf '%s, ' "${vip_failures[@]}" | sed 's/, $//')"
+        fail_vip_unreachable "${vip_failures[@]}" -- "${skipped_wait_failures[@]}"
     fi
     if [[ "$DNS_PASS" == "true" ]]; then
         log "All service DNS names resolve correctly from all nodes"

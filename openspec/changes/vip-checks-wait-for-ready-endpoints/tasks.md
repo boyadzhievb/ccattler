@@ -172,8 +172,40 @@ Rules for every test:
 
 - [ ] 4.1 Run the self-test, both Go tests, `go test ./integration/ -run TestDocCrossCheck`, gofmt, golangci-lint and
   shellcheck. Record the commands and results.
-- [ ] 4.2 Check out the tests-only commit and confirm that every new case and the budget test fail there. Record the
+  - Round 1 (main session, 2026-12-20, on 565bf863):
+    - `bash test/e2e/service_loops_selftest.sh`: 11/11 PASS on the first run.
+    - gofmt clean; `golangci-lint run ./integration/` → 0 issues; shellcheck shows only the old SC2034 (`short_name`).
+    - **Flaky.** The first `go test ./integration/ -count=1 -run
+      'TestE2EServiceLoopsReachEveryService|TestE2EEndpointReadyDeadlineCoversWorkloadProbes|TestDocCrossCheck'`
+      FAILED, and the same command then passed with no code change. Classified as a test bug and not rerun to green.
+    - A diagnostic loop of the self-test failed 1 run in 10, on `endpoint-wrong-port`: "Endpoint readiness timeout
+      after 1 s: whoami has no ready endpoint on VIP port 80", after one poll, with "first nc call on poll none, want 2".
+    - Cause, verified in the code: `run_case_checks` sets `ENDPOINT_READY_DEADLINE_SECONDS=1` for every case, and
+      `wait_for_ready_service_endpoints` computes its deadline as `$((SECONDS + ENDPOINT_READY_DEADLINE_SECONDS))`.
+      Bash's `SECONDS` counts whole seconds, so when it ticks during poll 1 the deadline has passed before poll 2.
+    - Every case that must pass after more than one poll is exposed: `endpoint-wrong-port` (2 polls),
+      `vip-allocated-late` (2 polls) and `endpoint-delayed` (3 polls).
+    - Production effect: the 720 s deadline can end up to 1 s early. No impact.
+    - Fix: rework. Only the cases that expect a timeout get the short deadline; every other case gets a deadline far
+      beyond its polls. No assertion is weakened.
+- [x] 4.2 Check out the tests-only commit and confirm that every new case and the budget test fail there. Record the
   output.
+  - Evidence (main session, 2026-12-20): a worktree at 9565c4e4.
+    - `bash test/e2e/service_loops_selftest.sh`: the 5 M317 cases PASS. The 6 new cases FAIL, each with
+      "wait_for_ready_service_endpoints: command not found".
+    - `go test ./integration/ -run TestE2EEndpointReadyDeadlineCoversWorkloadProbes` → FAIL, "constant missing:
+      ENDPOINT_READY_DEADLINE_SECONDS is not set in test/e2e/service_checks.sh".
+  - Mutation check, so the red does not rest on "command not found" alone. A stub with the base behaviour,
+    `wait_for_ready_service_endpoints() { fetch_cluster_status; }` (no wait, uncommitted, worktree removed), was
+    appended to service_checks.sh on 9565c4e4. Every new case FAILs for its behavioural reason:
+    - `endpoint-delayed`: "first nc call on poll 1, want 3".
+    - `endpoint-wrong-port`: "first nc call on poll 1, want 2".
+    - `vip-allocated-late`: "first nc call on poll 1, want 2", and whoami's VIP is never probed.
+    - `scaled-to-zero-not-awaited`: no skip line.
+    - `endpoint-never-ready`: "exit status 0, want non-zero", "first nc call on poll 1, want none".
+    - `vip-unreachable-after-ready`: no "although its endpoint was ready" line.
+
+    The M317 cases still PASS against the stub.
 - [ ] 4.3 Read the implementation against every requirement and scenario in the spec, and against D1–D5. Look for
   reachable cases the tests miss, among them:
   - a service that is in `networking[]` but not in `services[]`;
@@ -182,6 +214,42 @@ Rules for every test:
   - the deadline passing in the middle of a poll.
 
   Record each finding as fixed or rejected, with one line of reasoning.
+  - Round 1 (main session, 2026-12-20, on 565bf863). Read: `service_checks.sh` (the wait, its two helpers and the VIP
+    check), the call site at cluster_test.sh:1067, and the self-test's `wait_then_check_vips`.
+    - Failure path: OK, no change. Inside `NET_JSON=$(wait_for_ready_service_endpoints)`, `fail` exits the command
+      substitution with status 1. At the top level, `set -Eeuo pipefail` (cluster_test.sh:57) then exits the run and
+      the ERR trap names the line. The self-test models this with `|| exit 1`.
+    - Readiness source and condition (D1, D2): OK. One jq program reads only `services[]`, `networking[]` and
+      `endpoints[]`. Instance fields appear only in the timeout diagnostics.
+    - Multi-port service: OK. A service is ready only with an endpoint on its `networking[]` port; this is covered by
+      `endpoint-wrong-port`.
+    - Deadline mid-poll: OK. The deadline is checked after each poll, so at least one poll runs, and a service ready
+      on the last poll passes.
+    - Empty status, or `services: []`: OK, behaviour unchanged. With no services there is nothing to wait for, and
+      Step 5.7 logs "No networking entries" as before. A status without `services` fails jq, which counts as a
+      failed fetch.
+    - F1, the self-test deadline flake (4.1): to fix in the rework.
+    - F2, to fix in the rework. A service with desired 0 whose VIP stays unreachable fails with "VIP unreachable
+      although its endpoint was ready: <svc> from <node>". That is false: its endpoint wait was skipped.
+      - Reachable: a manual run with `--workload all` deploys `nginx-warmzero` (`min 0`, `idle_timeout 30s`).
+      - It contradicts the approved D2: "Make the diagnostic explicit that endpoint waiting was skipped because the
+        desired count was zero."
+      - Fix: the final message marks each such service with "endpoint wait skipped: desired count 0" instead of the
+        ready wording. The pass/fail rule is unchanged.
+      - It needs a new self-test case: desired 0, VIP unreachable from one node.
+  - Rework round 1 (lead-developer, 2026-12-20):
+    - F1 fixed in the self-test only: passing cases get `PASSING_CASE_DEADLINE_SECONDS=3600`; only
+      `endpoint-never-ready` sets the 1 s deadline (`TIMEOUT_CASE_DEADLINE_SECONDS`), so its message is unchanged.
+      The fake `fetch_cluster_status` caps polls (`DEFAULT_POLL_CAP=20`): past it, it prints "FAKE POLL CAP EXCEEDED",
+      kills the case and `case_problems` reports it. Checked with the cap at 1: `endpoint-delayed` fails fast (143).
+    - F2 fixed in `service_checks.sh`: `fail_vip_unreachable`; a desired-0 service (from `.services[]`) is reported as
+      "<svc> from <node> (endpoint wait skipped: desired count 0)"; awaited services keep the old wording.
+    - New case `vip-unreachable-scaled-to-zero`: FAILED before the fix (1 case(s) failed), passes after.
+    - `service_loops_selftest.sh` 30 runs: 30/30 PASS. The Go tests (ServiceLoops, EndpointReadyDeadline, DocCrossCheck)
+      pass. shellcheck: same findings as on HEAD (SC2034, SC1091 info); no Go code changed.
+    - Rejected, a service in `networking[]` but not in `services[]` (lead-developer note 5). The network controller
+      creates a VIP only for a defined service and removes stale VIPs after a deletion. No service is deleted between
+      deploy and Step 5.6, and such a VIP is still probed by Step 5.7, exactly as before M335.
 
 ## 5. Closing (main session and user)
 
