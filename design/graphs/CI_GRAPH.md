@@ -64,3 +64,17 @@ tag push ─► GitHub-hosted: release.yml (assets), install-test (release)
   hourly health check moved from m4800 (`deploy` runner) to y510p (`e2e` runner), checking the LAN cluster with
   `health_check.sh --env lan` in the concurrency group `health-check-lan` (never cancels an E2E run). It skips with
   success when every LAN VM is stopped (`test/e2e/health_check_vm_state.sh`).
+
+## 6. Testbed script structure (M317)
+
+Shared files sourced through each script's `SCRIPT_DIR`, so they load from any working directory:
+
+| File | Holds | Sourced by |
+|---|---|---|
+| `test/e2e/node_ssh.sh` | `ssh_vm` (stdin from `/dev/null` on both the vmherd and bare-metal branches), `vm_has_active_agent` | `cluster_test.sh`, `health_check.sh` |
+| `test/e2e/service_checks.sh` | `check_vip_reachability_and_dns` (Step 5.7), `check_http_through_vips` (Step 5.8), `check_endpoint_reachability` (Check 9), `VIP_RETRY_PAUSE_SECONDS` | `cluster_test.sh`, `health_check.sh` |
+| `test/e2e/service_loops_selftest.sh` | five cases with fake `vmherd` and `ssh` that read all stdin; run in CI by `TestE2EServiceLoopsReachEveryService` (`integration/service_loops_selftest_test.go`) | the Go test |
+
+Call order: `cluster_test.sh` fetches the status (`fetch_cluster_status`), then calls the two cluster-test functions with
+the status JSON; `health_check.sh` calls `check_endpoint_reachability "$STATUS_JSON"` under its Check 9 heading. Every
+remote call in them goes through `ssh_vm`. No store keys are involved.

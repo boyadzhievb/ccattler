@@ -48,14 +48,17 @@ Rules for every test:
 
 ## 1. Tests first, recorded failing (lead-developer)
 
-- [ ] 1.1 Rerun the stdin audit over `test/e2e/*.sh`, `test/e2e/*/*.sh`, `test/e2e/workloads/*.workload` and
+- [x] 1.1 Rerun the stdin audit over `test/e2e/*.sh`, `test/e2e/*/*.sh`, `test/e2e/workloads/*.workload` and
   `deploy/ansible/*.sh`. It must find:
   - every `while … read` loop that calls an SSH helper on the loop's stdin: exactly the three loops of design.md
     Context;
   - every `ssh_vm` caller that pipes or redirects local data into it: none.
 
   Record the commands and the counts here.
-- [ ] 1.2 Move the shared helper and the loops without changing behaviour (design.md D2, D3):
+  - Evidence: scratchpad m317/audit-read-loops.sh over test/e2e/*.sh, test/e2e/*/*.sh, test/e2e/workloads/*.workload,
+    deploy/ansible/*.sh finds exactly 3 loops (cluster_test.sh:1217, :1298, health_check.sh:418); a grep for pipes, here-strings
+    or redirects into ssh_vm finds 0 callers.
+- [x] 1.2 Move the shared helper and the loops without changing behaviour (design.md D2, D3):
   - Create `test/e2e/node_ssh.sh` with `ssh_vm` and `vm_has_active_agent`, using `${BAREMETAL:-false}`, and still
     without the stdin redirect.
   - Create `test/e2e/service_checks.sh` with `check_vip_reachability_and_dns`, `check_http_through_vips` and
@@ -69,44 +72,68 @@ Rules for every test:
   - `bash -n` on every changed script passes.
   - `git diff -M --color-moved` shows the loop bodies as moved, apart from the function wrappers, the status-JSON
     argument and the retry constant.
-- [ ] 1.3 Write `test/e2e/service_loops_selftest.sh` (design.md D4) with the cases `every-service-vmherd`,
+  - Evidence (commit 459d6e83): shellcheck -x from the repo root: node_ssh.sh 0, service_checks.sh 1 (SC2034 short_name, moved
+    unchanged from cluster_test.sh), health_check.sh base 1 → new 1 (SC2001, unchanged); cluster_test.sh base 48 →
+    new 47 findings; bash -n passes. Moved loop bodies differ from the base only in the wrappers, status_json
+    argument, `sleep "$VIP_RETRY_PAUSE_SECONDS"`, the two constants and `${BAREMETAL:-false}`.
+- [x] 1.3 Write `test/e2e/service_loops_selftest.sh` (design.md D4) with the cases `every-service-vmherd`,
   `every-service-baremetal`, `last-vip-unreachable`, `last-endpoint-unreachable` and `last-fast-start-http-fails`.
   - The fakes `vmherd` and `ssh` read all their stdin, log each call and answer by the remote command's leading
     word.
   - Each case runs in a subshell. A call the fakes cannot answer fails the case.
-- [ ] 1.4 Write `TestE2EServiceLoopsReachEveryService` in `integration/service_loops_selftest_test.go`. It runs the
+  - Evidence: test/e2e/service_loops_selftest.sh (commit 459d6e83). Fakes `vmherd`/`ssh` run `cat > /dev/null` first, log
+    each call, answer by the leading word (systemctl, nc, dig, curl, timeout); anything else is logged UNANSWERED and fails the case.
+- [x] 1.4 Write `TestE2EServiceLoopsReachEveryService` in `integration/service_loops_selftest_test.go`. It runs the
   self-test with `bash` and fails with its output on a non-zero exit, or when `bash` or `jq` is missing (no skip).
-- [ ] 1.5 Commit 1.2–1.4 without the fix, then record the failure here:
+  - Evidence: integration/service_loops_selftest_test.go (commit 459d6e83); fails on a missing bash or jq.
+- [x] 1.5 Commit 1.2–1.4 without the fix, then record the failure here:
   - Run `go test -run TestE2EServiceLoopsReachEveryService -count=1 ./integration/` on that commit. It must fail.
   - `every-service-vmherd` and `every-service-baremetal` must show only the first service in the call log.
   - The three `last-*` cases must report that the check passed or that the service was not named.
 
   Record the commit, the command and the failing lines.
+  - Evidence: red commit 459d6e83. `go test -run TestE2EServiceLoopsReachEveryService -count=1 ./integration/` → FAIL. Failing lines:
+    every-service-vmherd and every-service-baremetal: `call not made: worker-1: nc -zv -w5 10.200.0.12 8080`, the same for
+    10.200.0.13:80, every `dig +short web.cca.local` / `whoami.cca.local` and the whoami curls (only the first service, db, is in
+    the call log); last-vip-unreachable: `exit status 0, want non-zero`, `output lacks: WARNING: VIP 10.200.0.13:80 (whoami) NOT
+    reachable from worker-1`; last-endpoint-unreachable: `output lacks: 1 endpoint(s) unreachable`, `output lacks: HEALTHY=false`;
+    last-fast-start-http-fails: `exit status 0, want non-zero`, `output lacks: FAIL: Fast-start service HTTP check failed`.
+    Full output: scratchpad m317/red-go-A.txt.
 
 ## 2. Implementation (lead-developer)
 
-- [ ] 2.1 Add the stdin redirect to both branches of `ssh_vm` (design.md D1), with the header comment saying that
+- [x] 2.1 Add the stdin redirect to both branches of `ssh_vm` (design.md D1), with the header comment saying that
   callers cannot send data through stdin. No other change in this commit.
 
   Verify: `go test -run TestE2EServiceLoopsReachEveryService -count=1 ./integration/` passes, and
   `bash test/e2e/service_loops_selftest.sh` prints `PASS` for all five cases. Record both outputs.
 
+  - Evidence (commit 131f4d5e, only the two `< /dev/null` redirects in node_ssh.sh): `bash test/e2e/service_loops_selftest.sh`
+    prints PASS for every-service-vmherd, every-service-baremetal, last-vip-unreachable, last-endpoint-unreachable,
+    last-fast-start-http-fails, then `all cases passed`; `go test -run TestE2EServiceLoopsReachEveryService -count=1 -v ./integration/`
+    → `--- PASS ... ok`. The header comment of ssh_vm (stdin is /dev/null, callers cannot send data through it) was already
+    in commit 459d6e83, so 131f4d5e holds the redirects only.
+
 ## 3. Documentation and call graph (lead-developer)
 
-- [ ] 3.1 `design/TESTING.md`:
+- [x] 3.1 `design/TESTING.md`:
   - Add `service_loops_selftest.sh` to the self-test list (line 235), noting that CI runs it through
     `TestE2EServiceLoopsReachEveryService`.
   - Add a line saying that the testbed's remote calls go through `test/e2e/node_ssh.sh`, which never passes the
     caller's stdin.
 
   Verify: `grep -n "service_loops_selftest\|node_ssh.sh" design/TESTING.md` finds both.
-- [ ] 3.2 Update `design/graphs/CI_GRAPH.md` where it describes `health_check.sh` and the cluster-test VIP, DNS and
+  - Evidence: design/TESTING.md:235 (self-test list) and :237 (node_ssh.sh never passes the caller's stdin).
+- [x] 3.2 Update `design/graphs/CI_GRAPH.md` where it describes `health_check.sh` and the cluster-test VIP, DNS and
   HTTP steps, so that it names the new sourced files and functions. Update the header comments of the sourced check
   files that name `ssh_vm`'s origin.
 
   Verify: `grep -n "service_checks.sh\|node_ssh.sh" design/graphs/CI_GRAPH.md` finds them, and no doc still says that
   `ssh_vm` is defined in `cluster_test.sh` (check with `grep -rn "ssh_vm" design/ test/e2e/*_checks.sh`).
 
+  - Evidence (lead-developer, 2026-12-20): CI_GRAPH.md section 6 names node_ssh.sh and service_checks.sh
+    (`grep -n "service_checks.sh\|node_ssh.sh" design/graphs/CI_GRAPH.md`); `grep -rn ssh_vm design/ test/e2e/*_checks.sh`
+    finds no doc or header that says ssh_vm is defined in cluster_test.sh (the check files only list ssh_vm as used).
 ## 4. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
 
 - [ ] 4.1 The main session itself:

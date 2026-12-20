@@ -232,7 +232,9 @@ Each run logs `skipped check groups: …` before Step 5 and again in the final s
 
 The adversarial replay runs all cases in `cases.yml`, or only those whose name matches `--case <glob>[,<glob>…]` (e.g. `--case 'scale-*'`). Identity setup and cleanup always run; a pattern that matches no case fails the run. `--list-cases` prints the selection without a cluster.
 
-Self-tests that need no cluster: `test/e2e/check_groups_selftest.sh`, `test/e2e/adversarial/run_selftest.sh`, `test/e2e/select_deploy_checks_selftest.sh`.
+Self-tests that need no cluster: `test/e2e/check_groups_selftest.sh`, `test/e2e/adversarial/run_selftest.sh`, `test/e2e/select_deploy_checks_selftest.sh`, and `test/e2e/service_loops_selftest.sh` (the per-service VIP, DNS, HTTP and endpoint checks reach every service; CI runs it through `TestE2EServiceLoopsReachEveryService`, M317).
+
+The testbed's remote calls go through `test/e2e/node_ssh.sh` (`ssh_vm`, used by `cluster_test.sh`, `health_check.sh` and the sourced check files), which never passes the caller's stdin to the remote command: a `while read` loop over services keeps its list. The per-service loops live in `test/e2e/service_checks.sh`.
 
 #### Deploy Testbed runs: manual only, full or narrowed (M231)
 
