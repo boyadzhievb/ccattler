@@ -399,6 +399,25 @@ Rules for every test:
 - [ ] 5.4 M335's closing full Deploy Testbed run on the final commit (default workloads including Airflow, no check
   group skipped, every replay case). Its job summary says `full run`. Record the run ID, the readiness lines (with
   `webserver`), and the VIP lines from every agent node (check `deploy-run:vip-after-ready-endpoints`).
+  - Attempt 1, Deploy Testbed 50639280033 on 6e067fc6 (2026-12-20, dispatched by the user): FAILED. Do not rerun
+    it or overwrite its evidence. The VMs were kept. Logs are in the session scratchpad, m335-deploy/.
+    - The new check behaved as specified. At 17:05:59 it reported "Endpoint readiness timeout after 720 s: webserver
+      has no ready endpoint on VIP port 8080", then "FAIL: Endpoint readiness timeout after 720 s: no ready endpoint
+      for webserver". The test exited non-zero at cluster_test.sh:1067, before any VIP probe.
+    - The cause was the webserver, not the check. The first webserver instance, c2c33e82fd on cca-deploy-ctrl:
+      - started at 14:50:02 and finished its init steps at 14:52:32;
+      - then exited with code 1 three times, each about 2 min 50 s after starting (14:55:22, 14:58:22, 15:01:30);
+      - never answered `/health`;
+      - was replaced at 15:03:59 after 60 startup-probe failures, the probe's configured limit.
+    - The replacement f64554f507 started at 15:04:01 and was healthy by 15:09, so the image and config work. No
+      out-of-memory kill appears in the ctrl kernel log from 14:45 to 15:10. The ctrl VM has 2 vCPUs, and the
+      webserver is limited to `cpu 500m`.
+    - In the M317 run 50630246295, three hours earlier, the same webserver became ready in about 4 minutes with no
+      exits.
+    - Classification is open. The crashed instance's container logs were removed with it, so the cause is not
+      established. The hypothesis, unverified: under the 500m CPU limit, Airflow's gunicorn did not report ready
+      within Airflow's own 120 s master timeout, and the `airflow webserver` process exited 1. This is not an M335
+      defect and not a flake of the check. The decision is with the user.
 
 ## Workflow follow-up
 
