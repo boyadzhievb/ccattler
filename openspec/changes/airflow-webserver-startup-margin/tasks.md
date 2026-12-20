@@ -199,6 +199,9 @@ Rules:
   and whether both workers execute tasks. Enough real DAG activity to exercise the workers. Afterwards the DAG is
   paused, the measurements kept, and no backlog or continuing workload remains (verified). Worker requests unchanged
   until the user reviews the evidence.
+  - **Blocked by M341** (user decision 2026-12-20, design.md sixth round): rerun only after M341 is fixed and
+    verified, then measure both workers' CPU and throttling again, choose the requests (3.7), and re-run the capacity
+    guard including rollout surge.
   - **Measured 2026-12-20, OPEN: worker memory OOM blocks a valid result** (data in `exp-2.5/`, `analysis.txt`). Nine
     stock example DAGs (`airflow-2.5-ctrl.sh`), 3 waves × 3 runs each, 5 s cgroup samples. Load window 1761 s (tasks
     ran 18:35-18:59 UTC, then retries). Worker concurrency 4, limit 1000m:

@@ -315,6 +315,20 @@ yet authorized."
 - Sequence: file M339 and M340; build the isolated cluster; 2.2 and 2.5; return with evidence to settle the CPU
   requests and the capacity guard. M336 stays in implementation; no push or release approval.
 
+### Recorded decisions, sixth round (2026-12-20, the user, after task 2.5 found worker OOM kills)
+
+- **M341 (Airflow workers run out of memory under DAG load) takes priority over M336's remaining worker
+  measurements**: "task 2.5 must wait until M341 is fixed and verified." Measuring CPU while workers lose task
+  processes "would produce misleading evidence." M341 is a workload reliability bug, not, on current evidence, an
+  agent or scheduler defect.
+- **M336 is blocked by M341 only for task 2.5 and what depends on it** (the worker CPU choice, 3.7). Independent
+  work continues: the budget guard, the startup configuration checks and the documentation.
+- **After M341 passes:** run representative DAG activity again; measure both workers' CPU and throttling; select the
+  final worker CPU requests; re-run the M336 capacity guard, including rollout surge.
+- M337 stays separate from M341. M335 still depends on the corrected Airflow workload and a successful full Deploy
+  Testbed run.
+- The 2.2 result (diagnostic, 240 s not exercised) and the M244 restore are recorded in tasks.md 2.2.
+
 ### D5: The per-node CPU capacity guard (user decision 2026-12-20)
 
 The user's words: "Approve A in M336 and file B as a separate product bug milestone." "The guard must reject the

@@ -68,7 +68,9 @@ correctly fail. The sequence becomes: M336's implementation and experiments, M33
 closes M335), then M317's. M340 (per-ordinal volume records never deleted) was filed the same day as a separate
 cleanup bug ("do not make it a prerequisite for M336 closure"); its priority is not set yet. M341 (Airflow workers
 run out of memory under DAG load) was filed the same day from M336's task 2.5 measurement (user decision 2026-12-20:
-"yes, file the worker memory milestone"); its priority, and whether 2.5 waits for it, are not set yet.
+"yes, file the worker memory milestone"). **M341 goes before M336's remaining worker measurements** (user decision
+2026-12-20: "task 2.5 must wait until M341 is fixed and verified"); M336's independent work (budget guard, startup
+configuration checks, documentation) continues meanwhile. M337 stays separate from M341.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -211,7 +213,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M338 — Scheduler Offers CPU the Platform Itself Needs | 338 | Product bug (found 2026-12-20 while proposing M336): the agent advertises all node CPU as schedulable while platform processes (etcd, agent, containerd, server) use CPU outside workload accounting, so placement can hand out CPU the platform needs; the scheduler should respect a platform CPU reserve like the existing memory reserve. | 0S | open, no checklist items |
 | M339 — Restarting a Stateful Instance Keeps Its Old Container | 339 | Product bug (found 2026-12-20 while verifying M336): `cca restart` and `cca rollout restart` of a stateful instance on an unchanged image left its old container running, because the instance controller re-created the ordinal before the agent saw it stopped and the agent adopted the running container. A restarted stateful instance now gets a new container while keeping its instance ID, its volume and its data, and becomes ready again. | 0S | open, no checklist items |
 | M340 — Per-Ordinal Volume Records Are Never Deleted | 340 | Product bug (found 2026-12-20 while verifying M336): the per-ordinal volume records generated for a stateful service stayed in the store after the service or its `stateful` keyword was removed. They are now deleted with it. | 0S | open, no checklist items |
-| M341 — Airflow Workers Run Out of Memory Under DAG Load | 341 | Testbed workload bug (found 2026-12-20 in M336's worker measurement, task 2.5): with four concurrent tasks, each Airflow worker in the test workload hit its 1536Mi memory limit and the kernel killed task processes, so most DAG work failed. The workers' memory and concurrency now fit real DAG activity without out-of-memory kills, and the workload still fits the deploy cluster. | 0S | open, no checklist items |
+| M341 — Airflow Workers Run Out of Memory Under DAG Load | 341 | Testbed workload bug (found 2026-12-20 in M336's worker measurement, task 2.5): with four concurrent tasks, each Airflow worker in the test workload hit its 1536Mi memory limit and the kernel killed task processes, so most DAG work failed. The workers' memory and concurrency now fit real DAG activity without out-of-memory kills, and the workload still fits the deploy cluster. Goes before M336's remaining worker measurements (task 2.5). | 0S | open, no checklist items |
 
 ### Future (unscheduled)
 
@@ -2404,8 +2406,20 @@ cca-iso; evidence in M336's tasks.md 2.5 and `~/ccattler-handoff/m336/iso-cluste
   Memory and concurrency are chosen from measurement, and the default workload set still fits the deploy cluster's
   per-node memory, applied the way `cluster_test.sh` applies it.
 
-User decision 2026-12-20 ("yes, file the worker memory milestone"). Priority not set yet, nor whether M336's task 2.5
-waits for it. To be proposed as an OpenSpec change.
+- **Acceptance** (user decision 2026-12-20, verbatim criteria):
+  1. Worker memory allocation and task concurrency are selected from actual measurements.
+  2. Representative DAG workloads execute at the intended concurrency.
+  3. No worker task processes are killed by OOM during the verification workload.
+  4. Both workers are measured independently, including peak memory and CPU.
+  5. The revised workload still fits the deploy cluster's per-node memory and CPU budgets under the actual placement
+     and rollout rules.
+  6. The test demonstrates successful DAG execution, not just healthy worker containers.
+  "Do not simply increase memory without checking cluster capacity, or reduce concurrency without measuring the
+  resulting behavior."
+
+User decisions 2026-12-20: filed ("yes, file the worker memory milestone"); priority: before M336's remaining worker
+measurements, which wait until M341 is fixed and verified. A high-priority workload reliability bug, not, on current
+evidence, an agent or scheduler defect. To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 
