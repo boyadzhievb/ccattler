@@ -322,6 +322,22 @@ Rules for every test:
       re-read a fresh status). Deadline stays 720, poll 5.
     - Checks: gofmt clean, golangci-lint 0 issues, the Go tests pass, the self-test 10/10 (12 PASS lines each),
       shellcheck unchanged (74 findings on HEAD and now).
+  - Main-session verification of rework 2 (2026-12-20, on 544639bd):
+    - The diff matches the approved rework: the sum formula; `deadlineViolations` shared by the CI test and the
+      regression case; the comments at service_checks.sh:10-12 and cluster_test.sh:1066.
+    - Red: in a throwaway worktree of 544639bd with only the old `return max(...)` line restored, both new tests
+      FAIL with their final text. One says "both probes add up: worst case 11m10s, want 11m40s"; the other, "want
+      one violation naming 13m10s (790 s), got []". The test's own wording correction ("790s" → "13m10s") does not
+      affect this red.
+    - The user's example, on the real path: in a throwaway worktree with airflow.cca:107's webserver readiness
+      `initial_delay 30s` → `120s`, `TestE2EEndpointReadyDeadlineCoversWorkloadProbes` FAILs with "airflow.cca:
+      service webserver: worst case to ready 13m10s exceeds ENDPOINT_READY_DEADLINE_SECONDS 12m0s".
+    - `bash test/e2e/service_loops_selftest.sh` × 10: 10/10, 12 PASS each. That includes the six original M335
+      scenarios (endpoint-delayed, endpoint-wrong-port, vip-allocated-late, scaled-to-zero-not-awaited,
+      endpoint-never-ready, vip-unreachable-after-ready) and vip-unreachable-scaled-to-zero.
+    - `go test ./integration/ -count=1 -run 'TestE2EServiceLoopsReachEveryService|TestE2EEndpointReadyDeadline…|
+      TestDocCrossCheck|TestWorstCase|TestDeadlineViolations'` → ok. gofmt clean, golangci-lint 0 issues.
+      shellcheck on service_checks.sh shows only the old SC2034.
 - [ ] 5.4 M335's closing full Deploy Testbed run on the final commit (default workloads including Airflow, no check
   group skipped, every replay case). Its job summary says `full run`. Record the run ID, the readiness lines (with
   `webserver`), and the VIP lines from every agent node (check `deploy-run:vip-after-ready-endpoints`).
