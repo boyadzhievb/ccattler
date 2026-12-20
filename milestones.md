@@ -4,52 +4,13 @@ Open phase checklists and the upcoming milestone table. Completed phases and
 milestones live in [milestones-archive.md](milestones-archive.md) (M1–M169, and the
 released milestones after them, moved 2026-11-30).
 When a milestone is released, move its checklist and row to the archive; a released
-milestone with unticked items stays here until they are placed (M175, M178, M227).
+milestone with unticked items stays here until they are placed (M178).
 
 ## Open Phase Checklists
 
 ### Security review (2026-11-03) — Phases 171–174, 176–182
 
 An architecture review found holes that the threat model did not list, plus features marked done that never ran in production (AuthController from M156/Phase 58, store RBAC for agents from Phase 52c). Ordered by severity.
-
-### Phase 175 — Status Snapshot & Bulk Reads (M175)
-
-Released v1.74.0-beta; one item left (etcd auto-compaction; the read-loop audit and the revision-growth measurement
-were placed in M272 on 2026-12-20). Placement (user decision 2026-11-30): the `hostname/x` DNS-key collision
-stays separate from M230 until its key-space cause is confirmed (M230's service-field fix does not solve a DNS
-namespace collision); the controller read-loop audit comes after M266; the etcd revision-growth measurement comes
-after M266 too, so the known write loop does not dominate it.
-
-Found 2026-11-06 on the deploy cluster: uncached `GET /api/status` takes 17–21s (`cca top`, `cca get`, `cca status` all decode the full `ClusterStatus`); a cached hit within the 2s TTL takes 0.02s. `buildStatusFromStore` (`api/status.go`) issues ~330 sequential store reads for 16 instances / 3 nodes / ~10 services: 14 `Get`s per instance, a placement `Get` per instance × node, `ReadService` + tag scan + config scan per service, a grant `Get` per secret × service. etcd logged 41k "apply request took too long" (~110ms single-key reads) in 30 min on the memory-starved testbed host.
-
-- [x] Benchmark first: status build against a store with injected 110ms per-call latency; count store round-trips; assert the count is constant in instance, node and service count — baseline 615 reads / 68s (16 instances, 3 nodes, 8 services); `TestStatusBuildRoundTripsConstantInClusterSize` (cluster and team scope)
-- [x] Status fact loader: a fixed set of prefix scans (observed instance/node, desired service, placements, derived instance, crash loops, network, volumes, secrets, endpoints) indexed into maps; per-item `Get`s removed from every `collect*StatusFromStore`
-- [x] Error semantics: a failed required scan returns an API error, never a partial status that looks like an empty cluster; a missing optional fact stays a blank field (today several scan errors are dropped with `_`)
-- [x] Authorization unchanged: loads go through the same API store; team visibility filtering applied as today; no new prefixes or sensitive values exposed (secret values and redacted config stay redacted)
-- [x] Consistency stays eventually consistent: no claim of a single store revision (pinned-revision multi-prefix reads are M180)
-- [x] Call graph `design/graphs/OBSERVABILITY_GRAPH.md` updated
-- [x] Result: 15 (now 14) concurrent scans per build, 0.116s with 110ms injected latency (was 615 reads / 68s); verified through the api-server store role
-- [x] Independent review 2026-11-07 (`code-reviewer` + `security-audit` on 3690fd8; approve, no regression, race-clean). Outcome:
-  - fixed — `buildStatusFromStore` doc comment over 4 lines → trimmed
-  - fixed — failed optional `secrets/` scan dropped silently → debug log with prefix and error
-  - fixed — round-trip test only compared small vs large → also asserts at most one read per scan prefix
-  - fixed — no end-to-end test for parent/child service names (`payments`, `payments/checkout`) → definition, tags, config and owner visibility kept apart
-  - rejected — re-sorting already-sorted per-prefix scans: negligible at status sizes
-  - rejected — `requireCoveredKey` panic in a handler path: only reachable by a coding error (keys come from fixed `types.Key*` builders), covered by tests, `net/http` recovers
-  - moved to M182 — pre-existing: a `?all=true` status body is written to the 2s cache that plain requests read (`api/server.go` `handleStatus`), so `cca get` can briefly show stopped instances
-  - moved to M182 — pre-existing: `/metrics` is unauthenticated, not rate-limited and builds the full status per scrape uncached; Networking, Volumes, CloudIdentities and Endpoints are not team-filtered; empty-valued keys such as `{svc}/resources/cpu` are discovered as services
-- [x] Found 2026-11-07 measuring etcd writes on the deploy cluster (60s window): ~89 changes/s, of which ~83/s were 6 `network/dns/hostname/*` keys deleted and re-created (put ≈ delete ≈ 49/s, 35 WAL fsyncs/s at 15ms, 645 reads/s, etcd never compacted, revision 174k for 744 keys). Cause: since M168 the network controller treated `network/dns/hostname/` (hostname-dns) and `network/dns/instance/` (stateful-dns) records as stale service DNS and deleted them; the owners re-created them → write livelock. Fixed: network controller skips those sub-namespaces; `TestDNSControllersConvergeWithoutDeletingEachOther` fails on the old code. Draft PR #13 (same issue, not compiling, and skipped hierarchical service DNS) superseded
-- [ ] Open from the same investigation: etcd has no auto-compaction (verified 2026-12-01: nothing in cmd/cca or the Ansible roles sets it); deploy VM disks live on the HDD. (The service DNS key collision and the missing VIP/DNS for hierarchical services moved to M230 on 2026-12-01.)
-- [x] Independent review of e0f0647 (`code-reviewer`; approve, livelock fix correct and sufficient). Outcome:
-  - fixed — status snapshot scanned `network/dns/` (required) but no section uses it → dropped (14 scans; it also pulled every hostname/instance DNS key)
-  - fixed — `collectNetworkingStatusEntries` (`cmd/cca/command_server.go`) built an unused `dnsMapping` from `network/dns/` that would misread hostname/instance keys → removed
-  - fixed — code comments claimed hierarchical service DNS stays safe and embedded measurements → corrected (hierarchical names still map to their first segment in `collectDefinedServiceNamesFromFacts`)
-  - follow-up — `hostname-dns` and `stateful-dns` have no write domain in `controllerOutputPrefixes`; network's domain `network/dns/` still covers their keys, so its CAS input guards include churning hostname keys and every hostname write triggers a no-op network reconcile; resolve with the `network/dns/service/` migration
-  - not audited — `storage.go` (22 deletes) and `clusterscale.go` for other cross-controller stale-deletion loops
-- [x] Deploy cluster: uncached `cca get instances` well below 1s on the same environment — run 42370890022 (58fce68, fresh VMs) green: 16/16 stable, gate TLS T1–T15, 0 etcd timeouts; uncached `cca get instances` 0.02–0.06s (16 instances; was 17–21s). etcd over 60s after the livelock fix: 7 revisions/s (was 21), 7 puts/s (was 49), 10 deletes/s (was 50; remainder outside watchable prefixes, likely audit trim), no `network/dns/` churn (was 83/s), 25 WAL fsyncs/s (was 35), 496 reads/s (was 645 — controller polling, see the read audit below)
-- [x] Follow-up audit (separate, no mechanical changes): controller read patterns with sequential `Get`s inside per-instance/per-node loops; any change keeps revision guards and CAS — placed in M272 on 2026-12-20 (M266, its precondition, released in v1.111.0-beta)
-- [x] Found while benchmarking (moved: audit writes → M181, `/metrics` and secret list → M182): every allowed read through the API's `AuthorizedStore` persists an audit entry (`StoreBackedAuditLog.Log` → `go persistEntry` → etcd Put), so each uncached status call wrote ~615 audit facts; `/metrics` builds the full status on every scrape; the status secret list is always empty in production because the api-server role has no `secrets/` rule (each call logs a denied scan)
-- [x] Separately: measure etcd revision growth and telemetry write rate before attributing the 260 MB etcd DB size; compaction/defrag as operations, not this fix — placed in M272 on 2026-12-20 (it already measures etcd writes and revisions per second; M266 released)
 
 ### Secrets architecture — Phases 174, 176–179
 
@@ -88,7 +49,7 @@ Design: [Flow 30](design/runtime-invariant-flows.md#flow-30-keyring-rotation--ro
   - F10 low, fixed: dry-run unwrap of every re-wrapped value before the commit; resume message corrected (fingerprint output). Not fixed: >~60 KEK versions exceed etcd's 128-op transaction (the re-wrap then fails without change)
   - F11 low, fixed: a staged key equal to the current or the legacy key is refused
 - [x] KEK rotation during traffic on the deploy cluster (m4800, 2026-11-11, cluster from Deploy Testbed 43018952938 on 606e0ef, eBPF): `cca secret rotate` → completed in 9 s, KEK 1→2, 8 envelopes re-wrapped (4 Airflow secrets + 4 sealed gate keys), 0 unreadable; 960/960 HTTP 200 to whoami and the Airflow webserver from worker-1 during 120 s around the rotation; 16/16 instances running, 0 restarts; every Airflow secret readable; replica report on KEK 2. (That deploy run failed only on a data plane check misled by a stale nftables table from an older deployment — fixed in 7954ffb, not M178.)
-- [ ] Tests: kill at each step and restart; every secret readable; re-wrap leaves DEK/nonce/ciphertext/AAD byte-identical; CAS conflict retried; replicas read the same versions; old root key opens neither `root_check` nor any KEK (unit tests done); `cluster_test.sh` root key rotation (single node + HA) — HA run done by playbook (step 4), not yet automated in cluster_test.sh
+- [x] Placed: the single-node `cluster_test.sh` rotation is M333 (2026-12-20); the HA variant stays in the dedicated HA sessions (M180). Tests: kill at each step and restart; every secret readable; re-wrap leaves DEK/nonce/ciphertext/AAD byte-identical; CAS conflict retried; replicas read the same versions; old root key opens neither `root_check` nor any KEK (unit tests done); `cluster_test.sh` root key rotation (single node + HA) — HA run done by playbook (step 4), not yet automated in cluster_test.sh
 - [x] Independent review of the milestone diff 1c5e42e..606e0ef (`code-reviewer` + `security-audit`, 2026-11-11), each finding verified in the code:
   - CR1 medium, fixed (docs): the old-root-key-leak mitigation was overclaimed — re-wraps never change a DEK, so old root key + a pre-rotation snapshot still decrypts every value that existed then; Flow 30, config-secrets and the runbook now say to re-set those values
   - CR2 medium, fixed: one envelope that cannot be re-wrapped wedged the rotation (intent never deleted → every later KEK and root key rotation refused) → the rotation completes when nothing re-wrappable is left, the version stays draining, the status lists up to 10 `unreadable_keys`; new `cca secret keyring-status`
@@ -164,34 +125,6 @@ Priority: right after M210 (user decision 2026-11-12). Unit tests, reviews and t
 Tester A's self-escalation probe (`role grant adv-dev cluster-admin`) was blocked by the local auto-mode classifier before reaching the cluster; repeat it in run 2 (B's equivalent was refused with `cluster.admin`).
 - [x] CI, gating (every Deploy Testbed run, after the cluster checks pass): `test/e2e/adversarial/run.sh --env deploy` in `deploy-testbed.yml` — creates test users (reader/writer/nongrant), captures tokens, runs each case as the correct identity via `CCA_TOKEN`, asserts exit codes and output patterns, cleans up on exit. Transcript printed to CI log on failure. No Ansible — pure bash with yq for YAML parsing
 - [ ] AI testers stay **manual, run from the developer workstation** (decision 2026-11-14): `claude -p` on the deploy host (m4800) would give the haiku model unrestricted Bash as a user with sudo — it could `rm -rf`, kill etcd, or destroy VMs regardless of prompt instructions. The forced-command SSH keys are the real security boundary and only work when the model runs on a different machine. Run from the workstation as in run 1 (orchestrator launches haiku subagents that SSH through forced-command keys to m4800). Infrequent (once per security milestone). CI automation deferred to [design/plans/plan-M214-ai-testers-api-key.md](design/plans/plan-M214-ai-testers-api-key.md) pending a safe execution environment (dedicated unprivileged VM or workload-identity-federated remote runner with no shell access to m4800)
-
-### Phase 227 — Daemons Ignore Unknown Flags (M227, bug)
-
-Released v1.83.0-beta; one item left (`cca events` and the two `benchmark` commands ignore unknown flags). User
-decision 2026-11-30: fold it into M250 only if M250 fixes the same parser path; otherwise it becomes a small follow-up
-bug.
-
-Found by the M221 review (2026-11-16), verified: the flag `switch` in `parseServerCommandArgs` (`cmd/cca/command_server.go:133`) has no `default` case, so `cca server` silently ignores a flag it does not know, and a flag given without its value. A mistyped or removed security flag (`--kms-provider` after M221, a typo in `--tls-cert`, `--oidc-issuer`, `--authn-webhook-url`) leaves the server running without that setting and without any message.
-
-Decision (2026-11-16): kube-apiserver, etcd, Consul and Vault all stop at startup on an unknown flag, through a flag library. Server, agent and init move from hand-written switches to Go's standard `flag.FlagSet` (chosen over adding a `default` case to ~80 `case` blocks): unknown flags, missing values and `--flag=value` come from the library, and `--help` lists every flag. Scope: `server` (31 flags), `agent` (26), `init` (10), the commands that configure a node.
-
-- [x] Tests first: `cmd/cca/daemon_flags_test.go` pins what every existing flag does (all flags → expected configuration, switches, derived values, `--endpoints`/`--store` order); it passed on the old parsers before the change and passes on the new ones. The refusal tests (`TestDaemonFlagsRefuseWhatTheyDoNotUnderstand`) need the new error return, so they could not run against the old code
-- [x] `cca server`, `cca agent`, `cca init` refuse an unknown flag, a flag without its value and a stray argument: exit 1, message names it (`error: cca server: flag provided but not defined: --kms-provider (run 'cca server --help' for the flag list)`). Shared helper `cmd/cca/daemon_flags.go`; store, certificate and logging flags registered once for server and agent
-- [x] Values that were ignored or ended the process inside the parser are returned errors: `cca init --ca-validity`/`--cert-validity` with a malformed duration (was silently ignored, default used), `--keyring-retire-grace`, unknown store/runtime/dataplane/network/storage names, incomplete `--cert/--key/--ca`
-- [x] `--help` for the three commands prints every flag with its meaning and default (printed nothing before)
-- [x] Every shipped `cca server` and `cca agent` command line passes only known flags: `TestShippedUnitFilesPassOnlyKnownFlags` feeds the `cca init` setup script, `install.sh`, the Lima file and both Ansible unit templates through the real parsers (7 command lines). It found one: the `cca init` setup script wrote `--etcd-endpoints`, a flag `cca server` never had (`--endpoints`), ignored until now; the server read the same address from `/etc/ccattler/endpoints`. Fixed to `--endpoints`. A first check by shell scan had missed it
-- [x] `cca join` (added after the security audit, user decision 2026-11-16): unknown flags were taken as extra positional arguments and ignored, so a mistyped `--ca-cert` dropped the CA file and join fell back to the token's fingerprint. Join now uses the same helper (`parseFlagsAndPositionals`: flags before, between or after `<server-url> <token>`); an unknown flag, a flag without its value and a third argument are errors, and the error never prints the arguments (one is the join token). `TestJoinFlagsAnywhereAndRefusals`
-- [ ] Not in this milestone: `events` and the two `benchmark` parsers also ignore unknown flags (2–4 flags each, read-only or local commands)
-- [x] Independent review 2026-11-16 (`code-reviewer`: request changes for one defect, otherwise a faithful port — same 31/26/10 flags, fields, defaults and side effects; `security-audit`: no finding in the diff, no input leaves a security setting weaker than before). Outcome:
-  - fixed — `cca init` setup script passed the unknown `--etcd-endpoints`; with this change every server set up by that script (also the non-HA Ansible role) would have failed to start → `--endpoints`, plus the shipped-unit-files test above
-  - fixed — `registerCertificateFlags` took two `[3]*string` (order by convention) → `tlsFileFlagTargets` with named fields
-  - fixed — boolean value errors still printed `-tls` → `--tls`
-  - rejected — `unexpected argument %q` echoes a stray argument that could be a secret typed by mistake: it is the caller's own command line
-  - rejected — no tests for the agent's incomplete TLS trio and `--storage-dir` rule: validation moved unchanged, not new behaviour
-  - moved to M228 — `cca server --oidc-issuer` without `--oidc-client-id` builds the authenticator with an empty audience and `security/oidc.go` then skips the audience check (verified; pre-existing)
-  - fixed (item above) — `cca join` treats unknown flags as extra positional arguments and ignores them, so a mistyped `--ca-cert` drops the CA file (verified; pre-existing)
-  - noted, pre-existing — `--listen ""` and non-TLS `--listen 0.0.0.0:…` only warn
-- [x] Unit tests, Deploy Testbed (run 43836945179 on 5a0751c green: servers and agents start through the new parsers, workers enrol with `cca join`)
 
 ### Phase 317 — SSH Calls Inside Test Loops Skip Services (M317, testbed bug)
 
@@ -624,6 +557,39 @@ Found on 2026-12-16 during M316 task 7.2.
 
 To be proposed as an OpenSpec change.
 
+### Phase 331 — etcd Never Compacts Its History (M331, bug)
+
+Filed 2026-12-20 (user decision) from M175's last item, first verified 2026-12-01.
+- **Seen:**
+  - Neither the etcd systemd override that `cca init`'s setup script writes (`cmd/cca/command_init.go`, about line
+    762) nor the Ansible roles set any `ETCD_AUTO_COMPACTION_*` setting, and no production Go code compacts the store.
+    etcd keeps every revision until something compacts it, and by default nothing does.
+  - The deploy cluster's etcd database reached 260 MB (M175); what writes it is measured in M272.
+- **Risk:** the history grows with every write until etcd reaches its backend quota (2 GB by default), raises the
+  NOSPACE alarm and refuses writes, so the control plane stops accepting any change.
+- **Wanted:**
+  - Decide where compaction lives, after a design comparison: etcd's own auto-compaction set by `setup.sh` and the
+    Ansible roles, or a leader-elected compaction in `cca server`.
+  - Defragmentation documented as an operation.
+  - A test that the shipped etcd configuration compacts. Watch resync after a compaction already has a contract
+    test (`ResyncAfterCompactionConverges`).
+
+To be proposed as an OpenSpec change.
+
+### Phase 332 — `cca events` and the Benchmark Commands Ignore Unknown Flags (M332, bug)
+
+Filed 2026-12-20 (user decision) from M227's last item. User decision 2026-11-30: a small follow-up bug unless M250
+fixes the same parser path; M250 covers `cca user create`, `cca user token` and `cca login`, not these parsers
+(checked 2026-12-20).
+- **Seen:** `parseEventsCommandArgs` (`cmd/cca/command_status.go:48`), `parseBenchmarkCommandArgs`
+  (`cmd/cca/command_benchmark.go:91`) and `parseDataplaneBenchmarkArgs` (`cmd/cca/command_benchmark_dataplane.go:73`)
+  switch on their known flags with no `default` case. A mistyped flag (`cca events --servcie web`) is ignored and the
+  command runs unfiltered; a flag given without its value is ignored too.
+- **Wanted:** what M227 did for the daemons: an unknown flag, a missing value or a stray argument exits 1 and names
+  it; tests first pin what every existing flag does. Low priority: read-only or local commands.
+
+To be proposed as an OpenSpec change.
+
 ### Phase 300 — Guide: Teams on One Cluster (M300, docs)
 
 Requested 2026-12-08, after checking what the docs say about tenants.
@@ -649,6 +615,27 @@ Requested 2026-12-08, after checking what the docs say about tenants.
 
 To be proposed as an OpenSpec change.
 
+### Phase 334 — Guide: Dev, QA, Staging and Prod Environments (M334, docs)
+
+Requested 2026-12-20, after checking what the docs say about environments.
+- **Seen:**
+  - No user doc explains how to run several environments with CCattler.
+  - The pieces exist but are scattered: `.cca` templates with `.ccv` values files, `--values`, `--set`,
+    `--set-from-env` and `--dry-run` are documented only in design/dsl-reference.md ("Templates and Values"), not on
+    the website; `cca context list/use/current/delete` switches between clusters but is only listed in
+    design/cli-reference.md; website/guides/multi-tenancy.md covers tenants, written for teams, not environments.
+  - Promotion from Git waits for M207 (Git configuration sources).
+- **Wanted:**
+  - A short design comparison first (Kubernetes clusters or namespaces with Helm or Kustomize values, Nomad
+    namespaces, Consul), then a recommended layout, for example a separate cluster for prod and tenants or a shared
+    cluster for the lower environments.
+  - A guide with a worked example: one configuration, one `.ccv` per environment, a context per cluster,
+    `--dry-run` before apply, secrets per environment, and promoting a change from staging to prod.
+  - It states plainly what is not possible yet (Git sources: M207).
+  - Every command and output in the guide is run on the docs test host.
+
+To be proposed as an OpenSpec change.
+
 ### Phase 302 — Tenant Isolation Test Suite (M302, tests)
 
 Requested 2026-12-08 ("how are we going to test multitenancy and security between teams?").
@@ -667,6 +654,21 @@ Requested 2026-12-08 ("how are we going to test multitenancy and security betwee
   - Quotas and fair share checked through `cca apply`.
   - A write matrix once M301 lets teams apply.
 - **Depends on:** M296 (the canary fixtures and route classification); M179 for tenant-scoped secret names.
+
+To be proposed as an OpenSpec change.
+
+### Phase 333 — Root Key Rotation Is Not in the Cluster Test (M333, tests)
+
+Filed 2026-12-20 (user decision) from M178's tests item.
+- **Seen:**
+  - Unit tests cover the rotation steps, resume after a crash and stale replicas (`security/root_key_rotation_test.go`,
+    `security/keyring_rotation_test.go`). The HA rotation ran once, through the Ansible playbook (M178 step 4).
+  - `test/e2e/cluster_test.sh` never rotates the root key, so no recurring run proves it on real nodes.
+- **Wanted:**
+  - The cluster test rotates the root key on its single control plane the way `rotate-root-key.yml` does (server
+    stopped, `cca secret rotate-root-key --commit`, then `--finish`), then checks that every secret is still readable
+    and that running services keep their secrets.
+  - The HA variant stays in the dedicated HA sessions (M180, M184), never in E2E or Deploy Testbed runs.
 
 To be proposed as an OpenSpec change.
 
@@ -1660,12 +1662,12 @@ changelog bullet per milestone from its own row. Open design questions stay with
     or state-management defect is split out as its own prioritized bug, and the timeout is not raised.
 11. M299 alone: wire the tenant garbage collector into tenant deletion, or remove it (the user's decision).
 
-After the bundles: M323, M324 and M325 (priority open), then M264, M302, M300, then M281.
+After the bundles: M323, M324 and M325 (priority open), then M331 and M332 (bugs filed 2026-12-20), then M264, M302,
+M333, M300, M334, then M281.
 
 | Milestone | Phases | Demo |
 |-----------|--------|------|
 | **Tier 0S — Security review fixes (2026-11-03)** | | |
-| M175 — Status Snapshot & Bulk Reads | 175 | Blocker for the next milestones (every `cca top`, `cca get`, `cca status` on the deploy cluster stalls). Uncached `GET /api/status` (behind `cca top`, `cca get`, `cca status`) takes 17–21s on the deploy cluster: ~330 sequential store reads per call. Build status from a fixed set of prefix scans indexed into maps, so round-trips do not grow with instances, nodes or services. Failed required scans return an error, not an empty-looking cluster; authorization and visibility unchanged; still eventually consistent (one-revision reads are M180). Benchmark with injected 110ms latency first. Target: well below 1s uncached. Controller read audit is a separate follow-up. |
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
 | M316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes | 316 | Bug fix (found 2026-12-14 during M312): an agent started without `--storage-backend` started instances that declare a volume with nothing mounted and no warning, so their data was lost when the container was recreated. **BREAKING:** such an instance now does not start on that agent. Its status reason names the missing flags, the agent logs it, and it starts once the agent has a backend. The start also waits, instead of running without the mount, when the volume declarations cannot be read or a volume's host path cannot be resolved. Instances without volumes run as before. Migration: give the agent `--storage-backend` (`local` or `nfs`) and `--storage-dir <path>`, either through the new `cca init` flags of the same names (a pair, no default) or in the agent unit you manage. Configure storage before restarting the agent: an orderly agent stop ends its containers, and without a backend the instances with volumes do not start again and show `pending` with that reason. A container that survived an unclean agent failure keeps running, and the agent logs a warning naming it. Data written so far is in the container, not in the volume. `cca agent --storage-dir` without `--storage-backend` is now refused. |
@@ -1707,9 +1709,13 @@ After the bundles: M323, M324 and M325 (priority open), then M264, M302, M300, t
 | M323 — Init Steps Run Without the Service's Volumes | 323 | Bug fix (found 2026-12-16 during M316): init steps ran without the service's volumes mounted, and before the volumes were attached, so an init step that prepared data on a volume, such as a schema migration, wrote it outside the volume. Init steps now get the same volume mounts as the main container. |
 | M324 — `cca apply` Accepts a Mount of an Undeclared Volume | 324 | Bug fix (found 2026-12-16 during M316): `cca apply` accepted a service that mounts a volume with no `volume` declaration, and its instances then waited indefinitely. Apply now refuses such a mount and names the volume. |
 | M325 — An Instance That Cannot Start Logs `starting instance` Every Second | 325 | Bug fix (found 2026-12-16 during M316): an agent logged `starting instance` every second for an instance it could not start. It now logs the line when the instance's state changes. |
+| M331 — etcd Never Compacts Its History | 331 | Bug fix (filed 2026-12-20 from M175): neither `cca init`'s setup script nor the Ansible roles configured etcd compaction, and nothing in `cca server` compacted the store, so etcd's history grew with every write until it would reach the backend quota and refuse writes. The shipped configuration now compacts, and defragmentation is documented. |
+| M332 — `cca events` and the Benchmark Commands Ignore Unknown Flags | 332 | Bug fix (filed 2026-12-20 from M227): `cca events`, `cca benchmark` and the data-plane benchmark ignored a flag they did not know, or one given without its value, so a mistyped filter ran the command unfiltered. They now exit 1 and name the flag, as `cca server`, `cca agent` and `cca init` have since M227. |
 | M264 — Install Docs: Upgrade Step and One Path | 264 | Docs (found testing v1.95.0-beta on a single host, 2026-11-23): the installation page had no upgrade step (a new binary does nothing until the services restart) and put the by-hand setup after three alternatives. It now follows one path from a fresh host to workers, the CLI and upgrades, tested on fresh VMs, and `install.sh` says when running services need a restart. |
 | M302 — Tenant Isolation Test Suite | 302 | Tests (requested 2026-12-08): isolation between teams is proven on a real cluster. A two-team replay suite with canary names runs in every full Deploy Testbed run; data-plane tests show one team's service can't reach another's without a network policy and can't receive its secrets; quotas are checked through the API, not by writing etcd. A write matrix follows M301. |
 | M300 — Guide: Teams on One Cluster | 300 | Docs (requested 2026-12-08): a worked guide for two teams sharing a cluster, covering tenants, `owner`, users, direct capability grants at `team/<name>` scope, what each team member sees, and a quota refusal. It states that only cluster-scope principals can apply today. Every command in it is run on the docs test host. |
+| M333 — Root Key Rotation Is Not in the Cluster Test | 333 | Tests (filed 2026-12-20 from M178): the cluster test rotates the root key on its control plane, as `rotate-root-key.yml` does, and checks that every secret is still readable and running services keep their secrets. The HA variant stays in the dedicated HA sessions. |
+| M334 — Guide: Dev, QA, Staging and Prod Environments | 334 | Docs (requested 2026-12-20): a guide to running several environments with CCattler: a recommended layout after a short comparison with Kubernetes, Nomad and Consul, one configuration with a `.ccv` values file per environment, a `cca context` per cluster, `--dry-run` before apply, secrets per environment and promotion from staging to prod. Every command in it is run on the docs test host. |
 | M281 — The Testbed Load Balancer Forwards to Gates | 281 | Testbed: HAProxy replaces Caddy on the testbed host and forwards TCP 80/443 unchanged to the gate nodes, as a cloud network load balancer would (user decision 2026-11-25), instead of reading routes, backends and overlay subnets from the API with a token. No API credential to renew and no internal network map outside the cluster. |
 | M276 — Security and Trust Proven by Evidence | 276 | Security and trust (requested 2026-11-24; M277 merged in): a user can check that CCattler is not malware without trusting the project: reproducible, signed releases with provenance and an SBOM verified by install.sh, no outbound connection except configured ones (egress check, air-gapped install), a documented host footprint with an install-then-uninstall test, hardened units, OpenSSF Scorecard and an "Is CCattler safe to try?" page. Then every threat in the threat model maps to a control and every control to a named test or deploy check. An exhaustive route × capability authorization matrix, fuzzing of untrusted input, govulncheck and gosec in CI, adversarial deploy checks (no plaintext secrets, no admin certificate from a join token, no workload access to the debug API), a hardening benchmark checked by `cca security-check` (like kube-bench), a public security model, a disclosure process (SECURITY.md, private reporting, advisories), then a published external audit. |
 | M268 — Docs State What Is Done | 268 | Docs (three external reviews, 2026-11-23, read open milestones and planned security features as done): the milestone table gets a Status column (open, in progress, released with its version, set by `release.sh`), and the security model and threat model mark each control as implemented, tested, partly implemented, planned or accepted risk. |
@@ -1726,7 +1732,6 @@ After the bundles: M323, M324 and M325 (priority open), then M264, M302, M300, t
 | M240 — Log Reads Load Whole Files Into Memory | 240 | Bug fix (found in the M238 security audit): reading container logs loaded the whole file into memory and containerd logs had no size limit, so large logs could exhaust the agent's memory. Logs are now read from the end in bounded blocks and capped in size. |
 | M237 — Instance Keeps Its IP Across In-Place Restarts | 237 | An instance restarted in place (crash loop, config change) keeps its network namespace and IP, as with Kubernetes' pod sandbox; only removing the instance releases them. |
 | M218 — CLI Remote Correctness | 218 | Bug fix (M214 run 1): remote `cca apply` silently simulates instead of applying; `whoami` ignores contexts; `get secrets` vs `secret list`; local-only commands fail with raw etcd errors. |
-| M227 — Daemons Ignore Unknown Flags | 227 | Bug fix (M221 review): `cca server` silently ignores unknown flags and flags without a value, so a mistyped or removed security flag leaves the server running without that setting. `cca server`, `cca agent`, `cca init` and `cca join` now stop with an error on an unknown flag, a flag without its value or a stray argument, and `--help` lists every flag. The `cca init` setup script passed one such ignored flag (`--etcd-endpoints`); fixed. |
 | M229 — Specs Baseline | 229 | Behaviour described in `design/` moves into OpenSpec specs, one capability per change (`baseline-<capability>`): authorization and authentication first, then secrets, scheduling and placement, networking, storage, the DSL. Each requirement names the test that proves it; missing tests become tasks. Architecture stays in `design/`, history (investigations, plans, milestone notes) is not transferred; transferred text in `design/` becomes a link. Done when every capability has a main spec in `openspec/specs/`. |
 | M191 — Multi-Port Service VIPs | 191 | Found during M170: `NetworkController` gives each service one VIP port (`servicePorts[svc][0]`), so `expose 8081` on a second port never reaches the data plane, although M124 claimed per-port VIPs. One VIP per service with every exposed port: `network/vip/service/{name}/port/{port}` (legacy single `port` key migrated), `ServiceVIPConfig.Ports`, nftables/iptables/eBPF dispatch per port, `/api/status` networking entry per port, cloud LB per-port config. E2E: whoami-multiport answers on 8081 through the VIP from every node (hard failure, not a warning). Design in `design/networking.md` first. Depends: M183 (eBPF data plane). |
 | M211 — Workload Identity & Safe Instance Creation | 211 | Bug fix: jobs and stateful services share instance IDs `{name}-{n}`, controller puts overwrite existing instances, and an instance's workload is a bare name string. Typed owner reference, create-only instance creation, cross-kind name uniqueness at apply. |
