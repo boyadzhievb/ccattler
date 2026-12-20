@@ -72,7 +72,7 @@ Shared files sourced through each script's `SCRIPT_DIR`, so they load from any w
 | File | Holds | Sourced by |
 |---|---|---|
 | `test/e2e/node_ssh.sh` | `ssh_vm` (stdin from `/dev/null` on both the vmherd and bare-metal branches), `vm_has_active_agent` | `cluster_test.sh`, `health_check.sh` |
-| `test/e2e/service_checks.sh` | `wait_for_ready_service_endpoints` (Step 5.6; `report_endpoint_wait_progress`, `fail_endpoint_readiness_timeout`), `check_vip_reachability_and_dns` (Step 5.7), `check_http_through_vips` (Step 5.8), `check_endpoint_reachability` (Check 9), `VIP_RETRY_PAUSE_SECONDS`, `ENDPOINT_READY_DEADLINE_SECONDS`, `ENDPOINT_READY_POLL_SECONDS` | `cluster_test.sh`, `health_check.sh` |
+| `test/e2e/service_checks.sh` | `wait_for_ready_service_endpoints` (Step 5.6; `report_endpoint_wait_progress`, `fail_endpoint_readiness_timeout`), `check_vip_reachability_and_dns` (Step 5.7; `fail_vip_unreachable`), `check_http_through_vips` (Step 5.8), `check_endpoint_reachability` (Check 9), `VIP_RETRY_PAUSE_SECONDS`, `ENDPOINT_READY_DEADLINE_SECONDS`, `ENDPOINT_READY_POLL_SECONDS` | `cluster_test.sh`, `health_check.sh` |
 | `test/e2e/service_loops_selftest.sh` | five cases with fake `vmherd` and `ssh` that read all stdin; run in CI by `TestE2EServiceLoopsReachEveryService` (`integration/service_loops_selftest_test.go`) | the Go test |
 
 Call order: `cluster_test.sh` fetches the status (`fetch_cluster_status`), then calls the two cluster-test functions with

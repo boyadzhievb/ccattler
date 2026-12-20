@@ -170,7 +170,7 @@ Rules for every test:
 
 ## 4. Main-session verification (main session, after each hand-back)
 
-- [ ] 4.1 Run the self-test, both Go tests, `go test ./integration/ -run TestDocCrossCheck`, gofmt, golangci-lint and
+- [x] 4.1 Run the self-test, both Go tests, `go test ./integration/ -run TestDocCrossCheck`, gofmt, golangci-lint and
   shellcheck. Record the commands and results.
   - Round 1 (main session, 2026-12-20, on 565bf863):
     - `bash test/e2e/service_loops_selftest.sh`: 11/11 PASS on the first run.
@@ -206,7 +206,7 @@ Rules for every test:
     - `vip-unreachable-after-ready`: no "although its endpoint was ready" line.
 
     The M317 cases still PASS against the stub.
-- [ ] 4.3 Read the implementation against every requirement and scenario in the spec, and against D1–D5. Look for
+- [x] 4.3 Read the implementation against every requirement and scenario in the spec, and against D1–D5. Look for
   reachable cases the tests miss, among them:
   - a service that is in `networking[]` but not in `services[]`;
   - an empty status;
@@ -237,6 +237,9 @@ Rules for every test:
       - Fix: the final message marks each such service with "endpoint wait skipped: desired count 0" instead of the
         ready wording. The pass/fail rule is unchanged.
       - It needs a new self-test case: desired 0, VIP unreachable from one node.
+    - Rejected, a service in `networking[]` but not in `services[]` (lead-developer note 5). The network controller
+      creates a VIP only for a defined service and removes stale VIPs after a deletion. No service is deleted between
+      deploy and Step 5.6, and such a VIP is still probed by Step 5.7, exactly as before M335.
   - Rework round 1 (lead-developer, 2026-12-20):
     - F1 fixed in the self-test only: passing cases get `PASSING_CASE_DEADLINE_SECONDS=3600`; only
       `endpoint-never-ready` sets the 1 s deadline (`TIMEOUT_CASE_DEADLINE_SECONDS`), so its message is unchanged.
@@ -247,9 +250,21 @@ Rules for every test:
     - New case `vip-unreachable-scaled-to-zero`: FAILED before the fix (1 case(s) failed), passes after.
     - `service_loops_selftest.sh` 30 runs: 30/30 PASS. The Go tests (ServiceLoops, EndpointReadyDeadline, DocCrossCheck)
       pass. shellcheck: same findings as on HEAD (SC2034, SC1091 info); no Go code changed.
-    - Rejected, a service in `networking[]` but not in `services[]` (lead-developer note 5). The network controller
-      creates a VIP only for a defined service and removes stale VIPs after a deletion. No service is deleted between
-      deploy and Step 5.6, and such a VIP is still probed by Step 5.7, exactly as before M335.
+  - Round 2 (main session, 2026-12-20, on 8bac4d95). Read the diff against F1, F2 and D2.
+    - F1: closed. Passing cases use a 3600 s deadline and a poll cap of 20; only `endpoint-never-ready` uses 1 s.
+      The kill goes to `$BASHPID` of the case subshell, which is reached from inside the `$(...)` fetch.
+    - F2: closed. The pass/fail behaviour is unchanged, and the desired-0 test is the same `.desired == 0` that the
+      wait uses.
+    - `bash test/e2e/service_loops_selftest.sh` × 30: 30/30 PASS, 12 cases each. Logs are in the session
+      scratchpad, m335-verify2/.
+    - `go test ./integration/ -count=1 -run
+      'TestE2EServiceLoopsReachEveryService|TestE2EEndpointReadyDeadlineCoversWorkloadProbes|TestDocCrossCheck'` → ok.
+    - shellcheck on `service_checks.sh` shows only the old SC2034 `short_name`.
+    - Red: the self-test at 8bac4d95 with 565bf863's `service_checks.sh` → `FAIL vip-unreachable-scaled-to-zero`
+      ("output has: VIP unreachable although its endpoint was ready: whoami").
+    - Poll cap, checked in a throwaway worktree with `DEFAULT_POLL_CAP=1`: `endpoint-delayed`, `endpoint-wrong-port`
+      and `vip-allocated-late` fail with exit 143 and "call not made". The whole run takes 5.6 s, with no hang.
+    - Main session: added `fail_vip_unreachable` to design/graphs/CI_GRAPH.md:75 (the graph must list new functions).
 
 ## 5. Closing (main session and user)
 
