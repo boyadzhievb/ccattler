@@ -56,7 +56,11 @@ after M326"). **M330 goes right before M329** (user decision 2026-12-19: "file M
 found while reproducing M329). **M335 goes immediately before M317's closing run** (user decision 2026-12-20: "M335
 goes immediately before M317's closing run"; a testbed bug that M317's fix exposed). M317 stays open with only task
 5.4; after M335 passes its own verification, M317's full closing Deploy Testbed run is repeated. The two stay
-separate milestones.
+separate milestones. **M336 goes before M335's closing run** (user decision 2026-12-20: "File the workload bug
+milestone now"). M335's closing Deploy Testbed run 50639280033 failed on the Airflow webserver's startup, and M336
+fixes that workload. The sequence: fix and verify M336, then M335's full closing run, then M317's. M337 was filed the
+same day as a separate testbed observability bug ("Keep the failure-log retention problem separate"); its priority is
+not set yet.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -194,6 +198,8 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M333 — Root Key Rotation Is Not in the Cluster Test | 333 | Tests (filed 2026-12-20 from M178): the cluster test rotates the root key on its control plane, as `rotate-root-key.yml` does, and checks that every secret is still readable and running services keep their secrets. The HA variant stays in the dedicated HA sessions. | 0S | open, no checklist items |
 | M334 — Guide: Dev, QA, Staging and Prod Environments | 334 | Docs (requested 2026-12-20): a guide to running several environments with CCattler: a recommended layout after a short comparison with Kubernetes, Nomad and Consul, one configuration with a `.ccv` values file per environment, a `cca context` per cluster, `--dry-run` before apply, secrets per environment and promotion from staging to prod. Every command in it is run on the docs test host. | 0S | open, no checklist items |
 | M335 — VIP Checks Start Before All Service Endpoints Are Ready | 335 | Testbed bug (found 2026-12-20 in M317's closing run): the cluster test began its VIP reachability checks as soon as one instance was running, so a slow-starting service (the Airflow webserver) failed before its endpoint was ready. The checks now wait, within a bounded deadline, until every tested service has a ready endpoint, then probe every VIP from every required node, and fail explicitly when an endpoint never becomes ready or a VIP stays unreachable; regression tests cover both. | 0S | OpenSpec change open, 17/18 tasks done |
+| M336 — Airflow Webserver Startup Has Insufficient CPU-Contention Margin | 336 | Testbed workload bug (found 2026-12-20 in M335's closing Deploy Testbed run 50639280033): the Airflow webserver in the test workload had about 10 s of startup margin, limited to half a CPU with Airflow's 120 s Gunicorn master timeout, and crash-looped when the deploy host was under CPU contention. Its CPU allocation and startup timeout now leave enough margin, it starts reliably under realistic contention, and its startup budget still fits the 720 s endpoint-readiness deadline. | 0S | open, no checklist items |
+| M337 — Failure Logs Lose Containers Replaced During a Run | 337 | Testbed observability bug (found 2026-12-20 in M335's closing Deploy Testbed run 50639280033): the failure log collection keeps no container logs from instances replaced during the run, so the crashed Airflow webserver's own error was lost. | 0S | open, no checklist items |
 
 ### Future (unscheduled)
 
@@ -2216,6 +2222,73 @@ User decision 2026-12-20 ("Approve filing M335 and placing it immediately ahead 
 order"): its own milestone, separate from M317. Proposed on 2026-12-20 as OpenSpec change
 [vip-checks-wait-for-ready-endpoints](openspec/changes/vip-checks-wait-for-ready-endpoints/) (user: "Approval is for
 the OpenSpec proposal only, not implementation, pushing or release").
+
+### M336 — Airflow Webserver Startup Has Insufficient CPU-Contention Margin
+
+**Tier:** 0S · **Status:** open, no checklist items
+
+#### Phase 336 — Airflow Webserver Startup Has Insufficient CPU-Contention Margin (M336, testbed workload bug)
+
+Found on 2026-12-20 in M335's closing Deploy Testbed run 50639280033 on 6e067fc6. That run failed and is kept as
+evidence: it is never rerun or overwritten. Full evidence: M335's tasks.md, task 5.4, from a read-only
+investigation on the kept VMs.
+- **Seen:**
+  - The `webserver` of test/e2e/workloads/airflow.cca never became ready.
+    - Its first instance, c2c33e82fd on cca-deploy-ctrl, exited with code 1 three times. Each run lasted 168-170 s.
+    - After 60 startup-probe failures it was replaced, and M335's check failed at 720 s. That was M335's check
+      working as specified.
+    - The replacement was healthy about 5 minutes later. No out-of-memory kill.
+  - The webserver's startup configuration:
+    - Airflow 2.10.5 runs Gunicorn with `--preload` (`reload_on_plugin_change = False`), so the master loads the
+      whole app before it forks any workers.
+    - `GunicornMonitor.start()` waits `web_server_master_timeout` (120 s, the default) for the workers. On timeout
+      it calls `sys.exit(1)` (airflow/cli/commands/webserver_command.py :159, :208-229, :427).
+    - The webserver is limited to `cpu 500m`, which shows as `cpu.max 50000 100000` on a 2-vCPU VM.
+  - Timing:
+    - The healthy replacement was throttled in 54% of its CPU periods. Its workers appeared 110 s after the master
+      started: 10 s of margin.
+    - The failed runs match about 45 s to start the master plus the 120 s timeout.
+  - CPU contention on the ctrl VM (sar):
+    - During the failures: 24% idle, 13.7% steal.
+    - During M317's run 50630246295, where the webserver started normally: 60% idle, 0.1% steal.
+    - The source of the host steal on m4800 is not established, because the host keeps no CPU history.
+  - Precision: the timeout mechanism is strongly supported by the timing and the source code. The actual "No
+    response from gunicorn master within 120 seconds" message was not captured: the logs went with the replaced
+    instance (M337).
+- **Wanted (acceptance set by the user 2026-12-20):**
+  1. Investigate and correct the workload configuration. Consider both raising the CPU allocation above 0.5 CPU and
+     raising `web_server_master_timeout`. Do not choose the timeout alone by default: a longer timeout can hide too
+     little CPU instead of fixing it.
+  2. The webserver starts reliably under realistic CPU contention.
+  3. Its readiness endpoint becomes available.
+  4. The startup configuration has enough margin.
+  5. The whole workload's startup budget stays within M335's 720 s deadline.
+  6. The budget guard (integration/endpoint_ready_deadline_test.go) is checked for whether it accounts for Airflow's
+     application-level startup timeout, not only the probe timings.
+
+User decision 2026-12-20 ("File the workload bug milestone now. I do not require the controlled restart experiment
+first"): its own milestone, ahead of M335's closing run. To be proposed as an OpenSpec change.
+
+### M337 — Failure Logs Lose Containers Replaced During a Run
+
+**Tier:** 0S · **Status:** open, no checklist items
+
+#### Phase 337 — Failure Logs Lose Containers Replaced During a Run (M337, testbed observability bug)
+
+Found on 2026-12-20 while investigating M335's failed closing Deploy Testbed run 50639280033.
+- **Seen:**
+  - The Airflow webserver instance c2c33e82fd crash-looped and was replaced at 15:03:59. The replacement removed its
+    container and logs (15:05:33, "removed secret material").
+  - When the run failed at 15:06, the failure log collection gathered only journals and the replacement's logs.
+  - `cca logs webserver --previous` answered "has no previous run on this node".
+  - So the crashed process's own error, Airflow's timeout message, was lost, and M336's mechanism had to be inferred
+    from timing.
+- **Wanted:** a failed Deploy Testbed or E2E run keeps the container output of instances that crashed or were
+  replaced during the run, enough to read the last error of each. The design is still open: the agent keeps the
+  output of removed instances, or the test collects it as they fail.
+
+User decision 2026-12-20 ("Keep the failure-log retention problem separate… It can be filed separately without
+expanding the workload milestone"). Priority not set yet. To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 

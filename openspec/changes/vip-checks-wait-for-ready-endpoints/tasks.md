@@ -453,6 +453,12 @@ Rules for every test:
         - The source of the host contention is not established.
       - Diagnosis gap noted: the failure log collection keeps no container logs from instances replaced during the
         run.
+    - User decision 2026-12-20 ("File the workload bug milestone now. I do not require the controlled restart
+      experiment first"):
+      - The webserver's startup margin is filed as M336, a testbed workload bug.
+      - The lost logs are filed separately as M337.
+      - Sequence: fix and verify M336, then repeat this full closing run as attempt 2, then M317's closing run.
+      - Run 50639280033 stays recorded as failed and is never rerun or overwritten.
 
 ## Workflow follow-up
 
