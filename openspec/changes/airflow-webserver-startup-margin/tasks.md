@@ -148,8 +148,20 @@ Rules:
       host CPU steal.
     - Cleanup verified on cca-deploy-ctrl: no load processes, pid file gone; every service running, the webserver
       ready, 0 restarts.
-- [ ] 2.2 Timeout-alone baseline (design D1 d): 500m with timeout 240 s, applied through the workload file on the
+- [x] 2.2 Timeout-alone baseline (design D1 d): 500m with timeout 240 s, applied through the workload file on the
   test cluster only, not committed. Record the result and why it does not meet the requirement.
+  - **Result 2026-12-20, diagnostic only** (isolated cluster cca-iso, 192.168.126.0/24, built from 4072ca75; runbook
+    and all data in `~/ccattler-handoff/m336/iso-cluster/`, `exp-2.2/`). 240 s reached the container (`printenv` =
+    240). `airflow_startup_contention.sh` exit 0: attempts 1/2/3 PASS, Gunicorn workers booted in 39/39/40 s, idle
+    0.3%; startup probe ready after 223/193/193 s; no WORKER TIMEOUT. Host (8 CPUs) busy avg 57.9%, peak 66.5%; ctrl
+    VM avg 2082m of 2000m (saturated); cca-docs avg 174m.
+  - **Why (d) does not meet the requirement:** boots of 39-40 s are close to the 120 s run's 36-38 s (2.1), so the
+    240 s timeout was never exercised: this contention did not reproduce the failure of run 50639280033, and the pass
+    says nothing about the margin under host contention (D2: a pass does not prove 500m is sufficient). By design D1,
+    500m keeps the webserver throttled for its whole life; a longer timeout only moves the cliff.
+  - **Restore:** re-applying the repo `airflow.cca` left 240 s in desired state and in the container (open bug M244:
+    apply never removes deleted fields). Restored with an explicit `"120"` (`airflow-2.2-restore120.cca`, iso cluster
+    only); `printenv` = 120, all 16 instances 1/1. 240 s is in no commit.
 - [ ] 2.3 The decided configuration, 1000m with 120 s (user decision 2026-12-20). Candidates (b) and (c) are not
   measured.
   - Record the three starts and the measured pre-start time at 1000m. That pre-start time confirms or corrects D3's
@@ -187,6 +199,22 @@ Rules:
   and whether both workers execute tasks. Enough real DAG activity to exercise the workers. Afterwards the DAG is
   paused, the measurements kept, and no backlog or continuing workload remains (verified). Worker requests unchanged
   until the user reviews the evidence.
+  - **Measured 2026-12-20, OPEN: worker memory OOM blocks a valid result** (data in `exp-2.5/`, `analysis.txt`). Nine
+    stock example DAGs (`airflow-2.5-ctrl.sh`), 3 waves × 3 runs each, 5 s cgroup samples. Load window 1761 s (tasks
+    ran 18:35-18:59 UTC, then retries). Worker concurrency 4, limit 1000m:
+    - worker-15f44ea3ab: avg 179m, p95 565m, peak 1000m, 18.1% of CFS periods throttled (114 s), >= 900m for 10 s
+      (longest 5 s); 35 success, 9 failed.
+    - worker-d976a07ba8: avg 175m, p95 548m, peak 903m, 15.8% throttled (89 s), >= 900m for 5 s; 33 success, 9 failed.
+    - Idle baseline 35m / 45m. Host busy avg 44.2%, peak 70.6%; cca-docs avg 173m.
+  - **Both workers hit their 1536Mi memory limit** (`memory.peak` = `memory.max`): 63 and 75 memory-cgroup OOM kills
+    of `airflow task supervisor` processes (Celery return code 9). Result: 137 failed, 665 upstream_failed, 109
+    success, so most planned work never ran and the CPU figures are a lower bound. Workers themselves stayed up
+    (0 restarts).
+  - **Cleanup verified:** all DAGs paused (`unpaused_dags= []`), 0 running or queued runs, task backlog 0, Celery
+    active/reserved/scheduled empty on both workers, no Redis list keys (queues empty). `cca exec redis -- redis-cli
+    llen default` hung for 3 min and was stopped; the queue check used the Redis client in a worker container instead.
+  - Setup note: applying all four workloads at once left one worker unplaced (`insufficient_capacity`, memory); they
+    were re-applied one at a time as `cluster_test.sh` does (`reorder-small-workloads.sh`).
 
 ## 3. The fix (lead-developer)
 
