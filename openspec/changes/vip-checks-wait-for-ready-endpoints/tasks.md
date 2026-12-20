@@ -111,12 +111,14 @@ Rules for every test:
   - Evidence: `go test ./integration/ -run TestE2EEndpointReadyDeadlineCoversWorkloadProbes` on the tests-only commit:
     `--- FAIL ... endpoint_ready_deadline_test.go:71: constant missing: ENDPOINT_READY_DEADLINE_SECONDS is not set in
     test/e2e/service_checks.sh`. gofmt and golangci-lint on the new file: 0 issues.
-- [ ] 1.4 Commit the tests alone as the first commit, after running gofmt and golangci-lint on the new Go file.
+- [x] 1.4 Commit the tests alone as the first commit, after running gofmt and golangci-lint on the new Go file.
   Record the commit here.
 
 ## 2. Readiness wait (lead-developer)
 
-- [ ] 2.1 In `test/e2e/service_checks.sh`, add `ENDPOINT_READY_DEADLINE_SECONDS=720`, `ENDPOINT_READY_POLL_SECONDS=5`
+  - Evidence: tests-only commit 9565c4e4 (gofmt 0 files; golangci-lint ./integration/ 0 issues; shellcheck only the
+    SC2034 noted in 1.2).
+- [x] 2.1 In `test/e2e/service_checks.sh`, add `ENDPOINT_READY_DEADLINE_SECONDS=720`, `ENDPOINT_READY_POLL_SECONDS=5`
   and `wait_for_ready_service_endpoints`, following design.md D2–D5.
   - Tested services come from `.services[]` with `ports`, and a service with `desired == 0` is exempt.
   - Readiness requires a networking entry and an endpoint on its VIP port.
@@ -129,27 +131,42 @@ Rules for every test:
   - Keep the function within 80 lines and comment it, per the CLAUDE.md style rules.
   - Verify: the cases `endpoint-delayed`, `endpoint-wrong-port`, `vip-allocated-late`, `scaled-to-zero-not-awaited`
     and `endpoint-never-ready` PASS.
-- [ ] 2.2 In `test/e2e/cluster_test.sh`, replace Step 5.6's `ENDPOINT_COUNT` loop with a call to the wait, and set
+  - Evidence: `bash test/e2e/service_loops_selftest.sh` -> the five new wait cases PASS (endpoint-delayed,
+    endpoint-wrong-port, vip-allocated-late, scaled-to-zero-not-awaited, endpoint-never-ready). Helpers
+    `report_endpoint_wait_progress` and `fail_endpoint_readiness_timeout` keep every function under 80 lines. Logs go
+    to stderr so the stdout stays the status JSON. A status fetch that fails, or has no `services` array, is logged
+    and polled again.
+- [x] 2.2 In `test/e2e/cluster_test.sh`, replace Step 5.6's `ENDPOINT_COUNT` loop with a call to the wait, and set
   `NET_JSON` from its output. Keep the `VIP/networking entries` log line.
   - Verify: `bash -n test/e2e/cluster_test.sh` passes; `grep -n ENDPOINT_COUNT test/e2e/cluster_test.sh` finds
     nothing; shellcheck at the repository's settings reports no new warnings.
 
 ## 3. VIP failure after readiness, and docs (lead-developer)
 
-- [ ] 3.1 Change Step 5.7's final failure in `check_vip_reachability_and_dns` to name every failing service and node
+  - Evidence: `bash -n test/e2e/cluster_test.sh` ok; `grep -n ENDPOINT_COUNT test/e2e/cluster_test.sh` finds nothing;
+    shellcheck on service_checks.sh and the self-test is clean apart from the existing `short_name` SC2034. The
+    `VIP/networking entries` line is kept.
+- [x] 3.1 Change Step 5.7's final failure in `check_vip_reachability_and_dns` to name every failing service and node
   pair: "VIP unreachable although its endpoint was ready: …". Keep the per-node lines, the 3 attempts and the pause
   unchanged.
   - Verify: `vip-unreachable-after-ready` PASSes, as do M317's `last-vip-unreachable` case and every other case
     (update that case's expected final line only, recording the reason here).
-- [ ] 3.2 Update design/TESTING.md:
+  - Evidence: `vip-unreachable-after-ready` PASS; M317's `last-vip-unreachable` PASS with no change to its expected
+    lines (it checks the per-node WARNING line, not the final message).
+- [x] 3.2 Update design/TESTING.md:
   - the VIP step's description: it waits for ready endpoints, with the deadline and the two failures;
   - the self-test line;
   - the budget test.
   - Verify: `go test ./integration/ -run TestDocCrossCheck` passes.
-- [ ] 3.3 Commit the implementation as the second commit, after lint, and record it here.
+  - Evidence: design/TESTING.md (VIP step wait paragraph, self-test line) and design/graphs/CI_GRAPH.md updated;
+    `go test ./integration/ -run TestDocCrossCheck` ok.
+- [x] 3.3 Commit the implementation as the second commit, after lint, and record it here.
   - Verify: `bash test/e2e/service_loops_selftest.sh` shows every case PASS;
     `go test ./integration/ -run 'TestE2EServiceLoopsReachEveryService|TestE2EEndpointReadyDeadlineCoversWorkloadProbes'`
     passes.
+  - Evidence: self-test: all 11 cases PASS; `go test ./integration/ -run
+    'TestE2EServiceLoopsReachEveryService|TestE2EEndpointReadyDeadlineCoversWorkloadProbes|TestDocCrossCheck'` ok.
+    Implementation commit: the second commit after 9565c4e4 on master (`git log --oneline -2`).
 
 ## 4. Main-session verification (main session, after each hand-back)
 

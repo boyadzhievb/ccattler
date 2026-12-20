@@ -1062,18 +1062,9 @@ log "API authorization checks passed (M173)"
 
 log "Validating VIP data plane (nftables/iptables DNAT rules)..."
 
-# Wait for networking (endpoints + VIPs) via the status API.
-ENDPOINT_DEADLINE=$((SECONDS + 60))
-ENDPOINT_COUNT=0
-while [[ $SECONDS -lt $ENDPOINT_DEADLINE ]]; do
-    NET_JSON=$(fetch_cluster_status)
-    ENDPOINT_COUNT=$(echo "$NET_JSON" | jq '[.instances[] | select(.state == "running" and .ip != null and .ip != "")] | length' 2>/dev/null || echo "0")
-    if [[ "$ENDPOINT_COUNT" -gt 0 ]]; then
-        break
-    fi
-    sleep 3
-done
-log "  Running instances with endpoints: $ENDPOINT_COUNT"
+# Wait until every service with an exposed port has a VIP and a ready endpoint
+# on it (M335); the status it prints is what Steps 5.7 and 5.8 test.
+NET_JSON=$(wait_for_ready_service_endpoints)
 
 VIP_COUNT=$(echo "$NET_JSON" | jq '.networking | length' 2>/dev/null || echo "0")
 log "  VIP/networking entries: $VIP_COUNT"

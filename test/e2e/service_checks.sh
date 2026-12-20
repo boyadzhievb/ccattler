@@ -1,13 +1,115 @@
 #!/usr/bin/env bash
-# Per-service reachability checks (M317), sourced by cluster_test.sh and
-# health_check.sh. Each function takes the cluster status JSON as its argument.
+# Per-service reachability checks (M317) and the endpoint readiness wait that
+# precedes them (M335), sourced by cluster_test.sh and health_check.sh. Each
+# check takes the cluster status JSON as its argument.
 # Uses from the caller: log, ssh_vm and vm_has_active_agent (node_ssh.sh);
-# fail and VM_NAMES (cluster_test.sh); warn, HEALTHY and ACTIVE_AGENT_NODE
-# (health_check.sh).
+# fail, VM_NAMES and fetch_cluster_status (cluster_test.sh); warn, HEALTHY and
+# ACTIVE_AGENT_NODE (health_check.sh).
 
 VIP_RETRY_PAUSE_SECONDS=5   # pause between the attempts to reach one VIP
+# Longest wait for every tested service's endpoint: Airflow's webserver needs up
+# to 670 s (startup 60 s + 60 x 10 s, readiness period 10 s) plus reconciliation
+# margin. TestE2EEndpointReadyDeadlineCoversWorkloadProbes keeps it in step with the workloads.
+ENDPOINT_READY_DEADLINE_SECONDS=720
+ENDPOINT_READY_POLL_SECONDS=5   # pause between two status polls of the readiness wait
 HTTP_PORTS_REGEX="^(80|443|8080|8443|8000|3000|9090)$"  # VIP ports that serve HTTP
 FAST_START_SERVICES="whoami"  # services whose HTTP failure is a hard failure
+
+# ENDPOINT_READINESS_JQ prints "<state> <service> <vip port>" for every service
+# with an exposed port in the status: skipped (desired 0, not applicable),
+# novip (no networking entry yet), noendpoint (none on the VIP port) or ready.
+# Readiness comes only from endpoints[] (D1); instance fields are never read.
+# shellcheck disable=SC2016  # $-names are jq variables
+ENDPOINT_READINESS_JQ='(.networking // []) as $networks | (.endpoints // []) as $endpoints
+    | .services[] | select((.ports // []) | length > 0) | . as $service
+    | ($networks | map(select(.service == $service.name)) | .[0]) as $network
+    | if $service.desired == 0 then "skipped \($service.name) 0"
+      elif $network == null then "novip \($service.name) 0"
+      elif ($endpoints | any(.service == $service.name and .port == $network.port))
+      then "ready \($service.name) \($network.port)"
+      else "noendpoint \($service.name) \($network.port)" end'
+
+# report_endpoint_wait_progress logs each service the first time it is ready or
+# skipped. Arguments: the readiness lines, the caller's associative array of
+# logged states (updated), the caller's variable for the count of waiting services.
+report_endpoint_wait_progress() {
+    local readiness_lines="$1"
+    local -n logged_states_ref="$2"
+    local -n waiting_count_ref="$3"
+    local state service_name vip_port logged_key
+    waiting_count_ref=0
+    while read -r state service_name vip_port; do
+        [[ -z "$state" ]] && continue
+        case "$state" in
+            ready|skipped)
+                logged_key="$state:$service_name"
+                [[ -n "${logged_states_ref[$logged_key]:-}" ]] && continue
+                # shellcheck disable=SC2004  # an associative array key, not arithmetic
+                logged_states_ref[$logged_key]=1
+                if [[ "$state" == "ready" ]]; then
+                    log "  Endpoint ready: $service_name (VIP port $vip_port)" >&2
+                else
+                    log "  Endpoint waiting skipped for $service_name: desired count is 0 (readiness not applicable)" >&2
+                fi ;;
+            *) waiting_count_ref=$((waiting_count_ref + 1)) ;;
+        esac
+    done <<< "$readiness_lines"
+}
+
+# fail_endpoint_readiness_timeout reports every service without a ready
+# endpoint, with its counts and instance probe results, then fails.
+# Arguments: the last status JSON ("" if the API never answered), its readiness lines.
+fail_endpoint_readiness_timeout() {
+    local status_json="$1" readiness_lines="$2"
+    local state service_name vip_port waiting_names=""
+    local timeout_prefix="Endpoint readiness timeout after ${ENDPOINT_READY_DEADLINE_SECONDS} s"
+    [[ -z "$status_json" ]] && fail "$timeout_prefix: the status API never answered"
+    while read -r state service_name vip_port; do
+        [[ "$state" == "novip" || "$state" == "noendpoint" ]] || continue
+        waiting_names+="${waiting_names:+, }$service_name"
+        if [[ "$state" == "novip" ]]; then
+            log "$timeout_prefix: $service_name has no VIP yet and no ready endpoint" >&2
+        else
+            log "$timeout_prefix: $service_name has no ready endpoint on VIP port $vip_port" >&2
+        fi
+        jq -r --arg name "$service_name" '
+            (.services[] | select(.name == $name)) as $service
+            | "  \($name): desired \($service.desired), running \($service.running)",
+              (.instances[]? | select(.service == $name)
+               | "    instance \(.id): state=\(.state) startup=\(.startup // "") readiness=\(.readiness // "") status_reason=\(.status_reason // "")")' \
+            <<< "$status_json" >&2
+    done <<< "$readiness_lines"
+    fail "$timeout_prefix: no ready endpoint for $waiting_names"
+}
+
+# wait_for_ready_service_endpoints polls the cluster status until every service
+# with an exposed port has a VIP and an endpoint on its VIP port (services with
+# desired 0 are skipped, not counted ready). Prints the last status JSON; logs go
+# to stderr. Fails at the deadline (M335).
+wait_for_ready_service_endpoints() {
+    local deadline=$((SECONDS + ENDPOINT_READY_DEADLINE_SECONDS))
+    local status_json poll_lines waiting_count
+    local last_status_json="" last_lines=""
+    # shellcheck disable=SC2034  # used through the nameref in report_endpoint_wait_progress
+    local -A logged_states=()
+    while true; do
+        if status_json=$(fetch_cluster_status 2>/dev/null) \
+            && poll_lines=$(jq -r "$ENDPOINT_READINESS_JQ" <<< "$status_json" 2>/dev/null); then
+            last_status_json="$status_json"; last_lines="$poll_lines"
+            report_endpoint_wait_progress "$poll_lines" logged_states waiting_count
+            if [[ "$waiting_count" -eq 0 ]]; then
+                printf '%s\n' "$status_json"
+                return 0
+            fi
+        else
+            log "  Cluster status fetch failed; polling again" >&2
+        fi
+        if [[ $SECONDS -ge $deadline ]]; then
+            fail_endpoint_readiness_timeout "$last_status_json" "$last_lines"
+        fi
+        sleep "$ENDPOINT_READY_POLL_SECONDS"
+    done
+}
 
 # check_vip_reachability_and_dns tests every service's VIP and DNS name from
 # every node with an active agent. Argument: the cluster status JSON.
@@ -18,6 +120,7 @@ check_vip_reachability_and_dns() {
 if [[ -n "$VIP_SERVICES" ]]; then
     VIP_PASS=true
     DNS_PASS=true
+    vip_failures=()   # "service from node" for each VIP still unreachable after the retries
 
     while IFS=' ' read -r svc_name svc_vip svc_port svc_dns; do
         [[ -z "$svc_name" ]] && continue
@@ -42,6 +145,7 @@ if [[ -n "$VIP_SERVICES" ]]; then
             else
                 log "  WARNING: VIP $svc_vip:$svc_port ($svc_name) NOT reachable from $vm (nc: $nc_out)"
                 VIP_PASS=false
+                vip_failures+=("$svc_name from $vm")
             fi
         done
 
@@ -67,7 +171,7 @@ if [[ -n "$VIP_SERVICES" ]]; then
     if [[ "$VIP_PASS" == "true" ]]; then
         log "All VIPs reachable from all nodes"
     else
-        fail "Some VIPs unreachable cross-node — DNAT rules may be missing"
+        fail "VIP unreachable although its endpoint was ready: $(printf '%s, ' "${vip_failures[@]}" | sed 's/, $//')"
     fi
     if [[ "$DNS_PASS" == "true" ]]; then
         log "All service DNS names resolve correctly from all nodes"
