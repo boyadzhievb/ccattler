@@ -57,6 +57,7 @@ write_evidence() {
   write_worker_samples "$directory" worker-bbb 0
   printf '%s\n' "1000	host-aaa	1" "1005	host-aaa	4" "1005	host-bbb	4" "1010	host-bbb	2" > "$directory/running-tasks.tsv"
   printf '%s\n' "RUN example_complex m341-w1-r0 success" "RUN tutorial m341-w1-r0 success" > "$directory/run-states.txt"
+  echo 2 > "$directory/expected-runs.txt"
   printf '%s\n' "unpaused_dags 0" "active_runs 0" "active_task_instances 0" "celery_active 0" \
     "celery_reserved 0" "celery_scheduled 0" "redis_queued 0" > "$directory/cleanup.txt"
 }
@@ -107,6 +108,22 @@ write_evidence "$FIXTURE_DIRECTORY/no-runs"
 : > "$FIXTURE_DIRECTORY/no-runs/run-states.txt"
 judge_dag_load "$FIXTURE_DIRECTORY/no-runs" 4 waves
 expect_equal "no recorded run fails, never passes" "$DAG_LOAD_RESULT" "FAIL: no DAG run was recorded"
+
+write_evidence "$FIXTURE_DIRECTORY/fewer-runs"
+echo 4 > "$FIXTURE_DIRECTORY/fewer-runs/expected-runs.txt"
+judge_dag_load "$FIXTURE_DIRECTORY/fewer-runs" 4 waves
+expect_equal "fewer runs than triggered fails" "$DAG_LOAD_RESULT" "FAIL: 2 DAG runs recorded, 4 expected"
+
+write_evidence "$FIXTURE_DIRECTORY/no-expectation"
+rm "$FIXTURE_DIRECTORY/no-expectation/expected-runs.txt"
+judge_dag_load "$FIXTURE_DIRECTORY/no-expectation" 4 waves
+expect_equal "an unknown expected run count fails, never passes" "$DAG_LOAD_RESULT" "FAIL: expected run count not recorded"
+
+write_evidence "$FIXTURE_DIRECTORY/trigger-failed"
+echo "tutorial m341-waves-20261220120000-w1-r0 DagRunAlreadyExists" > "$FIXTURE_DIRECTORY/trigger-failed/trigger-failures.txt"
+judge_dag_load "$FIXTURE_DIRECTORY/trigger-failed" 4 waves
+expect_equal "a failed trigger fails and names DAG and run ID" "$DAG_LOAD_RESULT" \
+  "FAIL: trigger failed: DAG tutorial run m341-waves-20261220120000-w1-r0 (DagRunAlreadyExists)"
 
 [[ "$FAILURES" -eq 0 ]] || { echo "$FAILURES failure(s)"; exit 1; }
 echo "all passed"

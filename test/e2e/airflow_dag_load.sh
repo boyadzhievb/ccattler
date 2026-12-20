@@ -33,6 +33,7 @@ WORKER_SERVICE="worker"            # the Celery worker service
 SCHEDULER_SERVICE="scheduler"      # the service whose container drives Airflow
 DAG_SET="example_bash_operator example_complex example_task_group example_xcom example_dynamic_task_mapping tutorial tutorial_taskflow_api example_branch_operator example_setup_teardown"  # representative stock DAGs
 RUN_ID_PREFIX="m341"               # prefix of every run ID this check creates
+RUN_ID_BASE=""                     # RUN_ID_PREFIX-mode-timestamp, set in main: one invocation's runs never meet another's
 CONCURRENCY_SETTING="AIRFLOW__CELERY__WORKER_CONCURRENCY"  # declares each worker's concurrency
 CELERY_APP="airflow.providers.celery.executors.celery_executor.app"  # as in the worker probes
 CGROUP_ROOT="/sys/fs/cgroup/ccattler"  # CCattler's per-instance cgroups on a node
@@ -174,11 +175,16 @@ judge_oom_kills() {
     [[ -z "$killed" ]] || { echo "$killed"; return 1; }
 }
 
-# judge_run_states fails when no run was recorded, a run is not in success, or a
-# run has a failed or upstream_failed task. Names DAG, run and tasks.
+# judge_run_states fails when a trigger failed, no run was recorded, the number of
+# runs differs from expected-runs.txt, a run is not in success, or a run has a failed
+# or upstream_failed task. Names DAG, run and tasks.
 # Arguments: evidence directory, declared concurrency, mode.
 judge_run_states() {
-    local problems
+    local problems expected_runs recorded_runs trigger_failures
+    if [[ -s "$1/trigger-failures.txt" ]]; then
+        trigger_failures=$(awk '{ message = "DAG " $1 " run " $2 " (" $3 ")"; result = result (result == "" ? "" : "; ") message } END { print result }' "$1/trigger-failures.txt")
+        echo "trigger failed: $trigger_failures"; return 1
+    fi
     [[ -r "$1/run-states.txt" ]] || { echo "no DAG run was recorded"; return 1; }
     problems=$(awk '
         $1 == "RUN" { key = $2 " " $3; state[key] = $4; order[++run_count] = key }
@@ -191,6 +197,10 @@ judge_run_states() {
                   message = "DAG " parts[1] " run " parts[2] " ended in " state[key] "; task instances: " (tasks[key] == "" ? "none" : tasks[key])
                   result = result (result == "" ? "" : "; ") message }
               if (result != "") { print result; exit 1 } }' "$1/run-states.txt") || { echo "$problems"; return 1; }
+    expected_runs=$(cat "$1/expected-runs.txt" 2>/dev/null)
+    [[ "$expected_runs" =~ ^[0-9]+$ ]] || { echo "expected run count not recorded"; return 1; }
+    recorded_runs=$(awk '$1 == "RUN" { count++ } END { print count + 0 }' "$1/run-states.txt")
+    [[ "$recorded_runs" -eq "$expected_runs" ]] || { echo "$recorded_runs DAG runs recorded, $expected_runs expected"; return 1; }
 }
 
 # judge_concurrency fails when a worker never ran as many tasks at once as declared
@@ -257,9 +267,15 @@ PY
 define_python PY_TRIGGER <<'PY'
 import sys
 from airflow.api.common.trigger_dag import trigger_dag
+failed = False
 for dag_id in sys.argv[2].split():
-    run = trigger_dag(dag_id, run_id=sys.argv[1], replace_microseconds=False)
-    print('triggered', dag_id, run.run_id)
+    try:
+        run = trigger_dag(dag_id, run_id=sys.argv[1], replace_microseconds=False)
+        print('triggered', dag_id, run.run_id)
+    except Exception as error:
+        failed = True
+        print('failed', dag_id, sys.argv[1], type(error).__name__)
+sys.exit(1 if failed else 0)
 PY
 
 define_python PY_PROGRESS <<'PY'
@@ -402,12 +418,25 @@ wait_until_idle() {
     return 1
 }
 
+# trigger_runs triggers one run ID on the given DAGs and records each failure
+# (DAG, run ID, reason) in trigger-failures.txt. Non-zero when any trigger failed.
+# Arguments: run ID, space-separated DAG IDs.
+trigger_runs() {
+    local run_id="$1" dag_ids="$2" trigger_output trigger_status=0 dag_id
+    trigger_output=$(airflow_python "$PY_TRIGGER" "$run_id" "$dag_ids") || trigger_status=$?
+    awk '$1 == "failed" { printf "%s %s %s\n", $2, $3, $4 }' <<< "$trigger_output" >> "$EVIDENCE_DIRECTORY/trigger-failures.txt"
+    if [[ "$trigger_status" -ne 0 && -z "$(awk '$1 == "failed"' <<< "$trigger_output")" ]]; then
+        for dag_id in $dag_ids; do echo "$dag_id $run_id cca-exec-failed" >> "$EVIDENCE_DIRECTORY/trigger-failures.txt"; done
+    fi
+    [[ "$trigger_status" -eq 0 ]]
+}
+
 # run_waves triggers WAVES waves of RUNS_PER_DAG runs per DAG, WAVE_GAP_SECONDS apart.
 run_waves() {
     local wave run_index
     for wave in $(seq "$WAVES"); do
         for run_index in $(seq 0 $((RUNS_PER_DAG - 1))); do
-            airflow_python "$PY_TRIGGER" "$RUN_ID_PREFIX-waves-w$wave-r$run_index" "$DAG_SET" | tail -n 1
+            trigger_runs "$RUN_ID_BASE-w$wave-r$run_index" "$DAG_SET" || { log "ERROR: a trigger failed; stopping the load"; return 1; }
         done
         [[ "$wave" -eq "$WAVES" ]] || sleep "$WAVE_GAP_SECONDS"
     done
@@ -417,7 +446,7 @@ run_waves() {
 run_single() {
     local dag_id
     for dag_id in $DAG_SET; do
-        airflow_python "$PY_TRIGGER" "$RUN_ID_PREFIX-single-w1-r0" "$dag_id" | tail -n 1
+        trigger_runs "$RUN_ID_BASE-w1-r0" "$dag_id" || { log "ERROR: a trigger failed; stopping the load"; return 1; }
         wait_until_idle "$DRAIN_LIMIT_SECONDS" || log "WARNING: $dag_id still active after ${DRAIN_LIMIT_SECONDS} s"
     done
 }
@@ -516,10 +545,19 @@ start_monitors() {
 run_load() {
     log "Baseline: ${IDLE_BASELINE_SECONDS} s idle"; sleep "$IDLE_BASELINE_SECONDS"
     airflow_python "$PY_SET_PAUSED" False "$DAG_SET" > "$EVIDENCE_DIRECTORY/unpause.txt" || fail "unpausing the DAGs failed"
+    : > "$EVIDENCE_DIRECTORY/trigger-failures.txt"
     if [[ "$MODE" == "single" ]]; then run_single; else run_waves; fi
     wait_until_idle "$DRAIN_LIMIT_SECONDS" || log "WARNING: load not drained after ${DRAIN_LIMIT_SECONDS} s"
     run_cleanup
     log "Tail: ${IDLE_TAIL_SECONDS} s idle"; sleep "$IDLE_TAIL_SECONDS"
+}
+
+# write_expected_runs records how many DAG runs this invocation triggers
+# (waves x runs x DAGs, or one per DAG in single mode) for judge_run_states.
+write_expected_runs() {
+    local dag_count
+    dag_count=$(wc -w <<< "$DAG_SET")
+    if [[ "$MODE" == "single" ]]; then echo "$dag_count"; else echo $((WAVES * RUNS_PER_DAG * dag_count)); fi > "$EVIDENCE_DIRECTORY/expected-runs.txt"
 }
 
 # main parses arguments, runs the load, judges the evidence and prints the summary.
@@ -537,9 +575,12 @@ main() {
         esac
     done
     command -v jq >/dev/null || fail "jq is required"
+    [[ "$WAVES" =~ ^[1-9][0-9]*$ && "$RUNS_PER_DAG" =~ ^[1-9][0-9]*$ ]] || fail "--waves and --runs need positive numbers"
     [[ -n "$OUTPUT_DIRECTORY" ]] || OUTPUT_DIRECTORY="$PWD/${OUTPUT_DIRECTORY_PREFIX}-$(date +%Y%m%d-%H%M%S)"
     EVIDENCE_DIRECTORY="$OUTPUT_DIRECTORY/evidence"
     mkdir -p "$EVIDENCE_DIRECTORY"
+    RUN_ID_BASE="$RUN_ID_PREFIX-$MODE-$(date +%Y%m%d%H%M%S)"
+    write_expected_runs
     trap emergency_cleanup EXIT
     trap on_interrupt INT TERM
     discover_workers
@@ -550,7 +591,7 @@ main() {
     run_load
     stop_background_monitors
     for node_name in $(printf '%s\n' "${WORKER_NODES[@]}" | sort -u); do fetch_node_samples "$node_name"; done
-    airflow_python "$PY_RUN_STATES" "$RUN_ID_PREFIX-$MODE" > "$EVIDENCE_DIRECTORY/run-states.txt" || log "WARNING: could not read the run states"
+    airflow_python "$PY_RUN_STATES" "$RUN_ID_BASE-" > "$EVIDENCE_DIRECTORY/run-states.txt" || log "WARNING: could not read the run states"
     judge_dag_load "$EVIDENCE_DIRECTORY" "$declared_concurrency" "$MODE"
     { echo "$DAG_LOAD_REPORT"; host_cpu_summary; echo "$DAG_LOAD_RESULT"; } | tee "$OUTPUT_DIRECTORY/summary.txt"
     echo "Evidence: $OUTPUT_DIRECTORY"

@@ -70,12 +70,19 @@ Rules:
     `unplacedInstance` values described by `describeUnplacedInstance`. The unit test did not compile before the
     reporting existed (`describeUnplacedInstance` undefined); it passes now. `go test ./integration/ -run
     'NodeMemoryShortfall|DefaultWorkloadsFit' -count=1 -v` (full output `.../scratchpad/t12.txt`), guard still red on
-    M336's CPU rules. **Base list (committed workloads), 3 violations:**
-    1. `[rollout of "scheduler"]` scheduler-surge-1 not placed: 500m CPU, 1536 MiB; free per node: ctrl 100m / 902 MiB,
-       worker-1 350m / 1222 MiB, worker-2 100m / 454 MiB.
+    M336's CPU rules. **Base list (committed workloads), 3 violations (messages refreshed by rework V2):**
+    1. `[rollout of "scheduler"]` scheduler-surge-1 not placed: 500m CPU, 1536 MiB; the scheduler sees ctrl 700m /
+       902 MiB (short: memory), worker-1 550m / 1222 MiB (short: memory), worker-2 300m / 454 MiB (short: cpu and
+       memory); workload budget free 100m / 350m / 100m.
     2. `[rollout of "webserver"]` node cca-deploy-worker-1: requests 1950m + reserve 200m exceed 2000m (CPU, M336).
-    3. `[rollout of "worker"]` worker-surge-1 not placed: 1000m CPU, 1536 MiB; free per node: ctrl 100m / 902 MiB,
-       worker-1 350m / 1222 MiB, worker-2 100m / 454 MiB.
+    3. `[rollout of "worker"]` worker-surge-1 not placed: 1000m CPU, 1536 MiB; the scheduler sees ctrl 700m / 902 MiB,
+       worker-1 550m / 1222 MiB, worker-2 300m / 454 MiB (short: cpu and memory on all three); workload budget free
+       100m / 350m / 100m.
+    Rework V2 (main-session round 1): the first message reported free CPU as workload budget minus requests, which the
+    scheduler does not see (it showed worker-1 350m where the scheduler sees 550m and only memory blocks). Now it
+    reports per node what the scheduler sees, which resource is short, and the budget-free CPU separately. Red first:
+    the updated `TestNodeMemoryShortfallReportsFreeMemoryPerNode` failed against the old message (`.../scratchpad/
+    v2-red.txt`), then passed (full guard output `.../scratchpad/t12b.txt`).
     The steady state reports no violation. The 1000m-webserver variant stays red as before.
 - [x] 1.3 `test/e2e/airflow_dag_load_selftest.sh` and its Go wrapper. The recorded-sample cases are the spec's
   failure scenarios: OOM kill with every run succeeding, a failed run without OOM, concurrency not reached, cleanup
@@ -86,6 +93,9 @@ Rules:
     command not found" (`.../scratchpad/t13.txt`). Cases: pass; OOM with every run successful; failed run without OOM;
     concurrency not reached (and single mode not requiring it); cleanup left over; cleanup judged before OOM; cleanup
     check missing; no run recorded. Green after 3.2, see there.
+  - Rework V1 (main-session round 1): three cases added, recorded failing first (`.../scratchpad/v1-red.txt`: "fewer runs
+    than triggered", "unknown expected run count", "failed trigger" each got PASS, want FAIL), green after the rework
+    (3.2).
 
 ## 2. Measurements on cca-iso (main session, after 0.2 and 3.2)
 
@@ -121,6 +131,18 @@ Rules:
     'AirflowDagLoad|AirflowContention' -count=1` ok. The node sampler body was also run locally against a fake cgroup
     tree (12 tab-separated columns). Untested until a cca-iso run: the ssh quoting of the sampler start, `celery
     inspect --json` parsing, `HOST_CPU_COMMAND`. Not done here (3.3): `design/TESTING.md`, `CI_GRAPH.md`.
+  - Rework V1 (2026-12-20): run IDs carry a per-invocation stamp (`m341-<mode>-<YYYYmmddHHMMSS>-w<wave>-r<n>`), used when
+    triggering and as the `PY_RUN_STATES` prefix, so a second invocation never meets the first one's runs or a
+    DagRunAlreadyExists. A failed trigger is recorded in `trigger-failures.txt` (DAG, run ID, reason; `PY_TRIGGER` now
+    reports each failing DAG), stops the load, still runs the cleanup (the EXIT trap pauses the DAGs) and fails with
+    "trigger failed: DAG x run y (reason)". `judge_run_states` also requires `expected-runs.txt` (waves x runs x DAGs;
+    DAG count in single mode) to equal the recorded runs: "N DAG runs recorded, M expected"; a missing count fails.
+    `--waves` and `--runs` must be positive numbers. Checks: `bash -n` and `shellcheck -x` clean on both scripts, self-test
+    13 checks all passed, `go test ./integration/ -run 'AirflowWorkerMemory|NodeMemoryShortfall|DefaultWorkloadsFit|
+    AirflowDagLoad' -count=1 -v`: the DagLoad wrapper, NodeMemoryShortfall and the shortfall/missing-setting tests
+    pass; the two intended red tests (`TestE2EAirflowWorkerMemoryCoversDeclaredConcurrency`,
+    `TestE2EDefaultWorkloadsFitNodeCPUAfterPlatformReserve`) still fail. gofmt and `golangci-lint run ./integration/...`
+    clean. Not run against a cluster.
 - [ ] 3.3 Documentation: `design/TESTING.md` (the hand-run check, how to run it, what it changes) and
   `design/graphs/CI_GRAPH.md` (the script and its self-test). Verify: `go test ./integration/ -run 'DocCrossCheck'
   -count=1` passes.
@@ -140,14 +162,14 @@ Rules:
 - [ ] 4.2 Read the implementation against every requirement and scenario in the spec, and look for reachable cases
   the spec or tests missed. Record the findings here.
   - Round 1 (main session, 2026-12-20), after the group 1 + 3.2 hand-back:
-    - **V1, open (High): a second run of the check on the same cluster judges the previous run's DAG runs.** Run IDs
+    - **V1, fixed (High): a second run of the check on the same cluster judges the previous run's DAG runs.** Run IDs
       are fixed (`m341-waves-w1-r0` ...; `airflow_dag_load.sh` `run_waves`/`run_single`). Airflow refuses a duplicate
       run ID per DAG (`DagRunAlreadyExists`); the trigger failure is not checked (`| tail -n 1`, no `set -e`), and
       `PY_RUN_STATES` selects `m341-<mode>%`, so it reads the old runs. Tasks 2.3, 2.4 (three runs) and 4.3 all run
       the check on cca-iso in turn: from the second run on the result comes from stale runs. Fix: a per-invocation
       stamp in the run IDs; a failed trigger fails the check; `judge_run_states` requires the expected number of runs
       (waves × runs × DAGs, or DAGs in single mode), with a self-test case for fewer runs than triggered.
-    - **V2, open (Medium): the unplaced-instance message gives free CPU after the platform reserve, but the scheduler
+    - **V2, fixed (Medium): the unplaced-instance message gives free CPU after the platform reserve, but the scheduler
       sees 2000m.** `describeUnplacedInstance` subtracts from the workload budget (1400m / 1800m). In the base list,
       `scheduler-surge-1` (500m, 1536 MiB) shows worker-1 at "350m / 1222 MiB", so CPU reads as a blocker too, while
       the scheduler sees 550m free there and memory alone blocks it. D4 asks for a message that makes a memory
@@ -158,6 +180,18 @@ Rules:
       per-instance files are removed, then "no cgroup samples"); every `cca exec` under `timeout`; Redis through the
       worker's Python client; hostnames: 2.5 recorded `TaskInstance.hostname` = instance ID, which `hostname` in the
       container prints, and a mismatch fails loudly ("ran at most 0 tasks"), not silently.
+  - Round 2 (main session, 2026-12-20), after the V1/V2 rework: V1 and V2 verified fixed in the code.
+    - V1: `RUN_ID_BASE` = `m341-<mode>-<stamp>` is used for every trigger and as the `PY_RUN_STATES` prefix;
+      `trigger_runs` records each failed trigger (also a failed `cca exec` with no Python output) and stops the load,
+      while `run_load` still drains and runs the verified cleanup; `judge_run_states` fails on a trigger failure, a
+      missing expected count, or recorded ≠ expected runs. The three new self-test cases were recorded failing
+      (`v1-red.txt`: PASS where FAIL was wanted) and pass now (13 checks).
+    - V2: per node the message gives what the scheduler sees free (capacity − placed CPU, advertised − placed memory),
+      the short resource(s), and the budget-free CPU separately; the updated unit test failed on the old message
+      (`v2-red.txt`) and passes now.
+    - Rerun myself: gofmt clean, `golangci-lint run ./integration/...` 0 issues, `bash -n` and `shellcheck -x` clean,
+      `go test ./integration/ -count=1` → the same three expected red tests only (M341 memory, M336 guard, M336
+      startup window). 4.2 stays open: it is repeated after the 3.1 hand-back.
 - [ ] 4.3 Verification run on cca-iso: apply the corrected `airflow.cca` (it rolls the workers one at a time: record
   that both new workers are placed). Then run the DAG-load check (3 × 3). Expected PASS: every run succeeds, 0 OOM
   kills on both workers, concurrency reached. Record the per-worker report and the host CPU.

@@ -362,22 +362,37 @@ func serviceRequests(testContext *testing.T, serviceDecl lang.ServiceDecl) (int6
 }
 
 // describeUnplacedInstance explains why an instance has no node: its CPU and
-// memory requests, and each node's free CPU (workload budget) and free memory
-// (advertised memory) after the instances placed there.
+// memory requests, then per node what the scheduler sees free (capacity minus
+// placed requests, advertised memory minus placed requests), which of the two
+// falls short of the instance's requests, and the CPU still free within the
+// workload budget (after the platform reserve), which the scheduler does not see.
 func describeUnplacedInstance(unplaced unplacedInstance, budgets []nodeCPUBudget, placedWorkloads []placedWorkload) string {
 	requestsByNode := make(map[string][2]int64)
 	for _, workload := range placedWorkloads {
 		nodeRequests := requestsByNode[workload.nodeName]
 		requestsByNode[workload.nodeName] = [2]int64{nodeRequests[0] + workload.cpuMillicores, nodeRequests[1] + workload.memoryMiB}
 	}
-	freeDescriptions := make([]string, 0, len(budgets))
+	nodeDescriptions := make([]string, 0, len(budgets))
 	for _, budget := range budgets {
 		nodeRequests := requestsByNode[budget.nodeName]
-		freeDescriptions = append(freeDescriptions, fmt.Sprintf("%s %dm / %d MiB", budget.nodeName,
-			budget.workloadBudget-nodeRequests[0], deployNodeMemoryMiB-nodeRequests[1]))
+		schedulerFreeCPU := budget.capacity - nodeRequests[0]
+		schedulerFreeMemory := deployNodeMemoryMiB - nodeRequests[1]
+		var shortResources []string
+		if schedulerFreeCPU < unplaced.cpuMillicores {
+			shortResources = append(shortResources, "cpu")
+		}
+		if schedulerFreeMemory < unplaced.memoryMiB {
+			shortResources = append(shortResources, "memory")
+		}
+		shortText := "none"
+		if len(shortResources) > 0 {
+			shortText = strings.Join(shortResources, " and ")
+		}
+		nodeDescriptions = append(nodeDescriptions, fmt.Sprintf("%s: scheduler sees %dm / %d MiB free (short: %s), workload budget free %dm",
+			budget.nodeName, schedulerFreeCPU, schedulerFreeMemory, shortText, budget.workloadBudget-nodeRequests[0]))
 	}
-	return fmt.Sprintf("instance %s was not placed by the scheduler: requests %dm CPU, %d MiB memory; free CPU / memory per node after placed instances: %s",
-		unplaced.instanceID, unplaced.cpuMillicores, unplaced.memoryMiB, strings.Join(freeDescriptions, ", "))
+	return fmt.Sprintf("instance %s was not placed by the scheduler: requests %dm CPU, %d MiB memory; per node after placed instances: %s",
+		unplaced.instanceID, unplaced.cpuMillicores, unplaced.memoryMiB, strings.Join(nodeDescriptions, "; "))
 }
 
 // rolloutSurgeInstanceCount returns how many extra instances a rollout of the
@@ -437,7 +452,9 @@ func TestNodeMemoryShortfallReportsFreeMemoryPerNode(testContext *testing.T) {
 	message := describeUnplacedInstance(unplacedInstance{"worker-surge-1", 1000, 2560}, deployNodeBudgets(), placed)
 	wantTexts := []string{
 		"instance worker-surge-1 was not placed", "requests 1000m CPU, 2560 MiB memory",
-		"cca-deploy-ctrl 1000m / 1142 MiB", "cca-deploy-worker-1 300m / 642 MiB", "cca-deploy-worker-2 1800m / 3142 MiB",
+		"cca-deploy-ctrl: scheduler sees 1600m / 1142 MiB free (short: memory), workload budget free 1000m",
+		"cca-deploy-worker-1: scheduler sees 500m / 642 MiB free (short: cpu and memory), workload budget free 300m",
+		"cca-deploy-worker-2: scheduler sees 2000m / 3142 MiB free (short: none), workload budget free 1800m",
 	}
 	for _, wantText := range wantTexts {
 		if !strings.Contains(message, wantText) {
