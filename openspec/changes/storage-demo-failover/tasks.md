@@ -99,22 +99,39 @@ Rules for every test:
 
 ## 2. Implementation (lead-developer)
 
-- [ ] 2.1 D1: remove the simulated cluster autoscaler from the storage demo's controller list only. Verify:
+- [x] 2.1 D1: remove the simulated cluster autoscaler from the storage demo's controller list only. Verify:
   `TestStorageDemoRegistersOnlyItsOwnNodes` passes; `grep -n NewClusterAutoscaleController cmd/cca/command_run.go`
   still shows the other demos' lines.
-- [ ] 2.2 D3: `observeStorageDemoState` and discovery that polls until `storageDemoDiscoveryDeadline`; delete
+  - Done: `NewClusterAutoscaleController` is gone from the storage demo's list (command_demo_storage.go);
+    `TestStorageDemoRegistersOnlyItsOwnNodes` passes; the grep still shows command_run.go:269, :324, :411 (other demos).
+- [x] 2.2 D3: `observeStorageDemoState` and discovery that polls until `storageDemoDiscoveryDeadline`; delete
   `findNodeRunningService` and the 2 s settle before discovery. Replace the borrowed `types.DefaultEtcdDialTimeout`
   with `storageDemoKillDelay`. Each new constant has a comment with its arithmetic (design.md D2). Verify: the
   discovery half of `TestStorageDemoCompletesVolumeFailover` and `TestStorageDemoFailsWhenPostgresNeverRuns` pass.
-- [ ] 2.3 The failover watch up to `storageDemoFailoverDeadline`, and the completion line naming `pgdata`, the failed
+  - Done: command_demo_storage_observe.go (`observeStorageDemoState`, `checkStorageDemoDiscovery`,
+    `pollStorageDemoUntil`); `findNodeRunningService` deleted from command_chaos.go (no other caller); the 2 s settle
+    is gone; the kill delay uses `storageDemoKillDelay`. Constants carry their arithmetic. Discovery half passes in
+    `TestStorageDemoCompletesVolumeFailover` and `TestStorageDemoFailsWhenPostgresNeverRuns`.
+- [x] 2.3 The failover watch up to `storageDemoFailoverDeadline`, and the completion line naming `pgdata`, the failed
   node and the new node; then the existing status loop. Verify: `TestStorageDemoCompletesVolumeFailover` passes in
   full.
-- [ ] 2.4 D4: `storageDemoStepError` for each step in design.md "Failure cases"; `runStorageDemoCommand` prints
+  - Done: `watchStorageDemoFailover` and `checkStorageDemoFailover`; the line is "Failover complete: volume pgdata
+    moved from <old> to <new> (postgres instance <id> running there)". The replacement must be a different instance
+    on another demo node with pgdata naming that node and instance. `TestStorageDemoCompletesVolumeFailover` passes (3.62 s).
+- [x] 2.4 D4: `storageDemoStepError` for each step in design.md "Failure cases"; `runStorageDemoCommand` prints
   `Storage demo failed: <step>: <observed>` and returns `storageDemoFailureExitCode`; `main.go` exits with the
   returned code; an interrupt prints neither line. Verify: `TestStorageDemoFailsWhenFailoverDoesNotComplete`,
   `TestStorageDemoFailsWhenPostgresNeverRuns` (exit code and line) and
   `TestStorageDemoInterruptedBeforeFailoverReportsNeither` pass.
-- [ ] 2.5 Verify the shipped command: `TestStorageDemoCommandShowsVolumeFailover` passes; record its run time.
+  - Done: `storageDemoStepError`, steps in command_demo_storage_observe.go; `runStorageDemoCommand` prints
+    `Storage demo failed: <step>: <observed>` to its output and returns 1 (an interrupt, `ctx.Err() != nil`, returns 0
+    with neither line); `executeStorageDemoCommand() int` and main.go's `os.Exit(code)` carry the code. The three tests
+    pass. Not run as a process: the exit-1 path of the binary (the in-package tests call `runStorageDemoCommand`).
+  - After the change: `go test ./cmd/cca/ -run 'TestStorageDemo(Completes|Registers|FailsWhen|Interrupted)' -v`
+    all 5 PASS (18.7 s), output /tmp/claude-1000/s/706682706998/scratchpad/m329/tests-1.2-after.txt
+- [x] 2.5 Verify the shipped command: `TestStorageDemoCommandShowsVolumeFailover` passes; record its run time.
+  - `TestStorageDemoCommandShowsVolumeFailover` PASSES in 46.03 s (completion line, SIGINT, exit 0), output
+    /tmp/claude-1000/s/706682706998/scratchpad/m329/test-1.3-after.txt
 
 ## 3. Documentation and call graph (lead-developer)
 

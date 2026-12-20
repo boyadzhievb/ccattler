@@ -14,7 +14,6 @@ import (
 
 	"github.com/boyadzhievb/ccattler/chaos"
 	"github.com/boyadzhievb/ccattler/store"
-	"github.com/boyadzhievb/ccattler/types"
 )
 
 const (
@@ -141,22 +140,4 @@ func printChaosSummary(ctx context.Context, chaosCluster *chaos.SimulatedChaosCl
 	} else {
 		fmt.Printf("\nResult: FAIL — convergence rate below %d%%\n", chaosConvergencePassRate)
 	}
-}
-
-// findNodeRunningService looks up the node that is currently running an
-// instance of the named service by scanning placements and instance facts.
-func findNodeRunningService(ctx context.Context, factStore store.StateStore, serviceName string) string {
-	allInstances, err := types.ListInstances(ctx, factStore)
-	if err != nil {
-		return ""
-	}
-	for _, instance := range allInstances {
-		if instance.Service == serviceName && instance.State == types.InstanceRunning {
-			placementFact, err := factStore.Get(ctx, types.KeyPlacementInstance(instance.ID))
-			if err == nil {
-				return string(placementFact.Value)
-			}
-		}
-	}
-	return ""
 }

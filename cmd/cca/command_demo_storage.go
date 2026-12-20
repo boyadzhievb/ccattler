@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,7 +16,6 @@ import (
 	"time"
 
 	"github.com/boyadzhievb/ccattler/controllers"
-	"github.com/boyadzhievb/ccattler/infra"
 	"github.com/boyadzhievb/ccattler/lang"
 	"github.com/boyadzhievb/ccattler/logging"
 	"github.com/boyadzhievb/ccattler/scheduler"
@@ -121,10 +121,12 @@ func writeStorageDemoOutputf(output io.Writer, format string, arguments ...any) 
 	writeStorageDemoOutput(output, fmt.Sprintf(format, arguments...))
 }
 
-// storageDemoOutcome says what the scenario observed before it returned.
+// storageDemoOutcome says what the scenario showed.
 type storageDemoOutcome struct {
-	// failedNodeID is the node whose agent the demo killed; empty when no kill happened.
+	// failedNodeID is the node whose agent the demo killed.
 	failedNodeID string
+	// replacementNodeID is the node the new postgres instance runs on with pgdata attached.
+	replacementNodeID string
 }
 
 // defaultStorageDemoTimings returns the timings the shipped command uses.
@@ -151,15 +153,21 @@ func executeStorageDemoCommand() int {
 }
 
 // runStorageDemoCommand runs the scenario on timings.factStore, then the
-// status loop, and returns the exit status.
+// status loop, and returns the exit status: 1 when the failover was not shown,
+// 0 after an interrupt or a normal end.
 func runStorageDemoCommand(ctx context.Context, timings storageDemoTimings, output io.Writer) int {
-	outcome, scenarioError := runStorageDemoScenario(ctx, timings, output)
-	if scenarioError != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", scenarioError)
-		return storageDemoFailureExitCode
-	}
-	if outcome.failedNodeID == "" {
+	_, scenarioError := runStorageDemoScenario(ctx, timings, output)
+	if ctx.Err() != nil {
 		return 0
+	}
+	if scenarioError != nil {
+		var stepError *storageDemoStepError
+		if errors.As(scenarioError, &stepError) {
+			writeStorageDemoOutput(output, "\n"+scenarioError.Error()+"\n")
+		} else {
+			fmt.Fprintf(os.Stderr, "%v\n", scenarioError)
+		}
+		return storageDemoFailureExitCode
 	}
 	runDemoStatusLoop(ctx, timings.factStore, types.DefaultStatusPrintInterval)
 	return 0
@@ -210,15 +218,14 @@ func runStorageDemoScenario(ctx context.Context, timings storageDemoTimings, out
 		logging.Default().Error("failed to create volume", "volume", storageDemoVolumeName, "error", createVolumeError.Error())
 	}
 
-	nodeIDs := []string{"node-1", "node-2", "node-3"}
+	nodeIDs := storageDemoNodeIDs
 	registerStorageDemoNodes(ctx, factStore, nodeIDs, timings)
 	writeStorageDemoOutput(output, "Registered 3 simulated nodes: node-1, node-2, node-3\n")
 
 	controllerList := append(coreControllers(),
 		controllers.NewNodeFailureController(),
 		controllers.NewDrainController(),
-		controllers.NewStorageController(factStore),
-		controllers.NewClusterAutoscaleController(infra.NewSimulatorInfraProvider(factStore), factStore))
+		controllers.NewStorageController(factStore))
 	applyStorageDemoControllerTimings(controllerList, timings)
 	eventLog := startControllerRunnerWithResync(ctx, factStore, controllerList, timings.runnerResyncInterval)
 
@@ -236,35 +243,70 @@ func runStorageDemoScenario(ctx context.Context, timings storageDemoTimings, out
 		return storageDemoOutcome{}, fmt.Errorf("apply error: %w", applyError)
 	}
 
-	time.Sleep(types.DefaultPostStartupSettleTime)
+	return watchStorageDemoFailover(ctx, simulatorStorageProvider, nodeAgentContexts, timings, output)
+}
+
+// watchStorageDemoFailover waits for postgres to run, kills its node, waits
+// for the failover and prints the completion line. It returns a step error
+// when a step was not observed before its deadline.
+func watchStorageDemoFailover(ctx context.Context, storageProvider *storage.SimulatorStorageProvider, nodeAgentContexts map[string]context.CancelFunc, timings storageDemoTimings, output io.Writer) (storageDemoOutcome, error) {
+	factStore := timings.factStore
+	var firstInstance storageDemoPostgresInstance
+	discoveryError := pollStorageDemoUntil(ctx, timings.pollInterval, timings.discoveryDeadline, storageDemoStepPostgresNotRunning,
+		func(pollContext context.Context) (*storageDemoStepError, error) {
+			observation, readError := observeStorageDemoState(pollContext, factStore)
+			if readError != nil {
+				return nil, readError
+			}
+			var stepError *storageDemoStepError
+			firstInstance, stepError = checkStorageDemoDiscovery(observation)
+			return stepError, nil
+		})
+	if discoveryError != nil {
+		return storageDemoOutcome{}, discoveryError
+	}
 	writeStorageDemoOutput(output, "\n")
 	writeStorageDemoOutput(output, buildStatusTextOutput(ctx, factStore))
 
-	return killStorageDemoPostgresNode(ctx, factStore, simulatorStorageProvider, nodeAgentContexts, timings, output), nil
+	failedNodeID := firstInstance.placementNodeID
+	if killError := killStorageDemoNode(ctx, storageProvider, nodeAgentContexts, failedNodeID, timings.killDelay, output); killError != nil {
+		return storageDemoOutcome{}, killError
+	}
+
+	var replacement storageDemoPostgresInstance
+	failoverError := pollStorageDemoUntil(ctx, timings.pollInterval, timings.failoverDeadline, storageDemoStepNodeNotUnreachable,
+		func(pollContext context.Context) (*storageDemoStepError, error) {
+			observation, readError := observeStorageDemoState(pollContext, factStore)
+			if readError != nil {
+				return nil, readError
+			}
+			var stepError *storageDemoStepError
+			replacement, stepError = checkStorageDemoFailover(observation, firstInstance)
+			return stepError, nil
+		})
+	if failoverError != nil {
+		return storageDemoOutcome{failedNodeID: failedNodeID}, failoverError
+	}
+	writeStorageDemoOutputf(output, "Failover complete: volume %s moved from %s to %s (postgres instance %s running there)\n",
+		storageDemoVolumeName, failedNodeID, replacement.placementNodeID, replacement.id)
+	return storageDemoOutcome{failedNodeID: failedNodeID, replacementNodeID: replacement.placementNodeID}, nil
 }
 
-// killStorageDemoPostgresNode finds which node runs postgres, kills that
-// node's agent and force-detaches the persistent volume.
-func killStorageDemoPostgresNode(ctx context.Context, factStore store.StateStore, storageProvider *storage.SimulatorStorageProvider, nodeAgentContexts map[string]context.CancelFunc, timings storageDemoTimings, output io.Writer) storageDemoOutcome {
-	postgresNodeID := findNodeRunningService(ctx, factStore, storageDemoServiceName)
-	if postgresNodeID == "" {
-		writeStorageDemoOutput(output, "\nCould not determine which node runs postgres. Exiting.\n")
-		return storageDemoOutcome{}
-	}
-
-	writeStorageDemoOutputf(output, "\n--- Killing %s (running postgres) in 5 seconds to demonstrate volume migration ---\n", postgresNodeID)
+// killStorageDemoNode announces the kill, waits the kill delay, stops the
+// node's agent and force-detaches pgdata. It returns ctx's error when ctx ends first.
+func killStorageDemoNode(ctx context.Context, storageProvider *storage.SimulatorStorageProvider, nodeAgentContexts map[string]context.CancelFunc, failedNodeID string, killDelay time.Duration, output io.Writer) error {
+	writeStorageDemoOutputf(output, "\n--- Killing %s (running postgres) in %d seconds to demonstrate volume migration ---\n", failedNodeID, int(killDelay.Seconds()))
 	select {
 	case <-ctx.Done():
-		return storageDemoOutcome{}
-	case <-time.After(timings.killDelay):
+		return ctx.Err()
+	case <-time.After(killDelay):
 	}
-
-	if killFunc, exists := nodeAgentContexts[postgresNodeID]; exists {
+	if killFunc, exists := nodeAgentContexts[failedNodeID]; exists {
 		killFunc()
 	}
 	if forceDetachError := storageProvider.ForceDetach(ctx, storageDemoVolumeName); forceDetachError != nil {
 		logging.Default().Error("failed to force-detach volume", "volume", storageDemoVolumeName, "error", forceDetachError.Error())
 	}
-	writeStorageDemoOutputf(output, "%s agent killed. Waiting for failure detection, volume force-detach, and rescheduling...\n\n", postgresNodeID)
-	return storageDemoOutcome{failedNodeID: postgresNodeID}
+	writeStorageDemoOutputf(output, "%s agent killed. Waiting for failure detection, volume force-detach, and rescheduling...\n\n", failedNodeID)
+	return nil
 }
