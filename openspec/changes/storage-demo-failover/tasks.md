@@ -208,7 +208,7 @@ Rules for every test:
 
 ## 5. Closing checks
 
-- [ ] 5.1 Lint and unit tests: `gofmt -l cmd/` prints nothing; `golangci-lint run ./...` reports 0 issues;
+- [x] 5.1 Lint and unit tests: `gofmt -l cmd/` prints nothing; `golangci-lint run ./...` reports 0 issues;
   `go test ./... -count=1` and `go test -tags etcd_integration -short ./... -count=1` pass;
   `openspec validate storage-demo-failover --strict` passes. Record the commit and results.
   - Run 2026-12-20 on e99abcc8 (main session; logs in ~/ccattler-handoff/m329/, script run-5.1.sh, one step after
@@ -225,6 +225,13 @@ Rules for every test:
     - It is left to CI `test.yml`, which provides `ETCD_BIN`, on the user's push. Its step "Test with race detector
       (with the etcd tier)" runs that tier.
     - 5.1 stays unticked until that job passes.
+  - **Closed 2026-12-20:** CI Test run 50619750492 on a9f4711a, after the user's push, passed. Its step "Test with
+    race detector (with the etcd tier)" ran `go test -race -short -count=1 -timeout=10m -tags etcd_integration
+    ./...`:
+    - 22 packages ok and 0 `--- FAIL`. That includes agent, cmd/cca, integration, scheduler, security, store and
+      store/etcdtest, the packages that could not run here.
+    - The govulncheck, audit, build and lint jobs (lint includes `--build-tags etcd_integration`) also passed.
+    - Log: ~/ccattler-handoff/m329/test-50619750492.log.
 - [x] 5.2 Manual run on the dev host: `cca demo-storage` built from the closing commit, interrupted after the
   completion line. Record the output path and the line.
   - Run 2026-12-20 on e99abcc8 (script run-5.2.sh: build with `-o` into the scratchpad, SIGINT 3 s after the line).
