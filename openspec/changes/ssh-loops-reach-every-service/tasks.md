@@ -1,0 +1,155 @@
+# Tasks
+
+Milestone M317. See proposal.md.
+- **Requirements:** specs/deploy-test-runs/spec.md.
+- **Decisions:** design.md D1–D5.
+- **Base commit:** the commit that adds this change (ccc2db03 plus this proposal).
+- **Evidence:** each ticked task records its evidence under its checkbox: command and result, commit, or run ID.
+
+Who does what (CLAUDE.md):
+- **The `lead-developer` subagent** (Sonnet, effort medium) implements groups 1–3 with `openspec-apply-change`.
+- **The main session:** writes the records (group 0), verifies after each hand-back (group 4), runs the closing
+  checks and real runs (group 5), and handles the reviews and the release.
+- **The user** pushes and dispatches the Deploy Testbed and health-check runs.
+
+Rules for every test:
+- **The fakes read their stdin** on every call (design.md D4). A fake that never reads stdin does not count.
+- **Unchanged checks:** the self-test asserts the checks' existing log lines and exit behaviour. No check message,
+  retry count or pass/fail rule is changed to make it pass.
+- **No rerun until green:** a check that fails and passes without a code change is recorded as a test bug.
+
+## 0. Records (main session, before apply)
+
+- [x] 0.1 milestones.md, Phase 317: link `openspec/changes/ssh-loops-reach-every-service/` and the status (proposal
+  in review, not approved for implementation). Verify: `grep -n "ssh-loops-reach-every-service" milestones.md` finds
+  the link; `openspec validate ssh-loops-reach-every-service --strict` passes.
+  - Evidence (main session, 2026-12-20): the link and status are at milestones.md:248;
+    `openspec validate ssh-loops-reach-every-service --strict` → "Change 'ssh-loops-reach-every-service' is valid".
+- [x] 0.2 The user approves the proposal, specs and design (D1–D5) for implementation. Record the date and the
+  user's words here.
+  - User decision 2026-12-20: "Approved: D1–D5. Commit the proposal locally and proceed with M317 implementation."
+    "M317 is approved for implementation. No push or release is authorized yet."
+  - Conditions, quoted from the decision:
+    1. "Redirect stdin to `/dev/null` inside `ssh_vm`, preserving stdout, stderr, exit status and argument
+       handling."
+    2. "Ensure both scripts load the shared helper reliably regardless of the caller's working directory." Both
+       scripts already set `SCRIPT_DIR` from `$0` (cluster_test.sh:72, health_check.sh:23), as the existing check
+       files do.
+    3. "Preserve existing messages, retry behavior and pass/fail semantics when extracting the loops."
+    4. "The fake SSH commands must genuinely consume stdin."
+    5. "The first commit must fail the self-test specifically because only the first service is reached. The second
+       commit should contain the actual stdin fix."
+  - Qualification for the closing runs, quoted: "Don't automatically classify every newly exposed unreachable
+    service as a product bug. First distinguish a genuine CCattler defect from testbed configuration, DNS,
+    deployment or workload problems. File a separate milestone when the underlying cause is established." Recorded
+    in design.md, "Decisions recorded during apply".
+  - Approved sequence: commit the proposal locally; implement with the two-commit test-first sequence; verify
+    independently; push E2E and health-check runs; patterns review; full Deploy Testbed closing run.
+
+## 1. Tests first, recorded failing (lead-developer)
+
+- [ ] 1.1 Rerun the stdin audit over `test/e2e/*.sh`, `test/e2e/*/*.sh`, `test/e2e/workloads/*.workload` and
+  `deploy/ansible/*.sh`. It must find:
+  - every `while … read` loop that calls an SSH helper on the loop's stdin: exactly the three loops of design.md
+    Context;
+  - every `ssh_vm` caller that pipes or redirects local data into it: none.
+
+  Record the commands and the counts here.
+- [ ] 1.2 Move the shared helper and the loops without changing behaviour (design.md D2, D3):
+  - Create `test/e2e/node_ssh.sh` with `ssh_vm` and `vm_has_active_agent`, using `${BAREMETAL:-false}`, and still
+    without the stdin redirect.
+  - Create `test/e2e/service_checks.sh` with `check_vip_reachability_and_dns`, `check_http_through_vips` and
+    `check_endpoint_reachability`. Each takes the status JSON, and `VIP_RETRY_PAUSE_SECONDS=5` replaces the
+    `sleep 5`.
+  - `cluster_test.sh` and `health_check.sh` source both files and call the functions.
+
+  Verify:
+  - `shellcheck -x test/e2e/node_ssh.sh test/e2e/service_checks.sh test/e2e/health_check.sh` reports nothing new
+    against the base. Record the base and new counts for `cluster_test.sh`.
+  - `bash -n` on every changed script passes.
+  - `git diff -M --color-moved` shows the loop bodies as moved, apart from the function wrappers, the status-JSON
+    argument and the retry constant.
+- [ ] 1.3 Write `test/e2e/service_loops_selftest.sh` (design.md D4) with the cases `every-service-vmherd`,
+  `every-service-baremetal`, `last-vip-unreachable`, `last-endpoint-unreachable` and `last-fast-start-http-fails`.
+  - The fakes `vmherd` and `ssh` read all their stdin, log each call and answer by the remote command's leading
+    word.
+  - Each case runs in a subshell. A call the fakes cannot answer fails the case.
+- [ ] 1.4 Write `TestE2EServiceLoopsReachEveryService` in `integration/service_loops_selftest_test.go`. It runs the
+  self-test with `bash` and fails with its output on a non-zero exit, or when `bash` or `jq` is missing (no skip).
+- [ ] 1.5 Commit 1.2–1.4 without the fix, then record the failure here:
+  - Run `go test -run TestE2EServiceLoopsReachEveryService -count=1 ./integration/` on that commit. It must fail.
+  - `every-service-vmherd` and `every-service-baremetal` must show only the first service in the call log.
+  - The three `last-*` cases must report that the check passed or that the service was not named.
+
+  Record the commit, the command and the failing lines.
+
+## 2. Implementation (lead-developer)
+
+- [ ] 2.1 Add the stdin redirect to both branches of `ssh_vm` (design.md D1), with the header comment saying that
+  callers cannot send data through stdin. No other change in this commit.
+
+  Verify: `go test -run TestE2EServiceLoopsReachEveryService -count=1 ./integration/` passes, and
+  `bash test/e2e/service_loops_selftest.sh` prints `PASS` for all five cases. Record both outputs.
+
+## 3. Documentation and call graph (lead-developer)
+
+- [ ] 3.1 `design/TESTING.md`:
+  - Add `service_loops_selftest.sh` to the self-test list (line 235), noting that CI runs it through
+    `TestE2EServiceLoopsReachEveryService`.
+  - Add a line saying that the testbed's remote calls go through `test/e2e/node_ssh.sh`, which never passes the
+    caller's stdin.
+
+  Verify: `grep -n "service_loops_selftest\|node_ssh.sh" design/TESTING.md` finds both.
+- [ ] 3.2 Update `design/graphs/CI_GRAPH.md` where it describes `health_check.sh` and the cluster-test VIP, DNS and
+  HTTP steps, so that it names the new sourced files and functions. Update the header comments of the sourced check
+  files that name `ssh_vm`'s origin.
+
+  Verify: `grep -n "service_checks.sh\|node_ssh.sh" design/graphs/CI_GRAPH.md` finds them, and no doc still says that
+  `ssh_vm` is defined in `cluster_test.sh` (check with `grep -rn "ssh_vm" design/ test/e2e/*_checks.sh`).
+
+## 4. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
+
+- [ ] 4.1 The main session itself:
+  1. Runs the self-test, the Go test, `shellcheck` and `bash -n`, instead of relying on the report.
+  2. Repeats 1.5 on the red commit.
+  3. Reads the moved functions against the base loops line by line, and the fakes against D4. The fakes must read
+     stdin, and an unanswered call must fail.
+  4. Looks for reachable cases the spec and tests may have missed, for example:
+     - a service with no VIP in Check 9;
+     - a node without an agent in the VIP loop;
+     - a status with no `networking` entries.
+  5. Records its findings here.
+
+## 5. Closing checks
+
+- [ ] 5.1 Lint and unit tests:
+  - `gofmt -l integration/` prints nothing.
+  - `golangci-lint run ./...` reports 0 issues.
+  - `shellcheck -x` on the changed scripts reports nothing new.
+  - CI's Test run on the pushed commit passes, including `TestE2EServiceLoopsReachEveryService`.
+
+  Record the run ID.
+- [ ] 5.2 Real runs on the pushed fix (spec scenarios `e2e-run:vip-every-service` and
+  `health-check:endpoints-every-service`). Record each run ID, the services named in its log, and the duration of the
+  VIP/DNS and HTTP steps before and after:
+  - **Push E2E run:** a VIP line and a DNS line for every service in the status, from every node with an active
+    agent, and an HTTP line for every HTTP-port service.
+  - **Health-check run** (scheduled or dispatched): a Check 9 line for every service.
+
+  Classify any newly exposed failure under the CLAUDE.md rule (design.md, Risks) before anything else.
+- [ ] 5.3 Independent review:
+  - **Correctness:** `code-reviewer` (Opus, effort high) on the milestone diff against the spec and design, with the
+    Codex adversarial review. It runs the self-test on the red commit of 1.5 and confirms that it fails there.
+  - **Patterns:** a separate `code-reviewer` run against design/Anti-pattern.md and its references.
+  - **No `security-audit`:** no auth, secrets, enrollment or network-facing change.
+
+  Record each finding as fixed or rejected, with one line of reasoning. Stop after each round for the user's go (at
+  most 2 rounds).
+- [ ] 5.4 A full Deploy Testbed run (job summary says `full run`) on the closing commit, dispatched by the user
+  (spec scenario `deploy-run:vip-every-service`). Record the run ID, the VIP, DNS and HTTP lines for every service of
+  its workloads, and the other push CI runs.
+
+## Workflow follow-up
+
+- Release with `scripts/release.sh M317 <version>` after the user's approval.
+- Archive the change with its specs synced (`deploy-test-runs`), and move Phase 317 to milestones-archive.md.

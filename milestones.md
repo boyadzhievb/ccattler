@@ -245,6 +245,9 @@ Found on 2026-12-16 while looking into the health check's Check 9; verified on t
 User decision 2026-12-16 ("Decision: M317 goes directly after M316"): its own milestone, separate from M316. To
 be proposed as an OpenSpec change.
 
+**Change:** [openspec/changes/ssh-loops-reach-every-service/](openspec/changes/ssh-loops-reach-every-service/).
+**Status:** approved for implementation (user decision 2026-12-20); in apply. No push or release authorized.
+
 ### Phase 319 — An Instance Shows `pulling` Long After Its Image Pull (M319, bug)
 
 Found on 2026-12-16 during M316's apply (task 2.2). The test `TestAgentRefusesStartWhenVolumeMountPathUnresolved`
