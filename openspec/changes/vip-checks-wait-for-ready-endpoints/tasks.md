@@ -366,6 +366,25 @@ Rules for every test:
       startup 4 gives one naming 12m10s, startup 3 (720 s) fits. These FAILED on 89bed880 (11m40s vs want 12m30s etc.).
     - Real workloads: 15 files and 25 services before and after, the webserver still 11m40s (700 s); no workload sets
       a success_threshold above 1. Deadline 720 and poll 5 unchanged. gofmt clean, golangci-lint 0 issues.
+  - Main-session verification of rework 3 (2026-12-20, fd1ffc57). It replaces a third review round, as the user
+    decided (design.md D4). Script and output are in the session scratchpad, m335-verify3/.
+    - The diff matches the approved formula. Startup and readiness each add (S − 1) × their own period, still in
+      sequence. An unset threshold counts as 1, as in the agent (probes.go:35). The only file changed is
+      integration/endpoint_ready_deadline_test.go.
+    - Red: in a throwaway worktree I made `consecutiveSuccessWait` return 0, which is the old formula. Five new cases
+      failed: "readiness success threshold 6: worst case 11m40s, want 12m30s"; startup 3 "want 12m0s"; both "want
+      12m50s"; and the enforcement test "readiness threshold 6 / startup threshold 4: want one violation …, got []".
+    - The real-workload path, the user's acceptance condition 3: I added `success_threshold 6` to the webserver's
+      readiness probe in airflow.cca, in a throwaway worktree. The CI test then fails with "airflow.cca: service
+      webserver: worst case to ready 12m30s exceeds ENDPOINT_READY_DEADLINE_SECONDS 12m0s" (750 s > 720 s).
+    - Green on fd1ffc57: `go test ./integration/ -count=1 -run 'TestE2EServiceLoopsReachEveryService|
+      TestE2EEndpointReadyDeadlineCoversWorkloadProbes|TestDocCrossCheck|TestWorstCase|TestDeadlineViolations'` → ok.
+      Today's workloads still come to 700 s: the threshold 0 and 1 cases pass, and the CI test passes against the real
+      workloads.
+    - Coverage: the CI test globs test/e2e/workloads/*.cca, which is 15 files, the same count the implementer reported
+      before and after. Workloads set `success_threshold` only to 1 (wordpress.cca, 3 times).
+    - The shell self-test passes 12/12, with no FAIL. That includes the six original scenarios.
+    - gofmt clean, golangci-lint ./integration/ 0 issues. Both worktrees were removed afterwards.
 - [ ] 5.4 M335's closing full Deploy Testbed run on the final commit (default workloads including Airflow, no check
   group skipped, every replay case). Its job summary says `full run`. Record the run ID, the readiness lines (with
   `webserver`), and the VIP lines from every agent node (check `deploy-run:vip-after-ready-endpoints`).

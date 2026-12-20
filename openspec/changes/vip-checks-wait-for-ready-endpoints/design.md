@@ -159,6 +159,8 @@ timeout.
     the extra term is (6 − 1) × 10 = 50 s. Under this test's conservative counting the case comes to 750 s. 730 s is
     the reviewer's tighter real-time bound (650 + 30 + 50), which counts one startup interval and one readiness
     period fewer. Both exceed 720 s, so the acceptance outcome is the same. The formula is applied as stated.
+    The user confirmed this on 2026-12-20: "My 730-second figure was wrong… record 750 seconds as the conservative
+    regression-test expectation, and ensure the workload-budget test rejects it."
 - The self-test overrides both constants after sourcing the file, so its cases run in about a second. There is no
   environment-variable override in production.
 
