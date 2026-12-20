@@ -299,6 +299,22 @@ yet authorized."
   (user review); capacity guard with surge; independent verification. No push or release; 1000m stays conditional on
   the capacity guard.
 
+### Recorded decisions, fifth round (2026-12-20, the user, after finding F1)
+
+- **F1 is filed as M339** (restarting a stateful instance keeps its old container) and **must close before M336's
+  full Deploy Testbed run**, because the adapted Redis recreation check would otherwise correctly fail. It covers
+  `cca restart` and `cca rollout restart`. Acceptance: the container runtime identity changes, the instance identity
+  stays, the volume stays attached, the data survives, and the replacement becomes healthy and ready.
+- **The per-ordinal volume-record leak is filed separately as M340** and is not a prerequisite for closing M336.
+- **"The isolated test cluster" is a newly built dedicated cluster.** It is not the deploy cluster and not the E2E
+  VMs on testbed-100.77, which CI shares. It matches the deploy environment as closely as practical: three nodes,
+  comparable CPU and memory, the same workload configuration. Run in order: 2.2 (500m / 240 s, then restore 120 s);
+  check that the cluster is clean and healthy; the worker DAG measurement (2.5: average, peak, throttling for both
+  workers, then pause and check cleanup). Keep the logs and measurements of both. Worker CPU requests stay unchanged
+  until the user reviews the evidence.
+- Sequence: file M339 and M340; build the isolated cluster; 2.2 and 2.5; return with evidence to settle the CPU
+  requests and the capacity guard. M336 stays in implementation; no push or release approval.
+
 ### D5: The per-node CPU capacity guard (user decision 2026-12-20)
 
 The user's words: "Approve A in M336 and file B as a separate product bug milestone." "The guard must reject the
