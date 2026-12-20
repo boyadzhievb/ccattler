@@ -53,7 +53,10 @@ after M323 and M324. **M326 goes right after M320** (filed 2026-12-16 by user de
 to M320's; the position proposed by the main session was confirmed by the user the same day). **M329 goes right
 after M326** (user decision 2026-12-17, after M320's review round 1: "File a separate demo/testbed bug milestone,
 after M326"). **M330 goes right before M329** (user decision 2026-12-19: "file M330 before M329", a product defect
-found while reproducing M329).
+found while reproducing M329). **M335 goes immediately before M317's closing run** (user decision 2026-12-20: "M335
+goes immediately before M317's closing run"; a testbed bug that M317's fix exposed). M317 stays open with only task
+5.4; after M335 passes its own verification, M317's full closing Deploy Testbed run is repeated. The two stay
+separate milestones.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -190,6 +193,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M332 — `cca events` and the Benchmark Commands Ignore Unknown Flags | 332 | Bug fix (filed 2026-12-20 from M227): `cca events`, `cca benchmark` and the data-plane benchmark ignored a flag they did not know, or one given without its value, so a mistyped filter ran the command unfiltered. They now exit 1 and name the flag, as `cca server`, `cca agent` and `cca init` have since M227. | 0S | open, no checklist items |
 | M333 — Root Key Rotation Is Not in the Cluster Test | 333 | Tests (filed 2026-12-20 from M178): the cluster test rotates the root key on its control plane, as `rotate-root-key.yml` does, and checks that every secret is still readable and running services keep their secrets. The HA variant stays in the dedicated HA sessions. | 0S | open, no checklist items |
 | M334 — Guide: Dev, QA, Staging and Prod Environments | 334 | Docs (requested 2026-12-20): a guide to running several environments with CCattler: a recommended layout after a short comparison with Kubernetes, Nomad and Consul, one configuration with a `.ccv` values file per environment, a `cca context` per cluster, `--dry-run` before apply, secrets per environment and promotion from staging to prod. Every command in it is run on the docs test host. | 0S | open, no checklist items |
+| M335 — VIP Checks Start Before All Service Endpoints Are Ready | 335 | Testbed bug (found 2026-12-20 in M317's closing run): the cluster test began its VIP reachability checks as soon as one instance was running, so a slow-starting service (the Airflow webserver) failed before its endpoint was ready. The checks now wait, within a bounded deadline, until every tested service has a ready endpoint, then probe every VIP from every required node, and fail explicitly when an endpoint never becomes ready or a VIP stays unreachable; regression tests cover both. | 0S | open, no checklist items |
 
 ### Future (unscheduled)
 
@@ -2180,6 +2184,36 @@ Requested 2026-12-20, after checking what the docs say about environments.
   - Every command and output in the guide is run on the docs test host.
 
 To be proposed as an OpenSpec change.
+
+### M335 — VIP Checks Start Before All Service Endpoints Are Ready
+
+**Tier:** 0S · **Status:** open, no checklist items
+
+#### Phase 335 — VIP Checks Start Before All Service Endpoints Are Ready (M335, testbed bug)
+
+Found on 2026-12-20 in M317's closing Deploy Testbed run 50630246295 (failed, preserved, not rerun), the first run
+whose VIP check reached every service. Evidence and classification: M317's tasks.md, task 5.4.
+- **Seen:**
+  - VIP 10.176.0.3:8080 of the Airflow `webserver` was unreachable from cca-deploy-ctrl and cca-deploy-worker-1, and
+    reachable from cca-deploy-worker-2 a second later. DNS was correct for all ten services; the other nine VIPs
+    passed from all three nodes.
+  - The webserver's startup probe passed at 13:23:47 UTC, its readiness probe (`initial_delay 30s`,
+    test/e2e/workloads/airflow.cca) after that, and the server created its endpoint at 13:24:12. The failed
+    attempts all came before that. The product behaved as designed: no backend before readiness.
+  - `test/e2e/cluster_test.sh` Step 5.6 waits only until one instance is running (`ENDPOINT_COUNT -gt 0`); Step 5.7
+    (`check_vip_reachability_and_dns`, test/e2e/service_checks.sh) then tries each VIP 3 times, 5 s apart. Before
+    M317 only the first service was probed, so the race stayed hidden.
+- **Wanted (acceptance requirements set by the user 2026-12-20):**
+  1. Wait until every service being tested has a ready endpoint before beginning VIP reachability checks.
+  2. Use a bounded deadline compatible with Airflow's startup budget.
+  3. Probe every service's VIP from every required node.
+  4. Fail explicitly when an endpoint never becomes ready or a VIP remains unreachable after readiness.
+  5. Add regression coverage for delayed endpoint creation and permanent endpoint/VIP failure.
+
+  Check actual endpoint readiness rather than adding a fixed sleep.
+
+User decision 2026-12-20 ("Approve filing M335 and placing it immediately ahead of M317's closing run in the Work
+order"): its own milestone, separate from M317. To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 

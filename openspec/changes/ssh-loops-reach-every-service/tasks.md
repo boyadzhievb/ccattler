@@ -307,7 +307,8 @@ Rules for every test:
   - **Classification:** test bug newly exposed by this fix, not a product defect: the check races a slow-start
     service's readiness. Before M317 only the first service (metadata-db) was probed. Waiting for readiness changes
     the check's semantics, which the approval keeps out of M317 (condition 3), so it needs its own milestone. Under
-    design.md Risks, M317 cannot close until that is fixed or the user decides otherwise.
+    design.md Risks, M317 cannot close until that is fixed or the user decides otherwise. Filed as M335 (user
+    decision 2026-12-20), placed immediately before this closing run; the run is repeated after M335 passes.
   - Push CI on f3771e57, all success: Test 50630206143, CodeQL 50630206211, Trivy 50630206182, Pages 50630206168.
 
 ## Workflow follow-up
