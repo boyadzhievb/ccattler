@@ -3325,7 +3325,13 @@ Closing record:
   Push CI on a9f4711a passed: Test 50619750492 (the etcd tier, closes 5.1), E2E 50619750441, CodeQL 50619750490,
   Trivy 50619750425, Pages 50619750488.
 - **Release:** tag v1.121.0-beta on 9196b6a6, the release bookkeeping commit. Between a9f4711a and the tag only
-  tasks.md, CLAUDE.md and website/changelog.md changed, no code. Release CI runs are recorded after the push.
+  tasks.md, CLAUDE.md and website/changelog.md changed, no code.
+- **Release runs (after the user's push of 94f2c6b6 and the tag):**
+  - Release 50622098045 passed. The release was published 2026-12-20 12:01Z with 23 assets, neither draft nor
+    prerelease.
+  - Push CI on 94f2c6b6 passed: Test 50622097916, CodeQL 50622097786, Pages 50622097787, Trivy 50622097830.
+  - E2E did not run, because every file changed since a9f4711a is in its ignored paths. Its last run, 50619750441
+    on a9f4711a, passed.
 
 ### Backlog
 
