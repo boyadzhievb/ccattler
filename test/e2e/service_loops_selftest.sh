@@ -219,10 +219,11 @@ case_every_service() {
     local case_name="$1" baremetal="$2"
     run_case_checks "$case_name" "$baremetal" none \
         check_vip_reachability_and_dns check_http_through_vips check_endpoint_reachability
-    {
+    # Process substitution, not a pipe: report_case must run in this shell so its FAILURES count survives.
+    report_case "$case_name" < <(
         every_service_expected_calls "$baremetal" | case_problems "$case_name" zero
         every_service_expected_output | missing_output_lines "$case_name"
-    } | report_case "$case_name"
+    )
 }
 
 # case_last_failure expects the named check to flag the unreachable last service.
