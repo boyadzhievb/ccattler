@@ -96,6 +96,24 @@ func TestStorageDemoCompletesVolumeFailover(t *testing.T) {
 	timings := newStorageDemoTestTimings(t)
 	var demoOutput bytes.Buffer
 
+	// The first instance pgdata names is the pre-kill postgres; the watch starts before the demo.
+	var firstInstanceMutex sync.Mutex
+	firstVolumeInstanceID := "" // firstVolumeInstanceID is the first non-empty pgdata instance ever written.
+	volumeInstanceEvents, volumeWatchError := timings.factStore.Watch(demoContext,
+		types.KeyObservedVolumeInstance(storageDemoVolumeName), store.WatchOption{Prefix: true})
+	if volumeWatchError != nil {
+		t.Fatal(volumeWatchError)
+	}
+	go func() {
+		for volumeInstanceEvent := range volumeInstanceEvents {
+			firstInstanceMutex.Lock()
+			if firstVolumeInstanceID == "" && volumeInstanceEvent.Type == store.EventPut {
+				firstVolumeInstanceID = string(volumeInstanceEvent.Fact.Value)
+			}
+			firstInstanceMutex.Unlock()
+		}
+	}()
+
 	outcome, scenarioError := runStorageDemoScenario(demoContext, timings, &demoOutput)
 	if scenarioError != nil {
 		t.Fatalf("scenario failed: %v\noutput:\n%s", scenarioError, demoOutput.String())
@@ -125,6 +143,7 @@ func TestStorageDemoCompletesVolumeFailover(t *testing.T) {
 	if newNodeID == outcome.failedNodeID {
 		t.Fatalf("pgdata is still attached on the failed node %s", newNodeID)
 	}
+	assertNewPostgresRunsWithVolume(t, demoContext, timings.factStore, firstVolumeInstanceIDSnapshot(&firstInstanceMutex, &firstVolumeInstanceID), outcome.failedNodeID)
 	for _, expectedName := range []string{storageDemoVolumeName, outcome.failedNodeID, newNodeID} {
 		if !strings.Contains(completionLine, expectedName) {
 			t.Errorf("completion line %q does not name %q", completionLine, expectedName)
@@ -133,6 +152,52 @@ func TestStorageDemoCompletesVolumeFailover(t *testing.T) {
 	if strings.Contains(demoOutput.String(), storageDemoTestFailureMarker) {
 		t.Errorf("the output reports a failure:\n%s", demoOutput.String())
 	}
+}
+
+// firstVolumeInstanceIDSnapshot reads the watched first pgdata instance ID under its mutex.
+func firstVolumeInstanceIDSnapshot(instanceMutex *sync.Mutex, firstInstanceID *string) string {
+	instanceMutex.Lock()
+	defer instanceMutex.Unlock()
+	return *firstInstanceID
+}
+
+// assertNewPostgresRunsWithVolume checks from the store alone that pgdata names
+// a node and an instance, and that the instance is a postgres instance other
+// than the first one, is running, and is placed on pgdata's node, a demo node
+// other than the failed one.
+func assertNewPostgresRunsWithVolume(t *testing.T, demoContext context.Context, factStore store.StateStore, firstInstanceID, failedNodeID string) {
+	t.Helper()
+	volume, volumeError := types.ReadObservedVolume(demoContext, factStore, storageDemoVolumeName)
+	if volumeError != nil {
+		t.Fatalf("read volume: %v", volumeError)
+	}
+	if firstInstanceID == "" {
+		t.Fatal("the watch never saw pgdata attached to a first instance")
+	}
+	if volume.Instance == "" || volume.Instance == firstInstanceID {
+		t.Fatalf("pgdata names instance %q, the first instance was %q; want a new one", volume.Instance, firstInstanceID)
+	}
+	if !storageDemoNodeSet[volume.Node] || volume.Node == failedNodeID {
+		t.Fatalf("pgdata is on node %q; want a demo node other than %s", volume.Node, failedNodeID)
+	}
+	allInstances, listError := types.ListInstances(demoContext, factStore)
+	if listError != nil {
+		t.Fatal(listError)
+	}
+	for _, instance := range allInstances {
+		if instance.ID != volume.Instance {
+			continue
+		}
+		if instance.Service != storageDemoServiceName || instance.State != types.InstanceRunning {
+			t.Fatalf("instance %s: service %q state %q; want a running postgres", instance.ID, instance.Service, instance.State)
+		}
+		placementFact, placementError := factStore.Get(demoContext, types.KeyPlacementInstance(instance.ID))
+		if placementError != nil || string(placementFact.Value) != volume.Node {
+			t.Fatalf("instance %s placement %v (error %v); want %s", instance.ID, placementFact, placementError, volume.Node)
+		}
+		return
+	}
+	t.Fatalf("pgdata names instance %s, which is not in the store", volume.Instance)
 }
 
 // TestStorageDemoRegistersOnlyItsOwnNodes: spec demo-commands, "No node is

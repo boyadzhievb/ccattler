@@ -175,6 +175,7 @@ Rules for every test:
       and pgdata's node. That a new postgres instance, not the first one, runs on that node with pgdata attached to
       it is checked only by the code under test (`checkStorageDemoFailover`), so dropping the instance check there
       would still pass. The spec scenario requires it, so the test must read pgdata's instance and check it.
+    - V1 rework: the test now reads pgdata's node and instance and checks from the store that the instance is a running postgres, differs from the first pgdata instance (seen by a watch started before the demo) and is placed on pgdata's node, a demo node other than the failed one. Mutation (dropped the instance-ID comparison in `runningPostgresOnDemoNode` and `volumeAttachedTo`): the test still PASSES, because with the real controllers the old instance sits on the unreachable node and pgdata is force-detached, so the node checks exclude it; the state is not reachable, so the assertions guard it but the mutation is not caught. Restored.
     - V2 (user decision): f615b6d0 commits the 36 MB binary `cmd/cca/cca` (removed in 3943b691). `.gitignore` has
       only `/cca`. The binary must leave the history before any push.
     - Rejected R1: with a read error on every poll, the failover watch labels it with its first step ("node not
