@@ -99,8 +99,15 @@ Rules:
 
 ## 2. Measurements on cca-iso (main session, after 0.2 and 3.2)
 
-- [ ] 2.1 Cluster check: 16 of 16 instances healthy, every DAG paused, no backlog, the webserver at the explicit
+- [x] 2.1 Cluster check: 16 of 16 instances healthy, every DAG paused, no backlog, the webserver at the explicit
   120 s left by M336's 2.2. Record `cca status` and the check's cleanup verification.
+  - Evidence (main session, 2026-12-20, read-only; script `m341-2.1-check.sh` run as root on cca-iso-ctrl, output
+    in the session scratchpad `m341-2.1.txt`): `cca get instances` shows 16 of 16 `1/1 running`, 0 restarts; workers
+    worker-15f44ea3ab (cca-iso-worker-1) and worker-d976a07ba8 (cca-iso-worker-2), scheduler on worker-2, webserver on
+    ctrl. Cleanup counts as the check verifies them: unpaused_dags 0, active_runs 0, active_task_instances 0, no
+    `m341` runs yet, Celery active/reserved/scheduled empty on both workers, redis_queued 0. Webserver
+    `AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT` = 120; worker concurrency 4 (committed 1536Mi / 4). The three
+    deploy VMs are `shut off` (kept, approval 7).
 - [ ] 2.2 `--single` run: one run per representative DAG on the committed workers. Each DAG must succeed alone.
   Record any DAG dropped from the set, with its task log; at least five DAGs must remain (design.md failure cases).
 - [ ] 2.3 Red first: the DAG-load check (3 × 3) on the committed 1536Mi / concurrency 4. Expected FAIL on OOM kills.
