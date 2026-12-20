@@ -283,7 +283,7 @@ Rules for every test:
     - The anti-patterns, GoF and data-structures-and-algorithms checklists are clean. The DSA checks: per-service jq
       lookups, sorted `/api/status` arrays, a bounded poll, and the node count off the wait path.
     - The Codex adversarial review approved with no findings.
-    - **P1 (Medium), CONFIRMED by the main session, decision pending with the user.** `worstCaseTimeToReady`
+    - **P1 (Medium), CONFIRMED by the main session; the user decided on 2026-12-20: fix it, keep 720 s (recorded in design.md D4).** `worstCaseTimeToReady`
       (integration/endpoint_ready_deadline_test.go:57) returns `max(startup budget, readiness delay) + period`.
       - The agent creates the readiness tracker only once startup is complete (agent/probes.go:165-169), and
         `executeReadinessProbe` counts `initialDelay` from it (probes.go:309-313). Startup and the readiness delay run

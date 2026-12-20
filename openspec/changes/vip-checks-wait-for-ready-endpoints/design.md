@@ -35,7 +35,7 @@ The motivation is in proposal.md, "Why". The current state:
 
   | Service | Startup probe | Readiness probe | Worst case to ready |
   |---|---|---|---|
-  | Airflow webserver | initial 60 s, threshold 60 × every 10 s | initial 30 s, threshold 10 × every 10 s | 60 + 600 + 10 = 670 s |
+  | Airflow webserver | initial 60 s, threshold 60 × every 10 s | initial 30 s, threshold 10 × every 10 s | 60 + 600 + 30 + 10 = 700 s (corrected 2026-12-20, see D4) |
   | Airflow scheduler, worker | same startup probe | none | 660 s |
   | WordPress services | none | threshold 3 × every 10 s, no initial delay | about 10 s |
 
@@ -112,17 +112,32 @@ timeout.
 ### D4: Deadline and interval
 
 - Two named constants in `service_checks.sh`:
-  - `ENDPOINT_READY_DEADLINE_SECONDS=720`: the worst case of 670 s, plus margin for endpoint reconciliation.
+  - `ENDPOINT_READY_DEADLINE_SECONDS=720`: the worst case of 700 s, plus margin for endpoint reconciliation.
   - `ENDPOINT_READY_POLL_SECONDS=5`.
 - The deadline clock starts at Step 5.6, after convergence. Containers have been starting since deployment, so in
   practice the wait is much shorter: seconds when everything is ready, about a minute in the failed run.
 - `TestE2EEndpointReadyDeadlineCoversWorkloadProbes` (in `integration/`):
   - It parses every `test/e2e/workloads/*.cca` with `lang.RenderTemplate` and the parser, as
     `TestParseAllWorkloadAndExampleFiles` does.
-  - It computes each service's worst case: max(startup initial delay + startup every × threshold, readiness initial
-    delay) + readiness every.
+  - It computes each service's worst case: startup initial delay + startup every × threshold, then + readiness
+    initial delay + readiness every. The two terms are added because the agent runs them one after the other
+    (corrected 2026-12-20; the decision is below).
   - It reads the constant from `service_checks.sh` and fails when any service's worst case is above it.
   - A workload added later with a longer startup then fails CI, instead of failing a deploy run.
+- **Recorded decision (2026-12-20, the user, review round 2, patterns finding P1).** The approved formula
+  `max(startup budget, readiness initial delay) + readiness every` assumed that the two waits overlap.
+  - They do not overlap. The agent creates the readiness tracker only once startup is complete
+    (agent/probes.go:165-169), and `executeReadinessProbe` counts the readiness initial delay from that moment
+    (probes.go:309-313).
+  - The webserver's worst case is therefore 60 + 600 + 30 + 10 = 700 s, not the 670 s first documented.
+  - The user's decisions:
+    - The budget adds the startup-probe budget, the readiness initial delay and the readiness period whenever both
+      probes exist.
+    - A regression case covers a service that declares both probes.
+    - The deadline stays at **720 s**.
+  - The user's words: "the automated configuration test must fail whenever a future workload's calculated worst case
+    exceeds 720 seconds. For example, increasing the readiness delay by 90 seconds must fail CI rather than silently
+    making the workload incompatible with the Deploy Testbed deadline."
 - The self-test overrides both constants after sourcing the file, so its cases run in about a second. There is no
   environment-variable override in production.
 
