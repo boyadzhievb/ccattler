@@ -240,6 +240,14 @@ Rules for every test:
 
   Record each finding as fixed or rejected, with one line of reasoning. Stop after each round for the user's go (at
   most 2 rounds).
+  - **F2 (Medium, round 1), fixed** in the commit after 4bb39172 ("the self-test counts every-service failures in its
+    exit status"; rework approved by the user 2026-12-20). `case_every_service` fed `report_case` through a pipe, so
+    its `FAILURES` increment ran in a subshell and was lost. It now uses `report_case ... < <(...)`; the other call
+    site already uses a here-string. Test only. Evidence in the scratchpad `m317/f2/`: `clean.out` (5 PASS, exit 0)
+    and `clean.go.out` (ok); `baremetal.out` (only the bare-metal redirect removed: every-service-baremetal FAIL,
+    exit 1) and `baremetal.go.out` (FAIL); `vmherd.out` (only the vmherd redirect removed: exit 1) and
+    `vmherd.go.out` (FAIL); `dns.out` (the "(correct)" log text changed: both every-service cases FAIL, exit 1).
+    `shellcheck -x` 0 warnings, `bash -n` passes.
 - [ ] 5.4 A full Deploy Testbed run (job summary says `full run`) on the closing commit, dispatched by the user
   (spec scenario `deploy-run:vip-every-service`). Record the run ID, the VIP, DNS and HTTP lines for every service of
   its workloads, and the other push CI runs.
