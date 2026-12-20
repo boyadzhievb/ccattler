@@ -60,7 +60,8 @@ separate milestones. **M336 goes before M335's closing run** (user decision 2026
 milestone now"). M335's closing Deploy Testbed run 50639280033 failed on the Airflow webserver's startup, and M336
 fixes that workload. The sequence: fix and verify M336, then M335's full closing run, then M317's. M337 was filed the
 same day as a separate testbed observability bug ("Keep the failure-log retention problem separate"); its priority is
-not set yet.
+not set yet. M338 (the scheduler offers CPU the platform needs) was filed the same day as a separate product bug
+("file B as a separate product bug milestone"); its priority is not set yet.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -200,6 +201,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M335 — VIP Checks Start Before All Service Endpoints Are Ready | 335 | Testbed bug (found 2026-12-20 in M317's closing run): the cluster test began its VIP reachability checks as soon as one instance was running, so a slow-starting service (the Airflow webserver) failed before its endpoint was ready. The checks now wait, within a bounded deadline, until every tested service has a ready endpoint, then probe every VIP from every required node, and fail explicitly when an endpoint never becomes ready or a VIP stays unreachable; regression tests cover both. | 0S | OpenSpec change open, 17/18 tasks done |
 | M336 — Airflow Webserver Startup Has Insufficient CPU-Contention Margin | 336 | Testbed workload bug (found 2026-12-20 in M335's closing Deploy Testbed run 50639280033): the Airflow webserver in the test workload had about 10 s of startup margin, limited to half a CPU with Airflow's 120 s Gunicorn master timeout, and crash-looped when the deploy host was under CPU contention. Its CPU allocation and startup timeout now leave enough margin, it starts reliably under realistic contention, and its startup budget still fits the 720 s endpoint-readiness deadline. | 0S | proposal in review, not approved for implementation |
 | M337 — Failure Logs Lose Containers Replaced During a Run | 337 | Testbed observability bug (found 2026-12-20 in M335's closing Deploy Testbed run 50639280033): the failure log collection keeps no container logs from instances replaced during the run, so the crashed Airflow webserver's own error was lost. | 0S | open, no checklist items |
+| M338 — Scheduler Offers CPU the Platform Itself Needs | 338 | Product bug (found 2026-12-20 while proposing M336): the agent advertises all node CPU as schedulable while platform processes (etcd, agent, containerd, server) use CPU outside workload accounting, so placement can hand out CPU the platform needs; the scheduler should respect a platform CPU reserve like the existing memory reserve. | 0S | open, no checklist items |
 
 ### Future (unscheduled)
 
@@ -2291,6 +2293,30 @@ Found on 2026-12-20 while investigating M335's failed closing Deploy Testbed run
 
 User decision 2026-12-20 ("Keep the failure-log retention problem separate… It can be filed separately without
 expanding the workload milestone"). Priority not set yet. To be proposed as an OpenSpec change.
+
+### M338 — Scheduler Offers CPU the Platform Itself Needs
+
+**Tier:** 0S · **Status:** open, no checklist items
+
+#### Phase 338 — Scheduler Offers CPU the Platform Itself Needs (M338, product bug)
+
+Found on 2026-12-20 while proposing M336.
+- **Seen:**
+  - The agent advertises all of a node's CPU as schedulable: `DetectNodeCapacity` returns NumCPU × 1000m
+    (agent/capacity.go:41). Memory has a system reserve; CPU has none.
+  - Platform processes use CPU outside workload accounting. Measured read-only on the deploy VMs on 2026-12-20,
+    averaged since the deploy (about 80 min):
+    - ctrl: etcd 414m, agent 130m, containerd 35m, cca server 8m;
+    - workers: agent about 144m, containerd about 34m.
+  - So placement can hand workloads CPU that the platform itself needs. Run 50639280033's ctrl node held 1300m of
+    workload requests on 2000m, beside about 590m of platform use.
+- **Wanted:** the scheduler respects a defensible platform CPU reserve, following the existing memory-reservation
+  model. The reserve's size, its default, and whether it differs for control-plane nodes need their own design and
+  investigation. M336's testbed budgets (600m ctrl, 200m worker) are measured testbed assumptions. They do not
+  automatically become CCattler defaults.
+
+User decision 2026-12-20 ("Approve A in M336 and file B as a separate product bug milestone"). Priority not set yet.
+To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 

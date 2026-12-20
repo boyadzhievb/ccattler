@@ -43,14 +43,27 @@ Rules:
     Push and release are not yet authorized."
   - D1 is fixed at 1000m with an explicit 120 s timeout, and D2 has additional requirements. Both are quoted in
     design.md, "Recorded decisions".
-- [ ] 0.3 Open with the user: the requirement that "the resource-budget checks must continue to verify that this
+- [x] 0.3 Open with the user: the requirement that "the resource-budget checks must continue to verify that this
   configuration fits the actual deployment, including required platform overhead". No such check exists today, and
   placement reserves no CPU for the platform (design.md, "Recorded decisions"). Record the answer here. Task 3.3
   depends on it.
+  - Answer (the user, 2026-12-20): "Approve A in M336 and file B as a separate product bug milestone".
+    - A per-node check: requests on node + reserve ≤ capacity, for the complete expected placement, plus a
+      supplementary cluster-wide check.
+    - Budgets: ctrl 600m reserve / 1400m for workloads, workers 200m / 1800m, recorded as testbed assumptions.
+    - "The guard must reject the current configuration until its workload allocation or placement is corrected. Do
+      not weaken the reserve."
+  - Recorded in design.md D5 and in the spec's new capacity requirement. B is filed as M338 in milestones.md.
+- [ ] 0.4 Open with the user:
+  - how the guard derives "the complete expected placement" (D5 proposes running the production scheduler, plus a
+    rollout surge);
+  - which correction of allocation or placement to make (D5 arithmetic: 50m of slack at 1000m);
+  - the correction of the spec scenario "Growing the probes to fit a larger timeout breaks the deadline" (it holds
+    only above 245 s).
 
 ## 1. Tests first (lead-developer)
 
-- [ ] 1.1 Write `TestE2EWorkloadStartupWindowHoldsApplicationAttempts` and
+- [x] 1.1 Write `TestE2EWorkloadStartupWindowHoldsApplicationAttempts` and
   `TestStartupWindowViolationsFlagOversizedApplicationTimeout` in `integration/`, next to M335's guard (design D3).
   The cases:
   - the Airflow webserver without the timeout setting is flagged, naming the service and the setting;
@@ -59,7 +72,15 @@ Rules:
   - raising the failure threshold so that 240 s fits makes M335's budget exceed 720 s.
   - Verify: `go test ./integration -run 'StartupWindow|EndpointReadyDeadline' -count=1`. Record it failing on the base
     commit: the workload declares no timeout.
-- [ ] 1.2 Write `test/e2e/airflow_startup_contention.sh` as design D2 specifies:
+  - Evidence (lead-developer, 2026-12-20): `integration/startup_window_application_test.go`; M335's workload parsing
+    is now shared helpers (`globTestWorkloadFiles`, `parseTestWorkloadFile`). Red on the base workload:
+    `--- FAIL: TestE2EWorkloadStartupWindowHoldsApplicationAttempts ... airflow.cca: service webserver:
+    AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT is not set; declare the application startup timeout`; the other
+    tests pass. golangci-lint 0 issues, `-race` run ok.
+  - Finding: the 4th case as written does not hold. 240 s with threshold 61 fits the window (610 s) and M335's
+    budget is 710 s, within 720 s. The test therefore has both: 240 s / 61 fits both, and 300 s / threshold 73
+    (window 730 s) gives 830 s, above 720 s. Main session to confirm the spec text.
+- [x] 1.2 Write `test/e2e/airflow_startup_contention.sh` as design D2 specifies:
   - three starts;
   - the load on the new instance's node, stopped by a trap;
   - the 25% idle check;
@@ -69,6 +90,9 @@ Rules:
   - It gets a `--help`, and `bash -n` and shellcheck run clean.
   - Verify: `bash -n test/e2e/airflow_startup_contention.sh` and shellcheck pass; `--help` prints usage. Its real run
     is group 2.
+  - Evidence (lead-developer, 2026-12-20): `bash -n` ok, `shellcheck -x` clean, `--help` exits 0. Not run against any
+    cluster. Untested assumptions for group 2: `cca logs --instance ID --timestamps [--previous]` accepts those flags
+    together, and the Gunicorn master is found with `pgrep -n -f "gunicorn: master"` (newest on the node).
 
 ## 2. Measurements on the deploy cluster (main session)
 
@@ -95,7 +119,12 @@ Rules:
   CPU, workers or timeouts) and its pass rule.
   - Verify: the section exists and names the script and the 25% / half-timeout thresholds.
 
-- [ ] 3.3 The platform-overhead capacity check, as the user decides in 0.3. Not started before that answer.
+- [ ] 3.3 The capacity guard: `TestE2EDefaultWorkloadsFitNodeCPUAfterPlatformReserve` and
+  `TestNodeCPUBudgetViolationsReportOvercommittedNode` (spec requirement "The default deploy workloads fit each
+  node's CPU after the platform reserve", design D5).
+  - Written red first: it must fail on the 1000m configuration until allocation or placement is corrected.
+  - The expected-placement method and the correction wait for 0.4.
+- [ ] 3.4 Apply the correction the user chooses in 0.4. The capacity guard passes without lowering any reserve.
 
 ## 4. Main-session verification
 

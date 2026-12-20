@@ -209,6 +209,42 @@ yet authorized."
 
   M337 stays separate.
 
+### D5: The per-node CPU capacity guard (user decision 2026-12-20)
+
+The user's words: "Approve A in M336 and file B as a separate product bug milestone." "The guard must reject the
+current configuration until its workload allocation or placement is corrected. Do not weaken the reserve to make the
+test pass." "The 1000m Airflow configuration is not yet accepted as fitting the deploy cluster until the per-node
+capacity check passes."
+
+- **Rule:** for every deploy node, workload CPU requests on the node + platform reserve ≤ node CPU capacity. The
+  cluster-wide sum is a supplementary check, never instead of the per-node check.
+- **Budgets:** named constants. Their comments say these are measured testbed budgeting assumptions, not guarantees
+  (measured read-only on 2026-12-20: ctrl about 590m, workers about 180m).
+
+  | Node | Capacity | Platform reserve | Workload budget |
+  |---|---|---|---|
+  | Control plane | 2000m | 600m | 1400m |
+  | Each worker | 2000m | 200m | 1800m |
+
+- **Complete expected placement: open with the user.**
+  - The deploy cluster sets no node labels or restrictions, so placement is the scheduler's choice at runtime. Each
+    agent advertises 2000m, because the scheduler does not know about the reserve; that is milestone B.
+  - Proposed: the guard runs the production scheduler (`scheduler.NewScheduler().Reconcile`, SCHEDULING_GRAPH.md
+    §1) over the compiled default workloads with the three deploy nodes at 2000m each, until nothing more is placed.
+    It then checks each node's sum against its budget.
+  - It also checks a rollout surge: one extra instance of each service, one service at a time. The default
+    `max_extra` is 25%, rounded up, which is 1. A `cca rollout restart webserver`, which the contention check does,
+    creates exactly that surge.
+- **Arithmetic at the approved D1 (webserver 1000m)**, default workloads:
+  - Requests: 4950m, against a workload budget of 1400 + 1800 + 1800 = 5000m. That leaves 50m.
+  - A webserver rollout transiently needs another 1000m, so 5950m, over the cluster budget.
+  - Run 50639280033's actual placement (at 500m) was ctrl 1300m, worker-1 1450m, worker-2 1700m. With the
+    webserver at 1000m on ctrl, ctrl becomes 1800m against 1400m.
+  - So the guard is expected to fail on the D1 configuration, as the user anticipated. The correction (allocation
+    or placement) is a decision for the user. No reserve is lowered.
+- **What B covers instead:** making the scheduler itself respect a platform CPU reserve, like the memory reserve
+  (agent/capacity.go). It is filed as its own milestone. 600m and 200m do not become CCattler defaults.
+
 ## Failure cases
 
 | Case | What happens |

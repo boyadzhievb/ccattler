@@ -69,3 +69,43 @@ deadline. (M336.)
 - **WHEN** the budget tests run over every workload file
 - **THEN** both pass, and the webserver's probe budget is still 700 s
 - Test: `TestE2EWorkloadStartupWindowHoldsApplicationAttempts`, `TestE2EEndpointReadyDeadlineCoversWorkloadProbes`
+
+### Requirement: The default deploy workloads fit each node's CPU after the platform reserve
+
+For the complete expected placement of the default Deploy Testbed workloads, a test guard SHALL fail when any node's
+workload CPU requests plus its platform CPU reserve exceed its CPU capacity. A cluster-wide total check SHALL
+supplement it. The reserves (control plane 600m, workers 200m, of 2000m each) are measured testbed assumptions and
+SHALL NOT be lowered to make a configuration pass.
+
+#### Scenario: The reserves are recorded as assumptions
+- **GIVEN** the guard's reserve constants
+- **WHEN** they are read
+- **THEN** their comments say they were measured on the deploy VMs on 2026-12-20 and are testbed budgeting
+  assumptions, not guarantees about CCattler's platform CPU use (user decision 2026-12-20)
+- Test: code review of the constants in `TestE2EDefaultWorkloadsFitNodeCPUAfterPlatformReserve`'s file
+
+#### Scenario: A node's expected workloads exceed its budget
+- **GIVEN** the default workloads with the webserver at 1000m and the expected placement puts 1800m on the control
+  plane
+- **WHEN** the capacity guard runs
+- **THEN** it fails, naming the node, its workload requests, its reserve, its capacity and the services placed there
+- Test: `TestE2EDefaultWorkloadsFitNodeCPUAfterPlatformReserve`, red first against the configuration this change
+  first sets
+
+#### Scenario: The cluster total fits but one node does not
+- **GIVEN** a placement whose cluster-wide total is within capacity and one node over its budget
+- **WHEN** the capacity guard runs
+- **THEN** it fails on the per-node check
+- Test: `TestNodeCPUBudgetViolationsReportOvercommittedNode`
+
+#### Scenario: The cluster total does not fit
+- **GIVEN** workload requests plus reserves above the cluster's total CPU
+- **WHEN** the capacity guard runs
+- **THEN** it fails on the cluster-wide check as well
+- Test: `TestNodeCPUBudgetViolationsReportOvercommittedNode`
+
+#### Scenario: The corrected configuration fits
+- **GIVEN** the corrected default workloads
+- **WHEN** the capacity guard runs
+- **THEN** every node's workloads plus its reserve fit its capacity, and so does the cluster total
+- Test: `TestE2EDefaultWorkloadsFitNodeCPUAfterPlatformReserve`
