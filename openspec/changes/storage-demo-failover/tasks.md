@@ -69,7 +69,7 @@ Rules for every test:
     and the 10-hex IDs removed: identical except a shutdown line "controller runner exited with error ... context
     canceled" that also appears in the base in 1 of 6 runs (scratchpad m329/base-run1.txt, new-run1.txt).
     `go build ./cmd/cca/`, gofmt and golangci-lint (0 issues) pass.
-- [ ] 1.2 In-package tests in `cmd/cca/command_run_storage_demo_test.go`, one per spec scenario, with shortened
+- [x] 1.2 In-package tests in `cmd/cca/command_run_storage_demo_test.go`, one per spec scenario, with shortened
   timings (grace about 1 s, lease about 2 s, heartbeat about 200 ms, resync about 1 s, poll 100 ms):
   `TestStorageDemoCompletesVolumeFailover`, `TestStorageDemoRegistersOnlyItsOwnNodes`,
   `TestStorageDemoFailsWhenPostgresNeverRuns`, `TestStorageDemoFailsWhenFailoverDoesNotComplete`,
@@ -77,10 +77,25 @@ Rules for every test:
   (no build error) and the first failing assertion, or passes and why (the interrupt test may pass on the base;
   then it is a guard, recorded as such). Verify: `go test ./cmd/cca/ -run TestStorageDemo -count=1 -v` output
   saved, path recorded.
-- [ ] 1.3 Binary test `TestStorageDemoCommandShowsVolumeFailover` in `cmd/cca/command_demo_storage_test.go`
+  - Run on the 1.1 commit f615b6d0 (tests untracked, `go test ./cmd/cca/ -run 'TestStorageDemo(Completes|Registers|
+    FailsWhen|Interrupted)' -count=1 -v`), output: /tmp/claude-1000/s/706682706998/scratchpad/m329/tests-1.2-on-1.1.txt
+    - `TestStorageDemoCompletesVolumeFailover`: FAILS, 2.22 s, command_run_storage_demo_test.go:113 `no "Failover
+      complete" line in the output` (the base kills the node and returns, nothing waits for the failover).
+    - `TestStorageDemoRegistersOnlyItsOwnNodes`: PASSES on the base, a guard. With M330 the held instances no
+      longer count as demand, so the simulated autoscaler adds no node on this cluster, which fits. D1 still stands
+      (design.md D1); the test pins the requirement. The failing-capacity test below runs on nodes too small for postgres.
+    - `TestStorageDemoFailsWhenPostgresNeverRuns`: FAILS, 2.02 s, :212 `exit code 0, want 1`.
+    - `TestStorageDemoFailsWhenFailoverDoesNotComplete`: FAILS, 120 s (the base then runs its status loop until the
+      test's 2 min context ends), :237 `exit code 0, want 1`.
+    - `TestStorageDemoInterruptedBeforeFailoverReportsNeither`: PASSES on the base, a guard (the interrupted base
+      prints neither line and exits 0).
+- [x] 1.3 Binary test `TestStorageDemoCommandShowsVolumeFailover` in `cmd/cca/command_demo_storage_test.go`
   (`package main_test`, uses `ccaBinaryPath`, skipped with `-short`): waits for the completion line within the sum
   of the shipped deadlines plus a margin, sends SIGINT, expects exit 0. Record it failing on the base: the process
   exits by itself after "Could not determine …" without the completion line. Verify: the saved `-v` output.
+  - On the 1.1 commit f615b6d0: FAILS in 2.02 s, command_demo_storage_test.go:81 `the demo ended without a
+    "Failover complete" line`, the process printed "Could not determine which node runs postgres. Exiting." and
+    exited by itself. Output: /tmp/claude-1000/s/706682706998/scratchpad/m329/test-1.3-on-1.1.txt
 
 ## 2. Implementation (lead-developer)
 
