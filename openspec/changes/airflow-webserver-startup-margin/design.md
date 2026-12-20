@@ -151,6 +151,64 @@
   already on master. Recommendation: one run, cited by both milestones, then M317's closing run. Otherwise M336's run
   is followed by a separate M335 run.
 
+### Recorded decisions (2026-12-20, the user, approving implementation)
+
+The user's words: "Approve M336 for implementation, including the deploy-cluster contention test. Approve D4: one full
+Deploy Testbed run can close both M336 and M335." "Implementation and testing are approved. Push and release are not
+yet authorized."
+
+- **D1 is decided, not left to the measurement rule.**
+  - "Set Airflow webserver CPU to 1000m. Keep `web_server_master_timeout` at 120 seconds, explicitly configured.
+    Measure the longer-timeout-on-500m configuration only as a baseline, not as the accepted fix."
+  - So candidates (b) and (c) are not measured. If 1000m / 120 s fails the contention check, the work stops and
+    returns to the user.
+  - Also required: "The resource-budget checks must continue to verify that this configuration fits the actual
+    deployment, including required platform overhead."
+    - The main session found that no such check exists today, and that placement reserves no CPU for the
+      platform: `DetectNodeCapacity` offers NumCPU × 1000m (agent/capacity.go:41) and reserves only memory.
+    - Measured on the kept cluster (read-only, 2026-12-20, average since the deploy started about 80 min earlier):
+      - ctrl: etcd 414m, agent 130m, containerd 35m, cca server 8m, about 590m in total;
+      - worker-1: agent 144m, containerd 34m.
+    - This is open with the user. Tasks 3.3 and 3.4 wait for the answer.
+- **D2, additional requirements, quoted:**
+  - "Three webserver startup attempts."
+  - "CPU idle at or below 25% during the test."
+  - "Workers available within 60 seconds of master startup on each attempt."
+  - "No process exit and a ready endpoint after each start."
+  - "Failure logs and CPU measurements retained for all attempts."
+  - "Keep the test load bounded and ensure it is cleaned up even after failure or interruption."
+  - "Don't restart unrelated workloads."
+  - Document the limitation: "VM-level contention is not equivalent to physical-host CPU steal. Passing this test
+    demonstrates guest-level contention tolerance, not reproduction of the original host-level contention exactly."
+  - In practice:
+    - The check saves, for every start, the webserver logs (`cca logs`, plus `--previous` after an exit), the idle
+      samples and the measured times into an output directory, whether the start passed or failed.
+    - The load has a hard time limit of its own, as well as the trap.
+    - Only `cca rollout restart webserver` is used.
+- **D3:** approved as written: Airflow's own timeout, sequential attempts and the agent's restart back-off. M335's
+  720 s deadline stays, and "Reject future workload configurations whose complete calculated startup budget exceeds
+  it."
+- **D4: one full run closes both M336 and M335.** "It must:
+  - Run all check groups and replay cases.
+  - Verify Airflow's webserver becomes ready.
+  - Pass M335's endpoint-readiness wait and VIP checks.
+  - Pass within the 720-second deadline.
+  - Use the corrected workload configuration.
+
+  Do not count a partial run or a run using the old Airflow configuration as closing evidence."
+
+  The run uses the default workload set. WordPress is not included: "The optional WordPress configuration's 6450m
+  demand against 6000m capacity remains a separate issue. Do not silently include it in this closing run".
+- **Sequence:**
+  1. Implement.
+  2. The contention check.
+  3. Independent verification of the implementation and the budget calculations.
+  4. One full closing run.
+  5. Close both milestones.
+  6. M317's full closing run.
+
+  M337 stays separate.
+
 ## Failure cases
 
 | Case | What happens |

@@ -36,8 +36,17 @@ Rules:
   - Evidence (main session, 2026-12-20): the link and status are in the M336 header and the Phase 336 closing line,
     and the index row says "proposal in review, not approved for implementation". `openspec validate
     airflow-webserver-startup-margin --strict` → "Change 'airflow-webserver-startup-margin' is valid".
-- [ ] 0.2 The user approves the proposal, specs and design (D1–D4), including the contention check's restarts and
+- [x] 0.2 The user approves the proposal, specs and design (D1–D4), including the contention check's restarts and
   CPU load on the deploy cluster (D2), and answers D4's open question. Record the date and the user's words here.
+  - Evidence (2026-12-20), the user: "Approve M336 for implementation, including the deploy-cluster contention test.
+    Approve D4: one full Deploy Testbed run can close both M336 and M335." "Implementation and testing are approved.
+    Push and release are not yet authorized."
+  - D1 is fixed at 1000m with an explicit 120 s timeout, and D2 has additional requirements. Both are quoted in
+    design.md, "Recorded decisions".
+- [ ] 0.3 Open with the user: the requirement that "the resource-budget checks must continue to verify that this
+  configuration fits the actual deployment, including required platform overhead". No such check exists today, and
+  placement reserves no CPU for the platform (design.md, "Recorded decisions"). Record the answer here. Task 3.3
+  depends on it.
 
 ## 1. Tests first (lead-developer)
 
@@ -69,9 +78,12 @@ Rules:
   returned to the user before continuing.
 - [ ] 2.2 Timeout-alone baseline (design D1 d): 500m with timeout 240 s, applied through the workload file on the
   test cluster only, not committed. Record the result and why it does not meet the requirement.
-- [ ] 2.3 Candidates in D1's order: (b) 750m / 120 s, then (a) 1000m / 120 s, then (c) only if needed. Record each
-  run. Pick by D1's rule and record the choice with its measurements, and the measured pre-start time at the chosen
-  CPU (which confirms or corrects D3's 60 s allowance). If no candidate passes, stop and return to the user.
+- [ ] 2.3 The decided configuration, 1000m with 120 s (user decision 2026-12-20). Candidates (b) and (c) are not
+  measured.
+  - Record the three starts and the measured pre-start time at 1000m. That pre-start time confirms or corrects D3's
+    60 s allowance.
+  - If it fails, stop and return to the user.
+  - Every attempt's logs and CPU samples are kept in the check's output directory and named here (D2).
 
 ## 3. The fix (lead-developer)
 
@@ -82,6 +94,8 @@ Rules:
 - [ ] 3.2 design/TESTING.md: describe the contention check, when to run it (any change to the Airflow workload's
   CPU, workers or timeouts) and its pass rule.
   - Verify: the section exists and names the script and the 25% / half-timeout thresholds.
+
+- [ ] 3.3 The platform-overhead capacity check, as the user decides in 0.3. Not started before that answer.
 
 ## 4. Main-session verification
 
@@ -98,9 +112,15 @@ Rules:
 - [ ] 5.3 Independent review: `code-reviewer` for correctness, then the patterns review against
   design/Anti-pattern.md and its data-structures and algorithms references. Record each finding as fixed or
   rejected.
-- [ ] 5.4 A full Deploy Testbed run (the user dispatches): the webserver's endpoint is ready inside 720 s and every
-  VIP check passes. Record the run ID, the summary's "full run" line and the webserver's ready time. Per D4's answer,
-  this run is also M335's attempt-2 closing run.
+- [ ] 5.4 One full Deploy Testbed run closes both M336 and M335 (user decision 2026-12-20). The user dispatches it.
+  It must:
+  - run every check group and replay case, with the default workloads and without WordPress;
+  - use the corrected Airflow configuration;
+  - show the webserver ready;
+  - pass M335's endpoint-readiness wait and VIP checks within 720 s.
+
+  Record the run ID, the summary's "full run" line, the commit, and the webserver's ready time. A partial run, or a
+  run with the old Airflow configuration, does not count.
 
 ## Workflow follow-up
 
