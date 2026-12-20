@@ -193,7 +193,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M332 — `cca events` and the Benchmark Commands Ignore Unknown Flags | 332 | Bug fix (filed 2026-12-20 from M227): `cca events`, `cca benchmark` and the data-plane benchmark ignored a flag they did not know, or one given without its value, so a mistyped filter ran the command unfiltered. They now exit 1 and name the flag, as `cca server`, `cca agent` and `cca init` have since M227. | 0S | open, no checklist items |
 | M333 — Root Key Rotation Is Not in the Cluster Test | 333 | Tests (filed 2026-12-20 from M178): the cluster test rotates the root key on its control plane, as `rotate-root-key.yml` does, and checks that every secret is still readable and running services keep their secrets. The HA variant stays in the dedicated HA sessions. | 0S | open, no checklist items |
 | M334 — Guide: Dev, QA, Staging and Prod Environments | 334 | Docs (requested 2026-12-20): a guide to running several environments with CCattler: a recommended layout after a short comparison with Kubernetes, Nomad and Consul, one configuration with a `.ccv` values file per environment, a `cca context` per cluster, `--dry-run` before apply, secrets per environment and promotion from staging to prod. Every command in it is run on the docs test host. | 0S | open, no checklist items |
-| M335 — VIP Checks Start Before All Service Endpoints Are Ready | 335 | Testbed bug (found 2026-12-20 in M317's closing run): the cluster test began its VIP reachability checks as soon as one instance was running, so a slow-starting service (the Airflow webserver) failed before its endpoint was ready. The checks now wait, within a bounded deadline, until every tested service has a ready endpoint, then probe every VIP from every required node, and fail explicitly when an endpoint never becomes ready or a VIP stays unreachable; regression tests cover both. | 0S | open, no checklist items |
+| M335 — VIP Checks Start Before All Service Endpoints Are Ready | 335 | Testbed bug (found 2026-12-20 in M317's closing run): the cluster test began its VIP reachability checks as soon as one instance was running, so a slow-starting service (the Airflow webserver) failed before its endpoint was ready. The checks now wait, within a bounded deadline, until every tested service has a ready endpoint, then probe every VIP from every required node, and fail explicitly when an endpoint never becomes ready or a VIP stays unreachable; regression tests cover both. | 0S | OpenSpec change open, 2/18 tasks done |
 
 ### Future (unscheduled)
 
@@ -2187,7 +2187,7 @@ To be proposed as an OpenSpec change.
 
 ### M335 — VIP Checks Start Before All Service Endpoints Are Ready
 
-**Tier:** 0S · **Status:** open, no checklist items
+**Tier:** 0S · **Status:** OpenSpec change open, approved for implementation 2026-12-20, 2/18 tasks done · **Change:** [vip-checks-wait-for-ready-endpoints](openspec/changes/vip-checks-wait-for-ready-endpoints/)
 
 #### Phase 335 — VIP Checks Start Before All Service Endpoints Are Ready (M335, testbed bug)
 
@@ -2213,7 +2213,9 @@ whose VIP check reached every service. Evidence and classification: M317's tasks
   Check actual endpoint readiness rather than adding a fixed sleep.
 
 User decision 2026-12-20 ("Approve filing M335 and placing it immediately ahead of M317's closing run in the Work
-order"): its own milestone, separate from M317. To be proposed as an OpenSpec change.
+order"): its own milestone, separate from M317. Proposed on 2026-12-20 as OpenSpec change
+[vip-checks-wait-for-ready-endpoints](openspec/changes/vip-checks-wait-for-ready-endpoints/) (user: "Approval is for
+the OpenSpec proposal only, not implementation, pushing or release").
 
 ## Unscheduled work
 

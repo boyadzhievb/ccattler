@@ -1,0 +1,163 @@
+# Tasks
+
+Milestone M335. The motivation is in proposal.md.
+
+- **Requirements:** specs/deploy-test-runs/spec.md.
+- **Decisions:** design.md D1–D5.
+- **Base commit:** the commit that adds this change.
+- **Evidence:** each ticked task records its evidence under its checkbox: the command and its result, a commit, or a
+  run ID.
+
+Who does what (CLAUDE.md):
+
+- **The `lead-developer` subagent** (Sonnet, effort medium) implements groups 1–3 with `openspec-apply-change`.
+- **The main session** writes the records (group 0), verifies after each hand-back (group 4), runs the closing checks
+  (group 5), and handles the reviews.
+- **The user** pushes and dispatches the Deploy Testbed run.
+
+Rules for every test:
+
+- **Readiness comes only from `endpoints[]`.** The fake status carries `services[]`, `networking[]`, `endpoints[]`
+  and `instances[]` in the shape `api/status.go` produces. No case decides readiness from instance fields (D1).
+- **No sleeps in the self-test.** The self-test overrides the deadline and the poll interval after sourcing. A case
+  advances the fake status by poll number, not by elapsed time.
+- **No rerun until green:** a check that fails and then passes without a code change is recorded as a test bug.
+
+## 0. Records (main session, before apply)
+
+- [x] 0.1 milestones.md, Phase 335: link `openspec/changes/vip-checks-wait-for-ready-endpoints/` and set the status
+  to "proposal in review, not approved for implementation".
+  - Verify: `grep -n "vip-checks-wait-for-ready-endpoints" milestones.md` finds the link, and
+    `openspec validate vip-checks-wait-for-ready-endpoints --strict` passes.
+  - Evidence (main session, 2026-12-20): the link and status are in the M335 header and the Phase 335 closing line.
+    The index row says "OpenSpec change open, 1/18 tasks done". `openspec validate
+    vip-checks-wait-for-ready-endpoints --strict` → "Change 'vip-checks-wait-for-ready-endpoints' is valid".
+- [x] 0.2 The user approves the proposal, specs and design (D1–D5) for implementation, including D2's scale-to-zero
+  exemption. Record the date and the user's words here.
+  - User decision 2026-12-20: "Approved: M335 is cleared for implementation. Commit the proposal and milestone update
+    locally. D2 is also approved, with one important qualification." "M335 implementation is authorized. Nothing is
+    authorized for push or release yet."
+  - D2 qualification, quoted: "Do not wait for a ready endpoint when its effective desired replica count is exactly
+    zero." "Do not classify it as ready; classify endpoint readiness as not applicable for this service." "Continue
+    probing its VIP using the existing check and pass/fail behavior." "Make the diagnostic explicit that endpoint
+    waiting was skipped because the desired count was zero." "Zero observed replicas when desired replicas are
+    greater than zero is a failure condition. The latter must still wait until the deadline and report an
+    endpoint-readiness timeout." "The scaled-to-zero regression test must verify both that the readiness wait is
+    skipped and that the VIP probe still executes." Folded into design.md D2 and the spec's scaled-to-zero and
+    never-ready scenarios before apply.
+  - Also approved: `/api/status` endpoint readiness as the condition; every service checked; 5 s polls, 720 s
+    deadline; the two failures kept separate, each non-zero; the six regression scenarios; the budget test with the
+    shipped timings, "enforcing that margin as workloads evolve". Historical figures for 50630246295 stay 9 services,
+    52 passing lines (25 VIP, 27 DNS).
+  - Approved sequence: commit locally; implement test-first; independent verification; correctness and patterns
+    reviews; M335's full Deploy Testbed closing run; only after M335 closes, M317's repeated full closing run.
+
+## 1. Tests first, recorded failing (lead-developer)
+
+- [ ] 1.1 Extend the fake status so each case can serve a different status JSON on each poll.
+  - A fake `fetch_cluster_status` returns the JSON of poll N, and returns the last one when N is past the end. It
+    counts its calls in a file, because each call runs in a subshell.
+  - Add the `services[]`, `endpoints[]` and `instances[]` fields to `write_status_file`, keeping its existing output
+    for M317's cases.
+  - Verify: M317's existing cases still pass unchanged
+    (`bash test/e2e/service_loops_selftest.sh` reports them all PASS).
+- [ ] 1.2 Add the self-test cases named in the spec.
+  - The cases: `endpoint-delayed`, `endpoint-wrong-port`, `vip-allocated-late`, `scaled-to-zero-not-awaited`,
+    `endpoint-never-ready` and `vip-unreachable-after-ready`.
+  - Each case runs Step 5.6's wait followed by `check_vip_reachability_and_dns`, the way cluster_test.sh calls them.
+  - Each asserts the exit status, the expected log lines, and from the call log the poll on which the first `nc`
+    call was made.
+  - `endpoint-never-ready` (desired 1, no running instance) asserts that no `nc` call was made and that no
+    "unreachable" line appears.
+  - `scaled-to-zero-not-awaited` asserts the "endpoint waiting skipped, desired count 0" line, no ready line for that
+    service, the first `nc` call on the first poll, and an `nc` call for that service's VIP from every agent node.
+  - `vip-unreachable-after-ready` asserts that the "endpoint was ready" message names the service and the node, and
+    that no timeout line appears.
+  - Verify: on the base commit every new case FAILs and every M317 case still PASSes. Record the output, trimmed to
+    the case lines, here.
+- [ ] 1.3 Add `TestE2EEndpointReadyDeadlineCoversWorkloadProbes` in `integration/`.
+  - It parses every `test/e2e/workloads/*.cca`, using `lang.RenderTemplate` and the parser as
+    `TestParseAllWorkloadAndExampleFiles` does.
+  - It computes each service's worst case to readiness by the formula in design.md D4.
+  - It reads `ENDPOINT_READY_DEADLINE_SECONDS` from `test/e2e/service_checks.sh`.
+  - It fails with the service's name and its budget when the budget exceeds the deadline, and also when the constant
+    is missing.
+  - Verify: `go test ./integration/ -run TestE2EEndpointReadyDeadlineCoversWorkloadProbes` fails on the base with
+    "constant missing". Record the output here.
+- [ ] 1.4 Commit the tests alone as the first commit, after running gofmt and golangci-lint on the new Go file.
+  Record the commit here.
+
+## 2. Readiness wait (lead-developer)
+
+- [ ] 2.1 In `test/e2e/service_checks.sh`, add `ENDPOINT_READY_DEADLINE_SECONDS=720`, `ENDPOINT_READY_POLL_SECONDS=5`
+  and `wait_for_ready_service_endpoints`, following design.md D2–D5.
+  - Tested services come from `.services[]` with `ports`, and a service with `desired == 0` is exempt.
+  - Readiness requires a networking entry and an endpoint on its VIP port.
+  - Each poll fetches once and logs every service the first time it is ready.
+  - On success the function prints the last status JSON.
+  - On timeout it calls `fail` naming each service that is not ready, with its desired and running counts and its
+    instances' state, startup, readiness and status_reason.
+  - A failed fetch is logged and polling continues.
+  - Name `fetch_cluster_status` in the file header as a caller dependency.
+  - Keep the function within 80 lines and comment it, per the CLAUDE.md style rules.
+  - Verify: the cases `endpoint-delayed`, `endpoint-wrong-port`, `vip-allocated-late`, `scaled-to-zero-not-awaited`
+    and `endpoint-never-ready` PASS.
+- [ ] 2.2 In `test/e2e/cluster_test.sh`, replace Step 5.6's `ENDPOINT_COUNT` loop with a call to the wait, and set
+  `NET_JSON` from its output. Keep the `VIP/networking entries` log line.
+  - Verify: `bash -n test/e2e/cluster_test.sh` passes; `grep -n ENDPOINT_COUNT test/e2e/cluster_test.sh` finds
+    nothing; shellcheck at the repository's settings reports no new warnings.
+
+## 3. VIP failure after readiness, and docs (lead-developer)
+
+- [ ] 3.1 Change Step 5.7's final failure in `check_vip_reachability_and_dns` to name every failing service and node
+  pair: "VIP unreachable although its endpoint was ready: …". Keep the per-node lines, the 3 attempts and the pause
+  unchanged.
+  - Verify: `vip-unreachable-after-ready` PASSes, as do M317's `last-vip-unreachable` case and every other case
+    (update that case's expected final line only, recording the reason here).
+- [ ] 3.2 Update design/TESTING.md:
+  - the VIP step's description: it waits for ready endpoints, with the deadline and the two failures;
+  - the self-test line;
+  - the budget test.
+  - Verify: `go test ./integration/ -run TestDocCrossCheck` passes.
+- [ ] 3.3 Commit the implementation as the second commit, after lint, and record it here.
+  - Verify: `bash test/e2e/service_loops_selftest.sh` shows every case PASS;
+    `go test ./integration/ -run 'TestE2EServiceLoopsReachEveryService|TestE2EEndpointReadyDeadlineCoversWorkloadProbes'`
+    passes.
+
+## 4. Main-session verification (main session, after each hand-back)
+
+- [ ] 4.1 Run the self-test, both Go tests, `go test ./integration/ -run TestDocCrossCheck`, gofmt, golangci-lint and
+  shellcheck. Record the commands and results.
+- [ ] 4.2 Check out the tests-only commit and confirm that every new case and the budget test fail there. Record the
+  output.
+- [ ] 4.3 Read the implementation against every requirement and scenario in the spec, and against D1–D5. Look for
+  reachable cases the tests miss, among them:
+  - a service that is in `networking[]` but not in `services[]`;
+  - an empty status;
+  - a multi-port service;
+  - the deadline passing in the middle of a poll.
+
+  Record each finding as fixed or rejected, with one line of reasoning.
+
+## 5. Closing (main session and user)
+
+- [ ] 5.1 Push CI on the fix commit: Test (which runs both Go tests), CodeQL, Trivy, Pages. Record the run IDs and
+  results.
+- [ ] 5.2 Push E2E run (whoami, wordpress) on the fix commit. Its log shows a readiness line for every service before
+  the first VIP line, and every VIP reachable from every agent node. Record the run ID and the lines.
+- [ ] 5.3 Independent review per CLAUDE.md:
+  - `code-reviewer` on Opus, effort high, for correctness, including its Codex adversarial review;
+  - a separate `code-reviewer` patterns review of the diff against design/Anti-pattern.md and its references, naming
+    the data-structures and algorithms checklist.
+
+  Record every finding as fixed or rejected, and stop for the user's go after each round (at most 2 rounds).
+- [ ] 5.4 M335's closing full Deploy Testbed run on the final commit (default workloads including Airflow, no check
+  group skipped, every replay case). Its job summary says `full run`. Record the run ID, the readiness lines (with
+  `webserver`), and the VIP lines from every agent node (check `deploy-run:vip-after-ready-endpoints`).
+
+## Workflow follow-up
+
+- After 5.4 passes, M317's full closing Deploy Testbed run is repeated as M317 task 5.4 (user decision 2026-12-20).
+  The two milestones stay separate.
+- Release and archive only with the user's approval, through `scripts/release.sh`; sync this change's specs into
+  `openspec/specs/deploy-test-runs/`.
