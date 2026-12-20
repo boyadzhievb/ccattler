@@ -358,6 +358,14 @@ Rules for every test:
         (parser.go:463, probes.go:35). The deadline holds now; the guarantee for future edits does not.
       - The fix adds a term D4 does not list, (success threshold − 1) × period for each probe, so it needs the user's
         decision. This was the last review round allowed.
+  - Rework round 3 (lead-developer, 2026-12-20):
+    - P2 fixed in `worstCaseTimeToReady` (integration/endpoint_ready_deadline_test.go): each probe adds
+      (success threshold - 1) x its period (`consecutiveSuccessWait`; unset 0 counts as `defaultSuccessThreshold` 1).
+    - New cases: readiness threshold 6 gives 750 s; startup threshold 3 gives 720 s; both give 770 s; thresholds 0 and 1
+      keep 700 s. `TestDeadlineViolationsFlagOversizedSuccessThreshold`: readiness 6 gives one violation naming 12m30s,
+      startup 4 gives one naming 12m10s, startup 3 (720 s) fits. These FAILED on 89bed880 (11m40s vs want 12m30s etc.).
+    - Real workloads: 15 files and 25 services before and after, the webserver still 11m40s (700 s); no workload sets
+      a success_threshold above 1. Deadline 720 and poll 5 unchanged. gofmt clean, golangci-lint 0 issues.
 - [ ] 5.4 M335's closing full Deploy Testbed run on the final commit (default workloads including Airflow, no check
   group skipped, every replay case). Its job summary says `full run`. Record the run ID, the readiness lines (with
   `webserver`), and the VIP lines from every agent node (check `deploy-run:vip-after-ready-endpoints`).
