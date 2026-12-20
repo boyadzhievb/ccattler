@@ -268,11 +268,22 @@ Rules for every test:
 
 ## 5. Closing (main session and user)
 
-- [ ] 5.1 Push CI on the fix commit: Test (which runs both Go tests), CodeQL, Trivy, Pages. Record the run IDs and
+- [x] 5.1 Push CI on the fix commit: Test (which runs both Go tests), CodeQL, Trivy, Pages. Record the run IDs and
   results.
-- [ ] 5.2 Push E2E run (whoami, wordpress) on the fix commit. Its log shows a readiness line for every service before
+  - All four passed on 6e067fc6, pushed 2026-12-20: Test 50639212839, CodeQL 50639212847, Trivy 50639212910,
+    Pages 50639212873.
+- [x] 5.2 Push E2E run (whoami, wordpress) on the fix commit. Its log shows a readiness line for every service before
   the first VIP line, and every VIP reachable from every agent node. Record the run ID and the lines.
-- [ ] 5.3 Independent review per CLAUDE.md:
+  - E2E Cluster Test 50639212863 on 6e067fc6 passed ("All checks passed", "TEST PASSED", stability 7/7).
+  - Readiness came first, at 16:49:19: "Endpoint ready: mariadb (VIP port 3306)", "nginx (VIP port 80)", "whoami
+    (VIP port 80)", "wordpress (VIP port 80)". No line was skipped: no service has a desired count of 0.
+  - The only earlier VIP line is the data-plane rule check ("Validating VIP data plane", 16:49:18). It reads nftables
+    rules and probes no VIP.
+  - From 16:49:25 to 16:49:35 there are 8 lines of the form "VIP <ip>:<port> (<svc>) reachable from <node>": 4
+    services × cca-lan-worker-1 and cca-lan-worker-2. Then "All VIPs reachable from all nodes". No VIP was
+    unreachable.
+  - Log in the session scratchpad: m335-verify3/e2e-50639212863.log.
+- [x] 5.3 Independent review per CLAUDE.md:
   - `code-reviewer` on Opus, effort high, for correctness, including its Codex adversarial review;
   - a separate `code-reviewer` patterns review of the diff against design/Anti-pattern.md and its references, naming
     the data-structures and algorithms checklist.
