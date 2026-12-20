@@ -27,3 +27,15 @@ func TestE2EVolumeRecreationDecisionLogic(testContext *testing.T) {
 	testContext.Parallel()
 	runShellSelfTest(testContext, volumeRecreationSelfTestPath)
 }
+
+// airflowDagLoadSelfTestPath is the DAG-load check's judgement self-test, relative to the project root.
+const airflowDagLoadSelfTestPath = "test/e2e/airflow_dag_load_selftest.sh"
+
+// TestE2EAirflowDagLoadJudgementReadsTheEvidence runs the self-test of the DAG-load
+// check's judgement (M341): a clean load passes; an OOM kill with every run
+// successful, a failed run, a load below the declared concurrency and a cleanup
+// left over each fail, cleanup first.
+func TestE2EAirflowDagLoadJudgementReadsTheEvidence(testContext *testing.T) {
+	testContext.Parallel()
+	runShellSelfTest(testContext, airflowDagLoadSelfTestPath)
+}

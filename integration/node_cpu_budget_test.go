@@ -61,6 +61,14 @@ type placedWorkload struct {
 	serviceName   string // serviceName is the service the instance belongs to
 	nodeName      string // nodeName is the node the scheduler placed it on
 	cpuMillicores int64  // cpuMillicores is the service's CPU request
+	memoryMiB     int64  // memoryMiB is the service's memory request, in MiB
+}
+
+// unplacedInstance is one instance the scheduler left without a node, with its requests.
+type unplacedInstance struct {
+	instanceID    string // instanceID is the instance's identity
+	cpuMillicores int64  // cpuMillicores is the service's CPU request
+	memoryMiB     int64  // memoryMiB is the service's memory request, in MiB
 }
 
 // deployNodeBudgets returns the three deploy nodes in fixed order with their budgets.
@@ -155,16 +163,16 @@ func TestNodeCPUBudgetViolationsReportOvercommittedNode(testContext *testing.T) 
 		wantViolations []string // text each violation, in order, must contain
 	}{
 		{"every node within budget", []placedWorkload{
-			{"a-1", "a", "cca-deploy-ctrl", 1400}, {"b-1", "b", "cca-deploy-worker-1", 1800}, {"c-1", "c", "cca-deploy-worker-2", 1800},
+			{"a-1", "a", "cca-deploy-ctrl", 1400, 0}, {"b-1", "b", "cca-deploy-worker-1", 1800, 0}, {"c-1", "c", "cca-deploy-worker-2", 1800, 0},
 		}, nil},
 		{"one node over while the cluster fits", []placedWorkload{
-			{"a-1", "a", "cca-deploy-ctrl", 1500}, {"b-1", "b", "cca-deploy-worker-1", 500}, {"c-1", "c", "cca-deploy-worker-2", 500},
+			{"a-1", "a", "cca-deploy-ctrl", 1500, 0}, {"b-1", "b", "cca-deploy-worker-1", 500, 0}, {"c-1", "c", "cca-deploy-worker-2", 500, 0},
 		}, []string{"node cca-deploy-ctrl: workload requests 1500m + platform reserve 600m = 2100m exceed capacity 2000m (workload budget 1400m); placed: a-1 1500m"}},
 		{"cluster over, every node over", []placedWorkload{
-			{"a-1", "a", "cca-deploy-ctrl", 1500}, {"b-1", "b", "cca-deploy-worker-1", 1900}, {"c-1", "c", "cca-deploy-worker-2", 1900},
+			{"a-1", "a", "cca-deploy-ctrl", 1500, 0}, {"b-1", "b", "cca-deploy-worker-1", 1900, 0}, {"c-1", "c", "cca-deploy-worker-2", 1900, 0},
 		}, []string{"node cca-deploy-ctrl", "node cca-deploy-worker-1", "node cca-deploy-worker-2", "cluster: workload requests 5300m + platform reserves 1000m = 6300m exceed total capacity 6000m"}},
 		{"cluster over with every node at its budget plus surge elsewhere", []placedWorkload{
-			{"a-1", "a", "cca-deploy-ctrl", 1400}, {"b-1", "b", "cca-deploy-worker-1", 1800}, {"c-1", "c", "cca-deploy-worker-2", 1800}, {"d-1", "d", "cca-deploy-worker-2", 1},
+			{"a-1", "a", "cca-deploy-ctrl", 1400, 0}, {"b-1", "b", "cca-deploy-worker-1", 1800, 0}, {"c-1", "c", "cca-deploy-worker-2", 1800, 0}, {"d-1", "d", "cca-deploy-worker-2", 1, 0},
 		}, []string{"node cca-deploy-worker-2", "cluster: workload requests 5001m"}},
 	}
 	for _, testCase := range testCases {
@@ -305,8 +313,8 @@ func placeWithProductionScheduler(testContext *testing.T, facts []store.Fact) []
 }
 
 // collectPlacedWorkloads returns every placed instance with its node and CPU
-// request, sorted by instance ID, and the IDs of instances left unplaced.
-func collectPlacedWorkloads(testContext *testing.T, facts []store.Fact, servicesByName map[string]lang.ServiceDecl) ([]placedWorkload, []string) {
+// and memory request, sorted by instance ID, and the instances left unplaced.
+func collectPlacedWorkloads(testContext *testing.T, facts []store.Fact, servicesByName map[string]lang.ServiceDecl) ([]placedWorkload, []unplacedInstance) {
 	testContext.Helper()
 	serviceOfInstance := make(map[string]string)
 	for _, fact := range store.FactsWithPrefix(sortedFacts(facts), types.ScanObservedInstances) {
@@ -319,24 +327,57 @@ func collectPlacedWorkloads(testContext *testing.T, facts []store.Fact, services
 		nodeOfInstance[strings.TrimPrefix(fact.Key, types.ScanPlacements)] = string(fact.Value)
 	}
 	var placedWorkloads []placedWorkload
-	var unplacedInstances []string
+	var unplacedInstances []unplacedInstance
 	for instanceID, serviceName := range serviceOfInstance {
+		cpuMillicores, memoryMiB := serviceRequests(testContext, servicesByName[serviceName])
 		nodeName, isPlaced := nodeOfInstance[instanceID]
 		if !isPlaced {
-			unplacedInstances = append(unplacedInstances, instanceID)
+			unplacedInstances = append(unplacedInstances, unplacedInstance{instanceID, cpuMillicores, memoryMiB})
 			continue
 		}
-		cpuMillicores, parseError := types.ParseCPUMillicores(servicesByName[serviceName].Resources.CPU)
-		if parseError != nil {
-			testContext.Fatalf("service %s: cpu %q: %v", serviceName, servicesByName[serviceName].Resources.CPU, parseError)
-		}
-		placedWorkloads = append(placedWorkloads, placedWorkload{instanceID, serviceName, nodeName, cpuMillicores})
+		placedWorkloads = append(placedWorkloads, placedWorkload{instanceID, serviceName, nodeName, cpuMillicores, memoryMiB})
 	}
 	sort.Slice(placedWorkloads, func(left, right int) bool {
 		return placedWorkloads[left].instanceID < placedWorkloads[right].instanceID
 	})
-	sort.Strings(unplacedInstances)
+	sort.Slice(unplacedInstances, func(left, right int) bool {
+		return unplacedInstances[left].instanceID < unplacedInstances[right].instanceID
+	})
 	return placedWorkloads, unplacedInstances
+}
+
+// serviceRequests returns a service's CPU request in millicores and memory
+// request in MiB (rounded up, as the scheduler compares them with node capacity).
+func serviceRequests(testContext *testing.T, serviceDecl lang.ServiceDecl) (int64, int64) {
+	testContext.Helper()
+	cpuMillicores, cpuError := types.ParseCPUMillicores(serviceDecl.Resources.CPU)
+	if cpuError != nil {
+		testContext.Fatalf("service %s: cpu %q: %v", serviceDecl.Name, serviceDecl.Resources.CPU, cpuError)
+	}
+	memoryBytes, memoryError := types.ParseMemoryBytes(serviceDecl.Resources.Memory)
+	if memoryError != nil {
+		testContext.Fatalf("service %s: memory %q: %v", serviceDecl.Name, serviceDecl.Resources.Memory, memoryError)
+	}
+	return cpuMillicores, types.MemoryBytesToMiBRoundedUp(memoryBytes)
+}
+
+// describeUnplacedInstance explains why an instance has no node: its CPU and
+// memory requests, and each node's free CPU (workload budget) and free memory
+// (advertised memory) after the instances placed there.
+func describeUnplacedInstance(unplaced unplacedInstance, budgets []nodeCPUBudget, placedWorkloads []placedWorkload) string {
+	requestsByNode := make(map[string][2]int64)
+	for _, workload := range placedWorkloads {
+		nodeRequests := requestsByNode[workload.nodeName]
+		requestsByNode[workload.nodeName] = [2]int64{nodeRequests[0] + workload.cpuMillicores, nodeRequests[1] + workload.memoryMiB}
+	}
+	freeDescriptions := make([]string, 0, len(budgets))
+	for _, budget := range budgets {
+		nodeRequests := requestsByNode[budget.nodeName]
+		freeDescriptions = append(freeDescriptions, fmt.Sprintf("%s %dm / %d MiB", budget.nodeName,
+			budget.workloadBudget-nodeRequests[0], deployNodeMemoryMiB-nodeRequests[1]))
+	}
+	return fmt.Sprintf("instance %s was not placed by the scheduler: requests %dm CPU, %d MiB memory; free CPU / memory per node after placed instances: %s",
+		unplaced.instanceID, unplaced.cpuMillicores, unplaced.memoryMiB, strings.Join(freeDescriptions, ", "))
 }
 
 // rolloutSurgeInstanceCount returns how many extra instances a rollout of the
@@ -379,9 +420,30 @@ func expectedPlacementViolations(testContext *testing.T, cpuOverrides map[string
 	testContext.Logf("rollout of %q: %s", surgeService, summarizeNodeRequests(deployNodeBudgets(), placedWorkloads))
 	var violations []string
 	for _, unplacedInstance := range unplacedInstances {
-		violations = append(violations, fmt.Sprintf("instance %s was not placed by the scheduler", unplacedInstance))
+		violations = append(violations, describeUnplacedInstance(unplacedInstance, deployNodeBudgets(), placedWorkloads))
 	}
 	return append(violations, nodeCPUBudgetViolations(deployNodeBudgets(), placedWorkloads)...)
+}
+
+// TestNodeMemoryShortfallReportsFreeMemoryPerNode checks the message for an
+// instance no node has memory for: its requests and every node's free CPU and memory.
+func TestNodeMemoryShortfallReportsFreeMemoryPerNode(testContext *testing.T) {
+	testContext.Parallel()
+	placed := []placedWorkload{
+		{"a-1", "a", "cca-deploy-ctrl", 400, 2000},
+		{"b-1", "b", "cca-deploy-worker-1", 1000, 1500},
+		{"b-2", "b", "cca-deploy-worker-1", 500, 1000},
+	}
+	message := describeUnplacedInstance(unplacedInstance{"worker-surge-1", 1000, 2560}, deployNodeBudgets(), placed)
+	wantTexts := []string{
+		"instance worker-surge-1 was not placed", "requests 1000m CPU, 2560 MiB memory",
+		"cca-deploy-ctrl 1000m / 1142 MiB", "cca-deploy-worker-1 300m / 642 MiB", "cca-deploy-worker-2 1800m / 3142 MiB",
+	}
+	for _, wantText := range wantTexts {
+		if !strings.Contains(message, wantText) {
+			testContext.Errorf("message %q does not contain %q", message, wantText)
+		}
+	}
 }
 
 // TestE2EDefaultWorkloadsFitNodeCPUAfterPlatformReserve places the default

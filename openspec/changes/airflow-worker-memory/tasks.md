@@ -45,7 +45,7 @@ Rules:
 
 ## 1. Tests first, recorded failing (lead-developer)
 
-- [ ] 1.1 `integration/airflow_worker_memory_test.go`:
+- [x] 1.1 `integration/airflow_worker_memory_test.go`:
   - `TestAirflowWorkerMemoryShortfallReportsRequiredMemory`, the arithmetic boundary: exact m(c) passes, one MiB
     less fails, the message names service, concurrency, limit and required memory;
   - `TestE2EAirflowWorkerMemoryCoversDeclaredConcurrency`, with B and T as provisional named constants from the 2.5
@@ -54,13 +54,38 @@ Rules:
   Verify: `go test ./integration/ -run 'AirflowWorkerMemory' -count=1`. The E2E test fails on the committed
   1536Mi / 4, and fails naming the setting when the concurrency line is removed from a temporary copy. Record both
   outputs.
-- [ ] 1.2 `TestNodeMemoryShortfallReportsFreeMemoryPerNode`, and the guard's memory reporting expectations in
+  - Evidence (lead-developer, 2026-12-20, not committed): `go test ./integration/ -run 'AirflowWorkerMemory' -count=1
+    -v` (full output `/tmp/claude-1000/s/115174800497/scratchpad/t11.txt`):
+    `TestE2EAirflowWorkerMemoryCoversDeclaredConcurrency` FAIL: "service worker: memory limit 1536 MiB is below the
+    2432 MiB required for AIRFLOW__CELERY__WORKER_CONCURRENCY 4 (1.25 x (762 + 4 x 286) MiB, rounded up to 128 MiB)".
+    `TestAirflowWorkerMemoryShortfallReportsRequiredMemory` PASS (m(1)=1408, m(4)=2432, m(8)=3840; exact passes, one MiB
+    less fails). Missing concurrency: `TestAirflowWorkerMemoryMissingConcurrencyNamesSetting` PASS: a temporary copy
+    without the concurrency line gives "service worker does not declare AIRFLOW__CELERY__WORKER_CONCURRENCY".
+    B = 762 MiB and T = 286 MiB are provisional named constants (comments say so; task 3.1 replaces them).
+- [x] 1.2 `TestNodeMemoryShortfallReportsFreeMemoryPerNode`, and the guard's memory reporting expectations in
   `integration/node_cpu_budget_test.go` (D4). Record the committed workloads' violation list as the base list.
   Verify: `go test ./integration/ -run 'NodeMemoryShortfall|DefaultWorkloadsFit' -count=1 -v`. The unit test fails
   before the reporting exists. The guard names `worker-surge-1` with its memory request and each node's free memory.
-- [ ] 1.3 `test/e2e/airflow_dag_load_selftest.sh` and its Go wrapper. The recorded-sample cases are the spec's
+  - Evidence (lead-developer, 2026-12-20, not committed): `placedWorkload` gained `memoryMiB`; unplaced instances are
+    `unplacedInstance` values described by `describeUnplacedInstance`. The unit test did not compile before the
+    reporting existed (`describeUnplacedInstance` undefined); it passes now. `go test ./integration/ -run
+    'NodeMemoryShortfall|DefaultWorkloadsFit' -count=1 -v` (full output `.../scratchpad/t12.txt`), guard still red on
+    M336's CPU rules. **Base list (committed workloads), 3 violations:**
+    1. `[rollout of "scheduler"]` scheduler-surge-1 not placed: 500m CPU, 1536 MiB; free per node: ctrl 100m / 902 MiB,
+       worker-1 350m / 1222 MiB, worker-2 100m / 454 MiB.
+    2. `[rollout of "webserver"]` node cca-deploy-worker-1: requests 1950m + reserve 200m exceed 2000m (CPU, M336).
+    3. `[rollout of "worker"]` worker-surge-1 not placed: 1000m CPU, 1536 MiB; free per node: ctrl 100m / 902 MiB,
+       worker-1 350m / 1222 MiB, worker-2 100m / 454 MiB.
+    The steady state reports no violation. The 1000m-webserver variant stays red as before.
+- [x] 1.3 `test/e2e/airflow_dag_load_selftest.sh` and its Go wrapper. The recorded-sample cases are the spec's
   failure scenarios: OOM kill with every run succeeding, a failed run without OOM, concurrency not reached, cleanup
   left over. Verify: the wrapper fails before the judgement code exists. Record the output.
+  - Evidence (lead-developer, 2026-12-20, not committed): wrapper `TestE2EAirflowDagLoadJudgementReadsTheEvidence`
+    (`integration/airflow_contention_selftest_test.go`). Before `airflow_dag_load.sh` existed: `go test ./integration/
+    -run AirflowDagLoadJudgement -count=1 -v` FAIL, "airflow_dag_load.sh: No such file or directory ... judge_dag_load:
+    command not found" (`.../scratchpad/t13.txt`). Cases: pass; OOM with every run successful; failed run without OOM;
+    concurrency not reached (and single mode not requiring it); cleanup left over; cleanup judged before OOM; cleanup
+    check missing; no run recorded. Green after 3.2, see there.
 
 ## 2. Measurements on cca-iso (main session, after 0.2 and 3.2)
 
@@ -84,19 +109,55 @@ Rules:
   Verify: `go test ./integration/ -run 'AirflowWorkerMemory|NodeMemoryShortfall|DefaultWorkloadsFit' -count=1 -v`.
   The memory test passes, the guard's steady state and `[rollout of "worker"]` cases place every instance, and no
   rollout case reports a violation missing from the base list (1.2).
-- [ ] 3.2 `test/e2e/airflow_dag_load.sh` (D1): modes, sampling, judgement, cleanup, trap, `timeout` on every
+- [x] 3.2 `test/e2e/airflow_dag_load.sh` (D1): modes, sampling, judgement, cleanup, trap, `timeout` on every
   `cca exec`. Verify: the self-test from 1.3 passes, and `bash -n` and `shellcheck` are clean. Runs right after
   group 1, before group 2 (user decision 2026-12-20, design.md "Recorded decisions").
+  - Evidence (lead-developer, 2026-12-20, not committed, never run against a cluster): `test/e2e/airflow_dag_load.sh`
+    (modes `--single`, `--waves W --runs R`, `--workers`; 1 s node cgroup sampler; 5 s running-task count per hostname;
+    judgement cleanup, OOM, run state, concurrency; cleanup limit 3600 s; trap `emergency_cleanup`; remote `timeout` on
+    every `cca exec`; Redis queue through the worker's Python client). In `test/e2e`: `bash -n airflow_dag_load.sh`
+    clean, `shellcheck -x airflow_dag_load.sh airflow_dag_load_selftest.sh` clean, `bash
+    airflow_dag_load_selftest.sh` "all passed" (10 checks), `go test ./integration/ -run
+    'AirflowDagLoad|AirflowContention' -count=1` ok. The node sampler body was also run locally against a fake cgroup
+    tree (12 tab-separated columns). Untested until a cca-iso run: the ssh quoting of the sampler start, `celery
+    inspect --json` parsing, `HOST_CPU_COMMAND`. Not done here (3.3): `design/TESTING.md`, `CI_GRAPH.md`.
 - [ ] 3.3 Documentation: `design/TESTING.md` (the hand-run check, how to run it, what it changes) and
   `design/graphs/CI_GRAPH.md` (the script and its self-test). Verify: `go test ./integration/ -run 'DocCrossCheck'
   -count=1` passes.
 
 ## 4. Main-session verification (after each hand-back)
 
-- [ ] 4.1 Run the tests and lint myself, not from the report: `gofmt -l`, `golangci-lint run ./integration/...`,
+- [x] 4.1 Run the tests and lint myself, not from the report: `gofmt -l`, `golangci-lint run ./integration/...`,
   `go test ./integration/ -count=1`, `shellcheck` on both scripts. Record the results.
+  - Evidence (main session, 2026-12-20, after the group 1 + 3.2 hand-back, uncommitted tree on 56e81c6c):
+    `gofmt -l integration/` empty; `golangci-lint run ./integration/...` → 0 issues; `bash -n` and `shellcheck -x`
+    (from test/e2e) clean on both scripts. `go test ./integration/ -count=1` → FAIL with exactly three red tests, all
+    expected: `TestE2EAirflowWorkerMemoryCoversDeclaredConcurrency` (M341 red first, 1536 < 2432 MiB),
+    `TestE2EDefaultWorkloadsFitNodeCPUAfterPlatformReserve` (M336 red, base list of 1.2) and
+    `TestE2EWorkloadStartupWindowHoldsApplicationAttempts` (M336 red first, webserver timeout not declared).
+    Passing: `TestAirflowWorkerMemoryShortfallReportsRequiredMemory`, `TestAirflowWorkerMemoryMissingConcurrencyNamesSetting`,
+    `TestNodeMemoryShortfallReportsFreeMemoryPerNode`, `TestE2EAirflowDagLoadJudgementReadsTheEvidence`.
 - [ ] 4.2 Read the implementation against every requirement and scenario in the spec, and look for reachable cases
   the spec or tests missed. Record the findings here.
+  - Round 1 (main session, 2026-12-20), after the group 1 + 3.2 hand-back:
+    - **V1, open (High): a second run of the check on the same cluster judges the previous run's DAG runs.** Run IDs
+      are fixed (`m341-waves-w1-r0` ...; `airflow_dag_load.sh` `run_waves`/`run_single`). Airflow refuses a duplicate
+      run ID per DAG (`DagRunAlreadyExists`); the trigger failure is not checked (`| tail -n 1`, no `set -e`), and
+      `PY_RUN_STATES` selects `m341-<mode>%`, so it reads the old runs. Tasks 2.3, 2.4 (three runs) and 4.3 all run
+      the check on cca-iso in turn: from the second run on the result comes from stale runs. Fix: a per-invocation
+      stamp in the run IDs; a failed trigger fails the check; `judge_run_states` requires the expected number of runs
+      (waves × runs × DAGs, or DAGs in single mode), with a self-test case for fewer runs than triggered.
+    - **V2, open (Medium): the unplaced-instance message gives free CPU after the platform reserve, but the scheduler
+      sees 2000m.** `describeUnplacedInstance` subtracts from the workload budget (1400m / 1800m). In the base list,
+      `scheduler-surge-1` (500m, 1536 MiB) shows worker-1 at "350m / 1222 MiB", so CPU reads as a blocker too, while
+      the scheduler sees 550m free there and memory alone blocks it. D4 asks for a message that makes a memory
+      shortfall readable. Fix: report what the scheduler sees (capacity minus placed requests) and, separately or
+      labelled, the budget figure.
+    - Checked, no finding: m(c) arithmetic (m(4) = 2432, m(8) = 3840 by hand); the guard's CPU rules and test name
+      unchanged; judgement order cleanup → OOM → run state → concurrency; a worker with no samples fails (empty
+      per-instance files are removed, then "no cgroup samples"); every `cca exec` under `timeout`; Redis through the
+      worker's Python client; hostnames: 2.5 recorded `TaskInstance.hostname` = instance ID, which `hostname` in the
+      container prints, and a mismatch fails loudly ("ran at most 0 tasks"), not silently.
 - [ ] 4.3 Verification run on cca-iso: apply the corrected `airflow.cca` (it rolls the workers one at a time: record
   that both new workers are placed). Then run the DAG-load check (3 × 3). Expected PASS: every run succeeds, 0 OOM
   kills on both workers, concurrency reached. Record the per-worker report and the host CPU.
