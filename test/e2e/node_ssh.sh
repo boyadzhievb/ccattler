@@ -11,11 +11,11 @@
 ssh_vm() {
     local vm_name="$1"; shift
     if [[ "${BAREMETAL:-false}" != "true" ]]; then
-        (cd "$VMHERD_DIR" && "$VMHERD_BIN" ssh "$vm_name" -- "$@")
+        (cd "$VMHERD_DIR" && "$VMHERD_BIN" ssh "$vm_name" -- "$@") < /dev/null
     else
         local ip="${NODE_IPS[$vm_name]}"
         [[ -n "$ip" ]] || fail "Unknown node: $vm_name (not in NODE_IPS)"
-        ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${SSH_USER}@${ip}" "$@"
+        ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${SSH_USER}@${ip}" "$@" < /dev/null
     fi
 }
 
