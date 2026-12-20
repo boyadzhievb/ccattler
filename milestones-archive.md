@@ -2018,6 +2018,68 @@ Found by Deploy Testbed 43704810336 on c83d85e (cluster checks, gate TLS T1–T1
 
 - [x] Adversarial `run.sh` pattern checks were wrong on large output (FIXED; run by hand on the deploy cluster 2026-11-15 after Deploy Testbed 43704810336: 19 passed, 0 failed, 2 skipped, `audit-reader-own-tenant` passing both steps). Under `set -o pipefail`, `echo "$output" | grep -qi pattern` reports "no match" when `grep -q` exits at the first match and `echo` is killed by SIGPIPE (output above the 64 KiB pipe buffer). `audit-reader-own-tenant` failed although the admin's `audit --limit 500` output contained the marker (the audit log grew). Worse, `must_not_contain` would silently PASS on a large output that contains the forbidden string. Fix: here-strings (`grep -qi -- "$pattern" <<< "$output"`, `head -20 <<< "$output"`) in both checks, the transcript and the positive control; also removes the old "Broken pipe" message. Reproduced and checked locally with a 200 000-line output
 
+### Phase 220 — AWS Provider Tests Against AWS Emulator (M220)
+
+The AWS cloud provider (`cloud/aws.go`: instances, load balancers, VPC routes) was tested only against real AWS (`//go:build cloudprovider`, skipped without keys). AWS Emulator ([user guide](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html)) runs EC2, ELBv2 and STS locally; the SDK is pointed at it with standard environment variables, no code change.
+
+- [x] `test/aws-emulator/Dockerfile` (built locally, AWS publishes no image; CPU picked by the script) and `scripts/aws-emulator.sh start|stop|env|test`: port bound to 127.0.0.1 only, telemetry off, waits for `/__admin/health`, refuses to run tests unless STS reports the emulator account `000000000000`
+- [x] `skipWithoutAWSCredentials` also runs when `AWS_ENDPOINT_URL` is a loopback emulator with its credentials file
+- [x] All 5 `TestAWSIntegration*` tests pass against the emulator (2026-11-14, ~6 s); again on m4800 (Debian 13, x86_64) 2026-11-14 through `scripts/aws-emulator.sh test`
+- [x] Script hardening after the m4800 setup (2026-11-14): rpm CPU from `docker info` (an x86_64 rpm in an arm64 base image failed with `ld-linux-x86-64.so.2 … is needed`); stop with a `chown` hint when `~/.aws/emulator` is not writable (a `sudo` run left it root-owned, emulator then fails `Permission denied (os error 13)`); check for the `aws` CLI before the STS guard. Verified: both new failure paths print their message, test run passes. Host needs: `docker` group (or rootless Docker), `awscli`
+- [x] CI job (GitHub-hosted runner, x86_64) running `scripts/aws-emulator.sh test`: `.github/workflows/aws-emulator.yml` (path-filtered, manual dispatch, no secrets); run 43832322572 on 0349ff2 green, 8 tests passed. Not a required check (path-filtered, and it downloads the emulator on every run)
+- [x] Independent review 2026-11-16 (`code-reviewer`; approve, no bugs). Outcome:
+  - fixed — failure tests accepted any error (a TLS failure would pass) → assert `NotFoundException` and `InvalidCiphertextException`
+  - fixed — `AWS_ENDPOINT_URL_KMS` overrides `AWS_ENDPOINT_URL`, so KMS calls could reach real AWS with the emulator environment set → tests skip when it is set
+  - fixed — path filter missed `security/key_provider.go` (the `KeyProvider` interface) → `security/*key_provider*.go`
+  - fixed — no emulator log on a test failure (the container removes itself on stop) → the script prints the last 50 log lines first
+  - fixed — unnamed literals in the test (provider name, unknown key ID, bit-flip mask) → constants
+  - accepted risk — `test/aws-emulator/Dockerfile` installs the unpinned `LTS/latest` rpm without a checksum (AWS publishes no versioned URL or image that we know of): a new emulator release or a download outage can fail the job with no change here; the job uses no secrets and a read-only token
+  - rejected — alias test does not prove the alias resolved to that key (second key + negative unwrap): the KMS ciphertext names its own key, alias resolution is AWS behaviour, not provider code
+- [x] AWS KMS root key provider (`security/cloud_key_providers.go`) tested against the emulator, which does emulate KMS (2026-11-16): `security/cloud_key_providers_aws_test.go` builds the provider through the registered `aws-kms` factory, as `cca server --root-key-provider aws-kms` does; wrap/unwrap round trip, wrap by alias and unwrap by key ID, unknown key and modified wrapped DEK refused. Emulator only, never real AWS (a KMS key costs money and cannot be deleted at once). `scripts/aws-emulator.sh test` now runs `./cloud/` and `./security/`: 8 tests pass locally
+
+### Phase 221 — Key Provider Naming (M221)
+
+"KMS" is the AWS service name; CCattler's own key-wrapping layer (local root key file, keyring envelopes) was also called KMS, which read as AWS-only (user decision 2026-11-14: "KMS" only for AWS KMS / GCP Cloud KMS).
+
+- [x] `security/kms.go` → `key_provider.go`; `kms_registry.go` → `cloud_key_provider_registry.go` (`CloudKeyProviderFactory`, `RegisterCloudKeyProviderFactory`, `LookupCloudKeyProviderFactory`); `kms_cloud.go` → `cloud_key_providers.go` (AWS KMS and GCP Cloud KMS types keep their names)
+- [x] `cca server --kms-provider/--kms-key-id` → `--root-key-provider/--root-key-id` (values `aws-kms`, `gcp-kms` unchanged); completion, Ansible `rotate-root-key.yml`, error messages. No alias for the old flags (beta; only the untested cloud build used them)
+- [x] Docs: design docs, website, AUTH_GRAPH (since split in M219; the key provider entries are now in `SECRETS_GRAPH.md`; also dropped the stale `RewrapEnvelope` entries and fixed line numbers); released changelog entries unchanged. security-model.md no longer claims Vault/HSM support
+- [x] gofmt, golangci-lint (default and `cloudprovider` tags), tests for security, cmd/cca, cloud green (2026-11-14)
+- [x] Independent review 2026-11-16 (`code-reviewer`; approve: rename is behaviour-neutral, builds with and without `cloudprovider`, no old names outside released text, docs and completions match the flags, `SECRETS_GRAPH.md` entries correct). Outcome:
+  - fixed — `security-test.yml` path filter `agent/kms_secrets*.go` matched no file (agent KMS code removed in M174) → removed
+  - fixed — same workflow ran `-run "TestCredential|TestKMS|TestSecretAPI"`: no `TestKMS` exists and `TestCredential` matches no test (they are `TestAWSCredentialFileFormat` …), so the step ran 2 of the 6 intended tests → pattern corrected, 6 run
+  - fixed — no test that `cca server` parses the renamed flags → `TestParseServerCommandArgsRootKeyFlags`
+  - moved to M227 — `cca server` ignores unknown flags, so a unit file with the removed `--kms-provider` starts without a cloud root key and fails later with a misleading root-key-file error
+  - rejected — `rotate-root-key.yml` guard no longer matches the old flag: such a server cannot be using a cloud key after the upgrade
+  - rejected — tracked `docs/*.html` still says "KMS integration": generated site, rebuilt by `pages.yml`
+
+### Phase 222 — Container Bridge Keeps a Stale Subnet Address (M222, bug, blocks the M219 release)
+
+Found by the M219 HA runs 43719182631 and 43719570654 (2026-11-15): after a redeploy every container start failed with `CNI setup: plugin type="bridge" failed (add): failed to set bridge addr: "cca0" already has an IP address different from 10.67.102.1/24`. Each Ansible deploy picks a new random `cluster_cidr` (`group_vars/all.yml`, seed = deploy time), so the node gets a new `/24` (`network/node/{id}/subnet`, `allocateNextFreeSubnet`), but the existing `cca0` bridge keeps the previous gateway address. The worker role's "Remove stale cca0" task deletes `cca0` only when it is not a bridge. Invariant: Flow 7 in `design/runtime-invariant-flows.md`.
+
+- [x] Failing test first: `runtime/TestStaleBridgeAddresses` (7 cases: none, correct gateway, earlier gateway, both, wrong prefix length, IPv6 kept, subnet given as host address; invalid subnet is an error). Recorded failing (`undefined: staleBridgeAddresses`), passes now
+- [x] Containerd runtime: `ensureCNIInitialized` calls `ensureBridgeAddressMatchesSubnet(cca0, networkCIDR)` before `gocni.New` (`runtime/cni_bridge.go`): removes every IPv4 address except `firstHostAddress`/prefix with `ip addr del`, logs each, a missing bridge is fine. `TestEnsureBridgeAddressMatchesSubnetOnARealBridge` (root only) passes in `unshare --user --map-root-user --net`: earlier gateway removed, current kept
+- [x] `NETWORK_GRAPH.md`: "Container bridge cca0" section; nftables/iptables comments now name `cca-vip0`. Flow 7 updated. golangci-lint both tag sets 0 issues, `go test -race -short ./...` green
+- [x] Verified 2026-11-15 on 73c49db: e2e-ha 43729152972 and 43729782341 (both with deploy, new random ranges each time: VIP 10.216.0.1 then 10.178.0.1) 24/24, then 43730294196 (no deploy, after check 9 restarted etcd on ctrl-3) 24/24. Before the fix, 2 of 3 deploys with new ranges failed. The agent journal is collected only on failure, so the removal log line itself was not seen. Deploy Testbed 43730645744 on 73c49db GREEN (single control plane, new cca init unit): TEST PASSED, gate TLS T1–T18, stability 16/16, replay 19 passed / 0 failed / 2 skipped
+
+### Phase 223 — `cca fmt` Corrupts String Values (M223, bug)
+
+Found 2026-11-15 while adding `examples/wordpress.cca` (its format round-trip failed). The formatter quoted every string with Go's `%q`, but the DSL lexer has no escape sequences: a plain `"…"` holds any character except `"` and a line break, and `"""…"""` holds anything verbatim. So `cca fmt` broke or silently changed values: a line break or `"` became `\n` / `\"` (the file no longer parses: "unexpected character '\\'"), a backslash was doubled (`C:\data` → `C:\\data`) and a tab became the two characters `\t` (the file still parses, the value is different).
+
+- [x] Failing test first: `lang/TestFormatKeepsTripleQuotedConfigFileParsable` (recorded failing: "formatted output does not parse: 5:58: unexpected character '\\'")
+- [x] Fix: `dslStringLiteral` writes a value verbatim in `"…"` unless it holds `"` or a line break, then as a triple-quoted block (the lexer drops one newline after the opening and before the closing `"""`, so leading and trailing line breaks survive). A parsed value never holds `"""`. Used by `quoteIfNeeded` and the gate `key secret` name
+- [x] `TestFormatKeepsStringValuesExact` (backslash, tab, `"`, leading and trailing line break, plain): value unchanged and format idempotent. Mutation check: with `%q` back it fails on every case except the plain one
+- [x] `examples/wordpress.cca` (three-tier example, nginx config in `examples/wordpress/nginx.conf`) passes `TestFormatRoundTripExampleFiles`
+
+### Phase 224 — `/api/status` Serves a Stale Answer After a Write (M224, bug)
+
+Found by Deploy Testbed 43736523046 on 3355a6b (2026-11-15): "FAIL: gate-tls T14: cca get gates still shows TLS for tls-manual", although T14's handshake wait had seen HTTPS stop. `handleStatus` caches the cluster-wide answer for 2 s (`statusCache`) and nothing cleared it after a write, so `cca get`/`cca status` right after `cca apply` could show the state before the apply. Second bug in the same code: a `?all=true` answer (with stopped instances) was cached under the default key and served to plain status requests.
+
+- [x] Failing tests first: `api/TestStatusShowsApplyImmediately` ("status after apply does not show service fresh (stale cache)") and `TestStatusAllInstancesNotCachedAsDefault` ("plain status lists 1 instances, want 0"), both recorded failing
+- [x] Fix: `instrumentedHandler` calls `statusCache.InvalidateAll()` after every non-GET/HEAD request (all API writes go through it). `ResponseCache` has a generation: `handleStatus` takes it before reading the store and `Set` drops an answer built before an invalidation (a read in flight during the write cannot re-cache old data; `TestResponseCacheRefusesStaleGeneration`). Only the default (`all` unset) answer is cached. Unused `Invalidate(key)` replaced by `InvalidateAll`
+- [x] gofmt, golangci-lint 0 issues, `go test ./api` green
+- [x] Deploy Testbed run (T14): 43746468186 on d614167 green, T14 passes
+
 ### Phase 225 — Per-Principal Stream Cap (M225)
 
 Found by the M216 stream review (S-11, 2026-11-15). All watch, events and audit-follow streams share one cap of 1000 (`reserveWatchConnection`), so one user with `workload.read` can open 1000 idle streams and lock every other user, admins included, out of streaming.
