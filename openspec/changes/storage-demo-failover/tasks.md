@@ -238,6 +238,27 @@ Rules for every test:
       because design.md is frozen).
     - Main-session check 2026-12-20: the scratchpad outputs (m329-review1/{base-fast,base-binary,head-race,
       codex-result}.txt) match the report, and the worktree list and the tree are clean.
+  - User decision 2026-12-20: go for the patterns review; D2 clarification added (d500b98e).
+  - Patterns review (code-reviewer, Opus, effort high, 2026-12-20, on 732d1a91..d500b98e: cmd/, design/graphs/,
+    .gitignore): REQUEST CHANGES, one Medium finding.
+    - P1 (Medium, no dead code, confirmed by the main session with grep): `storageDemoOutcome.replacementNodeID`
+      (cmd/cca/command_demo_storage.go:129, set at :292) is never read, neither in production nor in tests.
+      Proposed fix: assert `outcome.replacementNodeID == newNodeID` in `TestStorageDemoCompletesVolumeFailover`, or
+      delete the field. Status: open, waiting for the user's go.
+    - Checked and passing:
+      - every test-hook field is covered by D2, D5 and the D2 clarification;
+      - the longest function is about 42 lines, and there are no magic numbers in logic;
+      - iteration is deterministic, and `findNodeRunningService` is removed together with its only caller.
+    - Style notes, below the bar and not counted as findings:
+      - the two poll closures are near-duplicates of 9 lines;
+      - the `WriteNode` block nearly copies `registerLocalNode` (8 lines);
+      - the `storageDemoStep*` constants are untyped strings;
+      - the hard-coded "Registered 3 simulated nodes" line was already on the base;
+      - the binary-test constants mirror the product deadlines;
+      - errors that are not step errors go to `os.Stderr`;
+      - the deadline comments still count a 30 s resync, which M330 made unnecessary (the values stay valid);
+      - `startStorageDemoAgentsWithNodeContexts` stays in command_run.go;
+      - several long lines.
 - [ ] 5.4 A full Deploy Testbed run (job summary says `full run`) on the closing commit, dispatched by the user.
   Record the run ID and its result.
 
