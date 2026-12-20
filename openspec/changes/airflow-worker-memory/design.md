@@ -197,3 +197,11 @@ output changes, so the change budget and etcd transaction limit are not affected
 
 Workload-file change only. A running cluster picks it up through `cca apply` of `airflow.cca`, which rolls the
 workers one at a time. That rollout is exactly the case the guard checks. Rollback: apply the previous file.
+
+## Recorded decisions (2026-12-20, the user)
+
+- **Approved** as proposed: "approved, record the webserver memory as an observation". This covers D1–D5, the cca-iso
+  experiments of tasks.md group 2 (copies of `airflow.cca` through `cca apply`, including one worker at 2560Mi), the
+  hand-run check staying out of Deploy Testbed runs, and the closing full run shared with M336 and M335 after M339.
+- **Webserver memory:** its 1024Mi `memory.peak` = `memory.max` in M336's 2.5 run (no kill) is recorded as an
+  observation in milestones.md Phase 341. It is not filed and not in M341's scope.

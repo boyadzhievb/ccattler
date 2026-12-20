@@ -28,14 +28,20 @@ Rules:
 
 ## 0. Records (main session, before apply)
 
-- [ ] 0.1 milestones.md, Phase 341: link `openspec/changes/airflow-worker-memory/` and set the status to "proposal in
+- [x] 0.1 milestones.md, Phase 341: link `openspec/changes/airflow-worker-memory/` and set the status to "proposal in
   review, not approved for implementation". Correct the OOM kill counts from 63 and 75 to 107 and 121 (kernel
   journal) in milestones.md and in M336's tasks.md 2.5.
   - Verify: `grep -n "airflow-worker-memory" milestones.md` finds the link, `grep -n "63 and 75" milestones.md
     openspec/changes/airflow-webserver-startup-margin/tasks.md` finds only the corrected wording, and
     `openspec validate airflow-worker-memory --strict` passes.
-- [ ] 0.2 The user approves the proposal, specs and design (D1–D5): the cca-iso experiments of group 2, and D5's
+  - Evidence (main session, 2026-12-20, commit 5bd71cb8): the link is at milestones.md:2391 and :2424; "63 and 75"
+    remains only in the correction notes (milestones.md:2403, M336 tasks.md:214); `openspec validate
+    airflow-worker-memory --strict` → "Change 'airflow-worker-memory' is valid". Status since set to "approved
+    2026-12-20, in implementation" (0.2).
+- [x] 0.2 The user approves the proposal, specs and design (D1–D5): the cca-iso experiments of group 2, and D5's
   order and shared closing run. Record the date and the user's words here.
+  - Evidence: the user, 2026-12-20: "approved, record the webserver memory as an observation". Recorded in
+    design.md "Recorded decisions" and milestones.md Phase 341 (the webserver observation, not filed).
 
 ## 1. Tests first, recorded failing (lead-developer)
 
