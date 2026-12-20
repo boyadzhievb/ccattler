@@ -4,7 +4,7 @@ Open phase checklists and the upcoming milestone table. Completed phases and
 milestones live in [milestones-archive.md](milestones-archive.md) (M1–M169, and the
 released milestones after them, moved 2026-11-30).
 When a milestone is released, move its checklist and row to the archive; a released
-milestone with unticked items stays here until they are placed (M175, M178, M210, M227).
+milestone with unticked items stays here until they are placed (M175, M178, M227).
 
 ## Open Phase Checklists
 
@@ -14,7 +14,8 @@ An architecture review found holes that the threat model did not list, plus feat
 
 ### Phase 175 — Status Snapshot & Bulk Reads (M175)
 
-Released v1.74.0-beta; three items left. Placement (user decision 2026-11-30): the `hostname/x` DNS-key collision
+Released v1.74.0-beta; one item left (etcd auto-compaction; the read-loop audit and the revision-growth measurement
+were placed in M272 on 2026-12-20). Placement (user decision 2026-11-30): the `hostname/x` DNS-key collision
 stays separate from M230 until its key-space cause is confirmed (M230's service-field fix does not solve a DNS
 namespace collision); the controller read-loop audit comes after M266; the etcd revision-growth measurement comes
 after M266 too, so the known write loop does not dominate it.
@@ -46,9 +47,9 @@ Found 2026-11-06 on the deploy cluster: uncached `GET /api/status` takes 17–21
   - follow-up — `hostname-dns` and `stateful-dns` have no write domain in `controllerOutputPrefixes`; network's domain `network/dns/` still covers their keys, so its CAS input guards include churning hostname keys and every hostname write triggers a no-op network reconcile; resolve with the `network/dns/service/` migration
   - not audited — `storage.go` (22 deletes) and `clusterscale.go` for other cross-controller stale-deletion loops
 - [x] Deploy cluster: uncached `cca get instances` well below 1s on the same environment — run 42370890022 (58fce68, fresh VMs) green: 16/16 stable, gate TLS T1–T15, 0 etcd timeouts; uncached `cca get instances` 0.02–0.06s (16 instances; was 17–21s). etcd over 60s after the livelock fix: 7 revisions/s (was 21), 7 puts/s (was 49), 10 deletes/s (was 50; remainder outside watchable prefixes, likely audit trim), no `network/dns/` churn (was 83/s), 25 WAL fsyncs/s (was 35), 496 reads/s (was 645 — controller polling, see the read audit below)
-- [ ] Follow-up audit (separate, no mechanical changes): controller read patterns with sequential `Get`s inside per-instance/per-node loops; any change keeps revision guards and CAS
+- [x] Follow-up audit (separate, no mechanical changes): controller read patterns with sequential `Get`s inside per-instance/per-node loops; any change keeps revision guards and CAS — placed in M272 on 2026-12-20 (M266, its precondition, released in v1.111.0-beta)
 - [x] Found while benchmarking (moved: audit writes → M181, `/metrics` and secret list → M182): every allowed read through the API's `AuthorizedStore` persists an audit entry (`StoreBackedAuditLog.Log` → `go persistEntry` → etcd Put), so each uncached status call wrote ~615 audit facts; `/metrics` builds the full status on every scrape; the status secret list is always empty in production because the api-server role has no `secrets/` rule (each call logs a denied scan)
-- [ ] Separately: measure etcd revision growth and telemetry write rate before attributing the 260 MB etcd DB size; compaction/defrag as operations, not this fix
+- [x] Separately: measure etcd revision growth and telemetry write rate before attributing the 260 MB etcd DB size; compaction/defrag as operations, not this fix — placed in M272 on 2026-12-20 (it already measures etcd writes and revisions per second; M266 released)
 
 ### Secrets architecture — Phases 174, 176–179
 
@@ -115,30 +116,7 @@ Design: [Flow 30](design/runtime-invariant-flows.md#flow-30-keyring-rotation--ro
   - B, success: 42 s, all three hosts on the new key, no leftover key files, follow-up KEK rotation awaited until `completed`, both test secrets read through each replica
   - C, failure after the commit (commit + swaps done, servers down, `.old` everywhere): plain re-run refused as ambiguous; `-e resume_root_key_rotation=true` finished it (servers up, `.old` shredded, KEK rotation completed), secrets readable through each replica
   - Found while doing so, fixed: the cleanup role never removed `/tmp/cca-init`, so every "clean" HA redeploy skipped `cca init` and reinstalled the previous CA and root key (a fresh redeploy now gets a new root key; checked)
-- [ ] Restore the CI triggers removed in 606e0ef (`e2e.yml` push, `e2e-extended.yml` schedule, `upgrade-test.yml` release) when the e2e VM set returns to testbed-100.77
-
-### Phase 210 — Job Secret Isolation Fix (M210)
-
-Released v1.78.0-beta. The one unticked item is a scope note; user decision 2026-11-30: no milestone of its own, it
-is carried into M181's design (item there).
-
-Found by the M179 round-3 security audit (2026-11-12, SA H2), present in released code since M174: `controllers/job.go:177` writes `observed/instance/{id}/service = {job name}`, and delivery (`security/secret_delivery.go` `authorizeNodeForInstance`) trusted it, so a job named like a service received that service's secrets without `secret.use` (job names are free strings). Scheduled before M179 as a separate fix (user decision 2026-11-12).
-
-- [x] Failing test first: `TestSecretDeliveryRefusesWrongNodeUnplacedDisabledAndUnenrolled` cases "job instance named like a service" and "service not declared" failed (delivery returned the secrets)
-- [x] Delivery refuses instances with `derived/instance/{id}/job_owner` and services without the `desired/service/{svc}` marker (`checkInstanceIsServiceInstance`); `secret-delivery` role reads `derived/instance/`
-- [x] Docs: Flow 27 step 6, AUTH_GRAPH delivery tree, config-secrets.md delivery role
-- [x] `gofmt`, `golangci-lint` (security, api), `go test ./...` green (one api fixture lacked the service marker real applies always write)
-- [x] Independent review: `code-reviewer` + `security-audit` on the diff (2026-11-12). Each verified in code:
-  - CR 1 (legacy agent secret API still serves a job named like a `legacy_secret_api` service) — **rejected**: the API serves only material that delivery wrote for that instance (`agent/secret_api.go:190` `ReadInstanceSecret(instanceID, …)`), and delivery now refuses job instances, so the job gets "forbidden"; the security audit reached the same result
-  - CR 3 / SA 3 (job creation changes ungrouped, `job_owner` written last) — **fixed**: one `instance-create/{id}` group with `job_owner` first (`controllers/job.go` `buildJobInstanceCreationChanges`)
-  - SA 1 (job and stateful instance IDs share `{name}-{n}`: a job named like a stateful service overwrites its instances' facts and, with this fix, a stray `job_owner` cuts their secrets) and CR 2 (a job named like a service with grants now waits in `waiting-for-secrets` forever and holds a parallelism slot) — **scheduled as M211** (root cause: shared ID namespace, no create-only instance creation, untyped workload reference)
-  - CR 1 proof: `agent/TestLegacySecretAPIRefusesJobNamedLikeService` runs the agent against the production `SecretDeliveryService`; with the M210 check disabled it fails ("job instance received secret material", the released bug), with it the job gets no material and every read is 403
-  - CR 4 (stale `job_owner` on a reused stateful ID) — follows from SA 1; closed by distinct names
-  - SA 2 (node-writable `observed/instance/{id}/service`) — already recorded below as M181
-  - SA 5 / CR 5 (marker check is not a security gate) — **accepted**: it only rejects undeclared services; the docs say no more than that
-  - Found while verifying: agents never read `desired/job/{name}/image` (only `KeyDesiredServiceImage`, `agent/agent.go:1093`), so a job instance on a real agent runs only with a same-named service's image — jobs effectively do not run outside the simulator. Pre-existing; **scheduled as M212**
-- [x] Deploy-cluster run: Deploy Testbed 43212961434 green on ed24a28 (M210 + M215): 16/16 instances incl. Airflow with secrets, gate TLS T1–T18. A job named like a service is covered by `agent/TestLegacySecretAPIRefusesJobNamedLikeService` and is re-checked live in M214 session 1
-- [ ] Not in scope (recorded): the service identity fact stays node-writable (`observed/instance/{id}/service`, compromised node) until M181
+- [ ] Restore the CI triggers removed in 606e0ef (`e2e.yml` push, `e2e-extended.yml` schedule, `upgrade-test.yml` release) when the e2e VM set returns to testbed-100.77 — status 2026-12-20: the `e2e.yml` push trigger is back (user decision 2026-11-30); the `e2e-extended.yml` nightly schedule stays off while testbed-100.77 also hosts the HA VM set, and `upgrade-test.yml` stays manual because it still targets the retired bare-metal environment (comments in both workflows)
 
 ### Phase 214 — Adversarial User Testing (M214)
 
@@ -157,7 +135,7 @@ Priority: right after M210 (user decision 2026-11-12). Unit tests, reviews and t
 - [ ] Session 4 — limits: 300 services created and deleted (VIP pool), configs that exceed one etcd transaction, many shares or grants, huge secret values, many concurrent `cca apply`, watch connection limits
 - [ ] Session 5 — data plane: VIP and DNS after churn, gates and TLS with wrong or missing keys, network policy bypass attempts from a container, volume host paths
 - [ ] Every confirmed finding: a failing automated test first (unit/integration where possible), then a milestone item placed by severity (security and data loss before features); record in this phase
-- [x] `test/e2e/adversarial/`: confirmed misuse cases as a repeatable script run by the Deploy Testbed workflow (expected refusals asserted, not just "no crash") — 14 passed, 0 failed, 2 skipped (M217 known gaps) on m4800 deploy cluster (2026-11-14). Fixed: vmherd ssh requires single-string commands; CLI outputs `forbidden:` not HTTP status codes
+- [x] `test/e2e/adversarial/`: confirmed misuse cases as a repeatable script run by the Deploy Testbed workflow (expected refusals asserted, not just "no crash") — 14 passed, 0 failed, 2 skipped (M217 known gaps) on m4800 deploy cluster (2026-11-14); the two gaps closed with M217 (released 2026-11-16), and no case in `test/e2e/adversarial/` is marked `known_failure` any more (checked 2026-12-20). Fixed: vmherd ssh requires single-string commands; CLI outputs `forbidden:` not HTTP status codes
 - [ ] Repeat one short session after each security milestone (M179, M181) — add the item to their checklists
 
 **Run 1 (2026-11-12, deploy cluster ed24a28 / v1.78.0-beta).** Two haiku testers in parallel: A `adv-dev` (`api-writer`, team payments, ~55 calls), B `adv-reader` (`api-reader`, team frontend, ~90 calls). Transcripts on m4800: `~/adv/adv-dev.md`, `~/adv/adv-reader.md`, `~/adv/orchestrator.md` (setup), `~/adv/watch.log`. Every finding below verified by the orchestrator in code, transcript or a re-run as admin:
@@ -928,6 +906,12 @@ User decision 2026-11-23 on M267 finding N1: M267 keeps in-place moves under the
 
 From the external reviews of 2026-11-23: synthetic load tests exist (200 nodes / 5,000 workloads in memory), but nothing measures the real control plane at scale. Wanted: a repeatable benchmark (simulated agents against a real etcd and `cca server`) at 100, 1,000 and 10,000 instances and 10, 50 and 100 nodes, measuring etcd writes, watch events and revisions per second, reconcile latency per controller, scheduling throughput, and server memory and CPU; a written write budget (for example, at steady state no writes per running instance per second) checked by the benchmark; results stored per release. Depends on M266 (unchanged writes). To be proposed as an OpenSpec change.
 
+Carried in from M175 (2026-12-20), both unblocked since M266 shipped:
+- Audit controller read patterns: sequential `Get`s inside per-instance or per-node loops. Any change keeps revision
+  guards and CAS.
+- Measure etcd revision growth and the telemetry write rate before attributing the deploy cluster's 260 MB etcd
+  database to anything; compaction and defragmentation are operations, not part of this fix.
+
 ### Phase 271 — Control-Plane Outage Behaviour (M271)
 
 From the external review of 2026-11-23 (etcd is the platform's database, message bus and coordination system): what happens when etcd or `cca server` is unavailable has never been tested end to end. Wanted, each proven on the deploy cluster with numbers in the run summary: with etcd stopped for 30 s and for 10 minutes, running containers keep running, VIP traffic keeps flowing on the existing data plane, agents neither stop nor restart workloads they cannot confirm, and after recovery (including a compacted watch revision) the cluster converges without churn; the same with a network partition of one worker. Gaps found become fixes in this milestone. Related: M184 (HA quorum and failover), M269 C8. To be proposed as an OpenSpec change.
@@ -1683,7 +1667,6 @@ After the bundles: M323, M324 and M325 (priority open), then M264, M302, M300, t
 | **Tier 0S — Security review fixes (2026-11-03)** | | |
 | M175 — Status Snapshot & Bulk Reads | 175 | Blocker for the next milestones (every `cca top`, `cca get`, `cca status` on the deploy cluster stalls). Uncached `GET /api/status` (behind `cca top`, `cca get`, `cca status`) takes 17–21s on the deploy cluster: ~330 sequential store reads per call. Build status from a fixed set of prefix scans indexed into maps, so round-trips do not grow with instances, nodes or services. Failed required scans return an error, not an empty-looking cluster; authorization and visibility unchanged; still eventually consistent (one-revision reads are M180). Benchmark with injected 110ms latency first. Target: well below 1s uncached. Controller read audit is a separate follow-up. |
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. |
-| M210 — Job Secret Isolation Fix | 210 | Secret delivery refuses job instances and undeclared services: a job named like a service no longer receives that service's secrets (hole since M174). Also ships M215: the keyring watch refreshes once after subscribing, so a root key rotation during a replica's startup is not missed for up to 60 s. Upgrade note: none. |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). |
 | M316 — An Agent Without a Storage Backend Silently Ignores Persistent Volumes | 316 | Bug fix (found 2026-12-14 during M312): an agent started without `--storage-backend` started instances that declare a volume with nothing mounted and no warning, so their data was lost when the container was recreated. **BREAKING:** such an instance now does not start on that agent. Its status reason names the missing flags, the agent logs it, and it starts once the agent has a backend. The start also waits, instead of running without the mount, when the volume declarations cannot be read or a volume's host path cannot be resolved. Instances without volumes run as before. Migration: give the agent `--storage-backend` (`local` or `nfs`) and `--storage-dir <path>`, either through the new `cca init` flags of the same names (a pair, no default) or in the agent unit you manage. Configure storage before restarting the agent: an orderly agent stop ends its containers, and without a backend the instances with volumes do not start again and show `pending` with that reason. A container that survived an unclean agent failure keeps running, and the agent logs a warning naming it. Data written so far is in the container, not in the volume. `cca agent --storage-dir` without `--storage-backend` is now refused. |
 | M320 — A Volume Recorded as Attached to No Node Is Never Usable Again | 320 | Bug fix (found 2026-12-16 during M316): the agent saved an exclusive volume's attachment as separate store writes. A failed write or an agent crash between them could leave the volume attached to no node, and its instance stayed `pending` until the store was repaired by hand. A local volume's home node was saved in a further write whose failure was only logged, and without it a node failure could start the instance on another node against an empty directory. The whole attachment, home node included, is now saved in one write that only the node the instance is placed on can make. Such volumes recover by themselves, and a volume without a home node stays on its node until the agent records one. |
