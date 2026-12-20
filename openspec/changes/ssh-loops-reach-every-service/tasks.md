@@ -224,6 +224,8 @@ Rules for every test:
   - CI's Test run on the pushed commit passes, including `TestE2EServiceLoopsReachEveryService`.
 
   Record the run ID.
+  - **4bb39172 (before F2):** Test 50627251364 passed (`ok …/integration` under `-short`; the test has no skip).
+    Lint and shellcheck recorded in 4.1. Still open: the Test run on the pushed commit that carries d52400e4.
 - [ ] 5.2 Real runs on the pushed fix (spec scenarios `e2e-run:vip-every-service` and
   `health-check:endpoints-every-service`). Record each run ID, the services named in its log, and the duration of the
   VIP/DNS and HTTP steps before and after:
@@ -232,6 +234,14 @@ Rules for every test:
   - **Health-check run** (scheduled or dispatched): a Check 9 line for every service.
 
   Classify any newly exposed failure under the CLAUDE.md rule (design.md, Risks) before anything else.
+  - **Push E2E, done:** run 50627251328 on 4bb39172 (success). Every one of the 4 services (mariadb, nginx, whoami,
+    wordpress) has a VIP line from both agent nodes (cca-lan-worker-1, -2) and a DNS "(correct)" line from all three
+    nodes; nginx, whoami and wordpress have an HTTP 200 line from both workers (mariadb skipped as a non-HTTP port).
+    26 lines from 14:54:16 to 14:55:22 (about 66 s). Before: run 50619750441 on a9f4711a reached only the first
+    service, mariadb for VIP and DNS and nginx for HTTP: 7 lines from 13:39:35 to 13:39:56 (about 21 s). Job time
+    8 m 48 s before, 8 m 23 s after. No failure newly exposed. Logs: scratchpad `m317/e2e-*.log`.
+  - **Health check, open:** the latest scheduled run (50591143264, e91c6ffb, 06:27) predates the fix; the next
+    scheduled or dispatched run is needed.
 - [ ] 5.3 Independent review:
   - **Correctness:** `code-reviewer` (Opus, effort high) on the milestone diff against the spec and design, with the
     Codex adversarial review. It runs the self-test on the red commit of 1.5 and confirms that it fails there.
