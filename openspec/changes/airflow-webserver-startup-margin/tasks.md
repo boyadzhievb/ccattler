@@ -98,9 +98,13 @@ Rules:
   - Evidence (lead-developer, 2026-12-20): `bash -n` ok, `shellcheck -x` clean, `--help` exits 0. Not run against any
     cluster. Untested assumptions for group 2: `cca logs --instance ID --timestamps [--previous]` accepts those flags
     together, and the Gunicorn master is found with `pgrep -n -f "gunicorn: master"` (newest on the node).
-- [ ] 1.3 Boundary cases 245 s (fits: threshold 62, budget 720 s) and 246 s (rejected: threshold 63, budget 730 s)
+- [x] 1.3 Boundary cases 245 s (fits: threshold 62, budget 720 s) and 246 s (rejected: threshold 63, budget 730 s)
   in `TestStartupWindowViolationsFlagOversizedApplicationTimeout`, by the conservative calculation (spec scenario
   "Application timeouts up to 245 s fit the deadline, above 245 s are rejected").
+  - Evidence (lead-developer, 2026-12-20): three new cases in `integration/startup_window_application_test.go`:
+    245 s / threshold 62 fits the window (620 s) and M335's budget (720 s); 246 s / threshold 62 needs 622 s in 620 s
+    (window violation naming `10m22s`/`10m20s`); 246 s / threshold 63 fits the window but the budget is 730 s
+    (M335 deadline flagged). 240/300 cases kept. `go test ./integration -race -run StartupWindowViolations` ok.
 
 ## 2. Measurements on the deploy cluster (main session)
 
@@ -108,6 +112,30 @@ Rules:
   deployed from the base commit. Record each start's boot time, margin, idle CPU and outcome. Expected: it fails the
   margin (the replacement in run 50639280033 needed 110 s of 120 s at 8% steal). A pass is recorded as such and
   returned to the user before continuing.
+  - Script bug found in the live baseline (2026-12-20): attempt 1 recorded boot=-37s, because `pgrep -n -f "gunicorn: master"` matched the ssh shell itself, so the 60 s check could never fail. Fixed: the boot time is now "Starting gunicorn" to the Nth "Booting worker" line of the same retained log; a missing line or a negative result fails the attempt. Offline proof: `test/e2e/airflow_startup_contention_selftest.sh` (38 s, missing line, negative, 61 s over the limit) all PASS; `shellcheck -x` clean. Attempt 1's recorded boot value is invalid.
+  - **Result (2026-12-20, kept deploy cluster from run 50639280033, 500m, timeout 120 s default): PASS on all three
+    attempts; it did not reproduce the failure. Returned to the user, not continued.**
+    - Evidence: `bojan@m4800:~/m336-contention/baseline-500m-182821/attempt-{1,2,3}` (webserver.log, idle-samples.tsv,
+      timings.txt, rollout.txt, old-instance-ids.txt); console in the session scratchpad.
+    - The script's boot values (-37/-42/-39 s) are the pgrep bug above; recomputed from the retained logs ("Starting
+      gunicorn" to the 2nd "Booting worker"): 38 s, 37 s, 36 s, limit 60 s.
+
+      | Attempt | Instance | Idle | Container start → master start | Master → workers | Startup probe after container start | Outcome |
+      |---|---|---|---|---|---|---|
+      | 1 | ef0d51aaf9 | 0.2% | not recorded (instance gone) | 38 s | not recorded | ready, 0 restarts |
+      | 2 | 48332373dd | 0.2% | 71 s (16:33:18 → 16:34:29) | 37 s | 120 s | ready, 0 restarts |
+      | 3 | 23c18f1a43 | 0.2% | 53 s (16:37:16 → 16:38:09) | 36 s | 97 s | ready, 0 restarts |
+
+    - Container start times from `cca describe instance` events ("is now running" after init/step/2); init steps
+      took a further 85 s before that and are outside the attempt window.
+    - Finding for D3: attempt 2's pre-start time, 71 s, exceeds the 60 s pre-start allowance (measured 37 s without
+      contention). At 120 s the condition still holds (2 × 191 + 10 = 392 s ≤ 600 s), but the allowance constant is
+      a frozen design value: changing it is the user's decision.
+    - Guest-level load (0.2% idle) slowed the master to workers by about 37 s, far inside the 120 s master timeout;
+      run 50639280033 needed 110 s at 8% host steal. This is the documented limitation: VM-level contention is not
+      host CPU steal.
+    - Cleanup verified on cca-deploy-ctrl: no load processes, pid file gone; every service running, the webserver
+      ready, 0 restarts.
 - [ ] 2.2 Timeout-alone baseline (design D1 d): 500m with timeout 240 s, applied through the workload file on the
   test cluster only, not committed. Record the result and why it does not meet the requirement.
 - [ ] 2.3 The decided configuration, 1000m with 120 s (user decision 2026-12-20). Candidates (b) and (c) are not
@@ -165,6 +193,35 @@ Rules:
     placement algorithm.
   - Rollout peak: the old instance stays while its replacement starts. The size of the overlap comes from
     CCattler's real `max_extra` calculation, exceptions included, not a hardcoded one instance.
+  - Evidence (lead-developer, 2026-12-20): ticked as written (red first, per-node guard and real scheduler in
+    place). It is NOT green on the committed files: see the 500m result below. Log in
+    `/tmp/claude-1000/s/037592847644/scratchpad/m336-capacity-guard-run.txt`.
+    - Files: `integration/node_cpu_budget_test.go` (both tests; `parseTestWorkloadFileAST` split out of
+      `parseTestWorkloadFile` in `endpoint_ready_deadline_test.go`). Default set read from `DEFAULT_WORKLOADS` in
+      `select_deploy_checks.sh` (airflow, whoami, whoami-multiport, gate-tls), compiled with `lang.Compile` (gates
+      dropped: they read run-time certificates and carry no CPU). Nodes cca-deploy-ctrl/-worker-1/-worker-2 at 2000m,
+      3142Mi, no labels, `newTestScheduler` (grace 0). `scheduler.Reconcile` runs to a fixpoint after each service,
+      services in apply order (airflow file order first); only first placements are applied, rebalance moves are not.
+    - Surge: `rolloutSurgeInstanceCount` calls `types.ResolveRolloutPacing` (exported, the function the rollout
+      controller calls) with the kind from `types.WorkloadKindOf` and `update { max_extra }`; stateful and per-node
+      services get 0. The extraction of the update policy and kind from facts is unexported in `controllers`, so the
+      test reads them from the parsed declaration instead. The workloads declare no `stateful` and no `max_extra`, so
+      every service surges by 1 (25 % of 1-2 instances, rounded up); metadata-db and redis (volumes) are not
+      `stateful` and also surge.
+    - Steady state at 500m (committed files) passes and equals run 50639280033's placement: ctrl 1300/1400m,
+      worker-1 1450/1800m, worker-2 1700/1800m.
+    - Rollout peak at 500m FAILS (5 services): metadata-db surge -> worker-1 1950/1800m; redis surge -> worker-2
+      1950/1800m; webserver surge -> worker-1 1950/1800m; scheduler and worker surge instances are left unplaced
+      (insufficient capacity: the scheduler finds no node with the CPU and memory); whoami/tls-* surges fit
+      (worker-2 1800/1800m at most).
+    - Webserver at 1000m (override in the test, workload file untouched) FAILS, as expected: steady state ctrl 1350,
+      worker-1 1600, worker-2 2000/1800m (webserver-1 1000m + worker-2 1000m); with the metadata-db rollout ctrl
+      1850/1400m and the cluster 6450m > 6000m; the webserver's own surge is unplaced. Red line:
+      `node cca-deploy-worker-2: workload requests 2000m + platform reserve 200m = 2200m exceed capacity 2000m
+      (workload budget 1800m); placed: webserver-1 1000m, worker-2 1000m`.
+    - `TestNodeCPUBudgetViolationsReportOvercommittedNode` passes (per-node only; cluster only; both).
+    - The "webserver at 1000m" table case asserts the guard reports it; task 3.4 revisits that case once the
+      allocation or placement is corrected. golangci-lint ./integration/... 0 issues; `-race` run done.
 - [ ] 3.4 Apply the correction the user chooses from 2.4's measurements (worker requests, test instances, or
   placement constraints). The capacity guard passes without lowering any reserve.
 
