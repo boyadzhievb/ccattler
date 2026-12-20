@@ -217,7 +217,7 @@ Rules for every test:
 
 ## 5. Closing checks
 
-- [ ] 5.1 Lint and unit tests:
+- [x] 5.1 Lint and unit tests:
   - `gofmt -l integration/` prints nothing.
   - `golangci-lint run ./...` reports 0 issues.
   - `shellcheck -x` on the changed scripts reports nothing new.
@@ -225,7 +225,10 @@ Rules for every test:
 
   Record the run ID.
   - **4bb39172 (before F2):** Test 50627251364 passed (`ok …/integration` under `-short`; the test has no skip).
-    Lint and shellcheck recorded in 4.1. Still open: the Test run on the pushed commit that carries d52400e4.
+    Lint and shellcheck recorded in 4.1.
+  - **a6ac9234 (carries the F2 fix d52400e4, checked with `git merge-base --is-ancestor`):** Test 50628993147
+    passed: both integration jobs `ok …/integration` (25.7 s, 13.5 s); the test has no skip. shellcheck on the F2
+    change: 0 warnings (main-session check in 5.3).
 - [ ] 5.2 Real runs on the pushed fix (spec scenarios `e2e-run:vip-every-service` and
   `health-check:endpoints-every-service`). Record each run ID, the services named in its log, and the duration of the
   VIP/DNS and HTTP steps before and after:
@@ -240,6 +243,9 @@ Rules for every test:
     26 lines from 14:54:16 to 14:55:22 (about 66 s). Before: run 50619750441 on a9f4711a reached only the first
     service, mariadb for VIP and DNS and nginx for HTTP: 7 lines from 13:39:35 to 13:39:56 (about 21 s). Job time
     8 m 48 s before, 8 m 23 s after. No failure newly exposed. Logs: scratchpad `m317/e2e-*.log`.
+  - **Push E2E on the F2 commit:** run 50628993255 on a6ac9234 (success, job 8 m 39 s). The same 26 lines: VIP from
+    both workers and DNS "(correct)" from all three nodes for mariadb, nginx, whoami and wordpress; HTTP 200 from both
+    workers for nginx, whoami and wordpress; 15:11:21 to 15:12:28 local time (about 67 s). "All checks passed".
   - **Health check, open:** the latest scheduled run (50591143264, e91c6ffb, 06:27) predates the fix; the next
     scheduled or dispatched run is needed.
 - [x] 5.3 Independent review:
