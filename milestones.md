@@ -545,9 +545,22 @@ Found on 2026-12-17 during M320's main-session verification (M320 tasks.md 7.1).
   breaks the CLAUDE.md rule "Integration test assertions must be inside `waitFor`".
 - **Wanted (user decision 2026-12-17):** test-only. The check for the hook's exec call moves inside the wait
   condition. The old test is not rerun hoping for green.
+- **Seen again 2026-12-20 in CI:**
+  - Test run 50623423588 (step "Test with race detector (with the etcd tier)") failed on 02ddf6f6, M329's
+    docs-only release record commit, with "expected post_start hook to be executed, got exec calls: []"
+    (agent/agent_test.go:2473; the test now starts at :2440).
+  - The same code passed Test 50619750492 on a9f4711a and Test 50622097916 on 94f2c6b6.
+  - The failed run is kept as evidence and not rerun. Log: ~/ccattler-handoff/m329/test-50623423588-failed.log.
+  - The agent calls the hook at agent/agent.go:978, after `runtime.Start` and `retryBridgeAttachmentIfNeeded`.
+  - The `pre_stop` sibling test (:2427) needs no change: it waits for `stopped`, which the agent writes after the
+    hook has run.
+- **Acceptance (user decision 2026-12-20):** the corrected test fails when the post_start hook never executes,
+  and passes only after the hook's exec call has been observed. No production-code change.
 
 User decision 2026-12-17 (after M320's review round 1): ships in bug bundle 10. To be proposed with the bundle's
-OpenSpec change.
+OpenSpec change. User decision 2026-12-20: it stays in bundle 10, documented in the bundle's OpenSpec change with
+the corrected test. If bundle 10 is closed before it ships, it becomes a small standalone test-bug milestone ahead
+of the next feature work. No duplicate milestone is filed.
 
 ### Phase 328 — Unit-Request Shortage Test Times Out Without a Code Change (M328, test bug)
 
