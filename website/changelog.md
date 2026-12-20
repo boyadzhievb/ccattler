@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.120.0-beta <Badge type="tip" text="latest" /> {#v1-120-0-beta}
+## v1.121.0-beta <Badge type="tip" text="latest" /> {#v1-121-0-beta}
+
+**2026-12-20** — The Storage Demo Exits Before Postgres Is Placed.
+
+- **The Storage Demo Exits Before Postgres Is Placed** (M329) — Demo bug (found 2026-12-17 during M320's review): the storage demo printed "Could not determine which node runs postgres" and exited, on M320 and on the build before it, so the volume failover it should show never ran. The demo now shows the failover, or the cause is a product defect and is fixed as one.
+
+---
+
+## v1.120.0-beta {#v1-120-0-beta}
 
 **2026-12-19** — Instances Held by the Initial Placement Grace Period Read as a Capacity Shortage.
 

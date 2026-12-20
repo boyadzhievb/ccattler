@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M330 — Instances Held by the Initial Placement Grace Period Read as a Capacity Shortage (v1.120.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M329 — The Storage Demo Exits Before Postgres Is Placed (v1.121.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 
