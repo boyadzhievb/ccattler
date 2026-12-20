@@ -211,9 +211,27 @@ Rules for every test:
 - [ ] 5.1 Lint and unit tests: `gofmt -l cmd/` prints nothing; `golangci-lint run ./...` reports 0 issues;
   `go test ./... -count=1` and `go test -tags etcd_integration -short ./... -count=1` pass;
   `openspec validate storage-demo-failover --strict` passes. Record the commit and results.
-- [ ] 5.2 Manual run on the dev host: `cca demo-storage` built from the closing commit, interrupted after the
+  - Run 2026-12-20 on e99abcc8 (main session; logs in ~/ccattler-handoff/m329/, script run-5.1.sh, one step after
+    another because of 127.0.0.1:9770):
+    - `gofmt -l cmd/` printed nothing.
+    - `golangci-lint run ./...` and `golangci-lint run --build-tags etcd_integration ./...`: 0 issues.
+    - `openspec validate storage-demo-failover --strict`: valid.
+    - `go test ./... -count=1`: 21 packages ok, 0 FAIL (test-all.txt).
+  - **Open:** `go test -tags etcd_integration -short ./... -count=1` did not pass on this host. 16 tests in agent,
+    cmd/cca, integration, security, store, store/etcdtest and scheduler failed, all with "etcd_integration needs an
+    etcd binary: set ETCD_BIN or put etcd on PATH". The one other line, "Start returned no server" in etcdtest,
+    follows from the same cause (test-etcd-short.txt).
+    - This is a testbed fault, not a product defect, as in M330 6.1: there is no etcd binary on this machine.
+    - It is left to CI `test.yml`, which provides `ETCD_BIN`, on the user's push. Its step "Test with race detector
+      (with the etcd tier)" runs that tier.
+    - 5.1 stays unticked until that job passes.
+- [x] 5.2 Manual run on the dev host: `cca demo-storage` built from the closing commit, interrupted after the
   completion line. Record the output path and the line.
-- [ ] 5.3 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff against the spec, the
+  - Run 2026-12-20 on e99abcc8 (script run-5.2.sh: build with `-o` into the scratchpad, SIGINT 3 s after the line).
+    The completion line came 46 s after the start: "Failover complete: volume pgdata moved from node-1 to node-2
+    (postgres instance ff1eeb0bdf running there)". Exit status 0 after SIGINT, no "Storage demo failed" line and no
+    `auto-node`. Output: ~/ccattler-handoff/m329/demo-storage-5.2.txt (demo-summary.txt).
+- [x] 5.3 Independent review: `code-reviewer` (Opus, effort high) on the milestone diff against the spec, the
   design and this checklist; it runs the group 1 tests on the base commit and confirms that the ones recorded
   failing fail there. Then the patterns review against design/Anti-pattern.md and its references. `security-audit`
   is not required: no auth, secrets, enrollment or network-facing change. At most two rounds; after each round the
@@ -244,12 +262,17 @@ Rules for every test:
     - P1 (Medium, no dead code, confirmed by the main session with grep): `storageDemoOutcome.replacementNodeID`
       (cmd/cca/command_demo_storage.go:129, set at :292) is never read, neither in production nor in tests.
       Proposed fix: assert `outcome.replacementNodeID == newNodeID` in `TestStorageDemoCompletesVolumeFailover`, or
-      delete the field. Status: open, waiting for the user's go.
+      delete the field. Status: fixed in e99abcc8 (see "P1 rework" below). User decision 2026-12-20: "fix P1 with
+      the test assertion and type the step names".
     - Checked and passing:
       - every test-hook field is covered by D2, D5 and the D2 clarification;
       - the longest function is about 42 lines, and there are no magic numbers in logic;
       - iteration is deterministic, and `findNodeRunningService` is removed together with its only caller.
     - P1 rework (2026-12-20, user decision): `TestStorageDemoCompletesVolumeFailover` asserts `outcome.replacementNodeID == newNodeID` (pgdata's observed node); `storageDemoStep` is now a typed string for the step constants, `storageDemoStepError.step` and `pollStorageDemoUntil`'s step parameter, with the failure line text unchanged (`%s` of a string type).
+    - P1 fixed (main-session check of e99abcc8): the diff is 3 test lines plus the typed step names, nothing else.
+      The 5.1 run on e99abcc8 passed `go test ./... -count=1` and lint, including the failure-line tests.
+      `replacementNodeID` now has a reader. That closes the two review passes (correctness round 1, patterns), with
+      no finding left open.
     - Style notes, below the bar and not counted as findings:
       - the two poll closures are near-duplicates of 9 lines;
       - the `WriteNode` block nearly copies `registerLocalNode` (8 lines);
