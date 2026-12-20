@@ -229,7 +229,7 @@ Rules for every test:
   - **a6ac9234 (carries the F2 fix d52400e4, checked with `git merge-base --is-ancestor`):** Test 50628993147
     passed: both integration jobs `ok …/integration` (25.7 s, 13.5 s); the test has no skip. shellcheck on the F2
     change: 0 warnings (main-session check in 5.3).
-- [ ] 5.2 Real runs on the pushed fix (spec scenarios `e2e-run:vip-every-service` and
+- [x] 5.2 Real runs on the pushed fix (spec scenarios `e2e-run:vip-every-service` and
   `health-check:endpoints-every-service`). Record each run ID, the services named in its log, and the duration of the
   VIP/DNS and HTTP steps before and after:
   - **Push E2E run:** a VIP line and a DNS line for every service in the status, from every node with an active
@@ -246,8 +246,11 @@ Rules for every test:
   - **Push E2E on the F2 commit:** run 50628993255 on a6ac9234 (success, job 8 m 39 s). The same 26 lines: VIP from
     both workers and DNS "(correct)" from all three nodes for mariadb, nginx, whoami and wordpress; HTTP 200 from both
     workers for nginx, whoami and wordpress; 15:11:21 to 15:12:28 local time (about 67 s). "All checks passed".
-  - **Health check, open:** the latest scheduled run (50591143264, e91c6ffb, 06:27) predates the fix; the next
-    scheduled or dispatched run is needed.
+  - **Health check, done:** run 50630320578 on f3771e57 (dispatched, success, "HEALTH CHECK: PASS (0 warnings)").
+    Check 9 from cca-lan-worker-1 names every service: mariadb "TCP open (non-HTTP service)", nginx, whoami and
+    wordpress "HTTP 200 — ok"; 15:19:17 to 15:19:29 local time (about 12 s). Before: scheduled run 50591143264 on
+    e91c6ffb named only mariadb (08:27:21 to 08:27:22, about 1 s). Check 10 unchanged in both (2 and 5 containers on
+    the workers). No failure newly exposed. Logs: scratchpad `m317/health-*.log`.
 - [x] 5.3 Independent review:
   - **Correctness:** `code-reviewer` (Opus, effort high) on the milestone diff against the spec and design, with the
     Codex adversarial review. It runs the self-test on the red commit of 1.5 and confirms that it fails there.
@@ -291,6 +294,21 @@ Rules for every test:
 - [ ] 5.4 A full Deploy Testbed run (job summary says `full run`) on the closing commit, dispatched by the user
   (spec scenario `deploy-run:vip-every-service`). Record the run ID, the VIP, DNS and HTTP lines for every service of
   its workloads, and the other push CI runs.
+  - **Run 50630246295 on f3771e57 (planned full run, no check group skipped): failed, preserved, not rerun.** Step 5.7
+    now reaches all 10 services: 54 passing VIP and DNS lines. It fails on one: VIP 10.176.0.3:8080 (Airflow
+    `webserver`) NOT reachable from cca-deploy-ctrl (attempts 13:23:19–13:23:45 UTC) and cca-deploy-worker-1 (up to
+    13:24:13), reachable from cca-deploy-worker-2 at 13:24:14. The other 9 services pass from all three nodes, and
+    DNS is correct for all 10.
+  - **Cause (agent and server journals in the run log):** the webserver runs on cca-deploy-ctrl. Its startup probe
+    failed until 13:23:47; the readiness probe (`initial_delay 30s`, test/e2e/workloads/airflow.cca) passed after
+    that, and the server logged "endpoint reconciliation created=1" at 13:24:12. Before that the VIP had no backend,
+    as designed. The check starts once one instance is running (`ENDPOINT_COUNT -gt 0`, cluster_test.sh Step 5.6),
+    then tries each VIP 3 times, 5 s apart.
+  - **Classification:** test bug newly exposed by this fix, not a product defect: the check races a slow-start
+    service's readiness. Before M317 only the first service (metadata-db) was probed. Waiting for readiness changes
+    the check's semantics, which the approval keeps out of M317 (condition 3), so it needs its own milestone. Under
+    design.md Risks, M317 cannot close until that is fixed or the user decides otherwise.
+  - Push CI on f3771e57, all success: Test 50630206143, CodeQL 50630206211, Trivy 50630206182, Pages 50630206168.
 
 ## Workflow follow-up
 
