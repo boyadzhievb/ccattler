@@ -242,7 +242,7 @@ Rules for every test:
     8 m 48 s before, 8 m 23 s after. No failure newly exposed. Logs: scratchpad `m317/e2e-*.log`.
   - **Health check, open:** the latest scheduled run (50591143264, e91c6ffb, 06:27) predates the fix; the next
     scheduled or dispatched run is needed.
-- [ ] 5.3 Independent review:
+- [x] 5.3 Independent review:
   - **Correctness:** `code-reviewer` (Opus, effort high) on the milestone diff against the spec and design, with the
     Codex adversarial review. It runs the self-test on the red commit of 1.5 and confirms that it fails there.
   - **Patterns:** a separate `code-reviewer` run against design/Anti-pattern.md and its references.
@@ -274,6 +274,14 @@ Rules for every test:
     the vmherd redirect removed: exit 1, Go test FAIL. Unmodified: 5 PASS, exit 0, Go test ok, both modes reach
     every service with every result line. `git diff --stat 4bb39172..337435a6`: only the self-test and tasks.md,
     no production code.
+  - **Correctness, round 2 (final, F2 rework d52400e4): approved, no finding.** `code-reviewer` (Opus, high) broke
+    one thing at a time in worktrees: the bare-metal redirect and the DNS "(correct)" line each exit 0 on 4bb39172
+    and exit 1 with the Go test failing on HEAD; the vmherd break exits 1; unchanged HEAD gives 5 PASS. Failures from
+    both checks inside the process substitution (`case_problems`, `missing_output_lines`) now count. The script runs
+    `set -uo pipefail` with no errexit or ERR trap (checked: line 8, trap on EXIT only). Codex: approve, no findings.
+    Main-session check: its run table matches `m317/f2-main/`; `git worktree list` shows only master. Notes:
+    scratchpad `m317/review-correctness-r2.md`, runs in `m317/r2/`. Patterns review not reopened (user decision
+    2026-12-20).
 - [ ] 5.4 A full Deploy Testbed run (job summary says `full run`) on the closing commit, dispatched by the user
   (spec scenario `deploy-run:vip-every-service`). Record the run ID, the VIP, DNS and HTTP lines for every service of
   its workloads, and the other push CI runs.
