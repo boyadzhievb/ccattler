@@ -61,7 +61,12 @@ milestone now"). M335's closing Deploy Testbed run 50639280033 failed on the Air
 fixes that workload. The sequence: fix and verify M336, then M335's full closing run, then M317's. M337 was filed the
 same day as a separate testbed observability bug ("Keep the failure-log retention problem separate"); its priority is
 not set yet. M338 (the scheduler offers CPU the platform needs) was filed the same day as a separate product bug
-("file B as a separate product bug milestone"); its priority is not set yet.
+("file B as a separate product bug milestone"); its priority is not set yet. **M339 goes before M336's full
+closing Deploy Testbed run** (user decision 2026-12-20: "This milestone must close before M336's full Deploy Testbed
+run"): a restart of a stateful instance keeps its old container, so M336's adapted Redis recreation check would
+correctly fail. The sequence becomes: M336's implementation and experiments, M339, M336's closing run (which also
+closes M335), then M317's. M340 (per-ordinal volume records never deleted) was filed the same day as a separate
+cleanup bug ("do not make it a prerequisite for M336 closure"); its priority is not set yet.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -202,6 +207,8 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M336 — Airflow Webserver Startup Has Insufficient CPU-Contention Margin | 336 | Testbed workload bug (found 2026-12-20 in M335's closing Deploy Testbed run 50639280033): the Airflow webserver in the test workload had about 10 s of startup margin, limited to half a CPU with Airflow's 120 s Gunicorn master timeout, and crash-looped when the deploy host was under CPU contention. Its CPU allocation and startup timeout now leave enough margin, it starts reliably under realistic contention, and its startup budget still fits the 720 s endpoint-readiness deadline. | 0S | approved 2026-12-20, in implementation |
 | M337 — Failure Logs Lose Containers Replaced During a Run | 337 | Testbed observability bug (found 2026-12-20 in M335's closing Deploy Testbed run 50639280033): the failure log collection keeps no container logs from instances replaced during the run, so the crashed Airflow webserver's own error was lost. | 0S | open, no checklist items |
 | M338 — Scheduler Offers CPU the Platform Itself Needs | 338 | Product bug (found 2026-12-20 while proposing M336): the agent advertises all node CPU as schedulable while platform processes (etcd, agent, containerd, server) use CPU outside workload accounting, so placement can hand out CPU the platform needs; the scheduler should respect a platform CPU reserve like the existing memory reserve. | 0S | open, no checklist items |
+| M339 — Restarting a Stateful Instance Keeps Its Old Container | 339 | Product bug (found 2026-12-20 while verifying M336): `cca restart` and `cca rollout restart` of a stateful instance on an unchanged image left its old container running, because the instance controller re-created the ordinal before the agent saw it stopped and the agent adopted the running container. A restarted stateful instance now gets a new container while keeping its instance ID, its volume and its data, and becomes ready again. | 0S | open, no checklist items |
+| M340 — Per-Ordinal Volume Records Are Never Deleted | 340 | Product bug (found 2026-12-20 while verifying M336): the per-ordinal volume records generated for a stateful service stayed in the store after the service or its `stateful` keyword was removed. They are now deleted with it. | 0S | open, no checklist items |
 
 ### Future (unscheduled)
 
@@ -2317,6 +2324,61 @@ Found on 2026-12-20 while proposing M336.
 
 User decision 2026-12-20 ("Approve A in M336 and file B as a separate product bug milestone"). Priority not set yet.
 To be proposed as an OpenSpec change.
+
+### M339 — Restarting a Stateful Instance Keeps Its Old Container
+
+**Tier:** 0S · **Status:** open, no checklist items
+
+#### Phase 339 — Restarting a Stateful Instance Keeps Its Old Container (M339, product bug)
+
+Found on 2026-12-20 during M336's main-session verification (finding F1 in M336's tasks.md 4.2).
+- **Seen:**
+  - `POST /api/restart` (api/server.go:913) only writes `observed/instance/{id}/state = stopped`.
+  - For a stateful service the instance controller drops the stopped ID and at once re-creates the same ordinal
+    (`createNextStatefulInstance`, controllers/instance.go:442): state `pending`, the incarnation's facts deleted,
+    the placement kept.
+  - The agent skips an instance only while it reads `stopped` (agent/agent.go:717). It reconciles every 1 s and
+    watches placements, not states, so it usually never sees `stopped`. It then finds the ordinal placed and pending
+    with its container running, and adopts it. Only an image change replaces the container (M241).
+  - Probe with the real instance controller, scheduler, rollout controller and simulator agents (not committed;
+    copy in the session scratchpad): after `stopped`, `redis-0` went back to `running` with no `started_at` for 30 s.
+    No new start happened.
+  - `cca rollout restart` of a stateful service uses the same path. A running instance without `started_at` is a
+    second symptom.
+- **Wanted** (the user's words: "`cca restart redis-0` must actually recreate the container"), for both
+  `cca restart` and `cca rollout restart`, even when the instance ID, its node and its image are unchanged and the
+  agent never observes the transient `stopped` state. Acceptance proves:
+  1. the container runtime identity changes;
+  2. the stateful instance identity stays the same;
+  3. its persistent volume stays correctly attached;
+  4. existing data survives the recreation;
+  5. the replacement becomes healthy and ready.
+
+User decision 2026-12-20 ("Approve filing F1 as a new product bug milestone"): it closes before M336's full Deploy
+Testbed run, whose adapted Redis recreation check (M316) would otherwise correctly fail. To be proposed as an
+OpenSpec change.
+
+### M340 — Per-Ordinal Volume Records Are Never Deleted
+
+**Tier:** 0S · **Status:** open, no checklist items
+
+#### Phase 340 — Per-Ordinal Volume Records Are Never Deleted (M340, product bug)
+
+Found on 2026-12-20 during M336's main-session verification (M336 task 3.6 evidence).
+- **Seen:**
+  - `StatefulVolumeController` writes `desired/volume/{svc}-{ord}-{vol}` for each ordinal and each mounted volume, and
+    `StorageController` adds an `observed/volume/...` record in state `available` (controllers/storage.go:227).
+  - `StatefulVolumeController` has no delete path. Removing the service, or its `stateful` keyword, leaves both
+    records behind.
+  - Today the records are inert. Nothing provisions them, mounts them or pins placement to them. Unscoped names count
+    toward no tenant quota. They do show in `cca get volumes`.
+  - A tenant-scoped stateful service's ordinal volumes would count toward the tenant's volume quota
+    (`countTenantVolumes`, tenant/quota.go:189). Whether they should count is part of this milestone's design.
+- **Wanted:** generated per-ordinal volume records are removed when the stateful service or its declaration goes
+  away, without touching volumes that hold data in use.
+
+User decision 2026-12-20 ("File a separate cleanup bug milestone, but do not make it a prerequisite for M336
+closure"). Priority not set yet. To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 
