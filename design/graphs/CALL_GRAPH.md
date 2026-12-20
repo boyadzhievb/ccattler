@@ -266,6 +266,35 @@ executeReconciliationCycle(controller, deltaEvents)
             └── Else: nil → retry on conflict
 ```
 
+## Storage Demo (cmd/cca/command_demo_storage.go, command_demo_storage_observe.go, M329)
+
+### cca demo-storage → scenario, kill, failover watch
+```
+main → executeStorageDemoCommand → runStorageDemoCommand → [exit code 0 or 1]
+├── runStorageDemoScenario
+│   ├── storage.NewSimulatorStorageProvider / CreateVolume(pgdata)
+│   ├── registerStorageDemoNodes                 [node-1..3, in-memory store]
+│   ├── coreControllers + node-failure, drain, storage   [no cluster autoscaler]
+│   ├── applyStorageDemoControllerTimings        [grace period, lease; only non-zero]
+│   ├── startControllerRunnerWithResync
+│   ├── startStorageDemoAgentsWithNodeContexts   [one agent per node, own cancel]
+│   ├── launchStatusAPIServer                    [only with a listen address]
+│   ├── lang.Apply
+│   └── watchStorageDemoFailover
+│       ├── pollStorageDemoUntil(discovery deadline) → observeStorageDemoState → checkStorageDemoDiscovery
+│       ├── killStorageDemoNode                  [kill delay, cancel agent, ForceDetach(pgdata)]
+│       ├── pollStorageDemoUntil(failover deadline) → observeStorageDemoState → checkStorageDemoFailover
+│       └── prints "Failover complete: volume pgdata moved from X to Y ..."
+├── on *storageDemoStepError: prints "Storage demo failed: <step>: <observed>", returns 1
+├── on context ended: returns 0, prints neither line
+└── runDemoStatusLoop                            [until Ctrl+C]
+```
+Reads only (no writes by the demo beyond lang.Apply and node registration):
+`observed/instance/{id}/*`, `derived/instance/{id}/*`, `placement/instance/{id}`, `observed/node/{id}/*`,
+`observed/volume/pgdata/{state,node,instance}`. Steps named in failures: `postgres not running`,
+`node not unreachable`, `postgres not rescheduled`, `volume not moved`. Tests: command_run_storage_demo_test.go,
+command_demo_storage_test.go.
+
 ## Store Key Patterns (what the agent reads/writes)
 
 ### Reads (agent)

@@ -120,6 +120,10 @@ service web {
 cca demo-storage   # simulated with node kill + volume migration
 ```
 
+The demo ends its failover with one line, `Failover complete: volume pgdata moved from node-1 to node-2 ...`, and then keeps
+printing status until Ctrl+C. If postgres never runs or the failover does not finish in time, it prints which step
+did not happen and exits with a non-zero status.
+
 ## Autoscaling with placement
 
 Horizontal scaling, event-driven scaling, scheduled minimums, placement constraints, and rolling updates.

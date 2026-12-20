@@ -349,7 +349,7 @@ Each milestone has a corresponding demo command that exercises its headline feat
 | `cca demo` | M2 | Single node, 3 instances, simulated runtime |
 | `cca demo-distributed` | M3 | 3 nodes, kills one, shows rescheduling |
 | `cca demo-network` | M4 | VIPs, DNS, round-robin load balancing |
-| `cca demo-storage` | M5 | Persistent volume migrates when node dies |
+| `cca demo-storage` | M5, M329 | Persistent volume migrates when node dies; prints "Failover complete" or the failed step and exits non-zero. Tests: `TestStorageDemoCompletesVolumeFailover`, `TestStorageDemoRegistersOnlyItsOwnNodes`, `TestStorageDemoFailsWhenPostgresNeverRuns`, `TestStorageDemoFailsWhenFailoverDoesNotComplete`, `TestStorageDemoInterruptedBeforeFailoverReportsNeither`, and `TestStorageDemoCommandShowsVolumeFailover` (the built binary, shipped timings, about 45-90 s, skipped with `-short`) |
 
 ## Acceptance Testing Methodology
 

@@ -135,12 +135,17 @@ Rules for every test:
 
 ## 3. Documentation and call graph (lead-developer)
 
-- [ ] 3.1 design/graphs/CALL_GRAPH.md: a "Storage demo" entry with the scenario's call order (setup, apply,
+- [x] 3.1 design/graphs/CALL_GRAPH.md: a "Storage demo" entry with the scenario's call order (setup, apply,
   discovery, kill, failover watch, completion or failure) and the keys it reads (design.md "Store keys").
   Verify: every function named in the entry exists (`grep -n "func <name>" cmd/cca/*.go`).
-- [ ] 3.2 design/TESTING.md, demo table: the storage demo row names its tests, and says the demo exits non-zero
+  - Done: design/graphs/CALL_GRAPH.md "Storage Demo" section (before "Store Key Patterns"); a loop of `grep -q "^func <name>" cmd/cca/*.go`
+    over the 13 functions named in it printed `ok` for every one.
+- [x] 3.2 design/TESTING.md, demo table: the storage demo row names its tests, and says the demo exits non-zero
   when the failover is not shown. website/examples.md: one line on what the demo prints at the end. Verify:
   `bash scripts/build-website.sh` builds without error, if docs/ is committed output it is regenerated.
+  - Done: design/TESTING.md demo row (tests, "Failover complete" or the failed step, non-zero exit); website/examples.md
+    paragraph after the demo-storage command. `bash scripts/build-website.sh` built ("build complete in 9.08s"); docs/ is
+    committed output and was regenerated (hashed asset files replaced).
 
 ## 4. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
 
