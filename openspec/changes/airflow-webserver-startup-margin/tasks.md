@@ -123,6 +123,25 @@ Rules:
 
   Record the evidence. The requests are chosen with headroom for contention, not set to the average. No workload
   change.
+  - Evidence (main session, 2026-12-20, read-only, on the cluster kept from run 50639280033).
+    - Method: /proc and the cgroup files, sampled every 5 s for 300 s. Script and raw output are in
+      `/tmp/claude-1000/s/037592847644/scratchpad/m336-workers/`.
+    - Both workers have cpu.max `100000 100000` (1000m) and have been up about 94 min since 14:52.
+
+      | Worker | CPU used since start | Throttled periods | Window average | Window peak (5 s) | Spikes |
+      |---|---|---|---|---|---|
+      | worker-1 (5bc9a51bdc) | 315.3 s, about 56m average | 181 of 16676, 1.85 s in all | 44m | 449m | 5 |
+      | worker-2 (ffe0ad04d5) | 306.3 s, about 54m average | 127 of 16734, 1.06 s in all | 45m | 442m | 5 |
+
+    - The window contained 3 and 0 throttled periods. memory.peak was about 820 MiB on each.
+    - **The spikes are the probe, not the work.** They come exactly every 60 s, the period of the liveness probe
+      `celery … inspect ping`, which runs inside the worker's cgroup and costs about 2.2 CPU-seconds each time.
+      During startup the same probe runs every 10 s, which is about 220m sustained from the probe alone.
+    - **The limitation: this is not representative task load.** The testbed runs no DAGs: the example DAGs are loaded
+      but paused at creation, and nothing triggers them. So the workers' only activity is their boot and their probes.
+      The CPU of a task-running worker cannot be measured read-only.
+    - Neither worker comes near its 1000m request except during the probe's 5 s spikes (about 440m). Throttling over
+      their lifetime, boot included, totals 1–2 s.
 
 ## 3. The fix (lead-developer)
 
