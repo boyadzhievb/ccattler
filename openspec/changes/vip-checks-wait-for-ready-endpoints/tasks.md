@@ -418,6 +418,41 @@ Rules for every test:
       established. The hypothesis, unverified: under the 500m CPU limit, Airflow's gunicorn did not report ready
       within Airflow's own 120 s master timeout, and the `airflow webserver` process exited 1. This is not an M335
       defect and not a flake of the check. The decision is with the user.
+    - Read-only investigation on the kept VMs (2026-12-20, approved by the user). Nothing was restarted, changed or
+      loaded. Scripts and output are in the session scratchpad, m335-deploy/ (investigate_*.sh, ctrl-*.txt).
+      - Configuration: `web_server_master_timeout = 120` and `reload_on_plugin_change = False`. The env sets
+        `AIRFLOW__WEBSERVER__WORKERS=2`; airflow.cfg says 4, and the env wins.
+      - The source in the image (airflow/cli/commands/webserver_command.py) shows the mechanism:
+        - Gunicorn runs with `--preload` (:427), so the master loads the whole app before it forks any workers.
+        - `GunicornMonitor.start()` waits up to the master timeout for the workers (:208-213). On timeout it logs
+          "No response from gunicorn master within 120 seconds" and calls `sys.exit(1)` (:159, :222-229).
+      - Effective CPU: cgroup /ccattler/webserver-f64554f507 has `cpu.max 50000 100000`, i.e. 0.5 CPU. The parent
+        is unlimited, and the cpuset is 0-1 on a 2-vCPU VM. The replacement was throttled in 1320 of 2432 periods,
+        54.5 s in total, so the cap binds during startup.
+      - Timing of the replacement: the main process started 15:05:31 and the Gunicorn master 15:06:08. Workers were
+        forked at 15:07:58, 110 s after the master, 10 s inside the 120 s timeout.
+      - Timing of the failed instance: each of its three runs lasted 168-170 s (14:52:32→14:55:22,
+        14:55:34→14:58:22, 14:58:43→15:01:30). That matches about 40-50 s to start the master plus the 120 s
+        timeout.
+      - CPU pressure, from the ctrl VM's sar (10-minute averages):
+
+        | Window | Idle | Steal | Run queue |
+        |---|---|---|---|
+        | 14:50-15:00, the failed starts | 24% | 13.7% | 7 at 15:00 |
+        | 15:00-15:10, the replacement | 32% | 8.3% | |
+        | 13:20-13:30, M317 run 50630246295, ready about 2 min after init | 60% | 0.1% | |
+
+      - Steal means the physical host m4800 (8 threads) was short of CPU. It runs the 3 deploy VMs, the cca-docs VM
+        and the m4800 runner, and keeps no CPU history, so the steal cannot be attributed.
+      - Classification: a workload configuration problem, triggered by resource contention.
+        - The webserver's startup budget (0.5 CPU, 120 s master timeout, preload) leaves about 10 s of margin even
+          when the host is moderately loaded. Under the heavier host load of the failed window it ran out on every
+          start.
+        - Evidence: the timing and the source code. The "No response from gunicorn master" line itself was lost with
+          the crashed instance, so the mechanism is inferred, not observed.
+        - The source of the host contention is not established.
+      - Diagnosis gap noted: the failure log collection keeps no container logs from instances replaced during the
+        run.
 
 ## Workflow follow-up
 
