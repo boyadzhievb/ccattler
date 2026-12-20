@@ -144,6 +144,9 @@ func TestStorageDemoCompletesVolumeFailover(t *testing.T) {
 		t.Fatalf("pgdata is still attached on the failed node %s", newNodeID)
 	}
 	assertNewPostgresRunsWithVolume(t, demoContext, timings.factStore, firstVolumeInstanceIDSnapshot(&firstInstanceMutex, &firstVolumeInstanceID), outcome.failedNodeID)
+	if outcome.replacementNodeID != newNodeID {
+		t.Fatalf("outcome names replacement node %q, pgdata is attached on %q", outcome.replacementNodeID, newNodeID)
+	}
 	for _, expectedName := range []string{storageDemoVolumeName, outcome.failedNodeID, newNodeID} {
 		if !strings.Contains(completionLine, expectedName) {
 			t.Errorf("completion line %q does not name %q", completionLine, expectedName)

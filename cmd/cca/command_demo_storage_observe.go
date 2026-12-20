@@ -17,12 +17,16 @@ import (
 	"github.com/boyadzhievb/ccattler/types"
 )
 
+// storageDemoStep names a step of the demo that was not observed; its text is
+// printed in the failure line.
+type storageDemoStep string
+
 // Failover steps, in the order the demo checks them; each names the step that did not happen.
 const (
-	storageDemoStepPostgresNotRunning     = "postgres not running"
-	storageDemoStepNodeNotUnreachable     = "node not unreachable"
-	storageDemoStepPostgresNotRescheduled = "postgres not rescheduled"
-	storageDemoStepVolumeNotMoved         = "volume not moved"
+	storageDemoStepPostgresNotRunning     storageDemoStep = "postgres not running"
+	storageDemoStepNodeNotUnreachable     storageDemoStep = "node not unreachable"
+	storageDemoStepPostgresNotRescheduled storageDemoStep = "postgres not rescheduled"
+	storageDemoStepVolumeNotMoved         storageDemoStep = "volume not moved"
 )
 
 // storageDemoNodeIDs are the nodes the demo registers, in agent start order.
@@ -44,7 +48,7 @@ func buildStorageDemoNodeSet(nodeIDs []string) map[string]bool {
 // was seen instead.
 type storageDemoStepError struct {
 	// step is one of the storageDemoStep* names.
-	step string
+	step storageDemoStep
 	// observed describes the facts seen at the deadline.
 	observed string
 }
@@ -200,7 +204,7 @@ func checkStorageDemoFailover(observation storageDemoObservation, failedInstance
 // pollStorageDemoUntil calls check every interval until it returns no step
 // error (nil result), the deadline passes (the last step error, or the last
 // read error under the step) or ctx ends (ctx's error).
-func pollStorageDemoUntil(ctx context.Context, interval, deadline time.Duration, step string, check func(context.Context) (*storageDemoStepError, error)) error {
+func pollStorageDemoUntil(ctx context.Context, interval, deadline time.Duration, step storageDemoStep, check func(context.Context) (*storageDemoStepError, error)) error {
 	deadlineTimer := time.NewTimer(deadline)
 	defer deadlineTimer.Stop()
 	pollTicker := time.NewTicker(interval)

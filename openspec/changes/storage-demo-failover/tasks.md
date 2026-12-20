@@ -249,6 +249,7 @@ Rules for every test:
       - every test-hook field is covered by D2, D5 and the D2 clarification;
       - the longest function is about 42 lines, and there are no magic numbers in logic;
       - iteration is deterministic, and `findNodeRunningService` is removed together with its only caller.
+    - P1 rework (2026-12-20, user decision): `TestStorageDemoCompletesVolumeFailover` asserts `outcome.replacementNodeID == newNodeID` (pgdata's observed node); `storageDemoStep` is now a typed string for the step constants, `storageDemoStepError.step` and `pollStorageDemoUntil`'s step parameter, with the failure line text unchanged (`%s` of a string type).
     - Style notes, below the bar and not counted as findings:
       - the two poll closures are near-duplicates of 9 lines;
       - the `WriteNode` block nearly copies `registerLocalNode` (8 lines);
