@@ -146,6 +146,55 @@ Rules for every test:
      - a node without an agent in the VIP loop;
      - a status with no `networking` entries.
   5. Records its findings here.
+  - Evidence (main session, 2026-12-20, on d27d257e; commits A 459d6e83, B 131f4d5e, C d27d257e):
+    - **Red on A.** In a detached worktree of 459d6e83, `go test -run TestE2EServiceLoopsReachEveryService -count=1
+      ./integration/` → FAIL on all 5 cases. Both `every-service-*` outputs hold only `db (10.200.0.11:5432): HTTP 200
+      — ok`. `last-fast-start-http-fails` lacks the fast-start failure line. That is the condition-5 failure: only the
+      first service is reached.
+    - **Green on HEAD.** The same command passes (1.24 s). `go test -short -count=1 ./integration/` passes.
+    - **Commit B** holds only the two `< /dev/null` redirects in `test/e2e/node_ssh.sh` (`git show 131f4d5e`, 2
+      insertions, 2 deletions).
+    - **Lint.**
+      - `golangci-lint run ./...` → 0 issues; `gofmt -l integration/` prints nothing.
+      - `bash -n` passes on all five changed scripts.
+      - `shellcheck -x -f gcc`: node_ssh 0, service_loops_selftest 0, service_checks 1 (SC2034 `short_name`, moved
+        unchanged), health_check 1 (the old SC2001), cluster_test 62 against 68 on the base.
+    - **The move.** I compared the base loops (cluster_test.sh:1211–1365, health_check.sh:411–447 at a30d9872) with
+      service_checks.sh after stripping indentation. The only differences are:
+      - the three function wrappers;
+      - `local status_json` (in place of `NET_JSON` and `STATUS_JSON`);
+      - `sleep "$VIP_RETRY_PAUSE_SECONDS"`;
+      - `HTTP_PORTS_REGEX` and `FAST_START_SERVICES` moved to the top as commented constants.
+
+      Every log message, retry count and `fail`/`warn` call is unchanged (condition 3). The step headings and the
+      status fetch stay in the callers.
+    - **Loading.** Both scripts source `node_ssh.sh` and `service_checks.sh` through `SCRIPT_DIR`
+      (health_check.sh:122, cluster_test.sh:155), before the first `ssh_vm` use (health_check.sh:133,
+      cluster_test.sh:607) (condition 2).
+    - **stdin callers.** No caller of `ssh_vm` or its wrappers pipes or redirects local data into it. The only `<`
+      found is inside the remote command string (health_check.sh:185), and `local_admin_access.sh`'s `curl -H @-`
+      reads a pipe on the remote side.
+    - **The fakes** (condition 4).
+      - Both `vmherd` and `ssh` run `cat > /dev/null` before anything else.
+      - An unknown remote command is logged as `UNANSWERED` and fails the case.
+      - The bare-metal fake takes the node only from the arguments before the command, so the `@` in `dig … @ns`
+        cannot be mistaken for a node.
+    - **Shell options.** The self-test runs its cases without `set -e`, while both scripts use it. A scratch copy that
+      runs each case under `set -Eeuo pipefail`
+      (`/tmp/claude-1000/s/706682706998/scratchpad/m317/selftest-errexit.sh`) gives the same 5 PASS, so the missing
+      option hides nothing today.
+    - **Edge cases** (unchanged by the move, so not new findings):
+      - a service with no VIP in Check 9 logs "no VIP assigned, skipping";
+      - a node without an agent is skipped in the VIP and HTTP loops (the self-test's `ctrl` covers it);
+      - an empty `networking` list takes the existing "No networking entries" branches.
+    - **F1, open: the every-service cases do not check the per-service result lines.** The spec scenario "Every
+      service reached on VMs" ends with "each check reports its result for every service", and names this test.
+      - The `every-service-*` cases assert only the call log. They never check that a result line was logged for
+        each service: `VIP … (svc) reachable from <node>`, `DNS … (correct) from <node>`, `HTTP 200 from <node> -> svc`
+        and Check 9's `svc (vip:port): HTTP 200 — ok`.
+      - Today the code that logs follows each call directly, so nothing is wrong yet. But the spec clause is not
+        enforced.
+      - Proposed rework, test only: assert those lines in both `every-service-*` cases.
 
 ## 5. Closing checks
 
