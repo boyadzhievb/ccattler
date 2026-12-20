@@ -209,10 +209,11 @@ Rules:
       (longest 5 s); 35 success, 9 failed.
     - worker-d976a07ba8: avg 175m, p95 548m, peak 903m, 15.8% throttled (89 s), >= 900m for 5 s; 33 success, 9 failed.
     - Idle baseline 35m / 45m. Host busy avg 44.2%, peak 70.6%; cca-docs avg 173m.
-  - **Both workers hit their 1536Mi memory limit** (`memory.peak` = `memory.max`): 63 and 75 memory-cgroup OOM kills
-    of `airflow task supervisor` processes (Celery return code 9). Result: 137 failed, 665 upstream_failed, 109
-    success, so most planned work never ran and the CPU figures are a lower bound. Workers themselves stayed up
-    (0 restarts).
+  - **Both workers hit their 1536Mi memory limit** (`memory.peak` = `memory.max`): 107 and 121 memory-cgroup OOM kills
+    of `airflow task supervisor` processes, 18:37-18:58 UTC (Celery return code 9). Corrected 2026-12-20 from the
+    worker VMs' kernel journals; the 63 and 75 first recorded were incomplete. Result: 137 failed, 665
+    upstream_failed, 109 success, so most planned work never ran and the CPU figures are a lower bound. Workers
+    themselves stayed up (0 restarts).
   - **Cleanup verified:** all DAGs paused (`unpaused_dags= []`), 0 running or queued runs, task backlog 0, Celery
     active/reserved/scheduled empty on both workers, no Redis list keys (queues empty). `cca exec redis -- redis-cli
     llen default` hung for 3 min and was stopped; the queue check used the Redis client in a worker container instead.
