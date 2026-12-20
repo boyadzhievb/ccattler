@@ -4,6 +4,8 @@
 # node_ssh.sh and service_checks.sh and runs them against fake `vmherd` and
 # `ssh` commands that read ALL of their stdin on every call, as real ssh does,
 # so a remote call that eats the caller's service list is detected.
+# M335 adds cases for the endpoint readiness wait: the fake status API serves a
+# different status JSON on each poll (by poll number, never by elapsed time).
 # Runs without a cluster: ./test/e2e/service_loops_selftest.sh (needs jq).
 set -uo pipefail
 
@@ -32,7 +34,7 @@ SSH_USER=tester
 
 # log, fail and warn are what the scripts define: fail exits, warn marks the health check unhealthy.
 log() { echo "$*"; }
-fail() { log "FAIL: $*"; exit 1; }
+fail() { echo "FAIL: $*" >&2; exit 1; }   # stderr, as in cluster_test.sh
 warn() { log "  WARNING: $*"; HEALTHY=false; WARNINGS=$((WARNINGS + 1)); }
 
 # write_status_file writes the three-service cluster status JSON.
@@ -60,7 +62,9 @@ case "${words[0]}" in
         if [[ "$node" == "$FAKE_INACTIVE_NODE" ]]; then echo inactive; exit 3; fi
         echo active ;;
     nc)
-        if [[ "${words[3]}" == "$FAKE_UNREACHABLE_VIP" ]]; then
+        printf '%s\t%s\t%s\n' "$(cat "$FAKE_POLL_DIR/poll_count" 2>/dev/null || echo 0)" "$node" "${words[3]}" \
+            >> "$FAKE_POLL_DIR/nc_polls"
+        if [[ "${words[3]}" == "$FAKE_UNREACHABLE_VIP" && ( -z "$FAKE_UNREACHABLE_NODE" || "$node" == "$FAKE_UNREACHABLE_NODE" ) ]]; then
             echo "nc: connect to ${words[3]} port ${words[4]} (tcp) timed out"; exit 1
         fi
         echo "Connection to ${words[3]} ${words[4]} port [tcp/*] succeeded!" ;;
@@ -98,17 +102,38 @@ FAKE_SSH
     chmod +x "$FAKE_BIN_DIR/answer" "$FAKE_BIN_DIR/vmherd" "$FAKE_BIN_DIR/ssh"
 }
 
+# fetch_cluster_status is the fake status API: poll N serves poll.N.json of the
+# case directory (the last one once N is past the end). The poll number is kept
+# in a file because each call runs in a command substitution subshell.
+fetch_cluster_status() {
+    local poll_number poll_file
+    poll_number=$(( $(cat "$FAKE_POLL_DIR/poll_count" 2>/dev/null || echo 0) + 1 ))
+    echo "$poll_number" > "$FAKE_POLL_DIR/poll_count"
+    poll_file="$FAKE_POLL_DIR/poll.$poll_number.json"
+    [[ -f "$poll_file" ]] || poll_file="$(printf '%s\n' "$FAKE_POLL_DIR"/poll.*.json | sort -V | tail -1)"
+    cat "$poll_file"
+}
+
+# wait_then_check_vips runs Step 5.6's wait and then Step 5.7, the way
+# cluster_test.sh calls them: a failed wait ends the run (set -e there).
+wait_then_check_vips() {
+    local ready_status_json
+    ready_status_json=$(wait_for_ready_service_endpoints) || exit 1
+    check_vip_reachability_and_dns "$ready_status_json"
+}
+
 # run_case_checks runs the named check functions in a subshell (fail exits) with
 # the fakes, writing output, exit status and the call log under the case directory.
 # Arguments: case name, BAREMETAL value, unreachable VIP (or "none"), functions...
 run_case_checks() {
     local case_name="$1" baremetal="$2" unreachable_vip="$3"; shift 3
     local case_dir="$WORK_DIR/$case_name" check_function status_json
-    mkdir -p "$case_dir"; : > "$case_dir/calls"
+    mkdir -p "$case_dir"; : > "$case_dir/calls"; : > "$case_dir/nc_polls"
     status_json="$(cat "$STATUS_FILE")"
     (
         export FAKE_CALL_LOG="$case_dir/calls" FAKE_STATUS_FILE="$STATUS_FILE"
         export FAKE_UNREACHABLE_VIP="$unreachable_vip" FAKE_INACTIVE_NODE=ctrl
+        export FAKE_UNREACHABLE_NODE="${CASE_UNREACHABLE_NODE:-}" FAKE_POLL_DIR="$case_dir"
         BAREMETAL="$baremetal"; VMHERD_DIR="$FAKE_BIN_DIR"; VMHERD_BIN="$FAKE_BIN_DIR/vmherd"
         if [[ "$baremetal" == "true" ]]; then
             FAKE_INACTIVE_NODE="${NODE_IPS[ctrl]}"; export FAKE_INACTIVE_NODE
@@ -116,6 +141,7 @@ run_case_checks() {
         PATH="$FAKE_BIN_DIR:$PATH"
         VM_NAMES=("${NODE_NAMES[@]}"); ACTIVE_AGENT_NODE=worker-1
         HEALTHY=true; WARNINGS=0; VIP_RETRY_PAUSE_SECONDS=0
+        ENDPOINT_READY_DEADLINE_SECONDS=1; ENDPOINT_READY_POLL_SECONDS=0   # no sleeps in the self-test
         for check_function in "$@"; do "$check_function" "$status_json"; done
         echo "HEALTHY=$HEALTHY"
     ) > "$case_dir/output" 2>&1
@@ -239,6 +265,147 @@ case_last_failure() {
     report_case "$case_name" <<<"${problems#$'\n'}"
 }
 
+# write_poll_status writes the status the fake API serves on one poll.
+# Arguments: case name, poll number, then one state per service in SERVICE_NAMES:
+# ready (endpoint on the VIP port), noendpoint (desired 1, nothing running),
+# novip (as noendpoint, and no VIP yet), zero (desired 0), wrongport (endpoint
+# on a port other than the VIP port).
+write_poll_status() {
+    local case_name="$1" poll_number="$2" index state desired running has_vip endpoint_port instance_json
+    shift 2
+    mkdir -p "$WORK_DIR/$case_name"
+    for index in "${!SERVICE_NAMES[@]}"; do
+        state="$1"; shift
+        desired=1; running=1; has_vip=true; endpoint_port="${SERVICE_PORTS[$index]}"
+        instance_json='{"state":"running","startup":"started","readiness":"ready","status_reason":""}'
+        case "$state" in
+            noendpoint|novip)
+                running=0; endpoint_port=0
+                instance_json='{"state":"starting","startup":"failing","readiness":"unknown","status_reason":"startup probe failing"}'
+                [[ "$state" == "novip" ]] && has_vip=false ;;
+            zero) desired=0; running=0; endpoint_port=0; instance_json=null ;;
+            wrongport) endpoint_port=$((endpoint_port + 1)) ;;
+        esac
+        jq -n --arg name "${SERVICE_NAMES[$index]}" --arg vip "${SERVICE_VIPS[$index]}" \
+            --argjson port "${SERVICE_PORTS[$index]}" --argjson desired "$desired" --argjson running "$running" \
+            --argjson hasVip "$has_vip" --argjson endpointPort "$endpoint_port" --argjson instance "$instance_json" '
+            {service: {name: $name, desired: $desired, running: $running, ports: [$port]},
+             network: (if $hasVip then {service: $name, vip: $vip, port: $port, dns: "\($name).cca.local"} else null end),
+             endpoint: (if $endpointPort > 0 then {service: $name, instance_id: "\($name)-1", port: $endpointPort,
+                        address: "10.100.0.5:\($endpointPort)"} else null end),
+             instance: (if $instance == null then null else ({id: "\($name)-1", service: $name} + $instance) end)}'
+    done | jq -s '{services: map(.service), networking: map(.network | select(. != null)),
+                   endpoints: map(.endpoint | select(. != null)), instances: map(.instance | select(. != null))}' \
+        > "$WORK_DIR/$case_name/poll.$poll_number.json"
+}
+
+# first_nc_poll prints the poll number during which the first nc call was made, or "none".
+first_nc_poll() {
+    if [[ -s "$WORK_DIR/$1/nc_polls" ]]; then head -1 "$WORK_DIR/$1/nc_polls" | cut -f1; else echo none; fi
+}
+
+# output_problems reads expectations on stdin and prints a problem line for each
+# violated one: "+text" must be in the case output, "-text" must not be.
+output_problems() {
+    local case_name="$1" expectation
+    while IFS= read -r expectation; do
+        [[ -z "$expectation" ]] && continue
+        if [[ "${expectation:0:1}" == "+" ]]; then
+            grep -qF -- "${expectation:1}" "$WORK_DIR/$case_name/output" || echo "output lacks: ${expectation:1}"
+        else
+            ! grep -qF -- "${expectation:1}" "$WORK_DIR/$case_name/output" || echo "output has: ${expectation:1}"
+        fi
+    done
+}
+
+# vip_probe_calls prints the "node|nc command prefix" lines for the service at
+# the given index, one per agent node.
+vip_probe_calls() {
+    local index="$1" node
+    for node in "${AGENT_NODES[@]}"; do
+        echo "$node|nc -zv -w5 ${SERVICE_VIPS[$index]} ${SERVICE_PORTS[$index]}"
+    done
+}
+
+# case_wait_then_vips runs the wait and then the VIP check and reports the case.
+# Arguments: case name, expected exit status, unreachable VIP, unreachable node,
+# expected poll of the first nc call. The expected nc calls and output lines
+# are read from the case's want_calls and want_output files.
+case_wait_then_vips() {
+    local case_name="$1" expected_status="$2" unreachable_vip="$3" unreachable_node="$4" expected_poll="$5" problems
+    CASE_UNREACHABLE_NODE="$unreachable_node" run_case_checks "$case_name" false "$unreachable_vip" wait_then_check_vips
+    problems="$(case_problems "$case_name" "$expected_status" < "$WORK_DIR/$case_name/want_calls")"
+    [[ "$(first_nc_poll "$case_name")" == "$expected_poll" ]] \
+        || problems+=$'\n'"first nc call on poll $(first_nc_poll "$case_name"), want $expected_poll"
+    problems+=$'\n'"$(output_problems "$case_name" < "$WORK_DIR/$case_name/want_output")"
+    report_case "$case_name" <<<"$(sed '/^$/d' <<<"$problems")"
+}
+
+# case_endpoint_delayed: the third service's endpoint appears on poll 3.
+case_endpoint_delayed() {
+    local case_name=endpoint-delayed
+    write_poll_status $case_name 1 ready ready noendpoint
+    write_poll_status $case_name 2 ready ready noendpoint
+    write_poll_status $case_name 3 ready ready ready
+    { vip_probe_calls 0; vip_probe_calls 1; vip_probe_calls 2; } > "$WORK_DIR/$case_name/want_calls"
+    printf '%s\n' "+Endpoint ready: whoami" "+All VIPs reachable from all nodes" > "$WORK_DIR/$case_name/want_output"
+    case_wait_then_vips $case_name zero none "" 3
+}
+
+# case_endpoint_wrong_port: the third service's only endpoint is on another port on poll 1.
+case_endpoint_wrong_port() {
+    local case_name=endpoint-wrong-port
+    write_poll_status $case_name 1 ready ready wrongport
+    write_poll_status $case_name 2 ready ready ready
+    vip_probe_calls 2 > "$WORK_DIR/$case_name/want_calls"
+    printf '%s\n' "+Endpoint ready: whoami" "+Endpoint ready: db" > "$WORK_DIR/$case_name/want_output"
+    case_wait_then_vips $case_name zero none "" 2
+}
+
+# case_vip_allocated_late: the third service has no VIP on poll 1.
+case_vip_allocated_late() {
+    local case_name=vip-allocated-late
+    write_poll_status $case_name 1 ready ready novip
+    write_poll_status $case_name 2 ready ready ready
+    { vip_probe_calls 0; vip_probe_calls 1; vip_probe_calls 2; } > "$WORK_DIR/$case_name/want_calls"
+    printf '%s\n' "+Endpoint ready: whoami" > "$WORK_DIR/$case_name/want_output"
+    case_wait_then_vips $case_name zero none "" 2
+}
+
+# case_scaled_to_zero_not_awaited: the third service has desired 0; the wait is
+# skipped for it (not reported ready) and its VIP is still probed from every agent node.
+case_scaled_to_zero_not_awaited() {
+    local case_name=scaled-to-zero-not-awaited
+    write_poll_status $case_name 1 ready ready zero
+    { vip_probe_calls 0; vip_probe_calls 1; vip_probe_calls 2; } > "$WORK_DIR/$case_name/want_calls"
+    printf '%s\n' "+Endpoint waiting skipped for whoami: desired count is 0" "-Endpoint ready: whoami" \
+        "+Endpoint ready: db" "+VIP ${SERVICE_VIPS[2]}:${SERVICE_PORTS[2]} (whoami) reachable from worker-1" \
+        "+VIP ${SERVICE_VIPS[2]}:${SERVICE_PORTS[2]} (whoami) reachable from worker-2" \
+        "-Endpoint readiness timeout" > "$WORK_DIR/$case_name/want_output"
+    case_wait_then_vips $case_name zero none "" 1
+}
+
+# case_endpoint_never_ready: desired 1, nothing running, never an endpoint.
+case_endpoint_never_ready() {
+    local case_name=endpoint-never-ready
+    write_poll_status $case_name 1 ready ready noendpoint
+    : > "$WORK_DIR/$case_name/want_calls"
+    printf '%s\n' "+Endpoint readiness timeout after 1 s: whoami has no ready endpoint on VIP port 80" \
+        "+desired 1, running 0" "+state=starting startup=failing readiness=unknown status_reason=startup probe failing" \
+        "-unreachable" "-NOT reachable" "-DNAT" > "$WORK_DIR/$case_name/want_output"
+    case_wait_then_vips $case_name nonzero none "" none
+}
+
+# case_vip_unreachable_after_ready: all endpoints ready; the third VIP fails from worker-2.
+case_vip_unreachable_after_ready() {
+    local case_name=vip-unreachable-after-ready
+    write_poll_status $case_name 1 ready ready ready
+    { vip_probe_calls 0; vip_probe_calls 1; vip_probe_calls 2; } > "$WORK_DIR/$case_name/want_calls"
+    printf '%s\n' "+VIP unreachable although its endpoint was ready: whoami from worker-2" \
+        "-whoami from worker-1" "-Endpoint readiness timeout" > "$WORK_DIR/$case_name/want_output"
+    case_wait_then_vips $case_name nonzero "$LAST_VIP" worker-2 1
+}
+
 if ! command -v jq >/dev/null; then echo "FAIL  jq is required"; exit 1; fi
 write_status_file
 write_fake_commands
@@ -250,6 +417,12 @@ case_last_failure last-endpoint-unreachable check_endpoint_reachability zero \
     "1 endpoint(s) unreachable" "HEALTHY=false"
 case_last_failure last-fast-start-http-fails check_http_through_vips nonzero \
     "FAIL: Fast-start service HTTP check failed"
+case_endpoint_delayed
+case_endpoint_wrong_port
+case_vip_allocated_late
+case_scaled_to_zero_not_awaited
+case_endpoint_never_ready
+case_vip_unreachable_after_ready
 
 if [[ "$FAILURES" -gt 0 ]]; then
     echo "$FAILURES case(s) failed"

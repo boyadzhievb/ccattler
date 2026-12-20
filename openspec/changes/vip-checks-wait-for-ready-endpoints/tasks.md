@@ -54,14 +54,18 @@ Rules for every test:
 
 ## 1. Tests first, recorded failing (lead-developer)
 
-- [ ] 1.1 Extend the fake status so each case can serve a different status JSON on each poll.
+- [x] 1.1 Extend the fake status so each case can serve a different status JSON on each poll.
   - A fake `fetch_cluster_status` returns the JSON of poll N, and returns the last one when N is past the end. It
     counts its calls in a file, because each call runs in a subshell.
   - Add the `services[]`, `endpoints[]` and `instances[]` fields to `write_status_file`, keeping its existing output
     for M317's cases.
   - Verify: M317's existing cases still pass unchanged
     (`bash test/e2e/service_loops_selftest.sh` reports them all PASS).
-- [ ] 1.2 Add the self-test cases named in the spec.
+  - Evidence (lead-developer, 2026-12-20): `write_status_file` is unchanged. New `write_poll_status` writes
+    `poll.N.json` per case (services, networking, endpoints, instances) and the fake `fetch_cluster_status` serves poll
+    N by a counter file (last poll repeated). The fake `fail` now writes to stderr, as cluster_test.sh does, so a
+    failure inside `$(...)` stays visible. `bash test/e2e/service_loops_selftest.sh`: the five M317 cases PASS.
+- [x] 1.2 Add the self-test cases named in the spec.
   - The cases: `endpoint-delayed`, `endpoint-wrong-port`, `vip-allocated-late`, `scaled-to-zero-not-awaited`,
     `endpoint-never-ready` and `vip-unreachable-after-ready`.
   - Each case runs Step 5.6's wait followed by `check_vip_reachability_and_dns`, the way cluster_test.sh calls them.
@@ -75,7 +79,27 @@ Rules for every test:
     that no timeout line appears.
   - Verify: on the base commit every new case FAILs and every M317 case still PASSes. Record the output, trimmed to
     the case lines, here.
-- [ ] 1.3 Add `TestE2EEndpointReadyDeadlineCoversWorkloadProbes` in `integration/`.
+  - Evidence, run on the tests-only commit (base code, `wait_for_ready_service_endpoints` not yet defined; full
+    output in scratchpad m335/selftest-base.txt):
+    ```
+    PASS  every-service-vmherd
+    PASS  every-service-baremetal
+    PASS  last-vip-unreachable
+    PASS  last-endpoint-unreachable
+    PASS  last-fast-start-http-fails
+    FAIL  endpoint-delayed
+    FAIL  endpoint-wrong-port
+    FAIL  vip-allocated-late
+    FAIL  scaled-to-zero-not-awaited
+    FAIL  endpoint-never-ready
+    FAIL  vip-unreachable-after-ready
+    6 case(s) failed
+    ```
+    Each failure reads "wait_for_ready_service_endpoints: command not found". `scaled-to-zero-not-awaited` asserts the
+    skip line, no ready line for whoami, the first `nc` on poll 1, and an `nc` call for the whoami VIP from worker-1
+    and worker-2 (agent nodes). shellcheck warns SC2034 for the two `ENDPOINT_READY_*` overrides until the constants
+    exist in service_checks.sh (group 2).
+- [x] 1.3 Add `TestE2EEndpointReadyDeadlineCoversWorkloadProbes` in `integration/`.
   - It parses every `test/e2e/workloads/*.cca`, using `lang.RenderTemplate` and the parser as
     `TestParseAllWorkloadAndExampleFiles` does.
   - It computes each service's worst case to readiness by the formula in design.md D4.
@@ -84,6 +108,9 @@ Rules for every test:
     is missing.
   - Verify: `go test ./integration/ -run TestE2EEndpointReadyDeadlineCoversWorkloadProbes` fails on the base with
     "constant missing". Record the output here.
+  - Evidence: `go test ./integration/ -run TestE2EEndpointReadyDeadlineCoversWorkloadProbes` on the tests-only commit:
+    `--- FAIL ... endpoint_ready_deadline_test.go:71: constant missing: ENDPOINT_READY_DEADLINE_SECONDS is not set in
+    test/e2e/service_checks.sh`. gofmt and golangci-lint on the new file: 0 issues.
 - [ ] 1.4 Commit the tests alone as the first commit, after running gofmt and golangci-lint on the new Go file.
   Record the commit here.
 
