@@ -277,11 +277,22 @@ Rules:
       and the cluster 6050m > 6000m; scheduler, webserver and worker surges unplaced. Still red; no reserve or worker
       request was changed.
     - User decision 2026-12-20 (fourth round): option A, Redis stays stateful and task 3.5 adapts the M316 check.
-- [ ] 3.5 Adapt `test/e2e/volume_recreation_checks.sh` (M316) to a stateful Redis (design "Recorded decisions,
+- [x] 3.5 Adapt `test/e2e/volume_recreation_checks.sh` (M316) to a stateful Redis (design "Recorded decisions,
   fourth round"), keeping every assertion: same stable ID `redis-0` before and after; the container runtime identity
   changes (recreation, not the old container); the new container has `/var/lib/cca/volumes/redisdata` at `/data`;
   the marker written before is readable after; the volume record is `attached` and names the current instance. Never
   only "running with the same ID". Offline self-test for the new decision logic; shellcheck clean.
+  - Evidence (lead-developer, 2026-12-20): `test/e2e/volume_recreation_checks.sh` now waits for the SAME ID with a new
+    runtime identity (`volume_check_runtime_identity` = containerd `CreatedAt` | task PID; the agent `rm -f`s the old
+    container, runtime/container.go:418, and `run -d --name` makes a new one, :232-258). A different running ID
+    fails at once; an unchanged identity fails after 180 s. The old different-ID path
+    (`volume_check_wait_for_replacement`, `volume_check_task_is_running`) is removed. Pure
+    `volume_check_recreation_failure_reason` checks ID, identity, record attached naming the instance and its node,
+    bind source = host path, marker read back. Self-test `volume_recreation_checks_selftest.sh` (13 cases) wired as
+    `TestE2EVolumeRecreationDecisionLogic`; it fails when the identity comparison is removed (`got '', want 'not
+    recreated'`). `shellcheck -x` clean, golangci-lint 0 issues. Not run on a cluster: the ctr output fields
+    (`containers info` `.CreatedAt`, `tasks list` columns) are assumed from the existing calls and need the closing
+    run.
 - [ ] 3.6 Examine the per-ordinal volumes the stateful declarations add (`metadata-db-0-pgdata` 10Gi,
   `redis-0-redisdata` 1Gi, unmounted): metadata-only, or do they affect volume accounting, quotas, storage allocation
   or reconciliation? Evidence from the code paths (and the closing run's `cca get volumes`), recorded before M336
@@ -295,6 +306,37 @@ Rules:
   that the group-1 tests fail with the fix reverted.
 - [ ] 4.2 Read the implementation against every requirement and scenario. Look for reachable cases the tests miss,
   and record the findings here.
+  - **3.5 verified (main session, 2026-12-20):** `shellcheck -x` clean (run from `test/e2e`);
+    `go test ./integration -race -count=1 -run 'VolumeRecreation|AirflowContention|ServiceLoops'` ok. The diff keeps
+    the five assertions (same ID, changed runtime identity `CreatedAt|task pid`, bind source = host path at `/data`,
+    marker read back, record `attached` naming the instance on its node).
+  - **Finding F1 (product defect, blocks the closing run): a restart of a stateful instance on the same image does
+    not recreate its container.** `POST /api/restart` (api/server.go:913) only writes `observed/instance/redis-0/state
+    = stopped`. The instance controller drops stopped IDs from the active set and at once re-creates the ordinal
+    (`createNextStatefulInstance`, controllers/instance.go:442: state `pending`, incarnation facts deleted, same
+    placement). The agent skips a stopped instance only while it sees `stopped` (agent/agent.go:717), runs every 1 s
+    (`defaultAgentReconcileInterval`, agent/agent.go:35) and watches placements, not states, so it next sees
+    `redis-0` placed and pending with its container still running and adopts it. Only an image change replaces the
+    container (`replaceContainerOnAnotherImage`, M241). Probe (real InstanceController, scheduler, rollout
+    controller, three simulator agents at 50 ms, uncommitted; copy in
+    `/tmp/claude-1000/s/037592847644/scratchpad/m336-stateful-restart-probe_test.go.txt`): after `stopped`, redis-0
+    went back to `running` with `started_at` missing for 30 s, so no new start happened. The adapted M316 check
+    would therefore fail with "not recreated", correctly. The same path serves `cca rollout restart` of a stateful
+    service. A running instance without `started_at` is a second symptom.
+  - **3.6 evidence (main session, 2026-12-20, from the code; the closing run's `cca get volumes` still to add): the
+  per-ordinal volumes are inert records.**
+  - `StatefulVolumeController` writes `desired/volume/{svc}-{ord}-{vol}` (size, persistent); `StorageController`
+    (controllers/storage.go:227) adds `observed/volume/...` in state `available` with the size. They show in
+    `cca get volumes` and `/api/status`.
+  - Nothing provisions them: the agent attaches only the volumes the service mounts
+    (`lookupServiceVolumeMountsFromStore`, agent/volume_attach.go:216); the scheduler pins only mounted volumes
+    (`applyVolumeHomeNodeConstraints`, scheduler/scheduler.go:2062); resize, replication and migration act on size
+    changes, replicas or attachments these records do not have.
+  - Quota: `countTenantVolumes` (tenant/quota.go:189) counts volume names by tenant prefix; airflow's are unscoped,
+    so they count for no tenant. For a tenant-scoped stateful service each ordinal volume would count toward the
+    tenant's volume quota (outside M336). No storage-size accounting exists.
+  - Never deleted: `StatefulVolumeController` has no delete path, so removing the service or the `stateful` keyword
+    leaves both records behind (outside M336; to be filed with F1 if the user agrees).
 
 ## 5. Closing
 
