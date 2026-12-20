@@ -240,7 +240,17 @@ Rules for every test:
 
   Record each finding as fixed or rejected, with one line of reasoning. Stop after each round for the user's go (at
   most 2 rounds).
-  - **F2 (Medium, round 1), fixed** in the commit after 4bb39172 ("the self-test counts every-service failures in its
+  - **Patterns, round 1 (a30d9872..4bb39172): approved, no finding.** All three checklists of Anti-pattern.md were
+    applied. Anti-patterns: the longest function is 78 lines; every new function is called; the duplicate `ssh_vm` is
+    gone; the retry pause became a named constant. Design patterns: none forced; the moved loops keep their global
+    variables, listed in each file's header. Data structures and algorithms: no new structure, sort or lookup, so the
+    checklist found nothing to apply; the extra SSH calls (services × nodes) are the accepted run-time cost.
+    Codex: approve, no findings. Main-session check: function lengths and the `vm_has_active_agent` caller
+    (cluster_test.sh:1641) confirmed. Notes: scratchpad `m317/review-patterns.md`.
+  - **Correctness, round 1 (a30d9872..4bb39172): request changes, one Medium (F2).** Move, stdin callers,
+    `BAREMETAL` in the health check, loading and red/green checked with no finding; Codex: approve, no findings.
+    Notes: scratchpad `m317/review-correctness.md`.
+  - **F2 (Medium, round 1), fixed** in d52400e4 ("the self-test counts every-service failures in its
     exit status"; rework approved by the user 2026-12-20). `case_every_service` fed `report_case` through a pipe, so
     its `FAILURES` increment ran in a subshell and was lost. It now uses `report_case ... < <(...)`; the other call
     site already uses a here-string. Test only. Evidence in the scratchpad `m317/f2/`: `clean.out` (5 PASS, exit 0)
@@ -248,6 +258,12 @@ Rules for every test:
     exit 1) and `baremetal.go.out` (FAIL); `vmherd.out` (only the vmherd redirect removed: exit 1) and
     `vmherd.go.out` (FAIL); `dns.out` (the "(correct)" log text changed: both every-service cases FAIL, exit 1).
     `shellcheck -x` 0 warnings, `bash -n` passes.
+    Main-session check (`m317/verify_f2.sh`, outputs in `m317/f2-main/`): only the bare-metal redirect removed, on
+    4bb39172 the case prints FAIL but the script says "all cases passed", exits 0 and the Go test passes (the bug);
+    on 337435a6 the same break exits 1 ("1 case(s) failed") and `TestE2EServiceLoopsReachEveryService` FAILs. Only
+    the vmherd redirect removed: exit 1, Go test FAIL. Unmodified: 5 PASS, exit 0, Go test ok, both modes reach
+    every service with every result line. `git diff --stat 4bb39172..337435a6`: only the self-test and tasks.md,
+    no production code.
 - [ ] 5.4 A full Deploy Testbed run (job summary says `full run`) on the closing commit, dispatched by the user
   (spec scenario `deploy-run:vip-every-service`). Record the run ID, the VIP, DNS and HTTP lines for every service of
   its workloads, and the other push CI runs.
