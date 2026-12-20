@@ -149,7 +149,7 @@ Rules for every test:
 
 ## 4. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
 
-- [ ] 4.1 The main session itself:
+- [x] 4.1 The main session itself:
   - runs `go test ./cmd/cca/ -count=1`, `go test -race ./cmd/cca/ -run TestStorageDemo -count=1`, gofmt and
     golangci-lint, instead of relying on the report;
   - reads the implementation against every requirement and scenario in specs/demo-commands/spec.md and against
@@ -183,6 +183,19 @@ Rules for every test:
       reachable with the real controllers.
     - V2 (user decision): f615b6d0 commits the 36 MB binary `cmd/cca/cca` (removed in 3943b691). `.gitignore` has
       only `/cca`. The binary must leave the history before any push.
+    - V2 fixed (main session, 2026-12-20). User decision that day: "Approve rewriting the unpushed M329 commits after
+      `732d1a91` to remove the 36 MB binary before starting independent reviews", with `/cmd/cca/cca` added to
+      `.gitignore`. Done with `git filter-branch --index-filter 'git rm --cached --ignore-unmatch cmd/cca/cca' --
+      732d1a91..master`. Commit messages are unchanged, so f59049b7's message still mentions removing the binary.
+      Evidence recorded above with old hashes maps as follows:
+      f615b6d0→789b13de (1.1 scaffolding, the base for the group 1 tests), 7bc4c3a6→bad3d20e, 3943b691→f59049b7,
+      1d286dea→1c1829ab, 164cfb82→38b87c42, 5373d592→93a9ed3d, c4aaf007→8aa6c157.
+      - Checks: 732d1a91 is the parent of the first new commit. The binary was only in f615b6d0 and 7bc4c3a6.
+      - Checks: per commit, `git diff --name-only <old> <new>` names only `cmd/cca/cca` for those two and nothing
+        for the other five, and the final trees are identical.
+      - Checks: `git rev-list 732d1a91..master -- cmd/cca/cca` is empty.
+      - The old commits stay only in the local backup branch `m329-before-rewrite` and in `refs/original/`; neither
+        is pushed.
     - Rejected R1: with a read error on every poll, the failover watch labels it with its first step ("node not
       unreachable") even after a later step was reached. Not reachable: the demo runs on the in-memory store, whose
       reads fail only on a cancelled context, and that path returns the context error first.

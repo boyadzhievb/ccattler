@@ -1,4 +1,5 @@
 /cca
+/cmd/cca/cca
 /cca-linux*
 /k8s-to-cca
 deploy/ansible/cca-linux-*
