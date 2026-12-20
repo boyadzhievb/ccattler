@@ -136,7 +136,7 @@ Rules for every test:
     finds no doc or header that says ssh_vm is defined in cluster_test.sh (the check files only list ssh_vm as used).
 ## 4. Main-session verification after each hand-back (CLAUDE.md, user decision 2026-12-13)
 
-- [ ] 4.1 The main session itself:
+- [x] 4.1 The main session itself:
   1. Runs the self-test, the Go test, `shellcheck` and `bash -n`, instead of relying on the report.
   2. Repeats 1.5 on the red commit.
   3. Reads the moved functions against the base loops line by line, and the fakes against D4. The fakes must read
@@ -195,6 +195,25 @@ Rules for every test:
       - Today the code that logs follows each call directly, so nothing is wrong yet. But the spec clause is not
         enforced.
       - Proposed rework, test only: assert those lines in both `every-service-*` cases.
+      - **Fixed** in 6bd9c40a (rework approved by the user 2026-12-20). The commit changes only
+        `test/e2e/service_loops_selftest.sh`: `every_service_expected_output` and `missing_output_lines` require,
+        matched with `grep -F` on the exact text in service_checks.sh:
+        - the VIP line for every service from each agent node;
+        - the DNS line for every service from every node;
+        - the HTTP 200 line for both HTTP-port services from each agent node;
+        - Check 9's line for all three services.
+
+        The node names are VM names in both modes, because only the call log holds IPs. The VIP line cannot match the
+        `NOT reachable` warning.
+      - Main-session re-check on 6bd9c40a:
+        - The self-test passes all 5 cases, and `go test -run TestE2EServiceLoopsReachEveryService -count=1
+          ./integration/` → ok.
+        - `shellcheck -x test/e2e/service_loops_selftest.sh` → 0 findings.
+        - In a worktree of 6bd9c40a with both redirects removed from node_ssh.sh, all 5 cases FAIL. The
+          `every-service-*` cases report the missing result lines, for example `output lacks: DNS web.cca.local ->
+          10.200.0.12 (correct) from ctrl` and `output lacks: HTTP 200 from worker-1 -> whoami (10.200.0.13:80)`.
+    - **Result:** no open finding. Next are 5.1 (CI Test run after the push), 5.2 (push E2E and health-check runs) and
+      5.3 (the reviews).
 
 ## 5. Closing checks
 
