@@ -264,47 +264,6 @@ User decision 2026-12-16 ("File the stale `pulling` state as a separate mileston
 milestone. M316 does not change the start order (design.md of `agent-volumes-fail-closed`). The user named M318,
 which bundle 7 already holds. To be proposed as an OpenSpec change.
 
-### Phase 329 — The Storage Demo Exits Before Postgres Is Placed (M329, demo bug)
-
-Found on 2026-12-17 during M320's correctness review (M320 tasks.md 8.2, "Noticed, not caused by M320").
-- **Seen:** `cca demo-storage` printed "Could not determine which node runs postgres. Exiting." and stopped, so the
-  node failure and volume migration it is meant to show never ran. The status printed just before it shows four
-  pending containers, 0 instances on every node and `pgdata` `available` on no node.
-  - The same output came from bad80bc0 (before M320) and from the M320 code. Logs from M320's review are in the
-    session scratchpad (`m320-storage-demo.txt`, `m320-storage-demo-base.txt`); the reproduction is repeated here.
-- **Code:** after `lang.Apply` the demo waits `types.DefaultPostStartupSettleTime` (2 s, cmd/cca/command_run.go:619).
-  It then calls `findNodeRunningService` (cmd/cca/command_chaos.go:148) once, which needs a running postgres
-  instance with a placement (command_run.go:530–533).
-- **Likely cause, not verified:** the scheduler's initial placement grace period (`initialPlacementGracePeriod`,
-  10 s, scheduler/scheduler.go:30, since M135) holds placement past the demo's 2 s wait. The demo log shows
-  "initial placement grace period started duration=10s pending_instances=4".
-- **Wanted (user decision 2026-12-17):**
-  - Find whether the cause is the demo's own discovery (a script defect) or a real storage-controller or placement
-    defect. A product defect is split out and fixed as a product bug.
-  - The demo shows the node failure, the volume migration and the rescheduled postgres end to end.
-  - The demo does not count as passing while it fails.
-
-User decision 2026-12-17 (after M320's review round 1): its own demo/testbed bug milestone, right after M326. It is
-not attributed to M320, because it fails the same way on the code before M320. To be proposed as an OpenSpec change.
-
-**Reproduced and diagnosed on 2026-12-19** (main session, on 0ee1e996; logs in that session's scratchpad):
-- Same output on 0ee1e996. A regression from M135 (3326154d): its parent gets past discovery and kills the
-  postgres node, while 3326154d fails as master does.
-- **Cause:** the simulated cluster autoscaler in the demo adds an agentless `auto-node-N` for each instance held by
-  the initial placement grace period (the product defect is M330). Once the grace period ends, all four instances
-  are placed on those nodes and never run, so a longer wait alone does not fix the demo. The single look after 2 s
-  is a second defect of the demo's own.
-- **Without the autoscaler, and with discovery that keeps polling,** master completes the failover: postgres on
-  `node-1`, the kill, `node-1` `unreachable` after the 30 s lease, `pgdata` attached on `node-2`, and the new
-  postgres instance `running` there.
-- The demo exits 0 when it fails, and no automated test runs it.
-
-User decision 2026-12-19: M330 is filed and goes before M329; the storage demo drops the simulated cluster
-autoscaler, which it does not need, so M329 does not depend on M330.
-
-**Change:** [openspec/changes/storage-demo-failover/](openspec/changes/storage-demo-failover/). Status: approved for
-implementation by the user on 2026-12-20 (tasks.md 0.2); D1 stays. M330 is released, so M329 is next.
-
 ### Phase 321 — The Ansible Control-Plane Roles Run a Root Script From a Shared Temporary Path (M321, security bug)
 
 Found on 2026-12-16 by M316's round-2 security audit (Opus high), and confirmed in the code by the main session.

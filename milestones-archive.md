@@ -3260,6 +3260,73 @@ Closing record:
   - E2E did not run: every file changed since 301dd7da is in its ignored paths. Its last run, 50521484751 on
     301dd7da, passed.
 
+### Phase 329 — The Storage Demo Exits Before Postgres Is Placed (M329, demo bug)
+
+Found on 2026-12-17 during M320's correctness review (M320 tasks.md 8.2, "Noticed, not caused by M320").
+- **Seen:** `cca demo-storage` printed "Could not determine which node runs postgres. Exiting." and stopped, so the
+  node failure and volume migration it is meant to show never ran. The status printed just before it shows four
+  pending containers, 0 instances on every node and `pgdata` `available` on no node.
+  - The same output came from bad80bc0 (before M320) and from the M320 code. Logs from M320's review are in the
+    session scratchpad (`m320-storage-demo.txt`, `m320-storage-demo-base.txt`); the reproduction is repeated here.
+- **Code:** after `lang.Apply` the demo waits `types.DefaultPostStartupSettleTime` (2 s, cmd/cca/command_run.go:619).
+  It then calls `findNodeRunningService` (cmd/cca/command_chaos.go:148) once, which needs a running postgres
+  instance with a placement (command_run.go:530–533).
+- **Likely cause, not verified:** the scheduler's initial placement grace period (`initialPlacementGracePeriod`,
+  10 s, scheduler/scheduler.go:30, since M135) holds placement past the demo's 2 s wait. The demo log shows
+  "initial placement grace period started duration=10s pending_instances=4".
+- **Wanted (user decision 2026-12-17):**
+  - Find whether the cause is the demo's own discovery (a script defect) or a real storage-controller or placement
+    defect. A product defect is split out and fixed as a product bug.
+  - The demo shows the node failure, the volume migration and the rescheduled postgres end to end.
+  - The demo does not count as passing while it fails.
+
+User decision 2026-12-17 (after M320's review round 1): its own demo/testbed bug milestone, right after M326. It is
+not attributed to M320, because it fails the same way on the code before M320. To be proposed as an OpenSpec change.
+
+**Reproduced and diagnosed on 2026-12-19** (main session, on 0ee1e996; logs in that session's scratchpad):
+- Same output on 0ee1e996. A regression from M135 (3326154d): its parent gets past discovery and kills the
+  postgres node, while 3326154d fails as master does.
+- **Cause:** the simulated cluster autoscaler in the demo adds an agentless `auto-node-N` for each instance held by
+  the initial placement grace period (the product defect is M330). Once the grace period ends, all four instances
+  are placed on those nodes and never run, so a longer wait alone does not fix the demo. The single look after 2 s
+  is a second defect of the demo's own.
+- **Without the autoscaler, and with discovery that keeps polling,** master completes the failover: postgres on
+  `node-1`, the kill, `node-1` `unreachable` after the 30 s lease, `pgdata` attached on `node-2`, and the new
+  postgres instance `running` there.
+- The demo exits 0 when it fails, and no automated test runs it.
+
+User decision 2026-12-19: M330 is filed and goes before M329; the storage demo drops the simulated cluster
+autoscaler, which it does not need, so M329 does not depend on M330.
+
+**Change:** [openspec/changes/archive/2026-12-20-storage-demo-failover/](openspec/changes/archive/2026-12-20-storage-demo-failover/).
+Released in v1.121.0-beta (2026-12-20), after M330.
+
+Closing record:
+- **Approval (0.2):** the user approved implementation on 2026-12-20 and D1 stays (the demo drops the simulated
+  cluster autoscaler). Run 50521513059 is recorded under 0.1 as real-server verification of M330's placement grace
+  deadline.
+- **History rewrite (user-approved, before the reviews):** the M329 commits after 732d1a91 were rewritten to remove
+  a 36 MB `cmd/cca/cca` binary the lead-developer had committed. `/cmd/cca/cca` was added to .gitignore, and the
+  final tree was unchanged. The binary is reachable from no branch: the local backup branch and `refs/original/`
+  were deleted on the user's go.
+- **Main-session check (4.1):** V1 (the failover test relied on the demo's own check) was fixed in 93a9ed3d with
+  independent store checks; V2 was the binary. R1 and R2 were rejected, and N1 was noted. On the base 789b13de, the
+  recorded tests failed as recorded.
+- **Reviews (5.3):** Opus, effort high. `security-audit` was not required: no auth, secrets, enrollment or
+  network-facing change.
+  - Correctness: `code-reviewer` approved with no finding in round 1, and Codex approved.
+  - Patterns: round 1 found P1 (Medium), an outcome field that was never read. It was fixed in e99abcc8 with a test
+    assertion, and the step names became a typed enum in the same rework.
+- **Specs:** a new capability, `demo-commands` (4 requirements, 7 scenarios). 30 of 30 specs pass strict
+  validation.
+- **Manual run (5.2):** `cca demo-storage` on e99abcc8 printed "Failover complete: volume pgdata moved from node-1
+  to node-2" after 46 s and exited 0 on SIGINT, with no `auto-node` node.
+- **Closing run (5.4):** Deploy Testbed 50619758882 (full run on a9f4711a), adversarial replay 51 passed, 0 failed.
+  Push CI on a9f4711a passed: Test 50619750492 (the etcd tier, closes 5.1), E2E 50619750441, CodeQL 50619750490,
+  Trivy 50619750425, Pages 50619750488.
+- **Release:** tag v1.121.0-beta on 9196b6a6, the release bookkeeping commit. Between a9f4711a and the tag only
+  tasks.md, CLAUDE.md and website/changelog.md changed, no code. Release CI runs are recorded after the push.
+
 ### Backlog
 
 - [x] Load test: 200 nodes, 5000 workloads synthetic benchmark — covered by M125 (Scale Benchmark Refresh)
