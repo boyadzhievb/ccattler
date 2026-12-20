@@ -158,6 +158,34 @@ Rules for every test:
     `running` on its original node again after the kill (a restarted agent, not a failover); `pgdata` naming the
     new node but the old instance;
   - records its findings here, each fixed or rejected with one line of reasoning.
+  - First hand-back, main session 2026-12-20, on 1d286dea (task stays open until V1 and V2 are settled):
+    - Runs: `gofmt -l cmd/` printed nothing; `golangci-lint run ./...` reported 0 issues; `go test ./cmd/cca/
+      -count=1` → ok (76.4 s); `go test -race ./cmd/cca/ -run TestStorageDemo -count=1 -v` → all six pass, no data
+      race, binary test 46.03 s. Output: scratchpad m329-main/{full,race}.txt.
+    - Read against the spec and D1–D5: D1 controller list (core, node-failure, drain, storage) and no autoscaler;
+      D2 timings with setters only for non-zero values and no zero grace path; D3 one-pass observation that
+      returns store errors instead of reading them as "not running"; D4 step errors, failure line on the output and
+      exit 1, interrupt → exit 0 with neither line; `main.go` exits with the returned code. All four requirements
+      and their six scenarios have their named tests.
+    - Cases checked: postgres `running` again on the killed node is excluded (`runningPostgresOnDemoNode` skips the
+      failed node and the first instance ID); `pgdata` naming the new node but the old instance does not count
+      (`volumeAttachedTo` compares node and instance); a store read error on every poll ends at the deadline with
+      the step and the last read error.
+    - V1 (to fix, rework): `TestStorageDemoCompletesVolumeFailover` checks on its own only the killed node's state
+      and pgdata's node. That a new postgres instance, not the first one, runs on that node with pgdata attached to
+      it is checked only by the code under test (`checkStorageDemoFailover`), so dropping the instance check there
+      would still pass. The spec scenario requires it, so the test must read pgdata's instance and check it.
+    - V2 (user decision): f615b6d0 commits the 36 MB binary `cmd/cca/cca` (removed in 3943b691). `.gitignore` has
+      only `/cca`. The binary must leave the history before any push.
+    - Rejected R1: with a read error on every poll, the failover watch labels it with its first step ("node not
+      unreachable") even after a later step was reached. Not reachable: the demo runs on the in-memory store, whose
+      reads fail only on a cancelled context, and that path returns the context error first.
+    - Rejected R2: the `main.go` → `os.Exit(1)` path has no process test. It is a three-line pass-through of the
+      tested `runStorageDemoCommand` result; the spec names no process-level failure scenario.
+    - Noted N1: `storageDemoTimings` carries three fields beyond the D2 table (`factStore`,
+      `statusAPIListenAddress`, `nodeCapacityCPU`). They are test seams that change no shipped behaviour
+      (`nodeCapacityCPU` is needed by the "Postgres never runs" scenario; an empty status address keeps tests off
+      127.0.0.1:9770). For the reviewers to check.
 
 ## 5. Closing checks
 
