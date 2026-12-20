@@ -66,7 +66,9 @@ closing Deploy Testbed run** (user decision 2026-12-20: "This milestone must clo
 run"): a restart of a stateful instance keeps its old container, so M336's adapted Redis recreation check would
 correctly fail. The sequence becomes: M336's implementation and experiments, M339, M336's closing run (which also
 closes M335), then M317's. M340 (per-ordinal volume records never deleted) was filed the same day as a separate
-cleanup bug ("do not make it a prerequisite for M336 closure"); its priority is not set yet.
+cleanup bug ("do not make it a prerequisite for M336 closure"); its priority is not set yet. M341 (Airflow workers
+run out of memory under DAG load) was filed the same day from M336's task 2.5 measurement (user decision 2026-12-20:
+"yes, file the worker memory milestone"); its priority, and whether 2.5 waits for it, are not set yet.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -209,6 +211,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M338 — Scheduler Offers CPU the Platform Itself Needs | 338 | Product bug (found 2026-12-20 while proposing M336): the agent advertises all node CPU as schedulable while platform processes (etcd, agent, containerd, server) use CPU outside workload accounting, so placement can hand out CPU the platform needs; the scheduler should respect a platform CPU reserve like the existing memory reserve. | 0S | open, no checklist items |
 | M339 — Restarting a Stateful Instance Keeps Its Old Container | 339 | Product bug (found 2026-12-20 while verifying M336): `cca restart` and `cca rollout restart` of a stateful instance on an unchanged image left its old container running, because the instance controller re-created the ordinal before the agent saw it stopped and the agent adopted the running container. A restarted stateful instance now gets a new container while keeping its instance ID, its volume and its data, and becomes ready again. | 0S | open, no checklist items |
 | M340 — Per-Ordinal Volume Records Are Never Deleted | 340 | Product bug (found 2026-12-20 while verifying M336): the per-ordinal volume records generated for a stateful service stayed in the store after the service or its `stateful` keyword was removed. They are now deleted with it. | 0S | open, no checklist items |
+| M341 — Airflow Workers Run Out of Memory Under DAG Load | 341 | Testbed workload bug (found 2026-12-20 in M336's worker measurement, task 2.5): with four concurrent tasks, each Airflow worker in the test workload hit its 1536Mi memory limit and the kernel killed task processes, so most DAG work failed. The workers' memory and concurrency now fit real DAG activity without out-of-memory kills, and the workload still fits the deploy cluster. | 0S | open, no checklist items |
 
 ### Future (unscheduled)
 
@@ -2379,6 +2382,30 @@ Found on 2026-12-20 during M336's main-session verification (M336 task 3.6 evide
 
 User decision 2026-12-20 ("File a separate cleanup bug milestone, but do not make it a prerequisite for M336
 closure"). Priority not set yet. To be proposed as an OpenSpec change.
+
+### M341 — Airflow Workers Run Out of Memory Under DAG Load
+
+**Tier:** 0S · **Status:** open, no checklist items
+
+#### Phase 341 — Airflow Workers Run Out of Memory Under DAG Load (M341, testbed workload bug)
+
+Found on 2026-12-20 in M336's task 2.5 (worker CPU under representative DAG activity) on the isolated test cluster
+cca-iso; evidence in M336's tasks.md 2.5 and `~/ccattler-handoff/m336/iso-cluster/exp-2.5/`.
+- **Seen:**
+  - `test/e2e/workloads/airflow.cca` gives each worker `memory 1536Mi` with `AIRFLOW__CELERY__WORKER_CONCURRENCY "4"`
+    (the comment there records that concurrency 16 used about 1.9 GiB idle).
+  - Nine stock example DAGs, 3 waves × 3 runs each: both worker cgroups reached `memory.max` (`memory.peak` =
+    1610612736). The kernel's memory-cgroup OOM killer killed `airflow task supervisor` processes (about 245 MB anon
+    plus 55 MB file RSS each) 63 and 75 times; Celery reported return code 9.
+  - Result: 137 tasks failed, 665 upstream_failed, 109 succeeded. The worker containers stayed up (0 restarts), so
+    the testbed's health checks would not notice.
+  - The deploy testbed never runs DAGs (all example DAGs stay paused), so this was never exercised in CI.
+- **Wanted:** the Airflow workers in the test workload run representative DAG activity without out-of-memory kills.
+  Memory and concurrency are chosen from measurement, and the default workload set still fits the deploy cluster's
+  per-node memory, applied the way `cluster_test.sh` applies it.
+
+User decision 2026-12-20 ("yes, file the worker memory milestone"). Priority not set yet, nor whether M336's task 2.5
+waits for it. To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 
