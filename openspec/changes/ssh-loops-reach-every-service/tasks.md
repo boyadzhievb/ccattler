@@ -295,10 +295,10 @@ Rules for every test:
   (spec scenario `deploy-run:vip-every-service`). Record the run ID, the VIP, DNS and HTTP lines for every service of
   its workloads, and the other push CI runs.
   - **Run 50630246295 on f3771e57 (planned full run, no check group skipped): failed, preserved, not rerun.** Step 5.7
-    now reaches all 10 services: 54 passing VIP and DNS lines. It fails on one: VIP 10.176.0.3:8080 (Airflow
+    now reaches all 9 services: 52 passing lines (25 VIP, 27 DNS). It fails on one: VIP 10.176.0.3:8080 (Airflow
     `webserver`) NOT reachable from cca-deploy-ctrl (attempts 13:23:19–13:23:45 UTC) and cca-deploy-worker-1 (up to
-    13:24:13), reachable from cca-deploy-worker-2 at 13:24:14. The other 9 services pass from all three nodes, and
-    DNS is correct for all 10.
+    13:24:13), reachable from cca-deploy-worker-2 at 13:24:14. The other 8 services pass from all three nodes, and
+    DNS is correct for all 9.
   - **Cause (agent and server journals in the run log):** the webserver runs on cca-deploy-ctrl. Its startup probe
     failed until 13:23:47; the readiness probe (`initial_delay 30s`, test/e2e/workloads/airflow.cca) passed after
     that, and the server logged "endpoint reconciliation created=1" at 13:24:12. Before that the VIP had no backend,

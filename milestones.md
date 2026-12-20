@@ -2195,7 +2195,7 @@ Found on 2026-12-20 in M317's closing Deploy Testbed run 50630246295 (failed, pr
 whose VIP check reached every service. Evidence and classification: M317's tasks.md, task 5.4.
 - **Seen:**
   - VIP 10.176.0.3:8080 of the Airflow `webserver` was unreachable from cca-deploy-ctrl and cca-deploy-worker-1, and
-    reachable from cca-deploy-worker-2 a second later. DNS was correct for all ten services; the other nine VIPs
+    reachable from cca-deploy-worker-2 a second later. DNS was correct for all nine services; the other eight VIPs
     passed from all three nodes.
   - The webserver's startup probe passed at 13:23:47 UTC, its readiness probe (`initial_delay 30s`,
     test/e2e/workloads/airflow.cca) after that, and the server created its endpoint at 13:24:12. The failed
