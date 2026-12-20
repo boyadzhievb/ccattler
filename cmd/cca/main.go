@@ -93,7 +93,9 @@ func main() {
 	case "demo-network":
 		executeNetworkDemoCommand()
 	case "demo-storage":
-		executeStorageDemoCommand()
+		if storageDemoExitCode := executeStorageDemoCommand(); storageDemoExitCode != 0 {
+			os.Exit(storageDemoExitCode)
+		}
 	case "chaos":
 		executeChaosCommand()
 	case "benchmark":

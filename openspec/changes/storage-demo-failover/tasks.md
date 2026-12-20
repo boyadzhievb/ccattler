@@ -53,7 +53,7 @@ Rules for every test:
 
 ## 1. Tests first, recorded failing (lead-developer)
 
-- [ ] 1.1 Scaffolding without behaviour change, so the group 1 tests compile on the base: move the body of
+- [x] 1.1 Scaffolding without behaviour change, so the group 1 tests compile on the base: move the body of
   `executeStorageDemoCommand` and `simulateStorageNodeFailureAndWatchRecovery` into
   `runStorageDemoScenario(ctx, storageDemoTimings, io.Writer) (storageDemoOutcome, error)` and
   `runStorageDemoCommand(ctx, storageDemoTimings, io.Writer) int` (design.md D2, D4), with
@@ -61,6 +61,14 @@ Rules for every test:
   `findNodeRunningService` look and its "Could not determine …" line, which still returns no error and exit 0.
   Apply non-zero timing overrides only through the existing setters. Verify: `cca demo-storage` prints the same
   output as on the base (diff of two runs, apart from IDs and timestamps), and `go build ./cmd/cca/` passes.
+  - Done: new file cmd/cca/command_demo_storage.go holds the demo (moved out of command_run.go);
+    `executeStorageDemoCommand() int` creates the store and signal context, `main.go` exits with its code.
+    The test knobs (store, status API address, node CPU) are fields of `storageDemoTimings`. `storageDemoKillDelay`
+    (5 s) is already used for the kill delay: same value as `DefaultEtcdDialTimeout`, so the output is unchanged.
+  - Evidence: base binary vs 1.1 binary, `timeout -s INT 12 cca demo-storage`, lines sorted with the time prefix
+    and the 10-hex IDs removed: identical except a shutdown line "controller runner exited with error ... context
+    canceled" that also appears in the base in 1 of 6 runs (scratchpad m329/base-run1.txt, new-run1.txt).
+    `go build ./cmd/cca/`, gofmt and golangci-lint (0 issues) pass.
 - [ ] 1.2 In-package tests in `cmd/cca/command_run_storage_demo_test.go`, one per spec scenario, with shortened
   timings (grace about 1 s, lease about 2 s, heartbeat about 200 ms, resync about 1 s, poll 100 ms):
   `TestStorageDemoCompletesVolumeFailover`, `TestStorageDemoRegistersOnlyItsOwnNodes`,

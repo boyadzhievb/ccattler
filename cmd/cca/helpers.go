@@ -330,8 +330,17 @@ func coreControllers() []controllers.Controller {
 // Runner, sets the event log, and starts reconciliation in a background goroutine.
 // Returns the event log for API server integration.
 func startControllerRunner(ctx context.Context, factStore store.StateStore, controllerList []controllers.Controller) *types.EventLog {
+	return startControllerRunnerWithResync(ctx, factStore, controllerList, 0)
+}
+
+// startControllerRunnerWithResync is startControllerRunner with a runner resync
+// interval; zero keeps the runner's default.
+func startControllerRunnerWithResync(ctx context.Context, factStore store.StateStore, controllerList []controllers.Controller, resyncInterval time.Duration) *types.EventLog {
 	eventLog := types.NewEventLog(factStore, types.DefaultEventLogMaxEvents)
 	controllerRunner := controllers.NewRunner(factStore, controllerList...)
+	if resyncInterval > 0 {
+		controllerRunner.SetResyncInterval(resyncInterval)
+	}
 	controllerRunner.SetEventLog(eventLog)
 	go func() {
 		if runError := controllerRunner.Run(ctx); runError != nil {

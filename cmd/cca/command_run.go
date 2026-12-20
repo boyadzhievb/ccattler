@@ -504,8 +504,8 @@ service api {
 // startStorageDemoAgentsWithNodeContexts launches a simulator agent for each
 // node with an independent cancellable context, allowing individual node kills.
 // Each agent is configured with the provided storage provider for volume
-// operations. Returns a map from node ID to the cancel function for that agent.
-func startStorageDemoAgentsWithNodeContexts(ctx context.Context, factStore store.StateStore, nodeIDs []string, storageProvider *storage.SimulatorStorageProvider) map[string]context.CancelFunc {
+// operations and, when heartbeatInterval is non-zero, that heartbeat. Returns a map from node ID to the cancel function for that agent.
+func startStorageDemoAgentsWithNodeContexts(ctx context.Context, factStore store.StateStore, nodeIDs []string, storageProvider *storage.SimulatorStorageProvider, heartbeatInterval time.Duration) map[string]context.CancelFunc {
 	nodeAgentContexts := make(map[string]context.CancelFunc)
 	for _, nodeID := range nodeIDs {
 		nodeContext, nodeCancel := context.WithCancel(ctx)
@@ -514,6 +514,9 @@ func startStorageDemoAgentsWithNodeContexts(ctx context.Context, factStore store
 		simulatorRuntime := runtime.NewSimulatorRuntime()
 		nodeAgent := agent.New(nodeID, factStore, simulatorRuntime)
 		nodeAgent.SetStorageProvider(storageProvider)
+		if heartbeatInterval > 0 {
+			nodeAgent.SetHeartbeatInterval(heartbeatInterval)
+		}
 		go func() {
 			if runError := nodeAgent.Run(nodeContext); runError != nil {
 				logging.Default().Error("node agent exited with error", "node", nodeID, "error", runError.Error())
@@ -521,104 +524,4 @@ func startStorageDemoAgentsWithNodeContexts(ctx context.Context, factStore store
 		}()
 	}
 	return nodeAgentContexts
-}
-
-// simulateStorageNodeFailureAndWatchRecovery finds which node runs the postgres
-// service, kills that node's agent, force-detaches the persistent volume, and
-// enters the status display loop to show volume migration and rescheduling.
-func simulateStorageNodeFailureAndWatchRecovery(ctx context.Context, factStore store.StateStore, storageProvider *storage.SimulatorStorageProvider, nodeAgentContexts map[string]context.CancelFunc) {
-	postgresNodeID := findNodeRunningService(ctx, factStore, "postgres")
-	if postgresNodeID == "" {
-		fmt.Println("\nCould not determine which node runs postgres. Exiting.")
-		return
-	}
-
-	fmt.Printf("\n--- Killing %s (running postgres) in 5 seconds to demonstrate volume migration ---\n", postgresNodeID)
-	select {
-	case <-ctx.Done():
-		return
-	case <-time.After(types.DefaultEtcdDialTimeout):
-	}
-
-	if killFunc, exists := nodeAgentContexts[postgresNodeID]; exists {
-		killFunc()
-	}
-	if forceDetachError := storageProvider.ForceDetach(ctx, "pgdata"); forceDetachError != nil {
-		logging.Default().Error("failed to force-detach volume", "volume", "pgdata", "error", forceDetachError.Error())
-	}
-	fmt.Printf("%s agent killed. Waiting for failure detection, volume force-detach, and rescheduling...\n\n", postgresNodeID)
-
-	runDemoStatusLoop(ctx, factStore, types.DefaultStatusPrintInterval)
-}
-
-// executeStorageDemoCommand runs a multi-node demo with persistent volumes.
-// It deploys a postgres service with a volume and a web service without one,
-// then kills the node running postgres to demonstrate that the persistent
-// volume migrates to the replacement node.
-func executeStorageDemoCommand() {
-	factStore := store.NewMemoryStore()
-	defer func() { _ = factStore.Close() }()
-
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-
-	simulatorStorageProvider := storage.NewSimulatorStorageProvider()
-	if createVolumeError := simulatorStorageProvider.CreateVolume(ctx, "pgdata", simulatorVolumeSizeBytes); createVolumeError != nil {
-		logging.Default().Error("failed to create volume", "volume", "pgdata", "error", createVolumeError.Error())
-	}
-
-	nodeIDs := []string{"node-1", "node-2", "node-3"}
-	registerSimulatedNodes(ctx, factStore, nodeIDs)
-	fmt.Println("Registered 3 simulated nodes: node-1, node-2, node-3")
-
-	controllerList := append(coreControllers(),
-		controllers.NewNodeFailureController(),
-		controllers.NewDrainController(),
-		controllers.NewStorageController(factStore),
-		controllers.NewClusterAutoscaleController(infra.NewSimulatorInfraProvider(factStore), factStore))
-	eventLog := startControllerRunner(ctx, factStore, controllerList)
-
-	nodeAgentContexts := startStorageDemoAgentsWithNodeContexts(ctx, factStore, nodeIDs, simulatorStorageProvider)
-
-	storageDemoConfig := `volume pgdata {
-    size 50Gi
-    persistent true
-}
-
-service postgres {
-    image postgres:16
-    instances 1
-    expose 5432
-    resources {
-        cpu 1000m
-        memory 2048Mi
-    }
-    volume pgdata /var/lib/postgresql/data
-}
-
-service web {
-    image nginx:1.28
-    instances 3
-    expose 8080
-    resources {
-        cpu 500m
-        memory 512Mi
-    }
-}`
-	fmt.Println("\nApplying config:")
-	fmt.Println(storageDemoConfig)
-
-	statusAPIServer := launchStatusAPIServer(factStore, nil, statusAPIListenAddress, nil, false)
-	statusAPIServer.SetEventLog(eventLog)
-
-	if err := lang.Apply(ctx, factStore, storageDemoConfig); err != nil {
-		fmt.Fprintf(os.Stderr, "apply error: %v\n", err)
-		os.Exit(1)
-	}
-
-	time.Sleep(types.DefaultPostStartupSettleTime)
-	fmt.Println()
-	fmt.Print(buildStatusTextOutput(ctx, factStore))
-
-	simulateStorageNodeFailureAndWatchRecovery(ctx, factStore, simulatorStorageProvider, nodeAgentContexts)
 }
