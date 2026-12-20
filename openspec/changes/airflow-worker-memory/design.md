@@ -209,3 +209,7 @@ workers one at a time. That rollout is exactly the case the guard checks. Rollba
   with its passing self-test, runs right after group 1 and before the cca-iso runs of group 2, which use the check.
   This matches D5's order. Tasks 3.1 (the corrected workload) and 3.3 (documentation) stay after the sizing
   approval (2.5). The task numbers are unchanged.
+- **Run IDs carry a per-invocation stamp (2026-12-20, the user: "yes, send V1 and V2 back for rework"):** D1's run
+  IDs `m341-<mode>-w<wave>-r<n>` become `m341-<mode>-<stamp>-w<wave>-r<n>`, a failed trigger fails the check, and the
+  judgement requires the expected number of runs (main-session verification V1, tasks.md 4.2). Without the stamp a
+  second invocation on the same cluster judged the first one's runs.
