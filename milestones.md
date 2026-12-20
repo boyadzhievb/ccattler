@@ -198,7 +198,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M333 — Root Key Rotation Is Not in the Cluster Test | 333 | Tests (filed 2026-12-20 from M178): the cluster test rotates the root key on its control plane, as `rotate-root-key.yml` does, and checks that every secret is still readable and running services keep their secrets. The HA variant stays in the dedicated HA sessions. | 0S | open, no checklist items |
 | M334 — Guide: Dev, QA, Staging and Prod Environments | 334 | Docs (requested 2026-12-20): a guide to running several environments with CCattler: a recommended layout after a short comparison with Kubernetes, Nomad and Consul, one configuration with a `.ccv` values file per environment, a `cca context` per cluster, `--dry-run` before apply, secrets per environment and promotion from staging to prod. Every command in it is run on the docs test host. | 0S | open, no checklist items |
 | M335 — VIP Checks Start Before All Service Endpoints Are Ready | 335 | Testbed bug (found 2026-12-20 in M317's closing run): the cluster test began its VIP reachability checks as soon as one instance was running, so a slow-starting service (the Airflow webserver) failed before its endpoint was ready. The checks now wait, within a bounded deadline, until every tested service has a ready endpoint, then probe every VIP from every required node, and fail explicitly when an endpoint never becomes ready or a VIP stays unreachable; regression tests cover both. | 0S | OpenSpec change open, 17/18 tasks done |
-| M336 — Airflow Webserver Startup Has Insufficient CPU-Contention Margin | 336 | Testbed workload bug (found 2026-12-20 in M335's closing Deploy Testbed run 50639280033): the Airflow webserver in the test workload had about 10 s of startup margin, limited to half a CPU with Airflow's 120 s Gunicorn master timeout, and crash-looped when the deploy host was under CPU contention. Its CPU allocation and startup timeout now leave enough margin, it starts reliably under realistic contention, and its startup budget still fits the 720 s endpoint-readiness deadline. | 0S | open, no checklist items |
+| M336 — Airflow Webserver Startup Has Insufficient CPU-Contention Margin | 336 | Testbed workload bug (found 2026-12-20 in M335's closing Deploy Testbed run 50639280033): the Airflow webserver in the test workload had about 10 s of startup margin, limited to half a CPU with Airflow's 120 s Gunicorn master timeout, and crash-looped when the deploy host was under CPU contention. Its CPU allocation and startup timeout now leave enough margin, it starts reliably under realistic contention, and its startup budget still fits the 720 s endpoint-readiness deadline. | 0S | proposal in review, not approved for implementation |
 | M337 — Failure Logs Lose Containers Replaced During a Run | 337 | Testbed observability bug (found 2026-12-20 in M335's closing Deploy Testbed run 50639280033): the failure log collection keeps no container logs from instances replaced during the run, so the crashed Airflow webserver's own error was lost. | 0S | open, no checklist items |
 
 ### Future (unscheduled)
@@ -2225,7 +2225,7 @@ the OpenSpec proposal only, not implementation, pushing or release").
 
 ### M336 — Airflow Webserver Startup Has Insufficient CPU-Contention Margin
 
-**Tier:** 0S · **Status:** open, no checklist items
+**Tier:** 0S · **Status:** proposal in review, not approved for implementation · **Change:** [airflow-webserver-startup-margin](openspec/changes/airflow-webserver-startup-margin/)
 
 #### Phase 336 — Airflow Webserver Startup Has Insufficient CPU-Contention Margin (M336, testbed workload bug)
 
@@ -2267,7 +2267,9 @@ investigation on the kept VMs.
      application-level startup timeout, not only the probe timings.
 
 User decision 2026-12-20 ("File the workload bug milestone now. I do not require the controlled restart experiment
-first"): its own milestone, ahead of M335's closing run. To be proposed as an OpenSpec change.
+first"): its own milestone, ahead of M335's closing run. Proposed on 2026-12-20 as OpenSpec change
+[airflow-webserver-startup-margin](openspec/changes/airflow-webserver-startup-margin/) (user: "You have approval to
+write the proposal, not implement it").
 
 ### M337 — Failure Logs Lose Containers Replaced During a Run
 
