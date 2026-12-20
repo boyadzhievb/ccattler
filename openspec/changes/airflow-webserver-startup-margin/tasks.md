@@ -109,9 +109,14 @@ Rules:
     245 s / threshold 62 fits the window (620 s) and M335's budget (720 s); 246 s / threshold 62 needs 622 s in 620 s
     (window violation naming `10m22s`/`10m20s`); 246 s / threshold 63 fits the window but the budget is 730 s
     (M335 deadline flagged). 240/300 cases kept. `go test ./integration -race -run StartupWindowViolations` ok.
-- [ ] 1.4 Third round: D3 pre-start allowance 90 s; boundary cases 215 s (fits: threshold 62, budget 720 s) and
+- [x] 1.4 Third round: D3 pre-start allowance 90 s; boundary cases 215 s (fits: threshold 62, budget 720 s) and
   216 s (rejected: threshold 63, budget 730 s) replace 245/246; 120 s still fits (430 s ≤ 600 s). Spec scenario
   "Application timeouts up to 215 s fit the deadline, above 215 s are rejected".
+  - Evidence (lead-developer, 2026-12-20): `airflowWebserverPreStartAllowance` = 90 s (named constant, comment with the
+    37 s / 53 s / 71 s measurements and the user decision). Cases: 120 s fits (430 s in 600 s), 205 s fits (600 s,
+    largest for threshold 60), 240 s needs 670 s in 600 s, 215 s/threshold 62 fits both (620 s, budget 720 s),
+    216 s/62 needs 622 s in 620 s, 216 s/63 breaks the deadline (730 s), 300 s/79 breaks it (890 s). `go test
+    ./integration -run StartupWindowViolations` ok. The workload-file test stays red until 3.1.
 
 ## 2. Measurements on the deploy cluster (main session)
 
@@ -177,6 +182,11 @@ Rules:
       The CPU of a task-running worker cannot be measured read-only.
     - Neither worker comes near its 1000m request except during the probe's 5 s spikes (about 440m). Throttling over
       their lifetime, boot included, totals 1–2 s.
+- [ ] 2.5 Worker CPU under representative DAG activity (user decision 2026-12-20, fourth round), on the isolated test
+  cluster, never the deploy cluster, separate from 2.2: average and peak CPU, throttling, duration of sustained use,
+  and whether both workers execute tasks. Enough real DAG activity to exercise the workers. Afterwards the DAG is
+  paused, the measurements kept, and no backlog or continuing workload remains (verified). Worker requests unchanged
+  until the user reviews the evidence.
 
 ## 3. The fix (lead-developer)
 
@@ -187,6 +197,9 @@ Rules:
 - [ ] 3.2 design/TESTING.md: describe the contention check, when to run it (any change to the Airflow workload's
   CPU, workers or timeouts) and its pass rule.
   - Verify: the section exists and names the script and the 25% / half-timeout thresholds.
+  - Progress (lead-developer, 2026-12-20, not ticked): `design/TESTING.md` has the section, naming the script, the
+    25% idle and half-timeout rules, and the D2 limitation (guest-level load is not host CPU steal; 500m passed at
+    0.2% idle; regression check, not proof of sufficiency). The script header says the same.
 
 - [ ] 3.3 The capacity guard: `TestE2EDefaultWorkloadsFitNodeCPUAfterPlatformReserve` and
   `TestNodeCPUBudgetViolationsReportOvercommittedNode` (spec requirement "The default deploy workloads fit each
@@ -238,6 +251,43 @@ Rules:
   - the capacity guard's 500m and 1000m cases rerun with the new declarations; record per-node numbers.
   The capacity guard passes without lowering any reserve. Worker requests are not lowered (needs measured job load).
   Whether 1000m fits is returned to the user.
+  - Evidence (lead-developer, 2026-12-20), NOT ticked: both `stateful` lines are in `airflow.cca` and every test
+    below passes, but one finding blocks the tick (below). Tests: `integration/airflow_stateful_databases_test.go`.
+    - Volumes unchanged: compiled `desired/volume/pgdata|redisdata` size/persistent and
+      `desired/service/{metadata-db,redis}/volume/...` mount paths (`/var/lib/postgresql/data`, `/data`) equal the
+      pre-change values; the diff of `airflow.cca` is the two `stateful` lines only. The agent resolves a service's
+      declared volumes by service name (`lookupServiceVolumeMountsFromStore`), so the mounted volume stays
+      `pgdata`/`redisdata`.
+    - Side effect: `StatefulVolumeController` adds per-ordinal declarations `metadata-db-0-pgdata` (10Gi) and
+      `redis-0-redisdata` (1Gi), persistent, which nothing mounts. Not a change of the used binding; for the user to know.
+    - Ordinals: the real `InstanceController` creates exactly `metadata-db-0` and `redis-0` (was `{svc}-{n}` from the
+      random-ID path); stateful DNS gives `metadata-db-0.cca.local`.
+    - Rollout: `ResolveRolloutPacing(stateful, 1)` = max_extra 0, max_unavailable 1; `rolloutSurgeInstanceCount` = 0;
+      the guard's rollout of either service equals the steady placement.
+    - **Blocking finding:** `test/e2e/volume_recreation_checks.sh` (M316, runs in every full run) restarts the redis
+      instance and waits for a running redis instance with a DIFFERENT ID (`volume_check_running_instance
+      "$old_instance_id"`). A stateful redis is recreated as the same ordinal `redis-0`, so that check would find no
+      other instance and fail. The user decides: adapt the check to the same-ID replacement, or leave redis out of
+      `stateful`.
+    - Guard rerun (request/budget, ctrl 1400, worker-1 1800, worker-2 1800), log
+      `/tmp/claude-1000/s/037592847644/scratchpad/m336-capacity-guard-run2.txt`:
+      500m steady 1300 / 1450 / 1700 (fits). 500m rollouts: webserver surge worker-1 1950; scheduler and worker
+      surge instances unplaced (metadata-db and redis surges are gone). Three violations remain at 500m.
+      1000m webserver steady 1350 / 1600 / 2000 (worker-2 over); with a whoami or whoami-multiport rollout ctrl 1450
+      and the cluster 6050m > 6000m; scheduler, webserver and worker surges unplaced. Still red; no reserve or worker
+      request was changed.
+    - User decision 2026-12-20 (fourth round): option A, Redis stays stateful and task 3.5 adapts the M316 check.
+- [ ] 3.5 Adapt `test/e2e/volume_recreation_checks.sh` (M316) to a stateful Redis (design "Recorded decisions,
+  fourth round"), keeping every assertion: same stable ID `redis-0` before and after; the container runtime identity
+  changes (recreation, not the old container); the new container has `/var/lib/cca/volumes/redisdata` at `/data`;
+  the marker written before is readable after; the volume record is `attached` and names the current instance. Never
+  only "running with the same ID". Offline self-test for the new decision logic; shellcheck clean.
+- [ ] 3.6 Examine the per-ordinal volumes the stateful declarations add (`metadata-db-0-pgdata` 10Gi,
+  `redis-0-redisdata` 1Gi, unmounted): metadata-only, or do they affect volume accounting, quotas, storage allocation
+  or reconciliation? Evidence from the code paths (and the closing run's `cca get volumes`), recorded before M336
+  closes.
+- [ ] 3.7 Choose the Airflow worker CPU requests from 2.5's measurements, after the user reviews the evidence. Then
+  rerun the capacity guard (steady and every rollout surge) with the 1000m webserver.
 
 ## 4. Main-session verification
 

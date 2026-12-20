@@ -275,6 +275,30 @@ yet authorized."
   scheduler guard with rollout surge; whether 1000m fits; independent verification before reviews. No push or
   release approval.
 
+### Recorded decisions, fourth round (2026-12-20, the user, after the stateful-database finding)
+
+- **Redis stays stateful; M316's volume-recreation check is adapted (option A).** "The check should prove container
+  recreation and data persistence, not require instance identity to change." It keeps these assertions:
+  1. Redis has the same stable instance ID (`redis-0`) before and after.
+  2. The container runtime identity changes, proving recreation rather than observing the existing container.
+  3. The new container has `/var/lib/cca/volumes/redisdata` mounted at `/data`.
+  4. The marker written before recreation is readable afterward.
+  5. The volume record is `attached` and names the current instance.
+
+  "Do not weaken the test to merely checking that Redis is running with the same ID."
+- **Airflow worker CPU under representative DAG activity is measured** on the isolated test cluster: average and
+  peak CPU, throttling, duration of sustained use, and whether both workers execute tasks. The DAG is paused
+  afterwards, the measurements kept, and no backlog or continuing workload may remain. "Do not change the worker CPU
+  requests until we review the evidence."
+- **Task 2.2 runs on the isolated test cluster, never the deploy cluster**, separately from the worker measurement;
+  only the webserver timeout changes; logs and CPU kept; 120 s restored. Diagnostic evidence only.
+- **The per-ordinal volumes** the stateful declarations generate (`metadata-db-0-pgdata` 10Gi, `redis-0-redisdata`
+  1Gi, unmounted) are examined before M336 closes: metadata-only records, or do they affect volume accounting,
+  quotas, storage allocation or reconciliation. Not treated as harmless without evidence.
+- **Sequence:** Redis stateful with the stronger M316 check; 2.2; worker measurement; worker requests chosen from it
+  (user review); capacity guard with surge; independent verification. No push or release; 1000m stays conditional on
+  the capacity guard.
+
 ### D5: The per-node CPU capacity guard (user decision 2026-12-20)
 
 The user's words: "Approve A in M336 and file B as a separate product bug milestone." "The guard must reject the
