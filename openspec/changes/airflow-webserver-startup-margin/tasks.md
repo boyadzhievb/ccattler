@@ -65,6 +65,10 @@ Rules:
     test." The details are in design.md, "Recorded decisions, second round".
   - The correction of allocation or placement is chosen after 2.4. "Do not change the workload configuration yet."
   - The spec scenario is corrected, and the change is still strict-valid.
+- [x] 0.5 Third-round decisions recorded (user, 2026-12-20, after the 500m baseline), in design.md "Recorded
+  decisions, third round": D2 kept as a regression check with its limitation stated; D3 allowance 90 s, boundary
+  215/216 s; metadata-db and Redis declared stateful first; worker requests not lowered without measured job load;
+  2.2 approved as a diagnostic on the isolated test cluster. No push or release approval.
 
 ## 1. Tests first (lead-developer)
 
@@ -105,6 +109,9 @@ Rules:
     245 s / threshold 62 fits the window (620 s) and M335's budget (720 s); 246 s / threshold 62 needs 622 s in 620 s
     (window violation naming `10m22s`/`10m20s`); 246 s / threshold 63 fits the window but the budget is 730 s
     (M335 deadline flagged). 240/300 cases kept. `go test ./integration -race -run StartupWindowViolations` ok.
+- [ ] 1.4 Third round: D3 pre-start allowance 90 s; boundary cases 215 s (fits: threshold 62, budget 720 s) and
+  216 s (rejected: threshold 63, budget 730 s) replace 245/246; 120 s still fits (430 s ≤ 600 s). Spec scenario
+  "Application timeouts up to 215 s fit the deadline, above 215 s are rejected".
 
 ## 2. Measurements on the deploy cluster (main session)
 
@@ -222,8 +229,15 @@ Rules:
     - `TestNodeCPUBudgetViolationsReportOvercommittedNode` passes (per-node only; cluster only; both).
     - The "webserver at 1000m" table case asserts the guard reports it; task 3.4 revisits that case once the
       allocation or placement is corrected. golangci-lint ./integration/... 0 issues; `-race` run done.
-- [ ] 3.4 Apply the correction the user chooses from 2.4's measurements (worker requests, test instances, or
-  placement constraints). The capacity guard passes without lowering any reserve.
+- [ ] 3.4 Apply the correction the user chose (third round): declare metadata-db and Redis `stateful` in
+  `test/e2e/workloads/airflow.cca`. Verify, with tests and recorded evidence:
+  - the volume declarations and data paths are unchanged (diff shows only the stateful lines);
+  - stateful identity and ordinals are correct (the instance names the stateful path gives them);
+  - a rollout of either creates no additional instance (`ResolveRolloutPacing` gives max_extra 0, and the guard's
+    surge case places none);
+  - the capacity guard's 500m and 1000m cases rerun with the new declarations; record per-node numbers.
+  The capacity guard passes without lowering any reserve. Worker requests are not lowered (needs measured job load).
+  Whether 1000m fits is returned to the user.
 
 ## 4. Main-session verification
 

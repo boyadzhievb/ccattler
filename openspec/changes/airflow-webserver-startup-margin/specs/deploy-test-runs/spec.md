@@ -56,16 +56,17 @@ deadline. (M336.)
 - **THEN** it fails, naming the service, the two-attempt time and the window
 - Test: `TestStartupWindowViolationsFlagOversizedApplicationTimeout`
 
-#### Scenario: Application timeouts up to 245 s fit the deadline, above 245 s are rejected
+#### Scenario: Application timeouts up to 215 s fit the deadline, above 215 s are rejected
 - **GIVEN** the webserver's probe configuration: startup initial delay 60 s and period 10 s, readiness initial delay
   30 s and period 10 s, with the startup failure threshold set to the smallest value whose window holds two attempts
-- **WHEN** both budget tests run, using the conservative calculation: pre-start allowance 60 s, first back-off 10 s,
+- **WHEN** both budget tests run, using the conservative calculation: pre-start allowance 90 s, first back-off 10 s,
   and two full attempts
-- **THEN** application startup timeouts up to and including 245 seconds fit the 720-second deadline. At 245 s the
-  two attempts take 620 s, the threshold is 62, and the budget is 720 s. Values above 245 seconds exceed the deadline
-  and are rejected. At 246 s the attempts take 622 s, the threshold is 63, and the budget is 730 s.
-- The conservative calculation decides acceptance, never a tighter estimate (user decision 2026-12-20).
-- Test: `TestStartupWindowViolationsFlagOversizedApplicationTimeout` (boundary cases 245 s and 246 s) together with
+- **THEN** application startup timeouts up to and including 215 seconds fit the 720-second deadline. At 215 s the
+  two attempts take 620 s, the threshold is 62, and the budget is 720 s. Values above 215 seconds exceed the deadline
+  and are rejected. At 216 s the attempts take 622 s, the threshold is 63, and the budget is 730 s.
+- The conservative calculation decides acceptance for every workload configuration, never a tighter estimate (user
+  decisions 2026-12-20; the 90 s allowance replaces 60 s after a measured 71 s pre-start).
+- Test: `TestStartupWindowViolationsFlagOversizedApplicationTimeout` (boundary cases 215 s and 216 s) together with
   `TestE2EEndpointReadyDeadlineCoversWorkloadProbes`
 
 #### Scenario: The fixed workload fits

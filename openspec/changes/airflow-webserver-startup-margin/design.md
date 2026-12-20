@@ -103,9 +103,15 @@
     cgroup weights inside the VM instead of pausing the vCPU. Both leave the webserver less CPU per second of wall
     time, and the idle threshold makes the load at least as heavy as observed. The design does not claim it
     reproduces steal exactly.
-- **What is measured**, on the node, while the master runs:
-  - The master's start time, from `ps -o lstart` on the Gunicorn master PID. This is when Airflow's timeout clock
-    starts.
+  - **The 500m baseline passed** (2026-12-20, three attempts at 0.2% idle, workers 36–38 s after master start), so
+    the check does not reproduce the failure of run 50639280033, which had 8% host steal. It is kept as a regression
+    check: a configuration must pass it. Passing it does not prove that 500m is sufficient under host contention.
+    The case for 1000m rests on the failed run's evidence (110 s of the 120 s timeout) and on the extra margin it
+    needs (user decision 2026-12-20, third round).
+- **What is measured**, from the retained webserver log of the measured run:
+  - The master's start time, from the last "Starting gunicorn" line. This is when Airflow's timeout clock starts.
+    (The first version read `ps -o lstart` of `pgrep -n -f "gunicorn: master"`, which matched its own ssh shell and
+    gave negative times; fixed 2026-12-20, task 2.1.)
   - The time the last worker booted, from Gunicorn's timestamped "Booting worker with pid" lines in
     `cca logs webserver`.
   - The difference must be at most half of the declared master timeout.
@@ -122,9 +128,9 @@
 - **A new test, `TestE2EWorkloadStartupWindowHoldsApplicationAttempts`, sits next to M335's guard** and uses the same
   workload glob and parser. A table names the application timeouts the guard knows:
   - Airflow: services whose command is `airflow webserver`, setting
-    `AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT`, pre-start allowance 60 s. The allowance is the measured time
-    from container start to master start, 37 s at 500m, rounded up and confirmed by D2's measurement at the chosen
-    CPU.
+    `AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT`, pre-start allowance 90 s (user decision 2026-12-20, third
+    round; was 60 s). The allowance is the time from container start to master start: 37 s at 500m in run
+    50639280033, 53 s and 71 s under D2's guest load.
   - A service the table matches must declare the setting; otherwise the test fails.
 - **Condition:**
   - attempt = pre-start allowance + application timeout;
@@ -132,7 +138,8 @@
   - the requirement: two attempts ≤ startup period × failure threshold. This is the window after the initial delay,
     because the first attempt starts at container start and the initial delay only postpones the first probe. The
     window is taken from the workload's startup probe, the same parse as M335's guard.
-  - At 120 s: 2 × 180 + 10 = 370 s ≤ 600 s. The largest timeout that fits today's probes is 235 s.
+  - At 120 s: 2 × 210 + 10 = 430 s ≤ 600 s. The largest timeout that fits today's probes (threshold 60) is 205 s;
+    with the threshold grown to 62 and M335's budget at 720 s, it is 215 s.
 - **Why two attempts:**
   - With one, a single slow start that times out leads straight to replacement, and replacement cannot meet the
     720 s deadline.
@@ -219,6 +226,7 @@ yet authorized."
   - Boundary tests at 245 s and 246 s.
   - "The conservative calculation, not the reviewer's tighter estimate, must determine acceptance."
   - The 235 s figure above is the largest timeout for today's unchanged threshold of 60.
+  - Superseded by the third round: with the 90 s allowance the boundary is 215 s / 216 s.
 - **D5 expected placement: the real scheduler.** "Use CCattler's actual scheduler implementation. Do not create a
   simplified test-only placement algorithm." The guard:
   - loads every default workload declaration;
@@ -242,6 +250,30 @@ yet authorized."
   6. Independent verification, including the M335 budget integration.
 
   Nothing is approved for push or release.
+
+### Recorded decisions, third round (2026-12-20, the user, after the 500m baseline)
+
+- **D2 stays a regression check.** The baseline showed the webserver starts under severe guest-level CPU pressure;
+  it did not reproduce host CPU steal. The limitation is stated here and in the test documentation. "Do not claim
+  that passing this test proves 500m is sufficient under host contention. The case for 1000m still rests on the
+  original failure evidence and the need for additional startup margin."
+- **D3 pre-start allowance 90 s** (was 60 s; 71 s measured). Boundary: 215 s accepted, 216 s rejected. The
+  conservative calculation applies to every workload configuration; the 720 s deadline is unchanged.
+- **metadata-db and Redis are declared stateful** (single-instance databases with persistent volumes; concurrent
+  replacement copies are not an appropriate rollout). The implementation verifies that:
+  - existing volume declarations and data paths stay unchanged;
+  - stateful identity and ordinal behaviour are correct;
+  - rollouts create no additional database instance;
+  - the scheduler-based capacity guard reflects the actual rollout behaviour.
+
+  Then the guard runs again with the 1000m webserver. "Do not lower the Airflow worker requests based on the 449m
+  measurement alone": representative job activity and peak CPU are measured first.
+- **Task 2.2, the 500m / 240 s experiment, is approved** on the isolated test cluster: only the webserver's
+  application timeout changes; not applied to the deploy cluster or committed; logs and CPU kept; 120 s restored
+  afterwards; recorded as diagnostic evidence only. 240 s exceeds the 215 s boundary and must never be released.
+- **Sequence:** D2 kept; D3 to 90 s and 215/216; the 500m/240 s experiment; the stateful declarations; the
+  scheduler guard with rollout surge; whether 1000m fits; independent verification before reviews. No push or
+  release approval.
 
 ### D5: The per-node CPU capacity guard (user decision 2026-12-20)
 
