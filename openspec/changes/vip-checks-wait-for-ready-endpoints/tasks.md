@@ -278,6 +278,39 @@ Rules for every test:
     the data-structures and algorithms checklist.
 
   Record every finding as fixed or rejected, and stop for the user's go after each round (at most 2 rounds).
+  - Round 1, patterns review (`code-reviewer`, Opus, on 30eba000..c5e38a5d): REQUEST CHANGES, 1 Medium. Report in the
+    session scratchpad, m335-review1/patterns.md.
+    - The anti-patterns, GoF and data-structures-and-algorithms checklists are clean. The DSA checks: per-service jq
+      lookups, sorted `/api/status` arrays, a bounded poll, and the node count off the wait path.
+    - The Codex adversarial review approved with no findings.
+    - **P1 (Medium), CONFIRMED by the main session, decision pending with the user.** `worstCaseTimeToReady`
+      (integration/endpoint_ready_deadline_test.go:57) returns `max(startup budget, readiness delay) + period`.
+      - The agent creates the readiness tracker only once startup is complete (agent/probes.go:165-169), and
+        `executeReadinessProbe` counts `initialDelay` from it (probes.go:309-313). Startup and the readiness delay run
+        one after the other, not in parallel.
+      - Webserver (test/e2e/workloads/airflow.cca): startup 60 s + 60 × 10 s, then a readiness `initial_delay 30s`,
+        then a readiness period of 10 s. That is a worst case of **700 s** in D4's counting, not 670 s. 720 s still
+        covers it, with 20 s of margin rather than 50 s.
+      - Trigger: a supported workload edit, e.g. a readiness `initial_delay` of 90 s, makes the real worst case 760 s.
+        The test computes 670 s and passes, so CI stays green and the deploy run times out instead.
+      - Impact: D4's guarantee fails.
+      - Fix: budget = startup budget + readiness delay + readiness period, plus a test case with both probes. The
+        "670 s" in design.md D4, the spec and the comment at service_checks.sh:10-12 needs correcting. That changes
+        the frozen design and the figure the user approved, so it needs the user's decision.
+  - Round 1, correctness review (`code-reviewer`, Opus, high effort, on 30eba000..c5e38a5d): APPROVE, no finding
+    admitted. Report in the session scratchpad, m335-review1/correctness.md.
+    - Evidence:
+      - The new tests are red on 30eba000: 7 new self-test cases FAIL and the budget test says "constant missing".
+      - Against a stub that does not wait, each case fails for its own reason.
+      - With the deadline lowered to 665 s, the budget test fails and names the webserver.
+      - A harness using cluster_test.sh's `set -Eeuo pipefail` and ERR trap shows a flaky API that keeps being polled,
+        a stdout that carries only the JSON, and exit 1 on a timeout or when the API never answers.
+    - Its "670 s under 720 s" uses the test's own formula; P1 above corrects that.
+    - Codex (job review-mxvxfq09-cqxper), 1 Medium, **rejected** after a main-session check. Step 5.7 fetches the
+      status again (cluster_test.sh:1187), and 1196/1210 did so on the base too. The VIPs come from `networking[]`,
+      which does not change between the wait and the new fetch, so the outcome cannot differ.
+    - A side note from that check: the comment at cluster_test.sh:1066 ("the status it prints is what Steps 5.7 and
+      5.8 test") is inaccurate. Correcting it, or passing the wait's status on, can go with the P1 rework.
 - [ ] 5.4 M335's closing full Deploy Testbed run on the final commit (default workloads including Airflow, no check
   group skipped, every replay case). Its job summary says `full run`. Record the run ID, the readiness lines (with
   `webserver`), and the VIP lines from every agent node (check `deploy-run:vip-after-ready-endpoints`).
