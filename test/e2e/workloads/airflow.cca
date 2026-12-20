@@ -31,6 +31,7 @@ volume redisdata {
 service metadata-db {
     image "{{ default "docker.io" .registry }}/postgres:16"
     instances 1
+    stateful    # M336: single-instance database, replaced in place; a rollout never runs two copies
     expose 5432
     health {
         tcp
@@ -52,6 +53,7 @@ service metadata-db {
 service redis {
     image "{{ default "docker.io" .registry }}/redis:7"
     instances 1
+    stateful    # M336: single-instance database, replaced in place; a rollout never runs two copies
     expose 6379
     health {
         tcp

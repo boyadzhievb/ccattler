@@ -15,19 +15,25 @@ import (
 // serviceLoopsSelfTestPath is the self-test script, relative to the project root.
 const serviceLoopsSelfTestPath = "test/e2e/service_loops_selftest.sh"
 
-// TestE2EServiceLoopsReachEveryService runs the self-test with bash. It fails
-// with the script's output when any case fails, and also when bash or jq is
+// runShellSelfTest runs a testbed self-test script with bash. It fails with the
+// script's output when any case fails, and also when a required program is
 // missing, because a skipped check never counts as a pass.
-func TestE2EServiceLoopsReachEveryService(testContext *testing.T) {
-	testContext.Parallel()
-	for _, requiredProgram := range []string{"bash", "jq"} {
+func runShellSelfTest(testContext *testing.T, selfTestPath string, requiredPrograms ...string) {
+	testContext.Helper()
+	for _, requiredProgram := range append([]string{"bash"}, requiredPrograms...) {
 		if _, lookupError := exec.LookPath(requiredProgram); lookupError != nil {
-			testContext.Fatalf("%s is required to run %s: %v", requiredProgram, serviceLoopsSelfTestPath, lookupError)
+			testContext.Fatalf("%s is required to run %s: %v", requiredProgram, selfTestPath, lookupError)
 		}
 	}
-	selfTestCommand := exec.Command("bash", projectRoot+"/"+serviceLoopsSelfTestPath) //nolint:gosec // fixed project script path
+	selfTestCommand := exec.Command("bash", projectRoot+"/"+selfTestPath) //nolint:gosec // fixed project script path
 	selfTestOutput, runError := selfTestCommand.CombinedOutput()
 	if runError != nil {
-		testContext.Fatalf("%s failed: %v\n%s", serviceLoopsSelfTestPath, runError, selfTestOutput)
+		testContext.Fatalf("%s failed: %v\n%s", selfTestPath, runError, selfTestOutput)
 	}
+}
+
+// TestE2EServiceLoopsReachEveryService runs the service-loops self-test.
+func TestE2EServiceLoopsReachEveryService(testContext *testing.T) {
+	testContext.Parallel()
+	runShellSelfTest(testContext, serviceLoopsSelfTestPath, "jq")
 }

@@ -1,0 +1,29 @@
+// Copyright (C) 2026 CCattler Contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+package integration
+
+import "testing"
+
+// airflowContentionSelfTestPath is the contention check's measurement self-test, relative to the project root.
+const airflowContentionSelfTestPath = "test/e2e/airflow_startup_contention_selftest.sh"
+
+// TestE2EAirflowContentionBootMeasurementReadsTheLog runs the self-test of the
+// contention check's boot-time measurement (M336): 38 s from the sample log
+// lines, a missing line or a negative result fails, 61 s is over the limit.
+func TestE2EAirflowContentionBootMeasurementReadsTheLog(testContext *testing.T) {
+	testContext.Parallel()
+	runShellSelfTest(testContext, airflowContentionSelfTestPath)
+}
+
+// volumeRecreationSelfTestPath is the volume-recreation check's decision self-test, relative to the project root.
+const volumeRecreationSelfTestPath = "test/e2e/volume_recreation_checks_selftest.sh"
+
+// TestE2EVolumeRecreationDecisionLogic runs the self-test of the M316 volume
+// check's decisions for a stateful redis (M336 task 3.5): same ID with a new
+// runtime identity passes; an unchanged identity, another ID, or a missing
+// mount, record or marker fails.
+func TestE2EVolumeRecreationDecisionLogic(testContext *testing.T) {
+	testContext.Parallel()
+	runShellSelfTest(testContext, volumeRecreationSelfTestPath)
+}

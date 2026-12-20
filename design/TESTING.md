@@ -222,11 +222,22 @@ whenever `airflow` is in the workload set, so in every full run, and no form opt
 is recorded `attached`, on the instance's node, naming that instance (M326: after `cca restart` the record names the
 replacement), and its host path is the source of the container's bind mount at `/data` (read
 from the containerd spec of `redis-<id>` on that node); a marker written
-with `cca exec` is in that host path; after `cca restart` a running `redis` instance with a different ID and a
-running task exists (otherwise the check fails), binds the same path, and reads the marker back; then the marker
-is removed. Instance status or an application answer alone does not pass it.
+with `cca exec` is in that host path; after `cca restart` the stateful `redis` keeps its ID (`redis-0`, M336; a different ID fails the
+check) while its container runtime identity (the containerd `CreatedAt` plus the task PID) changes, proving
+recreation (otherwise the check fails after 180 s); the recreated container binds the same path and reads the marker
+back; then the marker is removed. The decision logic has an offline self-test, `volume_recreation_checks_selftest.sh`. Instance status or an application answer alone does not pass it.
 The record assertion runs before and after the restart; on a build without M326 it fails on `redisdata` (the record
 says `available` or names a replaced instance), which is the bug the check now sees.
+
+**Airflow startup contention check (M336, `test/e2e/airflow_startup_contention.sh`, by hand, never in CI).** Run it
+after any change to the Airflow workload's CPU, workers or timeouts. It restarts the webserver three times under a
+bounded CPU load on the new instance's node (idle at most 25%); a start passes when the Gunicorn workers boot within
+half of the master timeout (the "Starting gunicorn" line to the last initial "Booting worker" line), the instance never
+exits and its endpoint appears. Its measurement self-test, `airflow_startup_contention_selftest.sh`, runs in CI.
+**Limitation:** guest-level load is not physical-host CPU steal, which was present in the original failure (run
+50639280033). The 500m baseline passed all three starts at 0.2% idle, so a pass does not prove that 500m is sufficient
+under host contention. It is a regression check; the case for 1000m rests on the original failure and the need for
+startup margin.
 
 Each run logs `skipped check groups: …` before Step 5 and again in the final status (`none` for a full run). An unknown group name stops the run before anything is deployed. `--extended` (sticky sessions, DNS churn) is separate and unchanged.
 

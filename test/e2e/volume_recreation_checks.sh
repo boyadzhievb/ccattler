@@ -3,6 +3,13 @@
 # the deploy cluster, the bind mount and data survive recreation"). Sourced by
 # cluster_test.sh when the airflow workload is deployed; uses its log, fail,
 # ssh_vm, fetch_cluster_status and CTRL_NODE. The check is deploy-run:volume-survives-recreation.
+#
+# Redis is stateful (M336): `cca restart redis-0` recreates the SAME instance ID,
+# so recreation is proven by the container's runtime identity, not by a new ID:
+# the containerd container's CreatedAt plus its task PID. The agent removes the
+# old container (`rm -f`, runtime/container.go:418) and `run -d --name` creates a
+# new one (runtime/container.go:232-258), so both change; an unchanged identity
+# means the old container was observed, not recreated.
 
 VOLUME_CHECK_ID="deploy-run:volume-survives-recreation"
 VOLUME_CHECK_SERVICE="redis"           # airflow's service that mounts the volume
@@ -10,7 +17,7 @@ VOLUME_CHECK_VOLUME="redisdata"        # its volume (type local, exclusive)
 VOLUME_CHECK_MOUNT_PATH="/data"        # where the service mounts it
 VOLUME_CHECK_CONTAINERD_NAMESPACE="ccattler"
 VOLUME_CHECK_CCA="sudo /usr/local/bin/cca"
-VOLUME_CHECK_RECREATE_TIMEOUT=180      # seconds for a replacement running instance and task after cca restart
+VOLUME_CHECK_RECREATE_TIMEOUT=180      # seconds for the recreated container and its running task after cca restart
 VOLUME_CHECK_POLL_SECONDS=3            # pause between status reads while waiting
 
 # volume_check_fail removes the marker (best effort) and fails the run naming
@@ -25,13 +32,11 @@ volume_check_fail() {
 }
 
 # volume_check_running_instance prints "<instance id> <node>" of the running
-# redis instance, or nothing. An optional argument names an instance ID to skip.
+# redis instance, or nothing.
 volume_check_running_instance() {
-    local skipped_instance_id="${1:-}"
     fetch_cluster_status 2>/dev/null \
-        | jq -r --arg service "$VOLUME_CHECK_SERVICE" --arg skipped "$skipped_instance_id" \
-        '[.instances[]? | select(.service == $service and .state == "running" and .id != $skipped)]
-         | first // empty | "\(.id) \(.node)"'
+        | jq -r --arg service "$VOLUME_CHECK_SERVICE" \
+        '[.instances[]? | select(.service == $service and .state == "running")] | first // empty | "\(.id) \(.node)"'
 }
 
 # volume_check_container_id prints the containerd container ID of an instance:
@@ -103,42 +108,76 @@ volume_check_assert_mount() {
         "$instance_id on $VOLUME_CHECK_MOUNT_NODE binds $VOLUME_CHECK_MOUNT_HOST_PATH at $VOLUME_CHECK_MOUNT_PATH"
 }
 
-# volume_check_task_is_running succeeds when the node has the container and a
-# running task of the same ID.
-volume_check_task_is_running() {
-    local node_name="$1" container_id
+# volume_check_runtime_identity prints "<CreatedAt>|<task pid>" of the instance's
+# container on the node: it identifies the container generation. Prints nothing
+# when the container or its running task is missing.
+volume_check_runtime_identity() {
+    local node_name="$1" container_id created_at task_pid
     container_id=$(volume_check_container_id "$2")
     local ctr_command="sudo ctr -n $VOLUME_CHECK_CONTAINERD_NAMESPACE"
-    ssh_vm "$node_name" "$ctr_command containers list -q | grep -qx '$container_id'" >/dev/null 2>&1 \
-        && ssh_vm "$node_name" "$ctr_command tasks list | grep -qE '^$container_id +[0-9]+ +RUNNING'" >/dev/null 2>&1
+    created_at=$(ssh_vm "$node_name" "$ctr_command containers info $container_id" 2>/dev/null | jq -r '.CreatedAt // empty')
+    task_pid=$(ssh_vm "$node_name" "$ctr_command tasks list" 2>/dev/null \
+        | awk -v id="$container_id" '$1 == id && $3 == "RUNNING" { print $2 }')
+    [[ -n "$created_at" && -n "$task_pid" ]] && echo "$created_at|$task_pid"
 }
 
-# volume_check_wait_for_replacement waits for a running redis instance other
-# than the old one whose container has a running task and sets
-# VOLUME_CHECK_REPLACEMENT_ID and VOLUME_CHECK_REPLACEMENT_NODE. Fails the run
-# when none appears in time.
-VOLUME_CHECK_REPLACEMENT_ID=""    # replacement instance, set by volume_check_wait_for_replacement
-VOLUME_CHECK_REPLACEMENT_NODE=""  # its node, set by volume_check_wait_for_replacement
-volume_check_wait_for_replacement() {
-    local old_instance_id="$1" marker_node="$2" marker_file="$3"
-    local deadline=$((SECONDS + VOLUME_CHECK_RECREATE_TIMEOUT))
+# volume_check_recreation_failure_reason prints why the recreation does not prove
+# the volume check, or nothing when every assertion holds. Pure: it only compares.
+# Arguments: old instance ID, new instance ID, old runtime identity, new runtime
+# identity, recorded volume state, recorded instance, recorded node, instance node,
+# recorded host path, container bind source, marker written, marker read back.
+volume_check_recreation_failure_reason() {
+    local old_id="$1" new_id="$2" old_identity="$3" new_identity="$4" record_state="$5" record_instance="$6"
+    local record_node="$7" instance_node="$8" host_path="$9" bind_source="${10}" marker_written="${11}" marker_read="${12}"
+    if [[ "$new_id" != "$old_id" ]]; then
+        echo "the instance ID changed from $old_id to ${new_id:-<none>}; a stateful $VOLUME_CHECK_SERVICE keeps its ID"
+    elif [[ -z "$new_identity" || "$new_identity" == "$old_identity" ]]; then
+        echo "the container runtime identity is ${new_identity:-<missing>} (before: $old_identity): not recreated"
+    elif [[ "$record_state" != "attached" || "$record_instance" != "$new_id" ]]; then
+        echo "$VOLUME_CHECK_VOLUME is recorded ${record_state:-<none>} naming ${record_instance:-<none>}, want attached naming $new_id"
+    elif [[ "$record_node" != "$instance_node" ]]; then
+        echo "$VOLUME_CHECK_VOLUME is recorded on ${record_node:-<none>}, $new_id runs on $instance_node"
+    elif [[ -z "$host_path" || "$bind_source" != "$host_path" ]]; then
+        echo "$new_id binds '${bind_source:-<none>}' at $VOLUME_CHECK_MOUNT_PATH, the volume host path is '${host_path:-<none>}'"
+    elif [[ -z "$marker_written" || "$marker_read" != "$marker_written" ]]; then
+        echo "the recreated container does not read the marker back from $VOLUME_CHECK_MOUNT_PATH (read '${marker_read:-<nothing>}')"
+    fi
+}
+
+# volume_check_wait_for_recreation waits until the running redis instance has the
+# old instance ID and a runtime identity that differs from the old one, with a
+# running task. It sets VOLUME_CHECK_NEW_NODE and VOLUME_CHECK_NEW_IDENTITY. A
+# running redis instance with another ID fails at once; so does the timeout.
+VOLUME_CHECK_NEW_NODE=""          # node of the recreated instance, set by volume_check_wait_for_recreation
+VOLUME_CHECK_NEW_IDENTITY=""      # its runtime identity, set by volume_check_wait_for_recreation
+volume_check_wait_for_recreation() {
+    local old_instance_id="$1" old_identity="$2" marker_node="$3" marker_file="$4"
+    local deadline=$((SECONDS + VOLUME_CHECK_RECREATE_TIMEOUT)) running_id running_node running_identity
     while [[ $SECONDS -lt $deadline ]]; do
-        read -r VOLUME_CHECK_REPLACEMENT_ID VOLUME_CHECK_REPLACEMENT_NODE \
-            <<< "$(volume_check_running_instance "$old_instance_id")"
-        if [[ -n "$VOLUME_CHECK_REPLACEMENT_ID" && -n "$VOLUME_CHECK_REPLACEMENT_NODE" ]] \
-            && volume_check_task_is_running "$VOLUME_CHECK_REPLACEMENT_NODE" "$VOLUME_CHECK_REPLACEMENT_ID"; then
-            return 0
+        read -r running_id running_node <<< "$(volume_check_running_instance)"
+        if [[ -n "$running_id" && "$running_id" != "$old_instance_id" ]]; then
+            volume_check_fail "$marker_node" "$marker_file" \
+                "the instance ID changed from $old_instance_id to $running_id; a stateful $VOLUME_CHECK_SERVICE keeps its ID"
+        fi
+        if [[ "$running_id" == "$old_instance_id" && -n "$running_node" ]]; then
+            running_identity=$(volume_check_runtime_identity "$running_node" "$running_id")
+            if [[ -n "$running_identity" && "$running_identity" != "$old_identity" ]]; then
+                VOLUME_CHECK_NEW_NODE="$running_node"
+                VOLUME_CHECK_NEW_IDENTITY="$running_identity"
+                return 0
+            fi
         fi
         sleep "$VOLUME_CHECK_POLL_SECONDS"
     done
-    volume_check_fail "$marker_node" "$marker_file" "no running $VOLUME_CHECK_SERVICE instance other than" \
-        "$old_instance_id with a running container after cca restart (${VOLUME_CHECK_RECREATE_TIMEOUT}s)"
+    volume_check_fail "$marker_node" "$marker_file" "$old_instance_id has no new container runtime identity" \
+        "(still $old_identity) with a running task after cca restart (${VOLUME_CHECK_RECREATE_TIMEOUT}s)"
 }
 
 # run_volume_recreation_check proves that a volume's bind mount and data
 # survive the recreation of the instance that mounts it: the host path from
 # cca get volumes is bound into the container, a marker written in the container
-# lands in it, and a replacement container binds the same path and reads it.
+# lands in it, and the recreated container (same ID, new runtime identity)
+# binds the same path and reads it.
 run_volume_recreation_check() {
     log "Validating that $VOLUME_CHECK_VOLUME survives recreation ($VOLUME_CHECK_ID)..."
     local old_instance_id old_node marker_name marker_value marker_file marker_node host_path
@@ -162,24 +201,33 @@ run_volume_recreation_check() {
             "the marker written in $old_instance_id is not in $marker_file on $marker_node"
     log "  marker $marker_name is in $marker_file on $marker_node"
 
+    local old_identity
+    old_identity=$(volume_check_runtime_identity "$old_node" "$old_instance_id")
+    [[ -n "$old_identity" ]] \
+        || volume_check_fail "$marker_node" "$marker_file" "no runtime identity (container and running task) for $old_instance_id"
+
     ssh_vm "$CTRL_NODE" "$VOLUME_CHECK_CCA restart $old_instance_id" >/dev/null 2>&1 \
         || volume_check_fail "$marker_node" "$marker_file" "cca restart $old_instance_id failed"
-    volume_check_wait_for_replacement "$old_instance_id" "$marker_node" "$marker_file"
-    local new_instance_id="$VOLUME_CHECK_REPLACEMENT_ID" new_node="$VOLUME_CHECK_REPLACEMENT_NODE"
-    log "  replacement: $new_instance_id on $new_node (old $old_instance_id on $old_node)"
+    volume_check_wait_for_recreation "$old_instance_id" "$old_identity" "$marker_node" "$marker_file"
+    local new_node="$VOLUME_CHECK_NEW_NODE" new_identity="$VOLUME_CHECK_NEW_IDENTITY"
+    log "  recreated: $old_instance_id on $new_node, runtime identity $old_identity -> $new_identity"
 
-    volume_check_assert_mount "$new_instance_id" "$new_node" "after restart" "$marker_node" "$marker_file"
-    [[ "$VOLUME_CHECK_MOUNT_HOST_PATH" == "$host_path" ]] \
-        || volume_check_fail "$marker_node" "$marker_file" \
-            "host path changed from $host_path to $VOLUME_CHECK_MOUNT_HOST_PATH ($VOLUME_CHECK_MOUNT_NODE)"
-    local read_command="$VOLUME_CHECK_CCA exec $new_instance_id -- cat $VOLUME_CHECK_MOUNT_PATH/$marker_name"
-    [[ "$(ssh_vm "$CTRL_NODE" "$read_command" 2>/dev/null | tr -d '[:space:]')" == "$marker_value" ]] \
-        || volume_check_fail "$marker_node" "$marker_file" "the new container $new_instance_id on $new_node" \
-            "does not read the marker back from $VOLUME_CHECK_MOUNT_PATH/$marker_name"
+    local record_node record_path record_state record_instance bind_source marker_read
+    read -r record_node record_path record_state record_instance <<< "$(volume_check_attachment "$old_instance_id")"
+    bind_source=$(volume_check_bind_source "$record_node" "$old_instance_id")
+    marker_read=$(ssh_vm "$CTRL_NODE" "$VOLUME_CHECK_CCA exec $old_instance_id -- cat $VOLUME_CHECK_MOUNT_PATH/$marker_name" \
+        2>/dev/null | tr -d '[:space:]')
+    local failure_reason
+    failure_reason=$(volume_check_recreation_failure_reason "$old_instance_id" "$old_instance_id" "$old_identity" "$new_identity" \
+        "$record_state" "$record_instance" "$record_node" "$new_node" "$record_path" "$bind_source" "$marker_value" "$marker_read")
+    [[ -z "$failure_reason" ]] || volume_check_fail "$marker_node" "$marker_file" "after restart: $failure_reason"
+    [[ "$record_path" == "$host_path" ]] \
+        || volume_check_fail "$marker_node" "$marker_file" "host path changed from $host_path to $record_path ($record_node)"
+    log "  after restart: $VOLUME_CHECK_VOLUME is $record_state naming $record_instance; $old_instance_id binds $bind_source at $VOLUME_CHECK_MOUNT_PATH"
 
-    local remove_command="$VOLUME_CHECK_CCA exec $new_instance_id -- rm -f $VOLUME_CHECK_MOUNT_PATH/$marker_name"
+    local remove_command="$VOLUME_CHECK_CCA exec $old_instance_id -- rm -f $VOLUME_CHECK_MOUNT_PATH/$marker_name"
     ssh_vm "$CTRL_NODE" "$remove_command" >/dev/null 2>&1 \
-        || volume_check_fail "$marker_node" "$marker_file" "cca exec could not remove the marker in $new_instance_id"
+        || volume_check_fail "$marker_node" "$marker_file" "cca exec could not remove the marker in $old_instance_id"
     log "PASS ($VOLUME_CHECK_ID): $VOLUME_CHECK_VOLUME at $host_path survived the recreation of" \
-        "$old_instance_id as $new_instance_id"
+        "$old_instance_id (runtime identity changed)"
 }

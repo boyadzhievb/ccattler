@@ -177,6 +177,46 @@ func TestDeadlineViolationsFlagOversizedSuccessThreshold(testContext *testing.T)
 	}
 }
 
+// globTestWorkloadFiles returns every test workload file (*.cca), failing the test when there is none.
+func globTestWorkloadFiles(testContext *testing.T) []string {
+	testContext.Helper()
+	workloadFiles, globError := filepath.Glob(filepath.Join(projectRoot, testWorkloadsDirectory, "*.cca"))
+	if globError != nil || len(workloadFiles) == 0 {
+		testContext.Fatalf("no workloads found in %s: %v", testWorkloadsDirectory, globError)
+	}
+	return workloadFiles
+}
+
+// parseTestWorkloadFile reads, renders (templates use the test registry) and
+// parses one test workload file, returning its services.
+func parseTestWorkloadFile(testContext *testing.T, workloadFile string) []lang.ServiceDecl {
+	testContext.Helper()
+	return parseTestWorkloadFileAST(testContext, workloadFile).Services
+}
+
+// parseTestWorkloadFileAST reads, renders and parses one test workload file,
+// returning the whole parsed file (services, volumes, gates) for compilation.
+func parseTestWorkloadFileAST(testContext *testing.T, workloadFile string) *lang.File {
+	testContext.Helper()
+	fileContent, fileReadError := os.ReadFile(workloadFile) //nolint:gosec // test reads known fixture files
+	if fileReadError != nil {
+		testContext.Fatalf("read %s: %v", workloadFile, fileReadError)
+	}
+	dslContent := string(fileContent)
+	if strings.Contains(dslContent, "{{") {
+		rendered, renderError := lang.RenderTemplate(dslContent, map[string]any{"registry": "localhost:5000"})
+		if renderError != nil {
+			testContext.Fatalf("render %s: %v", workloadFile, renderError)
+		}
+		dslContent = rendered
+	}
+	parsedFile, parseError := lang.Parse(dslContent)
+	if parseError != nil {
+		testContext.Fatalf("parse %s: %v", workloadFile, parseError)
+	}
+	return parsedFile
+}
+
 // TestE2EEndpointReadyDeadlineCoversWorkloadProbes fails when any test
 // workload service's worst-case time to readiness exceeds the readiness
 // deadline in service_checks.sh, and when that constant is missing (M335).
@@ -196,29 +236,9 @@ func TestE2EEndpointReadyDeadlineCoversWorkloadProbes(testContext *testing.T) {
 	}
 	deadline := time.Duration(deadlineSeconds) * time.Second
 
-	workloadFiles, globError := filepath.Glob(filepath.Join(projectRoot, testWorkloadsDirectory, "*.cca"))
-	if globError != nil || len(workloadFiles) == 0 {
-		testContext.Fatalf("no workloads found in %s: %v", testWorkloadsDirectory, globError)
-	}
 	checkedServices := 0
-	for _, workloadFile := range workloadFiles {
-		fileContent, fileReadError := os.ReadFile(workloadFile) //nolint:gosec // test reads known fixture files
-		if fileReadError != nil {
-			testContext.Fatalf("read %s: %v", workloadFile, fileReadError)
-		}
-		dslContent := string(fileContent)
-		if strings.Contains(dslContent, "{{") {
-			rendered, renderError := lang.RenderTemplate(dslContent, map[string]any{"registry": "localhost:5000"})
-			if renderError != nil {
-				testContext.Fatalf("render %s: %v", workloadFile, renderError)
-			}
-			dslContent = rendered
-		}
-		parsedFile, parseError := lang.Parse(dslContent)
-		if parseError != nil {
-			testContext.Fatalf("parse %s: %v", workloadFile, parseError)
-		}
-		for _, serviceDecl := range parsedFile.Services {
+	for _, workloadFile := range globTestWorkloadFiles(testContext) {
+		for _, serviceDecl := range parseTestWorkloadFile(testContext, workloadFile) {
 			checkedServices++
 			for _, violation := range deadlineViolations(testContext, []lang.ServiceDecl{serviceDecl}, deadline) {
 				testContext.Errorf("%s: %s", filepath.Base(workloadFile), violation)
