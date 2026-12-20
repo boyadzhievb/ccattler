@@ -110,6 +110,20 @@ Rules:
     deploy VMs are `shut off` (kept, approval 7).
 - [ ] 2.2 `--single` run: one run per representative DAG on the committed workers. Each DAG must succeed alone.
   Record any DAG dropped from the set, with its task log; at least five DAGs must remain (design.md failure cases).
+  - First run (main session, 2026-12-20 23:09, check at commit 4aa55464 copied to `bojan@m4800:~/m336-iso/m341/`,
+    output `runs/2.2-single`, log and host CPU in `~/ccattler-handoff/m336/iso-cluster/exp-m341/2.2/`). Interim DB
+    read at 23:57 (`m341-run-states.sh`): 7 of 9 DAGs `success`, every task on try 1, none dropped:
+    example_bash_operator 230 s (5 success, 2 skipped by design), example_complex 1253 s (37), example_task_group
+    239 s (9), example_xcom 237 s (6), example_dynamic_task_mapping 233 s (4), tutorial 232 s (3);
+    tutorial_taskflow_api running, example_setup_teardown pending. Final result: see the run log (session ended
+    before it; m4800 powered off).
+  - Not valid as memory evidence: finding V3 (4.2) left the node samplers empty, so the check's verdict is FAIL
+    ("no samples") whatever the DAGs did. Per-DAG success comes from the Airflow DB and stands.
+  - Observation for 2.3/2.4: every task takes about 40 s, even an `echo` (Airflow task process start on a 1000m
+    worker). The 3 × 3 load (81 DAG runs, about 800 tasks) would take about 1.5–2 h on two workers and exceed the
+    3600 s drain limit with one worker at c = 2. Open question to the user before 2.3: a time-boxed load (about one
+    pass of the DAG set per wave, slots busy for about 15 min) instead of 3 × 3; that changes D2 and needs a
+    recorded decision.
 - [ ] 2.3 Red first: the DAG-load check (3 × 3) on the committed 1536Mi / concurrency 4. Expected FAIL on OOM kills.
   Record the per-worker report and the host CPU.
 - [ ] 2.4 Sizing runs (D2): worker at `instances 1`, `memory 2560Mi`, concurrency 2, 3 and 4, one run each. Record
@@ -202,6 +216,18 @@ Rules:
     - Rerun myself: gofmt clean, `golangci-lint run ./integration/...` 0 issues, `bash -n` and `shellcheck -x` clean,
       `go test ./integration/ -count=1` → the same three expected red tests only (M341 memory, M336 guard, M336
       startup window). 4.2 stays open: it is repeated after the 3.1 hand-back.
+  - Round 3 (main session, 2026-12-20, from the first live run, 2.2): **V3 (High), open, rework not yet approved
+    by the user.** `discover_workers` takes `.id` from `/api/status`, which is the short instance ID
+    (`15f44ea3ab`, `"service":"worker"`), and passes it to `start_node_sampler`. The cgroup directory is
+    `/sys/fs/cgroup/ccattler/worker-15f44ea3ab` (service-id; also the container hostname), so the sampler's
+    `[ -r "$directory/memory.current" ] || continue` skips every worker and `/tmp/m341-sampler.tsv` stays empty on
+    both nodes. Impact: no memory, OOM or CPU evidence; `judge_oom_kills` fails "no samples" (it does not pass on
+    empty data). The self-test missed it because its fixtures assume the full name. Fix direction: sample
+    `<service>-<id>` (or the recorded hostname), and a self-test fixture shaped like the real `/api/status`
+    record. Evidence: `status-worker-fields.sh` output, node `ps` showing the sampler argument `15f44ea3ab`, the
+    `find /sys/fs/cgroup/ccattler` listing. Other paths seen working live: status fetch, hostname via `cca exec`,
+    unpause, trigger (no trigger failures), backlog poll, running-tasks count (prints only hosts with running
+    tasks), host CPU sampling. Cleanup, drain and the judgement are to be read from the 2.2 run log.
 - [ ] 4.3 Verification run on cca-iso: apply the corrected `airflow.cca` (it rolls the workers one at a time: record
   that both new workers are placed). Then run the DAG-load check (3 × 3). Expected PASS: every run succeeds, 0 OOM
   kills on both workers, concurrency reached. Record the per-worker report and the host CPU.
