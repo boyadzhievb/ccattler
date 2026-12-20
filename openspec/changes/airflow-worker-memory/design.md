@@ -205,3 +205,7 @@ workers one at a time. That rollout is exactly the case the guard checks. Rollba
   hand-run check staying out of Deploy Testbed runs, and the closing full run shared with M336 and M335 after M339.
 - **Webserver memory:** its 1024Mi `memory.peak` = `memory.max` in M336's 2.5 run (no kill) is recorded as an
   observation in milestones.md Phase 341. It is not filed and not in M341's scope.
+- **Task order (2026-12-20, the user: "yes, move 3.2 ahead and record it"):** tasks.md 3.2, the DAG-load check script
+  with its passing self-test, runs right after group 1 and before the cca-iso runs of group 2, which use the check.
+  This matches D5's order. Tasks 3.1 (the corrected workload) and 3.3 (documentation) stay after the sizing
+  approval (2.5). The task numbers are unchanged.

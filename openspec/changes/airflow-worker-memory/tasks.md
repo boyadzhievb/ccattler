@@ -62,7 +62,7 @@ Rules:
   failure scenarios: OOM kill with every run succeeding, a failed run without OOM, concurrency not reached, cleanup
   left over. Verify: the wrapper fails before the judgement code exists. Record the output.
 
-## 2. Measurements on cca-iso (main session, after 0.2)
+## 2. Measurements on cca-iso (main session, after 0.2 and 3.2)
 
 - [ ] 2.1 Cluster check: 16 of 16 instances healthy, every DAG paused, no backlog, the webserver at the explicit
   120 s left by M336's 2.2. Record `cca status` and the check's cleanup verification.
@@ -76,7 +76,7 @@ Rules:
 - [ ] 2.5 The user approves the worker memory and concurrency from the 2.4 table. Record the date and the user's
   words. If no c ≥ 2 fits, stop here with the table (D2).
 
-## 3. The corrected workload (lead-developer, after 2.5)
+## 3. The corrected workload and the check (lead-developer; 3.2 right after group 1, 3.1 and 3.3 after 2.5)
 
 - [ ] 3.1 `test/e2e/workloads/airflow.cca`: the worker's approved memory and `AIRFLOW__CELERY__WORKER_CONCURRENCY`,
   with a comment naming M341 and the sizing runs. Set the measured B and T in the D3 test, with comments as the spec
@@ -85,7 +85,8 @@ Rules:
   The memory test passes, the guard's steady state and `[rollout of "worker"]` cases place every instance, and no
   rollout case reports a violation missing from the base list (1.2).
 - [ ] 3.2 `test/e2e/airflow_dag_load.sh` (D1): modes, sampling, judgement, cleanup, trap, `timeout` on every
-  `cca exec`. Verify: the self-test from 1.3 passes, and `bash -n` and `shellcheck` are clean.
+  `cca exec`. Verify: the self-test from 1.3 passes, and `bash -n` and `shellcheck` are clean. Runs right after
+  group 1, before group 2 (user decision 2026-12-20, design.md "Recorded decisions").
 - [ ] 3.3 Documentation: `design/TESTING.md` (the hand-run check, how to run it, what it changes) and
   `design/graphs/CI_GRAPH.md` (the script and its self-test). Verify: `go test ./integration/ -run 'DocCrossCheck'
   -count=1` passes.
