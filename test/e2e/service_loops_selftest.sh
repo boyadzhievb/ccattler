@@ -166,6 +166,37 @@ every_service_expected_calls() {
     done
 }
 
+# every_service_expected_output prints the log lines every check must report
+# for every service (spec: each check reports its result for every service).
+# Node names here are VM names even on bare metal: only the call log has IPs.
+every_service_expected_output() {
+    local index node vip port name
+    for index in "${!SERVICE_NAMES[@]}"; do
+        name="${SERVICE_NAMES[$index]}"; vip="${SERVICE_VIPS[$index]}"; port="${SERVICE_PORTS[$index]}"
+        for node in "${AGENT_NODES[@]}"; do
+            echo "VIP $vip:$port ($name) reachable from $node"
+        done
+        for node in "${NODE_NAMES[@]}"; do
+            echo "DNS $name.cca.local -> $vip (correct) from $node"
+        done
+        echo "$name ($vip:$port): HTTP 200 — ok"   # Check 9
+    done
+    for index in 1 2; do   # the two HTTP-port services, from each agent node
+        for node in "${AGENT_NODES[@]}"; do
+            echo "HTTP 200 from $node -> ${SERVICE_NAMES[$index]} (${SERVICE_VIPS[$index]}:${SERVICE_PORTS[$index]})"
+        done
+    done
+}
+
+# missing_output_lines reads expected log lines on stdin and prints one problem
+# line for each that is not in the case's output. Argument: case name.
+missing_output_lines() {
+    local case_name="$1" expected_line
+    while IFS= read -r expected_line; do
+        grep -qF -- "$expected_line" "$WORK_DIR/$case_name/output" || echo "output lacks: $expected_line"
+    done
+}
+
 # report_case prints PASS or FAIL with the problems and output for a case.
 # Arguments: case name, then the problem lines on stdin.
 report_case() {
@@ -188,7 +219,10 @@ case_every_service() {
     local case_name="$1" baremetal="$2"
     run_case_checks "$case_name" "$baremetal" none \
         check_vip_reachability_and_dns check_http_through_vips check_endpoint_reachability
-    every_service_expected_calls "$baremetal" | case_problems "$case_name" zero | report_case "$case_name"
+    {
+        every_service_expected_calls "$baremetal" | case_problems "$case_name" zero
+        every_service_expected_output | missing_output_lines "$case_name"
+    } | report_case "$case_name"
 }
 
 # case_last_failure expects the named check to flag the unreachable last service.
