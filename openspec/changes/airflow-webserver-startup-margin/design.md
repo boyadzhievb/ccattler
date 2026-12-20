@@ -209,6 +209,40 @@ yet authorized."
 
   M337 stays separate.
 
+### Recorded decisions, second round (2026-12-20, the user)
+
+- **D3 boundary corrected.** The original scenario was wrong: it said a larger timeout with grown probes always
+  breaks the deadline. The implementer found the error, and the main session checked the numbers.
+  - The new scenario, in the user's words: "Application startup timeouts up to and including 245 seconds fit the
+    720-second deadline under the specified probe configuration. Values above 245 seconds exceed the deadline and
+    must be rejected."
+  - Boundary tests at 245 s and 246 s.
+  - "The conservative calculation, not the reviewer's tighter estimate, must determine acceptance."
+  - The 235 s figure above is the largest timeout for today's unchanged threshold of 60.
+- **D5 expected placement: the real scheduler.** "Use CCattler's actual scheduler implementation. Do not create a
+  simplified test-only placement algorithm." The guard:
+  - loads every default workload declaration;
+  - creates the three deploy nodes with their real identities at 2000m;
+  - runs the real scheduler with the deploy environment's placement inputs and constraints;
+  - sums the CPU requests on each node and checks them against ctrl 1400m, worker-1 1800m and worker-2 1800m;
+  - checks the cluster-wide total as well.
+
+  For rollouts, it checks the real peak overlap, using "CCattler's real `max_extra` calculation, including its
+  exceptions, rather than hardcoding one extra instance".
+- **Airflow workers measured before choosing the fix:** read-only. Actual and peak CPU, throttling, and how close they
+  come to 1000m, over representative activity. The measurement is evidence, and requests are not lowered to the
+  average. "Do not change the workload configuration yet."
+- **The 500m contention baseline proceeds** with D2's safeguards.
+- **Sequence:**
+  1. Correct D3.
+  2. Measure the workers.
+  3. Run the 500m baseline.
+  4. The scheduler-based guard with rollout surge.
+  5. Choose the requests from the evidence.
+  6. Independent verification, including the M335 budget integration.
+
+  Nothing is approved for push or release.
+
 ### D5: The per-node CPU capacity guard (user decision 2026-12-20)
 
 The user's words: "Approve A in M336 and file B as a separate product bug milestone." "The guard must reject the

@@ -56,13 +56,17 @@ deadline. (M336.)
 - **THEN** it fails, naming the service, the two-attempt time and the window
 - Test: `TestStartupWindowViolationsFlagOversizedApplicationTimeout`
 
-#### Scenario: Growing the probes to fit a larger timeout breaks the deadline
-- **GIVEN** a service whose startup failure threshold is raised so that two attempts of a larger application
-  timeout fit
-- **WHEN** both budget tests run
-- **THEN** M335's deadline test fails, because the probe budget exceeds 720 s
-- Test: `TestStartupWindowViolationsFlagOversizedApplicationTimeout` (the case that raises the threshold) together
-  with `TestE2EEndpointReadyDeadlineCoversWorkloadProbes`
+#### Scenario: Application timeouts up to 245 s fit the deadline, above 245 s are rejected
+- **GIVEN** the webserver's probe configuration: startup initial delay 60 s and period 10 s, readiness initial delay
+  30 s and period 10 s, with the startup failure threshold set to the smallest value whose window holds two attempts
+- **WHEN** both budget tests run, using the conservative calculation: pre-start allowance 60 s, first back-off 10 s,
+  and two full attempts
+- **THEN** application startup timeouts up to and including 245 seconds fit the 720-second deadline. At 245 s the
+  two attempts take 620 s, the threshold is 62, and the budget is 720 s. Values above 245 seconds exceed the deadline
+  and are rejected. At 246 s the attempts take 622 s, the threshold is 63, and the budget is 730 s.
+- The conservative calculation decides acceptance, never a tighter estimate (user decision 2026-12-20).
+- Test: `TestStartupWindowViolationsFlagOversizedApplicationTimeout` (boundary cases 245 s and 246 s) together with
+  `TestE2EEndpointReadyDeadlineCoversWorkloadProbes`
 
 #### Scenario: The fixed workload fits
 - **GIVEN** the fixed `test/e2e/workloads/airflow.cca`

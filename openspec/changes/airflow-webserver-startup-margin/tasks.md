@@ -54,12 +54,17 @@ Rules:
     - "The guard must reject the current configuration until its workload allocation or placement is corrected. Do
       not weaken the reserve."
   - Recorded in design.md D5 and in the spec's new capacity requirement. B is filed as M338 in milestones.md.
-- [ ] 0.4 Open with the user:
+- [x] 0.4 Open with the user:
   - how the guard derives "the complete expected placement" (D5 proposes running the production scheduler, plus a
     rollout surge);
   - which correction of allocation or placement to make (D5 arithmetic: 50m of slack at 1000m);
   - the correction of the spec scenario "Growing the probes to fit a larger timeout breaks the deadline" (it holds
     only above 245 s).
+  - Answer (the user, 2026-12-20): "approve the real-scheduler guard with rollout surge, measure the Airflow workers
+    before selecting the resource fix, correct the 245-second boundary, and proceed with the pre-fix contention
+    test." The details are in design.md, "Recorded decisions, second round".
+  - The correction of allocation or placement is chosen after 2.4. "Do not change the workload configuration yet."
+  - The spec scenario is corrected, and the change is still strict-valid.
 
 ## 1. Tests first (lead-developer)
 
@@ -93,6 +98,9 @@ Rules:
   - Evidence (lead-developer, 2026-12-20): `bash -n` ok, `shellcheck -x` clean, `--help` exits 0. Not run against any
     cluster. Untested assumptions for group 2: `cca logs --instance ID --timestamps [--previous]` accepts those flags
     together, and the Gunicorn master is found with `pgrep -n -f "gunicorn: master"` (newest on the node).
+- [ ] 1.3 Boundary cases 245 s (fits: threshold 62, budget 720 s) and 246 s (rejected: threshold 63, budget 730 s)
+  in `TestStartupWindowViolationsFlagOversizedApplicationTimeout`, by the conservative calculation (spec scenario
+  "Application timeouts up to 245 s fit the deadline, above 245 s are rejected").
 
 ## 2. Measurements on the deploy cluster (main session)
 
@@ -108,6 +116,13 @@ Rules:
     60 s allowance.
   - If it fails, stop and return to the user.
   - Every attempt's logs and CPU samples are kept in the check's output directory and named here (D2).
+- [ ] 2.4 Read-only measurement of both Airflow workers (user decision 2026-12-20), before the CPU fix is chosen:
+  - actual and peak CPU, and cgroup throttling (`cpu.stat` nr_periods, nr_throttled, throttled_usec);
+  - how close they come to the 1000m request;
+  - over representative activity (DAG runs the workload schedules), not only idle time.
+
+  Record the evidence. The requests are chosen with headroom for contention, not set to the average. No workload
+  change.
 
 ## 3. The fix (lead-developer)
 
@@ -123,8 +138,16 @@ Rules:
   `TestNodeCPUBudgetViolationsReportOvercommittedNode` (spec requirement "The default deploy workloads fit each
   node's CPU after the platform reserve", design D5).
   - Written red first: it must fail on the 1000m configuration until allocation or placement is corrected.
-  - The expected-placement method and the correction wait for 0.4.
-- [ ] 3.4 Apply the correction the user chooses in 0.4. The capacity guard passes without lowering any reserve.
+  - Placement uses the real scheduler (user decision 2026-12-20, design.md "Recorded decisions, second round"):
+    - every default workload declaration;
+    - the three deploy nodes with their real identities at 2000m;
+    - the deploy environment's placement inputs and constraints.
+    Then it checks the sum on each node against its budget, plus the cluster-wide total. There is no test-only
+    placement algorithm.
+  - Rollout peak: the old instance stays while its replacement starts. The size of the overlap comes from
+    CCattler's real `max_extra` calculation, exceptions included, not a hardcoded one instance.
+- [ ] 3.4 Apply the correction the user chooses from 2.4's measurements (worker requests, test instances, or
+  placement constraints). The capacity guard passes without lowering any reserve.
 
 ## 4. Main-session verification
 
