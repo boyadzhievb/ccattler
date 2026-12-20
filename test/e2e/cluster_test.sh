@@ -1063,7 +1063,7 @@ log "API authorization checks passed (M173)"
 log "Validating VIP data plane (nftables/iptables DNAT rules)..."
 
 # Wait until every service with an exposed port has a VIP and a ready endpoint
-# on it (M335); the status it prints is what Steps 5.7 and 5.8 test.
+# on it (M335). The wait gates Steps 5.7 and 5.8, which re-read a fresh status.
 NET_JSON=$(wait_for_ready_service_endpoints)
 
 VIP_COUNT=$(echo "$NET_JSON" | jq '.networking | length' 2>/dev/null || echo "0")

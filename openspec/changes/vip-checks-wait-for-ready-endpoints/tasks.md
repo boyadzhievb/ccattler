@@ -311,6 +311,17 @@ Rules for every test:
       which does not change between the wait and the new fetch, so the outcome cannot differ.
     - A side note from that check: the comment at cluster_test.sh:1066 ("the status it prints is what Steps 5.7 and
       5.8 test") is inaccurate. Correcting it, or passing the wait's status on, can go with the P1 rework.
+  - Rework round 2 (lead-developer, 2026-12-20):
+    - P1 fixed: `worstCaseTimeToReady` now returns startup budget + readiness initial delay + readiness period
+      (integration/endpoint_ready_deadline_test.go); the webserver is 700 s. The comparison moved into
+      `deadlineViolations`, used by the CI test and the new cases.
+    - New tests: `TestWorstCaseTimeToReadyAddsStartupAndReadiness` (both probes 700 s, startup only 660 s, readiness
+      only 35 s, none 0) and `TestDeadlineViolationsFlagOversizedReadinessDelay` (readiness delay 120 s gives 790 s,
+      one violation; 30 s fits 720 s). Both FAILED on b943ff85 (11m10s vs want 11m40s; no violation), pass now.
+    - Comments corrected: service_checks.sh (700 s) and cluster_test.sh Step 5.6 (the wait gates 5.7/5.8, which
+      re-read a fresh status). Deadline stays 720, poll 5.
+    - Checks: gofmt clean, golangci-lint 0 issues, the Go tests pass, the self-test 10/10 (12 PASS lines each),
+      shellcheck unchanged (74 findings on HEAD and now).
 - [ ] 5.4 M335's closing full Deploy Testbed run on the final commit (default workloads including Airflow, no check
   group skipped, every replay case). Its job summary says `full run`. Record the run ID, the readiness lines (with
   `webserver`), and the VIP lines from every agent node (check `deploy-run:vip-after-ready-endpoints`).

@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -41,8 +42,9 @@ func probeDuration(testContext *testing.T, durationText string, fallback time.Du
 }
 
 // worstCaseTimeToReady returns the longest time the service's probes allow
-// before it can first pass readiness (design D4): the larger of the startup
-// budget and the readiness initial delay, plus one readiness period.
+// before it can first pass readiness (design D4): the startup budget, then the
+// readiness initial delay and one readiness period. The agent runs them one
+// after the other (agent/probes.go), so they add up; absent probes add 0.
 func worstCaseTimeToReady(testContext *testing.T, serviceDecl lang.ServiceDecl) time.Duration {
 	testContext.Helper()
 	var startupBudget, readinessDelay, readinessPeriod time.Duration
@@ -54,7 +56,68 @@ func worstCaseTimeToReady(testContext *testing.T, serviceDecl lang.ServiceDecl) 
 		readinessDelay = probeDuration(testContext, readinessProbe.InitialDelay, 0)
 		readinessPeriod = probeDuration(testContext, readinessProbe.Interval, defaultProbeInterval)
 	}
-	return max(startupBudget, readinessDelay) + readinessPeriod
+	return startupBudget + readinessDelay + readinessPeriod
+}
+
+// deadlineViolations returns one message for each service whose worst-case time
+// to ready exceeds the readiness deadline. The CI test and its regression cases share it.
+func deadlineViolations(testContext *testing.T, serviceDecls []lang.ServiceDecl, deadline time.Duration) []string {
+	testContext.Helper()
+	var violations []string
+	for _, serviceDecl := range serviceDecls {
+		if budget := worstCaseTimeToReady(testContext, serviceDecl); budget > deadline {
+			violations = append(violations, fmt.Sprintf(
+				"service %s: worst case to ready %s exceeds ENDPOINT_READY_DEADLINE_SECONDS %s", serviceDecl.Name, budget, deadline))
+		}
+	}
+	return violations
+}
+
+// webserverLikeService declares the probes of the Airflow webserver: startup
+// 60 s + 60 x 10 s, then readiness initial delay readinessDelay and period 10 s.
+func webserverLikeService(readinessDelay string) lang.ServiceDecl {
+	return lang.ServiceDecl{
+		Name:      "webserver-like",
+		Startup:   &lang.ProbeDecl{Interval: "10s", FailureThreshold: 60, InitialDelay: "60s"},
+		Readiness: &lang.ProbeDecl{Interval: "10s", FailureThreshold: 10, InitialDelay: readinessDelay},
+	}
+}
+
+// TestWorstCaseTimeToReadyAddsStartupAndReadiness checks the budget is
+// sequential: the readiness delay starts after startup completes (agent/probes.go).
+func TestWorstCaseTimeToReadyAddsStartupAndReadiness(testContext *testing.T) {
+	testContext.Parallel()
+	testCases := []struct {
+		name        string
+		serviceDecl lang.ServiceDecl
+		want        time.Duration
+	}{
+		{"both probes add up", webserverLikeService("30s"), 700 * time.Second},
+		{"startup only", lang.ServiceDecl{Startup: &lang.ProbeDecl{Interval: "10s", FailureThreshold: 60, InitialDelay: "60s"}},
+			660 * time.Second},
+		{"readiness only", lang.ServiceDecl{Readiness: &lang.ProbeDecl{Interval: "5s", InitialDelay: "30s"}},
+			35 * time.Second},
+		{"no probes", lang.ServiceDecl{}, 0},
+	}
+	for _, testCase := range testCases {
+		if got := worstCaseTimeToReady(testContext, testCase.serviceDecl); got != testCase.want {
+			testContext.Errorf("%s: worst case %s, want %s", testCase.name, got, testCase.want)
+		}
+	}
+}
+
+// TestDeadlineViolationsFlagOversizedReadinessDelay checks that CI fails when a
+// workload's budget exceeds the 720 s deadline: readiness delay 120 s gives 790 s.
+func TestDeadlineViolationsFlagOversizedReadinessDelay(testContext *testing.T) {
+	testContext.Parallel()
+	const productionDeadline = 720 * time.Second
+	if violations := deadlineViolations(testContext, []lang.ServiceDecl{webserverLikeService("30s")}, productionDeadline); len(violations) != 0 {
+		testContext.Errorf("webserver-like 700 s must fit 720 s, got %v", violations)
+	}
+	violations := deadlineViolations(testContext, []lang.ServiceDecl{webserverLikeService("120s")}, productionDeadline)
+	if len(violations) != 1 || !strings.Contains(violations[0], "13m10s") {
+		testContext.Errorf("want one violation naming 13m10s (790 s), got %v", violations)
+	}
 }
 
 // TestE2EEndpointReadyDeadlineCoversWorkloadProbes fails when any test
@@ -100,9 +163,8 @@ func TestE2EEndpointReadyDeadlineCoversWorkloadProbes(testContext *testing.T) {
 		}
 		for _, serviceDecl := range parsedFile.Services {
 			checkedServices++
-			if budget := worstCaseTimeToReady(testContext, serviceDecl); budget > deadline {
-				testContext.Errorf("service %s (%s): worst case to ready %s exceeds ENDPOINT_READY_DEADLINE_SECONDS %s",
-					serviceDecl.Name, filepath.Base(workloadFile), budget, deadline)
+			for _, violation := range deadlineViolations(testContext, []lang.ServiceDecl{serviceDecl}, deadline) {
+				testContext.Errorf("%s: %s", filepath.Base(workloadFile), violation)
 			}
 		}
 	}

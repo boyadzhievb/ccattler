@@ -8,8 +8,8 @@
 
 VIP_RETRY_PAUSE_SECONDS=5   # pause between the attempts to reach one VIP
 # Longest wait for every tested service's endpoint: Airflow's webserver needs up
-# to 670 s (startup 60 s + 60 x 10 s, readiness period 10 s) plus reconciliation
-# margin. TestE2EEndpointReadyDeadlineCoversWorkloadProbes keeps it in step with the workloads.
+# to 700 s (startup 60 s + 60 x 10 s, then readiness initial delay 30 s + period
+# 10 s) plus reconciliation margin. TestE2EEndpointReadyDeadlineCoversWorkloadProbes keeps it in step with the workloads.
 ENDPOINT_READY_DEADLINE_SECONDS=720
 ENDPOINT_READY_POLL_SECONDS=5   # pause between two status polls of the readiness wait
 HTTP_PORTS_REGEX="^(80|443|8080|8443|8000|3000|9090)$"  # VIP ports that serve HTTP
