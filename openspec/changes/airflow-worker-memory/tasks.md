@@ -157,6 +157,21 @@ Rules:
   record which c fit the steady state and the worker rollout without new violations elsewhere. The worker rollout
   is judged on memory only (user decision 2026-12-20, design.md "Recorded decisions"): no node short of memory for
   the extra worker; its CPU shortfall is recorded and left to M336 task 3.7.
+  - Baseline pass (main session, 2026-12-22 21:46-23:41, one worker, 2560Mi, concurrency 2, `runs/2.4-c2-single`): 8 of
+    9 DAGs `success`; 0 OOM kills; peak working set 1089 MiB; working set idle after the pass about 562 MiB.
+    example_complex failed on `create_tag_template_result`: it waited over 10 minutes for a slot, Airflow requeued it
+    ("Task stuck in queued") while it was starting, and then ended its own running copy with SIGTERM. Not memory.
+  - **Product defect found, outside M341's scope, waiting for the user's decision: DNS lookups of service names stall
+    for 5 s or more in every container.** The node's DNS forwarder caches replies by name only, not by record type
+    (`network/dns_forwarder.go`, `handleForwardedQuery`, `dnsCache.get/put`; since M146). After an A lookup, the AAAA
+    query for the same name gets the cached A reply; the resolver discards it and waits for its timeout. Measured in
+    the worker and the scheduler: `metadata-db` A only 0.007 s, A and AAAA 5.0-15.0 s; the forwarder answers the AAAA
+    query with 1 answer where the control plane's DNS server sends none. External names are affected too
+    (example.com AAAA got the 2 cached A answers).
+    By code reading, a cached AAAA reply would equally be given to an A query.
+    Effect here: a task holds its slot for about 133 s while the worker averages 79m CPU. So task durations, queue
+    waits and the load's length on cca-iso are distorted; the memory samples are real, but how many tasks overlap in
+    their peak is not representative. Evidence: `~/ccattler-handoff/m336/iso-cluster/exp-m341/dns-aaaa/`.
 - [ ] 2.5 The user approves the worker memory and concurrency from the 2.4 table. Record the date and the user's
   words. If no c ≥ 2 fits, stop here with the table (D2).
 
