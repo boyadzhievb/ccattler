@@ -14,7 +14,10 @@
 # CPU periods, most tasks running at once. Prints PASS or FAIL; non-zero exit on FAIL.
 #
 # Modes: --single (one run per DAG, one after the other: shows which DAGs
-# succeed alone) or --waves W --runs R (default 3 x 3, 180 s apart).
+# succeed alone) or the time-boxed load (default, --load-minutes N, default 15):
+# one pass (one run of every DAG) at the start, another whenever the task backlog
+# (running tasks included) has fallen to the workers' total slots, until N
+# minutes have passed; then every triggered run is waited for.
 # Changes cluster state: unpauses and triggers the DAG set, then pauses it again.
 # The workload definition is never touched. Never run it from CI; run it by
 # hand on a test cluster (design/TESTING.md). Every `cca exec` is limited by
@@ -37,19 +40,17 @@ RUN_ID_BASE=""                     # RUN_ID_PREFIX-mode-timestamp, set in main: 
 CONCURRENCY_SETTING="AIRFLOW__CELERY__WORKER_CONCURRENCY"  # declares each worker's concurrency
 CELERY_APP="airflow.providers.celery.executors.celery_executor.app"  # as in the worker probes
 CGROUP_ROOT="/sys/fs/cgroup/ccattler"  # CCattler's per-instance cgroups on a node
-DEFAULT_WAVES=3                    # trigger waves
-DEFAULT_RUNS_PER_DAG=3             # runs of each DAG per wave
-WAVE_GAP_SECONDS=180               # pause between two waves
+DEFAULT_LOAD_MINUTES=15            # time during which new passes are triggered
 IDLE_BASELINE_SECONDS=60           # sampling before any DAG activity
 IDLE_TAIL_SECONDS=60               # sampling after the DAGs are paused
 WORKER_SAMPLE_SECONDS=1            # cgroup sampling period on the worker nodes
 TASK_COUNT_SECONDS=5               # period of the running-tasks-per-worker count
 HOST_SAMPLE_SECONDS=5              # period of the host CPU sample
-PROGRESS_SECONDS=30                # period of the backlog poll
+PROGRESS_SECONDS=30                # period of the backlog poll, under load and while draining
 DRAIN_LIMIT_SECONDS=3600           # longest wait for runs and tasks to finish, also in the cleanup
 CCA_EXEC_TIMEOUT_SECONDS=180       # limit of every `cca exec` (a hung one stalled run 2.5 for 3 min)
 STATUS_TIMEOUT_SECONDS=30          # limit of the status API call
-SAMPLER_HARD_LIMIT_SECONDS=7200    # the node sampler ends by itself after this
+SAMPLER_HARD_LIMIT_SECONDS=9000    # plus the load time: the node sampler then ends by itself (two drains and 30 min)
 SAMPLER_STOP_FILE="/tmp/m341-sampler.stop"      # on a node: its existence stops the sampler
 SAMPLER_OUTPUT_FILE="/tmp/m341-sampler.tsv"     # on a node: the sampler's samples
 OUTPUT_DIRECTORY_PREFIX="airflow-dag-load"
@@ -63,14 +64,14 @@ SSH_USER="${SSH_USER:-vmherd}"
 HOST_CPU_COMMAND="${HOST_CPU_COMMAND:-}"
 BAREMETAL=false                    # used by node_ssh.sh: nodes are vmherd VMs
 CCA_API="https://${CTRL_IP}:9770"
-MODE="waves"                       # single or waves
-WAVES="$DEFAULT_WAVES"             # --waves
-RUNS_PER_DAG="$DEFAULT_RUNS_PER_DAG"  # --runs
-WORKER_FILTER=""                   # --workers: comma-separated instance IDs, empty = every running worker
+MODE="load"                        # single or load
+LOAD_MINUTES="$DEFAULT_LOAD_MINUTES"  # --load-minutes
+LOAD_PASSES=0                      # passes of the DAG set triggered under load
+WORKER_FILTER=""                   # --workers: comma-separated names (worker-<id>), empty = every running worker
 OUTPUT_DIRECTORY=""                # set from --output-directory, else created below
 EVIDENCE_DIRECTORY=""              # $OUTPUT_DIRECTORY/evidence: what judge_dag_load reads
-SCHEDULER_INSTANCE=""              # running scheduler instance (drives Airflow)
-declare -a WORKER_INSTANCES=() WORKER_NODES=()   # parallel lists: sampled workers and their nodes
+SCHEDULER_INSTANCE=""              # name (scheduler-<id>) of the running scheduler (drives Airflow)
+declare -a WORKER_INSTANCES=() WORKER_NODES=()   # parallel lists: sampled workers (worker-<id>) and their nodes
 BACKGROUND_PIDS=()                 # local monitors to kill on exit
 SAMPLED_NODES=()                   # nodes whose sampler may still run
 CLEANUP_VERIFIED=false             # true once run_cleanup finished
@@ -80,13 +81,16 @@ DAG_LOAD_REPORT=""                 # set by judge_dag_load: one line per worker
 # usage prints the command line help.
 usage() {
     cat <<'USAGE'
-Usage: airflow_dag_load.sh [--single | --waves W --runs R] [--workers ID,ID]
+Usage: airflow_dag_load.sh [--single | --load-minutes N] [--workers NAME,NAME]
                            [--output-directory DIR] [--help]
 
 Runs representative stock example DAGs on the Airflow workers and checks:
 cleanup, no worker OOM kill, every run in success, declared concurrency reached.
---single runs one run per DAG, one after the other (default mode is 3 waves x 3
-runs per DAG). Keeps all evidence in DIR. PASS/FAIL summary; non-zero exit on FAIL.
+--single runs one run per DAG, one after the other. The default mode triggers a
+pass (one run of every DAG) at the start and another whenever the task backlog has
+fallen to the workers' total slots, for N minutes (default 15), then waits for all.
+--workers takes the names "cca get instances" prints (worker-<id>); each must be a
+running worker. Keeps all evidence in DIR. PASS/FAIL summary; non-zero exit on FAIL.
 USAGE
 }
 
@@ -204,7 +208,7 @@ judge_run_states() {
 }
 
 # judge_concurrency fails when a worker never ran as many tasks at once as declared
-# (waves mode only). Arguments: evidence directory, declared concurrency, mode.
+# (load mode only). Arguments: evidence directory, declared concurrency, mode.
 judge_concurrency() {
     local instance node hostname highest short=""
     [[ "$3" != "single" ]] || return 0
@@ -217,7 +221,7 @@ judge_concurrency() {
 
 # judge_dag_load sets DAG_LOAD_RESULT (PASS or FAIL: reason, the first failing
 # check in the order cleanup, OOM, run state, concurrency) and DAG_LOAD_REPORT.
-# Arguments: evidence directory, declared concurrency, mode (single or waves).
+# Arguments: evidence directory, declared concurrency, mode (single or load).
 judge_dag_load() {
     local judgement failure_reason
     DAG_LOAD_REPORT=$(build_worker_report "$1")
@@ -352,12 +356,12 @@ SAMPLER
 start_node_sampler() {
     local node_name="$1"; shift
     SAMPLED_NODES+=("$node_name")
-    ssh_vm "$node_name" "rm -f $SAMPLER_STOP_FILE $SAMPLER_OUTPUT_FILE; sudo nohup timeout -s KILL $SAMPLER_HARD_LIMIT_SECONDS bash -c $(printf '%q' "$SAMPLER_SCRIPT") sampler $CGROUP_ROOT $SAMPLER_STOP_FILE $WORKER_SAMPLE_SECONDS $* > $SAMPLER_OUTPUT_FILE 2>/dev/null < /dev/null & true"
+    ssh_vm "$node_name" "rm -f $SAMPLER_STOP_FILE $SAMPLER_OUTPUT_FILE; sudo nohup timeout -s KILL $((SAMPLER_HARD_LIMIT_SECONDS + LOAD_MINUTES * 60)) bash -c $(printf '%q' "$SAMPLER_SCRIPT") sampler $CGROUP_ROOT $SAMPLER_STOP_FILE $WORKER_SAMPLE_SECONDS $* > $SAMPLER_OUTPUT_FILE 2>/dev/null < /dev/null & true"
 }
 
 # stop_node_sampler asks a node's sampler to stop. Arguments: node.
 stop_node_sampler() {
-    ssh_vm "$1" "touch $SAMPLER_STOP_FILE" >/dev/null 2>&1 || log "WARNING: could not stop the sampler on $1; it ends by itself after ${SAMPLER_HARD_LIMIT_SECONDS} s"
+    ssh_vm "$1" "touch $SAMPLER_STOP_FILE" >/dev/null 2>&1 || log "WARNING: could not stop the sampler on $1; it ends by itself after $((SAMPLER_HARD_LIMIT_SECONDS + LOAD_MINUTES * 60)) s"
 }
 
 # monitor_running_tasks appends "epoch hostname count" every TASK_COUNT_SECONDS. Runs in the background.
@@ -431,22 +435,48 @@ trigger_runs() {
     [[ "$trigger_status" -eq 0 ]]
 }
 
-# run_waves triggers WAVES waves of RUNS_PER_DAG runs per DAG, WAVE_GAP_SECONDS apart.
-run_waves() {
-    local wave run_index
-    for wave in $(seq "$WAVES"); do
-        for run_index in $(seq 0 $((RUNS_PER_DAG - 1))); do
-            trigger_runs "$RUN_ID_BASE-w$wave-r$run_index" "$DAG_SET" || { log "ERROR: a trigger failed; stopping the load"; return 1; }
-        done
-        [[ "$wave" -eq "$WAVES" ]] || sleep "$WAVE_GAP_SECONDS"
+# write_expected_runs records how many DAG runs were to be triggered (passes x
+# DAGs), independently of what Airflow records, for judge_run_states. Arguments: passes.
+write_expected_runs() {
+    echo $(($1 * $(wc -w <<< "$DAG_SET"))) > "$EVIDENCE_DIRECTORY/expected-runs.txt"
+}
+
+# load_pass_decision prints stop (load time over), trigger (backlog at or below the
+# slots) or wait; an unreadable progress reply only waits while time is left.
+# Arguments: PY_PROGRESS reply, total slots, seconds of load time left.
+load_pass_decision() {
+    local progress_line="$1" total_slots="$2" seconds_left="$3"
+    if [[ "$seconds_left" -le 0 ]]; then echo stop
+    elif [[ "$progress_line" =~ task_backlog=([0-9]+) && "${BASH_REMATCH[1]}" -le "$total_slots" ]]; then echo trigger
+    else echo wait
+    fi
+}
+
+# run_timed_load triggers a first pass, then another whenever load_pass_decision
+# says so, until the load time has passed. Non-zero when a trigger failed.
+# Arguments: total slots (sampled workers x declared concurrency).
+run_timed_load() {
+    local total_slots="$1" deadline=$((SECONDS + LOAD_MINUTES * 60)) decision="trigger" progress_line=""
+    LOAD_PASSES=0
+    while [[ "$decision" != "stop" ]]; do
+        if [[ "$decision" == "trigger" ]]; then
+            LOAD_PASSES=$((LOAD_PASSES + 1))
+            log "Pass $LOAD_PASSES: one run of every DAG ($progress_line)"
+            write_expected_runs "$LOAD_PASSES"
+            trigger_runs "$RUN_ID_BASE-p$LOAD_PASSES" "$DAG_SET" || { log "ERROR: a trigger failed; stopping the load"; return 1; }
+        fi
+        sleep "$PROGRESS_SECONDS"
+        progress_line=$(airflow_python "$PY_PROGRESS" 2>/dev/null) || progress_line=""
+        decision=$(load_pass_decision "$progress_line" "$total_slots" $((deadline - SECONDS)))
     done
 }
 
 # run_single triggers one run per DAG and waits for it to finish before the next.
 run_single() {
     local dag_id
+    write_expected_runs 1
     for dag_id in $DAG_SET; do
-        trigger_runs "$RUN_ID_BASE-w1-r0" "$dag_id" || { log "ERROR: a trigger failed; stopping the load"; return 1; }
+        trigger_runs "$RUN_ID_BASE-p1" "$dag_id" || { log "ERROR: a trigger failed; stopping the load"; return 1; }
         wait_until_idle "$DRAIN_LIMIT_SECONDS" || log "WARNING: $dag_id still active after ${DRAIN_LIMIT_SECONDS} s"
     done
 }
@@ -501,16 +531,40 @@ emergency_cleanup() {
 # on_interrupt turns INT and TERM into a normal exit so the EXIT trap cleans up.
 on_interrupt() { log "Interrupted"; exit 130; }
 
-# discover_workers fills the instance, node and evidence lists from the status API.
+# running_instance_rows prints "<service>-<id> <node>" for each running instance of
+# a service; that name is the cgroup, container and `cca get instances` name.
+# Arguments: status JSON, service.
+running_instance_rows() {
+    jq -r --arg service "$2" '.instances[]? | select(.service == $service and .state == "running") | "\($service)-\(.id) \(.node)"' <<< "$1"
+}
+
+# unmatched_worker_names prints the --workers names that no row carries.
+# Arguments: instance rows, comma-separated names.
+unmatched_worker_names() {
+    local name unmatched=""
+    local -a wanted_names
+    IFS=',' read -r -a wanted_names <<< "$2"
+    for name in "${wanted_names[@]}"; do
+        [[ -z "$name" ]] || awk -v name="$name" '$1 == name { found = 1 } END { exit !found }' <<< "$1" \
+            || unmatched+="${unmatched:+, }$name"
+    done
+    echo "$unmatched"
+}
+
+# discover_workers fills the scheduler name and the worker and node lists from the status API.
 discover_workers() {
-    local status_json instance node
+    local status_json worker_rows_found unmatched instance node
     status_json=$(fetch_status) || fail "status API unreachable"
-    SCHEDULER_INSTANCE=$(jq -r --arg service "$SCHEDULER_SERVICE" '[.instances[]? | select(.service == $service and .state == "running")][0].id // empty' <<< "$status_json")
+    read -r SCHEDULER_INSTANCE node < <(running_instance_rows "$status_json" "$SCHEDULER_SERVICE")
     [[ -n "$SCHEDULER_INSTANCE" ]] || fail "no running $SCHEDULER_SERVICE instance"
+    worker_rows_found=$(running_instance_rows "$status_json" "$WORKER_SERVICE")
+    unmatched=$(unmatched_worker_names "$worker_rows_found" "$WORKER_FILTER")
+    [[ -z "$unmatched" ]] || fail "--workers matches no running $WORKER_SERVICE instance: $unmatched"
     while read -r instance node; do
+        [[ -n "$instance" ]] || continue
         [[ -z "$WORKER_FILTER" || ",$WORKER_FILTER," == *",$instance,"* ]] || continue
         WORKER_INSTANCES+=("$instance"); WORKER_NODES+=("$node")
-    done < <(jq -r --arg service "$WORKER_SERVICE" '.instances[]? | select(.service == $service and .state == "running") | "\(.id) \(.node)"' <<< "$status_json")
+    done <<< "$worker_rows_found"
     [[ "${#WORKER_INSTANCES[@]}" -gt 0 ]] || fail "no running $WORKER_SERVICE instance selected"
 }
 
@@ -542,22 +596,21 @@ start_monitors() {
 }
 
 # run_load performs the baseline, the load in the chosen mode, the cleanup and the tail.
+# Arguments: total slots.
 run_load() {
     log "Baseline: ${IDLE_BASELINE_SECONDS} s idle"; sleep "$IDLE_BASELINE_SECONDS"
     airflow_python "$PY_SET_PAUSED" False "$DAG_SET" > "$EVIDENCE_DIRECTORY/unpause.txt" || fail "unpausing the DAGs failed"
     : > "$EVIDENCE_DIRECTORY/trigger-failures.txt"
-    if [[ "$MODE" == "single" ]]; then run_single; else run_waves; fi
+    if [[ "$MODE" == "single" ]]; then run_single; else run_timed_load "$1"; fi
     wait_until_idle "$DRAIN_LIMIT_SECONDS" || log "WARNING: load not drained after ${DRAIN_LIMIT_SECONDS} s"
     run_cleanup
     log "Tail: ${IDLE_TAIL_SECONDS} s idle"; sleep "$IDLE_TAIL_SECONDS"
 }
 
-# write_expected_runs records how many DAG runs this invocation triggers
-# (waves x runs x DAGs, or one per DAG in single mode) for judge_run_states.
-write_expected_runs() {
-    local dag_count
-    dag_count=$(wc -w <<< "$DAG_SET")
-    if [[ "$MODE" == "single" ]]; then echo "$dag_count"; else echo $((WAVES * RUNS_PER_DAG * dag_count)); fi > "$EVIDENCE_DIRECTORY/expected-runs.txt"
+# load_summary prints the load time and the number of passes for the summary.
+# Arguments: mode.
+load_summary() {
+    if [[ "$1" == "single" ]]; then echo "load: single mode, one run per DAG"; else echo "load: $LOAD_MINUTES min, $LOAD_PASSES passes"; fi
 }
 
 # main parses arguments, runs the load, judges the evidence and prints the summary.
@@ -567,20 +620,18 @@ main() {
         case "$1" in
             --help|-h) usage; exit 0 ;;
             --single) MODE="single"; shift ;;
-            --waves) MODE="waves"; WAVES="${2:?--waves needs a value}"; shift 2 ;;
-            --runs) RUNS_PER_DAG="${2:?--runs needs a value}"; shift 2 ;;
+            --load-minutes) MODE="load"; LOAD_MINUTES="${2:?--load-minutes needs a value}"; shift 2 ;;
             --workers) WORKER_FILTER="${2:?--workers needs a value}"; shift 2 ;;
             --output-directory) OUTPUT_DIRECTORY="${2:?--output-directory needs a value}"; shift 2 ;;
             *) usage >&2; exit 2 ;;
         esac
     done
     command -v jq >/dev/null || fail "jq is required"
-    [[ "$WAVES" =~ ^[1-9][0-9]*$ && "$RUNS_PER_DAG" =~ ^[1-9][0-9]*$ ]] || fail "--waves and --runs need positive numbers"
+    [[ "$LOAD_MINUTES" =~ ^[1-9][0-9]*$ ]] || fail "--load-minutes needs a positive whole number"
     [[ -n "$OUTPUT_DIRECTORY" ]] || OUTPUT_DIRECTORY="$PWD/${OUTPUT_DIRECTORY_PREFIX}-$(date +%Y%m%d-%H%M%S)"
     EVIDENCE_DIRECTORY="$OUTPUT_DIRECTORY/evidence"
     mkdir -p "$EVIDENCE_DIRECTORY"
     RUN_ID_BASE="$RUN_ID_PREFIX-$MODE-$(date +%Y%m%d%H%M%S)"
-    write_expected_runs
     trap emergency_cleanup EXIT
     trap on_interrupt INT TERM
     discover_workers
@@ -588,12 +639,12 @@ main() {
     [[ "$declared_concurrency" =~ ^[0-9]+$ ]] || fail "$CONCURRENCY_SETTING is not declared on ${WORKER_INSTANCES[0]}"
     log "Output directory: $OUTPUT_DIRECTORY; workers: ${WORKER_INSTANCES[*]}; concurrency $declared_concurrency; mode $MODE"
     start_monitors
-    run_load
+    run_load $((${#WORKER_INSTANCES[@]} * declared_concurrency))
     stop_background_monitors
     for node_name in $(printf '%s\n' "${WORKER_NODES[@]}" | sort -u); do fetch_node_samples "$node_name"; done
     airflow_python "$PY_RUN_STATES" "$RUN_ID_BASE-" > "$EVIDENCE_DIRECTORY/run-states.txt" || log "WARNING: could not read the run states"
     judge_dag_load "$EVIDENCE_DIRECTORY" "$declared_concurrency" "$MODE"
-    { echo "$DAG_LOAD_REPORT"; host_cpu_summary; echo "$DAG_LOAD_RESULT"; } | tee "$OUTPUT_DIRECTORY/summary.txt"
+    { echo "$DAG_LOAD_REPORT"; load_summary "$MODE"; host_cpu_summary; echo "$DAG_LOAD_RESULT"; } | tee "$OUTPUT_DIRECTORY/summary.txt"
     echo "Evidence: $OUTPUT_DIRECTORY"
     [[ "$DAG_LOAD_RESULT" == "PASS" ]]
 }

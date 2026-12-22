@@ -178,10 +178,22 @@ Rules:
     pass; the two intended red tests (`TestE2EAirflowWorkerMemoryCoversDeclaredConcurrency`,
     `TestE2EDefaultWorkloadsFitNodeCPUAfterPlatformReserve`) still fail. gofmt and `golangci-lint run ./integration/...`
     clean. Not run against a cluster.
-- [ ] 3.4 Rework before the rest of group 2 (user decision 2026-12-22, design.md "Recorded decisions"): V3 (the sampler
+- [x] 3.4 Rework before the rest of group 2 (user decision 2026-12-22, design.md "Recorded decisions"): V3 (the sampler
   uses the cgroup name `<service>-<id>`, with a self-test on a real `/api/status` record) and the time-boxed load
   (`--load-minutes`, replacing `--waves` and `--runs`). Verify: the new self-test cases are recorded failing first and
   then pass; `bash -n` and `shellcheck -x` clean; the Go wrapper passes.
+  - Evidence (lead-developer, 2026-12-22, base 110cf781, not committed): `discover_workers` names instances
+    `<service>-<id>` (`running_instance_rows`), used for the sampler, evidence files, `cca exec` and reports;
+    `--workers` takes those names and fails on one that matches no running worker. `--load-minutes N` (default 15)
+    replaces `--waves`/`--runs` (`load_pass_decision`, `run_timed_load`; run IDs `m341-load-<stamp>-p<pass>`;
+    `expected-runs.txt` = passes attempted x DAGs, written before each pass). Sampler hard limit is now 9000 s plus
+    the load time (9900 s by default). Red first: the self-test with its new cases on the unchanged script, 23
+    failures, exit 1 (session scratchpad `m341-34/red.txt`; the worker case printed "no cgroup samples for
+    15f44ea3ab"). Green: 36 cases, "all passed" (`m341-34/green.txt`). `bash -n` and, from `test/e2e`,
+    `shellcheck -x` clean on both scripts. `go test ./integration/ -run
+    'AirflowDagLoad|AirflowContention|AirflowWorkerMemory|NodeMemoryShortfall|DocCrossCheck' -count=1`: only the
+    intended red `TestE2EAirflowWorkerMemoryCoversDeclaredConcurrency` fails. No Go file changed. Not run against a
+    cluster: the load loop, `--workers` and the sampler with the new names are untested live.
 - [ ] 3.3 Documentation: `design/TESTING.md` (the hand-run check, how to run it, what it changes) and
   `design/graphs/CI_GRAPH.md` (the script and its self-test). Verify: `go test ./integration/ -run 'DocCrossCheck'
   -count=1` passes.
@@ -243,6 +255,13 @@ Rules:
     `find /sys/fs/cgroup/ccattler` listing. Other paths seen working live: status fetch, hostname via `cca exec`,
     unpause, trigger (no trigger failures), backlog poll, running-tasks count (prints only hosts with running
     tasks), host CPU sampling. Cleanup, drain and the judgement are to be read from the 2.2 run log.
+  - Round 4 (main session, 2026-12-22), after the 3.4 hand-back: **V3 fixed in the code; live proof is the next 2.2
+    run.** Rerun myself: self-test 36 cases pass; the same self-test on the 110cf781 script gives 23 failures;
+    `bash -n` and `shellcheck -x` clean; the 3.4 Go selection fails only on the intended red memory test. Every use of
+    the worker and scheduler names read: all take `<service>-<id>`, which `parseExecArgs` accepts. No finding.
+    Subagent's burst risk (a slow scheduler hides a new pass from the backlog): not seen live, the 2.2 log shows the
+    tasks at the first poll after each trigger; an overrun drain fails the cleanup check, not silently. `--workers` on
+    a subset counts only those slots: not used in group 2, where 2.4 runs with one worker instance.
 - [ ] 4.3 Verification run on cca-iso: apply the corrected `airflow.cca` (it rolls the workers one at a time: record
   that both new workers are placed). Then run the DAG-load check (15-minute load). Expected PASS: every run succeeds, 0 OOM
   kills on both workers, concurrency reached. Record the per-worker report and the host CPU.
