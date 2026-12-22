@@ -8,7 +8,7 @@ workers SHALL be measured independently. Healthy worker containers alone SHALL N
 #### Scenario: The DAG-load check passes on the corrected workload
 - **GIVEN** a cluster running the default workloads with the corrected `test/e2e/workloads/airflow.cca`, both
   workers healthy and every DAG paused
-- **WHEN** the DAG-load check unpauses the representative DAGs and triggers its waves of runs
+- **WHEN** the DAG-load check unpauses the representative DAGs and keeps the workers loaded for its load time
 - **THEN** every triggered DAG run ends in state success, and the Airflow database holds no failed or
   upstream_failed task instance of those runs
 - **AND** each worker container's cgroup `oom_kill` count does not increase during the check

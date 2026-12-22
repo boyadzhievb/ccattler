@@ -135,7 +135,7 @@ Rules:
     3600 s drain limit with one worker at c = 2. Open question to the user before 2.3: a time-boxed load (about one
     pass of the DAG set per wave, slots busy for about 15 min) instead of 3 × 3; that changes D2 and needs a
     recorded decision.
-- [ ] 2.3 Red first: the DAG-load check (3 × 3) on the committed 1536Mi / concurrency 4. Expected FAIL on OOM kills.
+- [ ] 2.3 Red first: the DAG-load check (15-minute load, design.md "Recorded decisions" 2026-12-22) on the committed 1536Mi / concurrency 4. Expected FAIL on OOM kills.
   Record the per-worker report and the host CPU.
 - [ ] 2.4 Sizing runs (D2): worker at `instances 1`, `memory 2560Mi`, concurrency 2, 3 and 4, one run each. Record
   B, peak working set per run, T, and m(c) for each c. Then run M336's guard with the worker at m(c) for each c, and
@@ -178,6 +178,10 @@ Rules:
     pass; the two intended red tests (`TestE2EAirflowWorkerMemoryCoversDeclaredConcurrency`,
     `TestE2EDefaultWorkloadsFitNodeCPUAfterPlatformReserve`) still fail. gofmt and `golangci-lint run ./integration/...`
     clean. Not run against a cluster.
+- [ ] 3.4 Rework before the rest of group 2 (user decision 2026-12-22, design.md "Recorded decisions"): V3 (the sampler
+  uses the cgroup name `<service>-<id>`, with a self-test on a real `/api/status` record) and the time-boxed load
+  (`--load-minutes`, replacing `--waves` and `--runs`). Verify: the new self-test cases are recorded failing first and
+  then pass; `bash -n` and `shellcheck -x` clean; the Go wrapper passes.
 - [ ] 3.3 Documentation: `design/TESTING.md` (the hand-run check, how to run it, what it changes) and
   `design/graphs/CI_GRAPH.md` (the script and its self-test). Verify: `go test ./integration/ -run 'DocCrossCheck'
   -count=1` passes.
@@ -240,7 +244,7 @@ Rules:
     unpause, trigger (no trigger failures), backlog poll, running-tasks count (prints only hosts with running
     tasks), host CPU sampling. Cleanup, drain and the judgement are to be read from the 2.2 run log.
 - [ ] 4.3 Verification run on cca-iso: apply the corrected `airflow.cca` (it rolls the workers one at a time: record
-  that both new workers are placed). Then run the DAG-load check (3 × 3). Expected PASS: every run succeeds, 0 OOM
+  that both new workers are placed). Then run the DAG-load check (15-minute load). Expected PASS: every run succeeds, 0 OOM
   kills on both workers, concurrency reached. Record the per-worker report and the host CPU.
 
 ## 5. Closing (after M336's task 2.5 rerun and M339, per D5)

@@ -220,3 +220,14 @@ workers one at a time. That rollout is exactly the case the guard checks. Rollba
   is M336's task 3.7. For tasks.md 2.4 and 3.1 a candidate fits when the steady state places every instance, no node
   is short of memory for the rollout's extra worker, and no other case gets a new violation. The rollout's CPU
   shortfall is recorded and left to M336 3.7; M341 does not change any CPU request.
+- **V3 rework and a time-boxed load (2026-12-22, the user: "approved, send the sampler fix and use the 15-minute
+  load"):** (1) finding V3 (tasks.md 4.2) goes back for rework. (2) The 3 x 3 waves of D1 and D2 are replaced by a load
+  of about 15 minutes, because every task takes about 40 s and 3 x 3 (about 800 tasks) needs 1.5-2 h per run and more
+  than the 3600 s drain limit with one worker at concurrency 2.
+  - How: the check triggers one pass (one run of every DAG in the set) at the start, and another whenever the task
+    backlog has fallen to the workers' total slots, until 15 minutes have passed. Then it triggers nothing more and
+    waits for every triggered run to finish. `--load-minutes N` (default 15) replaces `--waves` and `--runs`.
+  - The first pass always completes, so every DAG runs under load at least once. By estimate (about 89 tasks a pass) one
+    worker needs about 30 minutes for it at concurrency 2, and about 20 at 3.
+  - Unchanged: the judgement and its order, the 1.25 margin, m(c) and the selection rule.
+  - Accepted risk: a memory peak that appears only after a long time under load can be missed.
