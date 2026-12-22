@@ -141,8 +141,17 @@ Rules:
     said FAIL "no cgroup samples for worker-15f44ea3ab" because of V4 (4.2), not because of the cluster. With V4 fixed,
     the same evidence judges PASS: peak working set 1409 / 1432 MiB of 1536, 0 OOM kills, at most 2 tasks at once,
     CPU average 83m / 69m, host CPU 28.8% average, 44.6% peak.
-- [ ] 2.3 Red first: the DAG-load check (15-minute load, design.md "Recorded decisions" 2026-12-22) on the committed 1536Mi / concurrency 4. Expected FAIL on OOM kills.
+- [x] 2.3 Red first: the DAG-load check (15-minute load, design.md "Recorded decisions" 2026-12-22) on the committed 1536Mi / concurrency 4. Expected FAIL on OOM kills.
   Record the per-worker report and the host CPU.
+  - Evidence (main session, 2026-12-22 21:15-21:44, check at 41483712, `--load-minutes 15`, 2 passes, output in
+    `~/ccattler-handoff/m336/iso-cluster/exp-m341/2.3-committed/`): **FAIL on OOM kills, as expected**, exit 1.
+    worker-15f44ea3ab (worker-1): 1 kill, peak working set 1535 of 1536 MiB, CPU average 108m, peak 1100m, 4.3 %
+    throttled. worker-c486d629ff (worker-2): 68 kills, peak working set 1535 MiB, CPU average 134m, peak 1100m, 12.0 %
+    throttled. The kernel journals show the same 1 and 68 kills (`airflow task su`, about 245 MiB anonymous each).
+    12 of 18 DAG runs failed; cleanup all zero. Host CPU 30.8 % average, 50.1 % peak.
+  - Two readings to keep in mind: the "running" count is from the Airflow DB, where killed tasks stay `running` for a
+    while (worker-2 showed 8 at concurrency 4), so it is an upper bound when kills happen; and worker-1 only
+    reached 3 of 4, so 4.3 must show both workers at the declared concurrency.
 - [ ] 2.4 Sizing runs (D2): worker at `instances 1`, `memory 2560Mi`, concurrency 2, 3 and 4, one run each. Record
   B, peak working set per run, T, and m(c) for each c. Then run M336's guard with the worker at m(c) for each c, and
   record which c fit the steady state and the worker rollout without new violations elsewhere. The worker rollout
