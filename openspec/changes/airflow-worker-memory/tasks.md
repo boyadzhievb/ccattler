@@ -117,6 +117,17 @@ Rules:
     239 s (9), example_xcom 237 s (6), example_dynamic_task_mapping 233 s (4), tutorial 232 s (3);
     tutorial_taskflow_api running, example_setup_teardown pending. Final result: see the run log (session ended
     before it; m4800 powered off).
+  - Final state (main session, 2026-12-22, read-only; `m341-2.1-check.sh` and `m341-run-states.sh`): the run was
+    stopped by the user at 00:02 (exit 130), before its judgement. **Correction: 7 of 9 DAGs ran, all `success` with
+    every task on try 1** (the interim read above had 6 finished; tutorial_taskflow_api finished since, 388 s).
+    example_branch_operator and example_setup_teardown were never triggered, so 2.2 stays open for them. The
+    interrupt cleanup worked: 0 unpaused DAGs, 0 active runs or tasks, Celery and Redis empty; 16 of 16 running.
+  - Kernel journal for the run window (21:09-22:04 UTC): 0 OOM kills on all three nodes. One DAG at a time does not
+    reproduce the kills.
+  - For 2.3 onward: m4800's power cycle replaced worker-d976a07ba8 with worker-c486d629ff (cca-iso-worker-2). On
+    2026-12-21 between 10:08 and 10:52 UTC, containerd and the agent restarted on every node (etcd too on ctrl),
+    within minutes of `unattended-upgrade` runs; on worker-2 this restarted the worker container. The apt timers are
+    still active, so a measurement must not overlap them (next: 2026-12-22 23:42 UTC, then 02:08-06:51 UTC).
   - Not valid as memory evidence: finding V3 (4.2) left the node samplers empty, so the check's verdict is FAIL
     ("no samples") whatever the DAGs did. Per-DAG success comes from the Airflow DB and stands.
   - Observation for 2.3/2.4: every task takes about 40 s, even an `echo` (Airflow task process start on a 1000m
