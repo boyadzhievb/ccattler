@@ -108,7 +108,7 @@ Rules:
     `m341` runs yet, Celery active/reserved/scheduled empty on both workers, redis_queued 0. Webserver
     `AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT` = 120; worker concurrency 4 (committed 1536Mi / 4). The three
     deploy VMs are `shut off` (kept, approval 7).
-- [ ] 2.2 `--single` run: one run per representative DAG on the committed workers. Each DAG must succeed alone.
+- [x] 2.2 `--single` run: one run per representative DAG on the committed workers. Each DAG must succeed alone.
   Record any DAG dropped from the set, with its task log; at least five DAGs must remain (design.md failure cases).
   - First run (main session, 2026-12-20 23:09, check at commit 4aa55464 copied to `bojan@m4800:~/m336-iso/m341/`,
     output `runs/2.2-single`, log and host CPU in `~/ccattler-handoff/m336/iso-cluster/exp-m341/2.2/`). Interim DB
@@ -135,6 +135,12 @@ Rules:
     3600 s drain limit with one worker at c = 2. Open question to the user before 2.3: a time-boxed load (about one
     pass of the DAG set per wave, slots busy for about 15 min) instead of 3 × 3; that changes D2 and needs a
     recorded decision.
+  - Second run (main session, 2026-12-22 20:43-21:13, check at 18134979 with DAG_SET cut to the two DAGs not run
+    before, output in `~/ccattler-handoff/m336/iso-cluster/exp-m341/2.2-rest/`): example_branch_operator and
+    example_setup_teardown `success`, cleanup all zero. **All 9 DAGs succeed alone; none dropped.** The check itself
+    said FAIL "no cgroup samples for worker-15f44ea3ab" because of V4 (4.2), not because of the cluster. With V4 fixed,
+    the same evidence judges PASS: peak working set 1409 / 1432 MiB of 1536, 0 OOM kills, at most 2 tasks at once,
+    CPU average 83m / 69m, host CPU 28.8% average, 44.6% peak.
 - [ ] 2.3 Red first: the DAG-load check (15-minute load, design.md "Recorded decisions" 2026-12-22) on the committed 1536Mi / concurrency 4. Expected FAIL on OOM kills.
   Record the per-worker report and the host CPU.
 - [ ] 2.4 Sizing runs (D2): worker at `instances 1`, `memory 2560Mi`, concurrency 2, 3 and 4, one run each. Record
@@ -194,6 +200,12 @@ Rules:
     'AirflowDagLoad|AirflowContention|AirflowWorkerMemory|NodeMemoryShortfall|DocCrossCheck' -count=1`: only the
     intended red `TestE2EAirflowWorkerMemoryCoversDeclaredConcurrency` fails. No Go file changed. Not run against a
     cluster: the load loop, `--workers` and the sampler with the new names are untested live.
+  - Rework V4 (lead-developer, 2026-12-22, on 18134979, not committed): `fetch_node_samples` split every worker from
+    each node's raw file, so the second node removed the first node's `samples-<worker>.tsv`. It now splits only the
+    workers placed on the fetched node. Red first: 5 new cases fail, exit 1 (session scratchpad `m341-v4/red.txt`,
+    "no cgroup samples for worker-aaa"). Green: 44 cases, "all passed" (`m341-v4/green.txt`; two nodes, one node, a
+    silent node). `bash -n`, `shellcheck -x` and `go test ./integration/ -run 'AirflowDagLoad|AirflowContention'
+    -count=1` pass. The fix itself was not run against a cluster.
 - [ ] 3.3 Documentation: `design/TESTING.md` (the hand-run check, how to run it, what it changes) and
   `design/graphs/CI_GRAPH.md` (the script and its self-test). Verify: `go test ./integration/ -run 'DocCrossCheck'
   -count=1` passes.
@@ -262,6 +274,12 @@ Rules:
     Subagent's burst risk (a slow scheduler hides a new pass from the backlog): not seen live, the 2.2 log shows the
     tasks at the first poll after each trigger; an overrun drain fails the cleanup check, not silently. `--workers` on
     a subset counts only those slots: not used in group 2, where 2.4 runs with one worker instance.
+  - Round 5 (main session, 2026-12-22, from the live 2.2 run): V3 proven live (both node samplers wrote about 1700
+    samples). **V4 (High), fixed: with workers on two nodes the first worker's samples were deleted.**
+    `fetch_node_samples` split every node's file for all workers, so node 2 emptied and removed worker 1's file; the
+    check could only fail. Missed in round 4 ("No finding"), and by a self-test with one node. Fixed by splitting only
+    the workers placed on the fetched node. Verified: 44 self-test cases pass, 5 fail on 18134979, lint clean, Go
+    wrapper ok, and the fixed functions replayed on the live evidence judge both workers.
 - [ ] 4.3 Verification run on cca-iso: apply the corrected `airflow.cca` (it rolls the workers one at a time: record
   that both new workers are placed). Then run the DAG-load check (15-minute load). Expected PASS: every run succeeds, 0 OOM
   kills on both workers, concurrency reached. Record the per-worker report and the host CPU.

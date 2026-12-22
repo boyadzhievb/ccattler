@@ -396,12 +396,14 @@ host_cpu_summary() {
 }
 
 # fetch_node_samples copies a node's sampler output into the evidence directory,
-# split per worker instance. Arguments: node.
+# split per worker instance placed on that node. Arguments: node.
 fetch_node_samples() {
-    local node_name="$1" instance
+    local node_name="$1" index instance
     ssh_vm "$node_name" "cat $SAMPLER_OUTPUT_FILE" > "$EVIDENCE_DIRECTORY/samples-$node_name.raw" 2>/dev/null \
         || log "WARNING: could not read the samples of $node_name"
-    for instance in "${WORKER_INSTANCES[@]}"; do
+    for index in "${!WORKER_INSTANCES[@]}"; do
+        [[ "${WORKER_NODES[$index]}" == "$node_name" ]] || continue
+        instance="${WORKER_INSTANCES[$index]}"
         awk -F'\t' -v instance="$instance" '$2 == instance' "$EVIDENCE_DIRECTORY/samples-$node_name.raw" > "$EVIDENCE_DIRECTORY/samples-$instance.tsv"
         [[ -s "$EVIDENCE_DIRECTORY/samples-$instance.tsv" ]] || rm -f "$EVIDENCE_DIRECTORY/samples-$instance.tsv"
     done

@@ -258,5 +258,59 @@ for invalid_minutes in 0 -3 1.5 abc; do
     "--load-minutes needs a positive whole number"
 done
 
+# ---- samples of several workers and nodes (finding V4) -----------------------------
+
+# fetch_from fills a fresh evidence directory the way main does, one node after the
+# other. Each node's raw output holds only the samples of its own workers; a worker
+# without samples is left out. Arguments: case name, workers with samples (space
+# separated, "name:oom_kills"), then "name@node" for every sampled worker.
+fetch_from() {
+  local case_name="$1" sampled="$2" placement entry name node
+  shift 2
+  EVIDENCE_DIRECTORY="$FIXTURE_DIRECTORY/$case_name"
+  mkdir -p "$EVIDENCE_DIRECTORY/raw"
+  WORKER_INSTANCES=(); WORKER_NODES=()
+  : > "$EVIDENCE_DIRECTORY/workers.tsv"
+  for placement in "$@"; do
+    name="${placement%@*}"; node="${placement#*@}"
+    WORKER_INSTANCES+=("$name"); WORKER_NODES+=("$node")
+    printf '%s\t%s\t%s\n' "$name" "$node" "$name" >> "$EVIDENCE_DIRECTORY/workers.tsv"
+    : >> "$EVIDENCE_DIRECTORY/raw/$node"
+    for entry in $sampled; do
+      [[ "${entry%:*}" == "$name" ]] || continue
+      write_worker_samples "$EVIDENCE_DIRECTORY/raw" "$name" "${entry#*:}"
+      cat "$EVIDENCE_DIRECTORY/raw/samples-$name.tsv" >> "$EVIDENCE_DIRECTORY/raw/$node"
+    done
+  done
+  # ssh_vm returns the node's recorded sampler output. Arguments: node, command.
+  ssh_vm() { cat "$EVIDENCE_DIRECTORY/raw/$1"; }
+  for node in $(printf '%s\n' "${WORKER_NODES[@]}" | sort -u); do fetch_node_samples "$node"; done
+}
+
+# sample_rows prints "<rows> <instances>" of a worker's fetched sample file.
+# Argument: instance.
+sample_rows() {
+  awk -F'\t' '!seen[$2]++ { names = names " " $2 } END { print NR + 0 names }' \
+    "$EVIDENCE_DIRECTORY/samples-$1.tsv" 2>/dev/null || echo missing
+}
+
+fetch_from two-nodes "worker-aaa:1 worker-bbb:2" worker-aaa@node-1 worker-bbb@node-2
+expect_equal "two nodes: the first node's worker keeps its own samples" "$(sample_rows worker-aaa)" "3 worker-aaa"
+expect_equal "two nodes: the second node's worker has its own samples" "$(sample_rows worker-bbb)" "3 worker-bbb"
+expect_equal "two nodes: the OOM judgement covers both workers" "$(judge_oom_kills "$EVIDENCE_DIRECTORY")" \
+  "worker-aaa had 1 OOM kills (oom_kill increased during the load); worker-bbb had 2 OOM kills (oom_kill increased during the load)"
+two_node_report=$(build_worker_report "$EVIDENCE_DIRECTORY")
+expect_contains "two nodes: the report measures worker-aaa" "$two_node_report" "worker-aaa node=node-1 limit_mib=2432"
+expect_contains "two nodes: the report measures worker-bbb" "$two_node_report" "worker-bbb node=node-2 limit_mib=2432"
+
+fetch_from one-node "worker-aaa:0 worker-bbb:0" worker-aaa@node-1 worker-bbb@node-1
+expect_equal "one node: each of its workers gets only its own rows" \
+  "$(sample_rows worker-aaa); $(sample_rows worker-bbb)" "3 worker-aaa; 3 worker-bbb"
+
+fetch_from silent-node "worker-aaa:0" worker-aaa@node-1 worker-bbb@node-2
+expect_equal "a silent node: the other node's worker keeps its samples" "$(sample_rows worker-aaa)" "3 worker-aaa"
+expect_equal "a silent node: its worker fails the judgement" "$(judge_oom_kills "$EVIDENCE_DIRECTORY")" \
+  "no cgroup samples for worker-bbb"
+
 [[ "$FAILURES" -eq 0 ]] || { echo "$FAILURES failure(s)"; exit 1; }
 echo "all passed"
