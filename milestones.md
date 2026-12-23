@@ -82,6 +82,9 @@ security-sensitive changes are reviewed, and the release and disclosure sequence
 cca-iso resumes M341 but does not approve publishing (same decision). The user pushed the commits up to a2985074 later
 that day. **M346 joins M342 + M343 and goes before the rest of M341** (filed 2026-12-23, user decision: "Go"). M347
 (a restarted container gets no startup time) was filed the same day; its priority is not set yet.
+**Order (user decision 2026-12-23): M341's 45-minute worker load, then M348's implementation and isolated deployment, then
+M341 resumes.** No push or publishing until M348 passed its tests, the isolated verification and the security review, and
+the disclosure sequence is agreed.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -231,6 +234,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M345 — Delete Services and Gates | 345 | Feature (external user request, 2026-12-23): a service or a gate can be deleted with one command, which shows what it removes; until now it could only be scaled to 0. | 1 | open, no OpenSpec change yet |
 | M346 — Node DNS Trusts Any Upstream Reply | 346 | Security fix (found 2026-12-23 in the review of M342 and M343): each node's DNS forwarder relayed and cached a reply without checking that it belonged to the query, crashed on a reply shorter than two bytes, and cut replies at 512 bytes. It now accepts only the reply to its own query and passes large replies on whole. | 0S | approved 2026-12-23, in M342's OpenSpec change |
 | M347 — A Restarted Container Gets No Startup Time | 347 | Product bug (found 2026-12-23 while deploying M342): after an agent restart restarted a container, its startup probe still counted as passed, so a slow application was stopped by its liveness probe and replaced. A restarted container now gets its full startup time again. | 0S | open, no OpenSpec change yet, priority not set |
+| M348 — DNS Hardening, Second Part | 348 | Security fix (found 2026-12-23 in M346's review): two further improvements to the DNS service on the nodes and in `cca server`. The text for the changelog is written when the fixes are ready. | 0S | approved 2026-12-23, starts after M341's 45-minute load |
 
 ### Future (unscheduled)
 
@@ -2553,6 +2557,21 @@ Found on 2026-12-23 on cca-iso, when the agent restarts for M342 restarted every
 - [ ] Checked on a real cluster with a slow-starting service: an agent restart causes no replacement.
 
 To be proposed as an OpenSpec change.
+
+### M348 — DNS Hardening, Second Part
+
+**Tier:** 0S · **Status:** approved 2026-12-23, starts after M341's 45-minute load · **Change:** added with the fixes
+
+#### Phase 348 — DNS Hardening, Second Part (M348, product bugs, security)
+
+Two problems older than M342, M343 and M346, found on 2026-12-23 by the security review of M346 and reproduced. User
+decision the same day: one milestone, with a separate task and regression tests for each, and no details in public
+content until the fixes are ready. The OpenSpec change is added together with the fixes.
+- [ ] Problem A: fixed, with its own regression tests.
+- [ ] Problem B: fixed, with its own regression tests.
+- [ ] All DNS regression tests, including record types and incomplete or cut messages.
+- [ ] cca-iso: rollback copies, `cca server` first, then the agents one at a time; workloads and service discovery.
+- [ ] Security review, and the release and disclosure sequence agreed with the user before any push.
 
 ## Unscheduled work
 
