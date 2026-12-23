@@ -255,3 +255,6 @@ workers one at a time. That rollout is exactly the case the guard checks. Rollba
     (5 % above 1213) on each worker; "meaningful" is at least 5 minutes in total, per worker, with both slots holding a
     task process (`airflow task supervisor`, counted every 2 s, so the task's startup counts too). Airflow's own task
     times are reported next to it.
+  - Result (2026-12-23): the rule is met, so 1344 MiB with two tasks is accepted for this test workload, with a measured
+    margin of 7 % above the highest peak (1250 MiB). It is an accepted small margin, not proof of headroom under other
+    workloads.

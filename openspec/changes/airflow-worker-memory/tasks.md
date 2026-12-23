@@ -390,8 +390,35 @@ Rules:
     for 1472 MiB. The largest size that leaves memory for a worker rollout is 1379 MiB. The memory test still uses 322
     and passes; it must not be cited as proof of the margin until this is decided.
 
-- [ ] 4.4 (main session) The 45-minute load on cca-iso at 1344Mi / 2, judged by the user's rule (design.md, last recorded
+- [x] 4.4 (main session) The 45-minute load on cca-iso at 1344Mi / 2, judged by the user's rule (design.md, last recorded
   decision). Report per worker: peak memory, OOM kills, failures, how long two tasks ran at once, CPU throttling.
+  - 2026-12-23 19:06-19:58, no setting changed (`cca diff` 0 changes before and after), output and scripts in
+    `~/ccattler-handoff/m336/iso-cluster/exp-m341/4.4/`: **accepted by the user's rule.** 20 passes, 180 of 180 runs
+    `success`, no failed task, 0 OOM kills, cleanup all zero, host CPU 55.9 % average, 66.0 % peak.
+
+    | | worker-6f9a9692a5 (worker-2) | worker-ccccfdb51c (worker-1) |
+    |---|---|---|
+    | Peak working set of 1344 MiB | **1250 MiB** | 1117 MiB |
+    | p99 / median with both slots in use | 1106 / 782 MiB | 1068 / 777 MiB |
+    | Both slots in use (Celery log) | 2811 s | 2809 s |
+    | One slot / none, between first and last task | 35 s / 23 s | 44 s / 11 s |
+    | Tasks run; median slot time | 738; 6.9 s | 722; 7.1 s |
+    | Two tasks in Airflow's `running` state | 150 s | 138 s |
+    | CPU average / share of periods throttled | 867m / 72.1 % | 900m / 88.5 % |
+
+  - The peak is within the 1274 MiB set beforehand, and two-task use is far above the 5 minutes. It did not climb with
+    time: the highest value came after 11 minutes; per quarter hour 1250, 1126, 1119, 1236 and 1104, 1110, 1117, 1100 MiB.
+  - Each task holds a slot for about 7 s but is `running` in Airflow for about 1.3 s; the rest is process start and end,
+    which also uses memory. So the statement in 2.4 (V7) and 4.3 that the slots were mostly idle was wrong for 4.4's
+    kind of load: Airflow's times understate slot use. The 2.4 and 4.3 runs were not re-evaluated.
+  - **The measured margin is now 7 % (1344 / 1250 = 1.075), not 11 %.** On worker-2 total memory, file cache included,
+    touched the limit once (`memory.peak` 1344) without a kill.
+  - CPU: both workers ran near their one-CPU limit, which slows and staggers tasks. More worker CPU (M336 3.7) can change
+    the peak, so this load is repeated after any change of the worker's CPU.
+- [ ] 4.5 (lead-developer, when M341 resumes after M348) Correct the figures to the largest measured peak: T = 386 MiB
+  ((1250 - 478) / 2), headroom factor 1.07, so m(2) = 1344 with 64 MiB rounding. In
+  `integration/airflow_worker_memory_test.go`, the spec's 1.19 and the comment in `airflow.cca`. The test is still red
+  on 1536Mi / 4.
 
 ## 5. Closing (after M336's task 2.5 rerun and M339, per D5)
 
