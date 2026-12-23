@@ -64,7 +64,7 @@ and 4; the user pushes and dispatches the Deploy Testbed run. Each ticked task r
     lead-developer had noted the first case, the main session reproduced both. Fixed as recorded in design.md; the
     reproduction passes on the rework.
   - Noted, no action: a cached reply repeats the first asker's letter case (as before; resolvers compare without case).
-- [ ] 3.2 Live check on cca-iso: record the old binary's checksum and keep a copy; install the fixed `cca`, restart
+- [x] 3.2 Live check on cca-iso: record the old binary's checksum and keep a copy; install the fixed `cca`, restart
   `cca server` on the control node and then the agents, one node at a time, away from the
   nodes' upgrade timers, in the user's order (design.md). Verify: 16/16 instances run; in the worker and scheduler containers, ten lookups each of `metadata-db` and `redis` for A and AAAA together take under 1 s each and
   return the VIP; one DAG run records the new slot time per task (about 133 s before). Then send one
@@ -88,7 +88,8 @@ and 4; the user pushes and dispatches the Deploy Testbed run. Each ticked task r
     - An agent restart restarts every container on its node; website/operations/upgrading.md says workloads keep running.
     - The Airflow webserver was then replaced after five failed liveness probes: the stored startup-probe result stays
       `succeeded` when the container is restarted (agent/probes.go, `executeStartupProbe`), so it got no startup time.
-  - Still open: the new slot time per task, from M341's run started 13:59.
+  - Airflow task time in M341's repeated 15-minute load (13:59-14:22, same settings as 2026-12-22): median 40.8 s before,
+    2.7 s after; 5 passes of the DAG set instead of 2.
 
 ## 4. Reviews and closing
 

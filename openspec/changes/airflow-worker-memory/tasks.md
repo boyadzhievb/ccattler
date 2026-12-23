@@ -152,6 +152,12 @@ Rules:
   - Two readings to keep in mind: the "running" count is from the Airflow DB, where killed tasks stay `running` for a
     while (worker-2 showed 8 at concurrency 4), so it is an upper bound when kills happen; and worker-1 only
     reached 3 of 4, so 4.3 must show both workers at the declared concurrency.
+  - Repeated on the fixed DNS build (M342; main session, 2026-12-23 13:59-14:22, same check and settings, output in
+    `~/ccattler-handoff/m336/iso-cluster/exp-m341/2.3-dnsfix/`): **still FAIL on OOM kills, 78 of them.**
+    worker-309ac3872e (worker-2): 56 kills, peak working set 1534 of 1536 MiB, CPU average 566m, 65.4 % throttled.
+    worker-c6c0e83284 (worker-1): 22 kills, 1527 MiB, 586m, 76.5 % throttled. Both reached 4 of 4 tasks. 5 passes; 38 of
+    45 runs `success`, 7 `failed`; cleanup all zero. Host CPU 47.5 % average, 69.9 % peak. Median task time 2.7 s (40.8 s
+    before the fix). This run replaces the first one as the baseline.
 - [ ] 2.4 Sizing runs (D2): worker at `instances 1`, `memory 2560Mi`, concurrency 2, 3 and 4, one run each. Record
   B, peak working set per run, T, and m(c) for each c. Then run M336's guard with the worker at m(c) for each c, and
   record which c fit the steady state and the worker rollout without new violations elsewhere. The worker rollout
