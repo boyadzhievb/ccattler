@@ -66,3 +66,11 @@ back restores the old behaviour.
 - **2026-12-23, user: no publishing.** No push until the tests pass, the cca-iso verification passes, the
   security-sensitive changes are reviewed, and the release and disclosure sequence is agreed. Passing on cca-iso is the
   gate to resume M341, not an approval to publish.
+- **2026-12-23, main session: the cache key holds the name in wire form** (refines D1; the requirement is unchanged).
+  D1's dotted lowercase name is ambiguous. A query with a dot inside a label, or with a character that Unicode
+  lowercasing folds to a letter (the Kelvin sign for `k`), got the key of a normal service name, so its reply was served
+  to normal clients for up to 30 s. Reproduced in a test on the first version of the fix. The key is now the name's
+  wire bytes with only ASCII A-Z lowercased. Both DNS processes compare names in ASCII only (RFC 4343), so a
+  Kelvin-sign name no longer resolves to a service. A dot inside a label still resolves as the dotted name, but it is
+  cached only under its own key. New tests: `TestDNSForwarder_LookAlikeNamesDoNotShareReplies` and
+  `TestDNSServerMatchesNamesInASCIIOnly`.

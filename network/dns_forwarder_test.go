@@ -6,13 +6,30 @@ package network
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/boyadzhievb/ccattler/types"
 )
+
+// Record types used by the record-type tests (RFC 1035, RFC 3596).
+const (
+	testRecordTypeA    uint16 = 1
+	testRecordTypeAAAA uint16 = 28
+)
+
+// testNoReplyWait is how long a test listens before deciding no reply comes.
+const testNoReplyWait = 200 * time.Millisecond
+
+// testListenWait bounds the wait for a DNS listener to be bound.
+const testListenWait = 2 * time.Second
 
 // startMockDNSUpstream creates a UDP server that replies to every query with a
 // single A record pointing to the given IP. Returns the listener address and a
@@ -287,6 +304,294 @@ func TestParseSystemResolvers_FallbackOnMissing(t *testing.T) {
 	result := ParseSystemResolvers("/nonexistent/resolv.conf", "")
 	if result != "127.0.0.1:53" {
 		t.Errorf("got %q, want %q", result, "127.0.0.1:53")
+	}
+}
+
+// typedDNSUpstream is a mock upstream that answers by record type and records
+// the record type of every packet it receives.
+type typedDNSUpstream struct {
+	mutex         sync.Mutex // protects receivedTypes
+	receivedTypes []uint16   // one per packet; 0 for a packet without a complete question
+	address       string     // UDP address the mock listens on
+}
+
+// receivedCount returns how many packets the mock upstream has received.
+func (upstream *typedDNSUpstream) receivedCount() int {
+	upstream.mutex.Lock()
+	defer upstream.mutex.Unlock()
+	return len(upstream.receivedTypes)
+}
+
+// startTypedDNSUpstream starts a mock that answers A with an A record and AAAA
+// with an AAAA record. It does not answer a packet without a complete question.
+func startTypedDNSUpstream(t *testing.T) *typedDNSUpstream {
+	t.Helper()
+	connection, listenError := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if listenError != nil {
+		t.Fatalf("mock upstream listen: %v", listenError)
+	}
+	t.Cleanup(func() { _ = connection.Close() })
+	upstream := &typedDNSUpstream{address: connection.LocalAddr().String()}
+
+	go func() {
+		buffer := make([]byte, 512)
+		for {
+			bytesRead, remoteAddress, readError := connection.ReadFromUDP(buffer)
+			if readError != nil {
+				return
+			}
+			queryPacket := append([]byte(nil), buffer[:bytesRead]...)
+			queryName, nameEndOffset := parseDNSQuestionName(queryPacket, 12)
+			var queryType uint16
+			if queryName != "" && nameEndOffset+4 <= len(queryPacket) {
+				queryType = binary.BigEndian.Uint16(queryPacket[nameEndOffset:])
+			}
+			upstream.mutex.Lock()
+			upstream.receivedTypes = append(upstream.receivedTypes, queryType)
+			upstream.mutex.Unlock()
+			if queryType != 0 {
+				_, _ = connection.WriteToUDP(buildTypedDNSResponse(queryPacket, queryType), remoteAddress)
+			}
+		}
+	}()
+	return upstream
+}
+
+// buildTypedDNSResponse answers a complete query with one record of its type.
+func buildTypedDNSResponse(queryPacket []byte, queryType uint16) []byte {
+	recordData := []byte(net.IPv4(192, 0, 2, 1).To4())
+	if queryType == testRecordTypeAAAA {
+		recordData = []byte(net.ParseIP("2001:db8::1"))
+	}
+	response := append([]byte(nil), queryPacket...)
+	binary.BigEndian.PutUint16(response[2:4], 0x8180) // response, no error
+	binary.BigEndian.PutUint16(response[6:8], 1)      // ANCOUNT
+	response = append(response, 0xC0, 0x0C)           // pointer to question name
+	response = binary.BigEndian.AppendUint16(response, queryType)
+	response = binary.BigEndian.AppendUint16(response, 1)                       // class IN
+	response = binary.BigEndian.AppendUint32(response, 30)                      // TTL
+	response = binary.BigEndian.AppendUint16(response, uint16(len(recordData))) //nolint:gosec // 4 or 16
+	return append(response, recordData...)
+}
+
+// waitForListenPort polls until the listener is bound and returns its address.
+func waitForListenPort(t *testing.T, listenPort func() int) string {
+	t.Helper()
+	deadline := time.After(testListenWait)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if port := listenPort(); port != 0 {
+			return net.JoinHostPort("127.0.0.1", formatPort(port))
+		}
+		select {
+		case <-deadline:
+			t.Fatal("DNS listener did not start")
+		case <-ticker.C:
+		}
+	}
+}
+
+// startTestDNSForwarder runs a forwarder until the test ends; returns its address.
+func startTestDNSForwarder(t *testing.T, ccaUpstream string, systemUpstream string) string {
+	t.Helper()
+	forwarder := NewDNSForwarder("127.0.0.1:0", ccaUpstream, systemUpstream)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = forwarder.Start(ctx) }()
+	return waitForListenPort(t, forwarder.ListenPort)
+}
+
+// checkDNSReplyType returns an error unless the reply repeats a question of the
+// wanted type and has exactly wantAnswers records, the first of that type.
+func checkDNSReplyType(reply []byte, wantType uint16, wantAnswers uint16) error {
+	_, nameEndOffset := parseDNSQuestionName(reply, 12)
+	answerOffset := nameEndOffset + 4
+	if nameEndOffset == 0 || answerOffset > len(reply) {
+		return fmt.Errorf("reply has no complete question: %x", reply)
+	}
+	if questionType := binary.BigEndian.Uint16(reply[nameEndOffset:]); questionType != wantType {
+		return fmt.Errorf("reply question type = %d, want %d", questionType, wantType)
+	}
+	if answerCount := binary.BigEndian.Uint16(reply[6:8]); answerCount != wantAnswers {
+		return fmt.Errorf("reply ANCOUNT = %d, want %d", answerCount, wantAnswers)
+	}
+	if wantAnswers == 0 {
+		return nil
+	}
+	if answerType := binary.BigEndian.Uint16(reply[answerOffset+2:]); answerType != wantType {
+		return fmt.Errorf("answer record type = %d, want %d", answerType, wantType)
+	}
+	return nil
+}
+
+// expectNoDNSReply sends the packets from one socket and fails if any reply
+// arrives within testNoReplyWait.
+func expectNoDNSReply(t *testing.T, address string, packets [][]byte) {
+	t.Helper()
+	connection, dialError := net.Dial("udp", address)
+	if dialError != nil {
+		t.Fatalf("dial %s: %v", address, dialError)
+	}
+	defer func() { _ = connection.Close() }()
+	for _, packet := range packets {
+		if _, writeError := connection.Write(packet); writeError != nil {
+			t.Fatalf("write query: %v", writeError)
+		}
+	}
+	_ = connection.SetReadDeadline(time.Now().Add(testNoReplyWait))
+	replyBuffer := make([]byte, 512)
+	if bytesRead, readError := connection.Read(replyBuffer); readError == nil {
+		t.Errorf("got a reply to an incomplete query: %x", replyBuffer[:bytesRead])
+	}
+}
+
+func TestDNSForwarder_ServiceAAAAAfterAHasNoAnswer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	controlPlaneAddress := startTestDNSServer(t, ctx, map[string]string{
+		types.KeyNetworkVIPService("metadata-db"): "10.200.0.5",
+	})
+	forwarderAddress := startTestDNSForwarder(t, controlPlaneAddress, startTypedDNSUpstream(t).address)
+
+	addressReply := sendUDPQuery(t, forwarderAddress, buildDNSQuery(1, "metadata-db.cca.local", testRecordTypeA))
+	if checkError := checkDNSReplyType(addressReply, testRecordTypeA, 1); checkError != nil {
+		t.Fatalf("A query: %v", checkError)
+	}
+	ipv6Query := buildDNSQuery(2, "metadata-db.cca.local", testRecordTypeAAAA)
+	ipv6Reply := sendUDPQuery(t, forwarderAddress, ipv6Query)
+	if checkError := checkDNSReplyType(ipv6Reply, testRecordTypeAAAA, 0); checkError != nil {
+		t.Fatalf("AAAA query: %v", checkError)
+	}
+	if responseCode := binary.BigEndian.Uint16(ipv6Reply[2:4]) & 0x000F; responseCode != 0 {
+		t.Errorf("AAAA RCODE = %d, want 0", responseCode)
+	}
+	if !strings.HasPrefix(string(ipv6Reply[12:]), string(ipv6Query[12:])) {
+		t.Errorf("AAAA reply question = %x, want %x", ipv6Reply[12:], ipv6Query[12:])
+	}
+}
+
+func TestDNSForwarder_CachesEachRecordTypeSeparately(t *testing.T) {
+	orders := []struct {
+		name        string
+		recordTypes []uint16
+	}{
+		{"A first", []uint16{testRecordTypeA, testRecordTypeAAAA}},
+		{"AAAA first", []uint16{testRecordTypeAAAA, testRecordTypeA}},
+	}
+	for _, order := range orders {
+		t.Run(order.name, func(t *testing.T) {
+			upstream := startTypedDNSUpstream(t)
+			forwarderAddress := startTestDNSForwarder(t, upstream.address, upstream.address)
+			firstReplies := make(map[uint16]string)
+			for _, recordType := range order.recordTypes {
+				reply := sendUDPQuery(t, forwarderAddress, buildDNSQuery(7, "example.com", recordType))
+				if checkError := checkDNSReplyType(reply, recordType, 1); checkError != nil {
+					t.Fatalf("first query, type %d: %v", recordType, checkError)
+				}
+				firstReplies[recordType] = string(reply)
+			}
+			for _, recordType := range order.recordTypes {
+				reply := sendUDPQuery(t, forwarderAddress, buildDNSQuery(7, "example.com", recordType))
+				if string(reply) != firstReplies[recordType] {
+					t.Errorf("repeat of type %d = %x, want %x", recordType, reply, firstReplies[recordType])
+				}
+			}
+			if upstream.receivedCount() != len(order.recordTypes) {
+				t.Errorf("upstream queries = %d, want %d", upstream.receivedCount(), len(order.recordTypes))
+			}
+		})
+	}
+}
+
+// Every client asks A and then AAAA, so the first AAAA query of the run always
+// meets a cached A reply if the cache ignores the record type.
+func TestDNSForwarder_ConcurrentRecordTypes(t *testing.T) {
+	const clientCount = 20
+	upstream := startTypedDNSUpstream(t)
+	forwarderAddress := startTestDNSForwarder(t, upstream.address, upstream.address)
+
+	var clients sync.WaitGroup
+	for clientIndex := 0; clientIndex < clientCount; clientIndex++ {
+		clients.Add(1)
+		go func() {
+			defer clients.Done()
+			for _, recordType := range []uint16{testRecordTypeA, testRecordTypeAAAA} {
+				query := buildDNSQuery(uint16(clientIndex), "example.com", recordType) //nolint:gosec // small index
+				reply, queryError := sendDNSQueryAndReadResponse(forwarderAddress, query)
+				if queryError == nil {
+					queryError = checkDNSReplyType(reply, recordType, 1)
+				}
+				if queryError != nil {
+					t.Errorf("client %d, type %d: %v", clientIndex, recordType, queryError)
+				}
+			}
+		}()
+	}
+	clients.Wait()
+}
+
+func TestDNSForwarder_CacheIgnoresLetterCase(t *testing.T) {
+	upstream := startTypedDNSUpstream(t)
+	forwarderAddress := startTestDNSForwarder(t, upstream.address, upstream.address)
+
+	sendUDPQuery(t, forwarderAddress, buildDNSQuery(1, "redis.cca.local", testRecordTypeA))
+	reply := sendUDPQuery(t, forwarderAddress, buildDNSQuery(2, "Redis.CCA.local", testRecordTypeA))
+	if checkError := checkDNSReplyType(reply, testRecordTypeA, 1); checkError != nil {
+		t.Fatal(checkError)
+	}
+	if upstream.receivedCount() != 1 {
+		t.Errorf("upstream queries = %d, want 1", upstream.receivedCount())
+	}
+}
+
+func TestDNSForwarder_IgnoresIncompleteQuestion(t *testing.T) {
+	upstream := startTypedDNSUpstream(t)
+	forwarderAddress := startTestDNSForwarder(t, upstream.address, upstream.address)
+	completeQuery := buildDNSQuery(3, "web.cca.local", testRecordTypeA)
+
+	// From right after the name up to one byte short of complete.
+	var cutOffQueries [][]byte
+	for length := len(completeQuery) - 4; length < len(completeQuery); length++ {
+		cutOffQueries = append(cutOffQueries, completeQuery[:length])
+	}
+	expectNoDNSReply(t, forwarderAddress, cutOffQueries)
+	if upstream.receivedCount() != 0 {
+		t.Errorf("incomplete queries reached the upstream: %d", upstream.receivedCount())
+	}
+	reply := sendUDPQuery(t, forwarderAddress, completeQuery)
+	if checkError := checkDNSReplyType(reply, testRecordTypeA, 1); checkError != nil {
+		t.Fatal(checkError)
+	}
+}
+
+// Names that look alike as text but differ on the wire must not share a cached
+// reply. Each case asks the odd name first, then the other one.
+func TestDNSForwarder_LookAlikeNamesDoNotShareReplies(t *testing.T) {
+	// wireQuery builds an A query whose name is given in wire form.
+	wireQuery := func(wireName string) []byte {
+		query := buildDNSQuery(1, "", testRecordTypeA)[:12]
+		return append(query, wireName+"\x00\x00\x01\x00\x01"...)
+	}
+	const normalName = "\x05kafka\x03cca\x05local"
+	cases := []struct {
+		name, firstName, secondName string
+	}{
+		{"dot in label", "\x09kafka.cca\x05local", normalName},
+		{"Kelvin sign", "\x07\u212Aafka\x03cca\x05local", normalName},
+		{"invalid UTF-8 bytes", "\x05kafk\xff\x03cca\x05local", "\x05kafk\xfe\x03cca\x05local"},
+	}
+	for _, lookAlike := range cases {
+		t.Run(lookAlike.name, func(t *testing.T) {
+			upstream := startTypedDNSUpstream(t)
+			forwarderAddress := startTestDNSForwarder(t, upstream.address, upstream.address)
+			sendUDPQuery(t, forwarderAddress, wireQuery(lookAlike.firstName))
+			secondQuery := wireQuery(lookAlike.secondName)
+			reply := sendUDPQuery(t, forwarderAddress, secondQuery)
+			if !strings.HasPrefix(string(reply[12:]), string(secondQuery[12:])) {
+				t.Errorf("reply question = %q, want %q", reply[12:], secondQuery[12:])
+			}
+		})
 	}
 }
 

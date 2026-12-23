@@ -27,6 +27,25 @@ const dnsReadBufferSize = 512
 // one label (M230 D14).
 const dnsLabelSeparator = "."
 
+// dnsHeaderLength is the byte size of a DNS message header (RFC 1035 4.1.1).
+const dnsHeaderLength = 12
+
+// dnsTypeAndClassLength is the byte size of QTYPE plus QCLASS, which follow the
+// name in a question (RFC 1035 4.1.2).
+const dnsTypeAndClassLength = 4
+
+// dnsRecordTypeA is the record type of an IPv4 address record.
+const dnsRecordTypeA uint16 = 1
+
+// dnsQuestion is the first question of a DNS query.
+type dnsQuestion struct {
+	queryName  string // dotted name, in the letter case as queried
+	wireName   string // name in wire form, length bytes included, ASCII lowercased
+	queryType  uint16 // QTYPE, e.g. 1 for A, 28 for AAAA
+	queryClass uint16 // QCLASS, 1 for IN
+	endOffset  int    // offset just past QCLASS; never beyond the packet
+}
+
 // DNSServer is a lightweight UDP DNS server that resolves service names to
 // their virtual IP addresses by reading VIP facts from the state store via
 // a ServiceResolver. It handles only A-record queries for the
@@ -108,31 +127,25 @@ func (dnsServer *DNSServer) ListenPort() int {
 // name, checks if it matches a service in the cca.local domain, resolves
 // the VIP, and sends back a DNS response with an A record.
 func (dnsServer *DNSServer) handleDNSQuery(ctx context.Context, connection *net.UDPConn, remoteAddress *net.UDPAddr, queryPacket []byte) {
-	if len(queryPacket) < 12 {
+	question, complete := parseDNSQuestion(queryPacket)
+	if !complete {
 		return
 	}
-
 	transactionID := binary.BigEndian.Uint16(queryPacket[0:2])
-	queryName, queryNameEndOffset := parseDNSQuestionName(queryPacket, 12)
-	if queryName == "" {
-		return
-	}
+	questionSection := queryPacket[dnsHeaderLength:question.endOffset]
 
-	// Only handle A record queries (type 1). For AAAA and other types, return
-	// an empty NOERROR response so resolvers don't see a question/answer mismatch.
-	if queryNameEndOffset+4 <= len(queryPacket) {
-		queryType := binary.BigEndian.Uint16(queryPacket[queryNameEndOffset : queryNameEndOffset+2])
-		if queryType != 1 {
-			dnsServer.sendEmptyResponse(connection, remoteAddress, transactionID, queryPacket[12:queryNameEndOffset+4])
-			return
-		}
+	// Only handle A record queries. For AAAA and other types, return an empty
+	// NOERROR response so resolvers don't see a question/answer mismatch.
+	if question.queryType != dnsRecordTypeA {
+		dnsServer.sendEmptyResponse(connection, remoteAddress, transactionID, questionSection)
+		return
 	}
 
 	// Extract the service name by stripping the domain suffix.
-	queryNameLower := strings.ToLower(queryName)
+	queryNameLower := lowercaseASCII(question.queryName)
 	domainSuffix := "." + dnsServer.domain
 	if !strings.HasSuffix(queryNameLower, domainSuffix) {
-		dnsServer.sendNXDomainResponse(connection, remoteAddress, transactionID, queryPacket[12:queryNameEndOffset+4])
+		dnsServer.sendNXDomainResponse(connection, remoteAddress, transactionID, questionSection)
 		return
 	}
 	nameBelowDomain := queryNameLower[:len(queryNameLower)-len(domainSuffix)]
@@ -147,7 +160,7 @@ func (dnsServer *DNSServer) handleDNSQuery(ctx context.Context, connection *net.
 	if err != nil || virtualIP == "" {
 		virtualIP, err = dnsServer.resolver.ResolveHostname(ctx, nameBelowDomain)
 		if err != nil || virtualIP == "" {
-			dnsServer.sendNXDomainResponse(connection, remoteAddress, transactionID, queryPacket[12:queryNameEndOffset+4])
+			dnsServer.sendNXDomainResponse(connection, remoteAddress, transactionID, questionSection)
 			return
 		}
 	}
@@ -158,13 +171,13 @@ func (dnsServer *DNSServer) handleDNSQuery(ctx context.Context, connection *net.
 		return
 	}
 
-	responsePacket := buildDNSARecordResponse(transactionID, queryPacket[12:queryNameEndOffset+4], parsedIP)
+	responsePacket := buildDNSARecordResponse(transactionID, questionSection, parsedIP)
 	_, _ = connection.WriteToUDP(responsePacket, remoteAddress)
 }
 
 // sendNXDomainResponse sends a DNS NXDOMAIN (name not found) response.
 func (dnsServer *DNSServer) sendNXDomainResponse(connection *net.UDPConn, remoteAddress *net.UDPAddr, transactionID uint16, questionSection []byte) {
-	responseHeader := make([]byte, 12)
+	responseHeader := make([]byte, dnsHeaderLength)
 	binary.BigEndian.PutUint16(responseHeader[0:2], transactionID)
 	// Flags: response (0x8000) | authoritative (0x0400) | NXDOMAIN rcode (0x0003)
 	binary.BigEndian.PutUint16(responseHeader[2:4], 0x8403)
@@ -179,7 +192,7 @@ func (dnsServer *DNSServer) sendNXDomainResponse(connection *net.UDPConn, remote
 // status. Used for query types we don't support (e.g. AAAA) so the resolver
 // falls back to A records cleanly instead of seeing a question/answer mismatch.
 func (dnsServer *DNSServer) sendEmptyResponse(connection *net.UDPConn, remoteAddress *net.UDPAddr, transactionID uint16, questionSection []byte) {
-	responseHeader := make([]byte, 12)
+	responseHeader := make([]byte, dnsHeaderLength)
 	binary.BigEndian.PutUint16(responseHeader[0:2], transactionID)
 	// Flags: response (0x8000) | authoritative (0x0400) | no error (0x0000)
 	binary.BigEndian.PutUint16(responseHeader[2:4], 0x8400)
@@ -188,6 +201,54 @@ func (dnsServer *DNSServer) sendEmptyResponse(connection *net.UDPConn, remoteAdd
 
 	responseHeader = append(responseHeader, questionSection...)
 	_, _ = connection.WriteToUDP(responseHeader, remoteAddress)
+}
+
+// parseDNSQuestion reads the first question of a query. It returns false when
+// the packet is shorter than a header, the name is empty, or the packet ends
+// before the type and class; such a query must be dropped.
+func parseDNSQuestion(queryPacket []byte) (dnsQuestion, bool) {
+	if len(queryPacket) < dnsHeaderLength {
+		return dnsQuestion{}, false
+	}
+	queryName, nameEndOffset := parseDNSQuestionName(queryPacket, dnsHeaderLength)
+	endOffset := nameEndOffset + dnsTypeAndClassLength
+	if queryName == "" || endOffset > len(queryPacket) {
+		return dnsQuestion{}, false
+	}
+	typeAndClass := queryPacket[nameEndOffset:endOffset]
+	return dnsQuestion{
+		queryName:  queryName,
+		wireName:   foldDNSWireName(queryPacket[dnsHeaderLength:nameEndOffset]),
+		queryType:  binary.BigEndian.Uint16(typeAndClass[0:2]),
+		queryClass: binary.BigEndian.Uint16(typeAndClass[2:4]),
+		endOffset:  endOffset,
+	}, true
+}
+
+// foldDNSWireName lowercases the ASCII letters inside the labels of a complete
+// wire-form name. Length bytes are copied as they are, so names that differ in
+// their labels never fold to the same string.
+func foldDNSWireName(wireName []byte) string {
+	foldedName := make([]byte, 0, len(wireName))
+	for offset := 0; offset < len(wireName); {
+		labelEndOffset := offset + 1 + int(wireName[offset])
+		foldedName = append(foldedName, wireName[offset])
+		foldedName = append(foldedName, lowercaseASCII(string(wireName[offset+1:labelEndOffset]))...)
+		offset = labelEndOffset
+	}
+	return string(foldedName)
+}
+
+// lowercaseASCII lowercases A-Z and leaves every other byte unchanged, as DNS
+// name matching requires (RFC 4343); strings.ToLower also folds Unicode.
+func lowercaseASCII(text string) string {
+	loweredText := []byte(text)
+	for index, character := range loweredText {
+		if character >= 'A' && character <= 'Z' {
+			loweredText[index] = character + ('a' - 'A')
+		}
+	}
+	return string(loweredText)
 }
 
 // parseDNSQuestionName extracts the domain name from a DNS question section
@@ -217,7 +278,7 @@ func parseDNSQuestionName(packet []byte, startOffset int) (string, int) {
 // buildDNSARecordResponse constructs a complete DNS response packet with a
 // single A record pointing to the given IPv4 address.
 func buildDNSARecordResponse(transactionID uint16, questionSection []byte, ipv4Address net.IP) []byte {
-	responseHeader := make([]byte, 12)
+	responseHeader := make([]byte, dnsHeaderLength)
 	binary.BigEndian.PutUint16(responseHeader[0:2], transactionID)
 	// Flags: response (0x8000) | authoritative (0x0400) | no error (0x0000)
 	binary.BigEndian.PutUint16(responseHeader[2:4], 0x8400)

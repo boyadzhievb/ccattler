@@ -13,27 +13,57 @@ and 4; the user pushes and dispatches the Deploy Testbed run. Each ticked task r
 
 ## 1. Tests first, recorded failing (lead-developer)
 
-- [ ] 1.1 Add the five Go tests named in the spec to `network/dns_forwarder_test.go`, with an upstream that answers by
+- [x] 1.1 Add the five Go tests named in the spec to `network/dns_forwarder_test.go`, with an upstream that answers by
   record type; the service AAAA test uses the real `DNSServer` as upstream. Verify on the base commit:
   `go test ./network -run 'TestDNSForwarder_' -count=1 -v`. ServiceAAAAAfterAHasNoAnswer,
   CachesEachRecordTypeSeparately, ConcurrentRecordTypes and IgnoresIncompleteQuestion fail for the reason the spec
   gives; CacheIgnoresLetterCase and the existing tests pass (they guard unchanged behaviour). Record the output.
-- [ ] 1.2 Add `TestDNSServerIgnoresIncompleteQuestion` (M343). Verify on the base commit, run alone because the panic
+  - 2026-12-23, unfixed code (HEAD 1a2a7f50), command above: exit 1. FAIL ServiceAAAAAfterAHasNoAnswer ("reply question
+    type = 1, want 28"), CachesEachRecordTypeSeparately (both orders get the first type's reply), ConcurrentRecordTypes
+    (20 AAAA queries got A), IgnoresIncompleteQuestion ("incomplete queries reached the upstream: 4"). PASS
+    CacheIgnoresLetterCase, RouteCCALocalToUpstream, RouteNonCCAToSystemUpstream, CacheHit, CacheExpiry.
+- [x] 1.2 Add `TestDNSServerIgnoresIncompleteQuestion` (M343). Verify on the base commit, run alone because the panic
   ends the test binary: `go test ./network -run 'TestDNSServerIgnoresIncompleteQuestion$' -count=1 -v` panics with
   `slice bounds out of range` in `handleDNSQuery`. Record the output.
+  - 2026-12-23, unfixed code, command above: exit 1, `panic: runtime error: slice bounds out of range [:20] with capacity
+    16` in `(*DNSServer).handleDNSQuery` (network/dns.go). The test is in `network/dns_test.go`.
+  - 2026-12-23, rework (look-alike names), before the change to the key: `go test ./network -run
+    'TestDNSForwarder_LookAlikeNamesDoNotShareReplies|TestDNSServerMatchesNamesInASCIIOnly' -count=1 -v` exit 1. All three
+    look-alike cases fail (the second query gets the first one's question back); the server answers the Kelvin-sign name
+    with the VIP of `kafka`.
 
 ## 2. Fix (lead-developer)
 
-- [ ] 2.1 `network/dns_forwarder.go` and `network/dns.go`: D1 and D2, and correct the comments that say "keyed
+- [x] 2.1 `network/dns_forwarder.go` and `network/dns.go`: D1 and D2, and correct the comments that say "keyed
   by query name". Verify: the 1.1 and 1.2 commands pass, and `go test -race ./network -run 'TestDNSForwarder_|TestDNSServer' -count=1` passes.
-- [ ] 2.2 `design/graphs/NETWORK_GRAPH.md` sections 4 and 5: the new helper, the key and the line numbers. Verify: every
+  - 2026-12-23: the 1.1 command passes (all 10 tests), the 1.2 command passes, the `-race` command passes (also with
+    `-count=20`). `startTestDNSServer` now polls `ListenPort()` instead of sleeping 50 ms.
+  - 2026-12-23, rework: the key holds the wire-form name with ASCII letters in labels lowercased; both processes use
+    `lowercaseASCII`. The package passes plain and with `-race`, lint 0 issues, gofmt clean. Short suite: only the three
+    known `integration` tests fail. Graph updated.
+- [x] 2.2 `design/graphs/NETWORK_GRAPH.md` sections 4 and 5: the new helper, the key and the line numbers. Verify: every
   line number in both sections matches the source.
-- [ ] 2.3 `gofmt -l`, `golangci-lint run ./network/...` and `go test ./... -short -count=1` are clean.
+  - 2026-12-23: sections 4 and 5, the DNS constants table and the reverse index updated; each cited line printed with
+    `sed -n <line>p` and compared with the source.
+- [x] 2.3 `gofmt -l`, `golangci-lint run ./network/...` and `go test ./... -short -count=1` are clean.
+  - 2026-12-23 (clean except for three tests that are red on purpose for M336/M341; accepted by the main session, which
+    saw the same three fail on the base commit 1a2a7f50): `gofmt -l .` prints nothing and `golangci-lint run ./network/...` reports 0 issues, but
+    `go test ./... -short -count=1` fails in `integration` only: StartupWindowHoldsApplicationAttempts,
+    DefaultWorkloadsFitNodeCPUAfterPlatformReserve and AirflowWorkerMemoryCoversDeclaredConcurrency (TestE2E...). The
+    same three fail on a clean export of HEAD (M336/M341 recorded red).
 
 ## 3. Verification (main session)
 
-- [ ] 3.1 Rerun 1.1 on the base commit and on the fix, read the code against each requirement, look for missed
+- [x] 3.1 Rerun 1.1 on the base commit and on the fix, read the code against each requirement, look for missed
   reachable cases, and record the findings.
+  - Evidence (main session, 2026-12-23): on the base commit, four of the five 1.1 tests fail and CacheIgnoresLetterCase
+    passes; the 1.2 test panics. On the fix, all `TestDNS*` tests pass, `go test -race ./network` ok, `golangci-lint` 0
+    issues.
+  - Finding V1 (fixed, one rework): the first version keyed the cache by the dotted, Unicode-lowercased name, so two
+    look-alike queries (a dot inside a label; the Kelvin sign) put their reply under the normal service name. The
+    lead-developer had noted the first case, the main session reproduced both. Fixed as recorded in design.md; the
+    reproduction passes on the rework.
+  - Noted, no action: a cached reply repeats the first asker's letter case (as before; resolvers compare without case).
 - [ ] 3.2 Live check on cca-iso: record the old binary's checksum and keep a copy; install the fixed `cca`, restart
   `cca server` on the control node and then the agents, one node at a time, away from the
   nodes' upgrade timers, in the user's order (design.md). Verify: 16/16 instances run; in the worker and scheduler containers, ten lookups each of `metadata-db` and `redis` for A and AAAA together take under 1 s each and

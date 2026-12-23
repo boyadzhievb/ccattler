@@ -168,7 +168,7 @@ NetworkPolicyController.Reconcile(ctx, facts)
 
 ## 4. DNS Server (network/dns.go)
 
-### DNSServer.Start :56
+### DNSServer.Start :79
 ```
 DNSServer.Start(ctx)                                           [blocks, goroutine per query]
 ├── net.ResolveUDPAddr("udp", listenAddress)
@@ -176,12 +176,18 @@ DNSServer.Start(ctx)                                           [blocks, goroutin
 ├── goroutine: <-ctx.Done() → close connection
 └── loop: ReadFromUDP → go handleDNSQuery
 
-DNSServer.handleDNSQuery(ctx, conn, addr, packet)             :110
-├── parseDNSQuestionName(packet, 12)                           :196
-│   └── extracts dotted domain name from DNS wire format
+DNSServer.handleDNSQuery(ctx, conn, addr, packet)             :129
+├── parseDNSQuestion(packet)                                   :209  [name, type, class, end offset]
+│   ├── parseDNSQuestionName(packet, 12)                       :257
+│   │   └── extracts dotted domain name from DNS wire format
+│   ├── false: short header, empty name, or cut off before type and class → drop (M343)
+│   └── foldDNSWireName(wire name)                             :231  [labels only, per label lowercaseASCII :244]
+├── IF type != A:
+│   └── sendEmptyResponse(conn, addr, txid, question)          :194  [NOERROR, no records]
+├── lowercaseASCII(queryName)                                  :244  [ASCII only]
 ├── strip ".{domain}" suffix → nameBelowDomain
 ├── IF not in domain:
-│   └── sendNXDomainResponse(conn, addr, txid, question)       :166
+│   └── sendNXDomainResponse(conn, addr, txid, question)       :179
 ├── IF nameBelowDomain is one label (no ".", M230 D14):
 │   └── resolver.ResolveVIP(ctx, nameBelowDomain)               [checkout → network/vip/service/checkout; never a nested name]
 │       └── StoreBackedResolver.ResolveVIP                     [see §6]
@@ -190,7 +196,7 @@ DNSServer.handleDNSQuery(ctx, conn, addr, packet)             :110
 │   │   └── StoreBackedResolver.ResolveHostname                [per-instance hostname DNS]
 │   └── IF hostname not found:
 │       └── sendNXDomainResponse
-└── buildDNSARecordResponse(txid, question, ipv4)              :219
+└── buildDNSARecordResponse(txid, question, ipv4)              :280
     └── constructs A record: name pointer, type A, TTL=30s, 4-byte IP
     └── WriteToUDP(response, addr)
 ```
@@ -199,28 +205,30 @@ DNSServer.handleDNSQuery(ctx, conn, addr, packet)             :110
 
 ## 5. DNS Forwarder (network/dns_forwarder.go)
 
-### DNSForwarder.Start :92
+### DNSForwarder.Start :99
 ```
 DNSForwarder.Start(ctx)                                        [blocks, goroutine per query]
 ├── net.ListenUDP("udp", listenAddress)
 └── loop: ReadFromUDP → go handleForwardedQuery
 
-DNSForwarder.handleForwardedQuery(ctx, conn, addr, packet)     :147
-├── parseDNSQuestionName(packet, 12)
-├── cache.get(queryName)                                       :272
+DNSForwarder.handleForwardedQuery(ctx, conn, addr, packet)     :154
+├── parseDNSQuestion(packet)                                   (network/dns.go:209)
+│   └── false → drop: not answered, forwarded or cached (M343)
+├── lowercaseASCII(queryName)                                  (network/dns.go:244)  [upstream choice, log]
+├── cache.get(dnsCacheKey{wire name, type, class})             :276
 │   └── IF hit: patch txid → WriteToUDP → return
 ├── determine upstream:
 │   ├── IF *.cca.local → ccaUpstream (control plane :15353)
 │   └── ELSE → systemUpstream (host DNS)
-├── forwardToUpstream(ctx, upstream, packet)                    :193
+├── forwardToUpstream(ctx, upstream, packet)                    :197
 │   └── DialUDP → Write → Read → return response
-├── extractTTLFromDNSResponse(response)                        :225
+├── extractTTLFromDNSResponse(response)                        :229
 │   └── parse answer section → TTL capped at dnsCacheMaxTTL (30s)
-├── cache.put(queryName, response, ttl)                        :285
+├── cache.put(cacheKey, response, ttl)                         :289
 │   └── evicts expired entries when cache >= 1000 entries
 └── patch txid → WriteToUDP(response, addr)
 
-ParseSystemResolvers(resolvConfPath, excludeAddress)           :316
+ParseSystemResolvers(resolvConfPath, excludeAddress)           :320
 └── reads /etc/resolv.conf → first nameserver != excludeAddress
 ```
 
@@ -228,8 +236,11 @@ ParseSystemResolvers(resolvConfPath, excludeAddress)           :316
 
 | Constant | Value | File | Purpose |
 |---|---|---|---|
-| `DefaultDNSDomain` | `"cca.local"` | `network/dns.go:18` | Service discovery DNS suffix |
-| `dnsReadBufferSize` | `512` | `network/dns.go:23` | UDP read buffer (RFC 1035) |
+| `DefaultDNSDomain` | `"cca.local"` | `network/dns.go:19` | Service discovery DNS suffix |
+| `dnsReadBufferSize` | `512` | `network/dns.go:24` | UDP read buffer (RFC 1035) |
+| `dnsHeaderLength` | `12` | `network/dns.go:31` | DNS message header size |
+| `dnsTypeAndClassLength` | `4` | `network/dns.go:35` | QTYPE + QCLASS after the name |
+| `dnsRecordTypeA` | `1` | `network/dns.go:38` | The only type the control plane answers with records |
 | `dnsCacheMaxTTL` | `30s` | `network/dns_forwarder.go:22` | Max cache TTL |
 | `dnsForwarderReadTimeout` | `3s` | `network/dns_forwarder.go:26` | Upstream read deadline |
 | `dnsForwarderMaxCacheEntries` | `1000` | `network/dns_forwarder.go:30` | Cache size limit |
@@ -786,6 +797,7 @@ it connected to. The `bpf_skb_ct_lookup` direction check enforces this.
 | `DNSServer.Start` | `cmd/server.go` (control plane startup) |
 | `DNSForwarder.Start` | `Agent.Run` (goroutine) |
 | `StoreBackedResolver.ResolveVIP` | `DNSServer.handleDNSQuery` |
+| `parseDNSQuestion` | `DNSServer.handleDNSQuery`, `DNSForwarder.handleForwardedQuery` |
 | `StoreBackedResolver.ResolveEndpoints` | `SimulatorProxy.RouteRequest`, `UserSpaceProxy` |
 | `VXLANReconciler.Reconcile` | `Agent.dataPlaneLoop` (1s ticker) |
 | `VXLANReconciler.EnsureSubnetPublished` | `Agent.Run` (startup) |
