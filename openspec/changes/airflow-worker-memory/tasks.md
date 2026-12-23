@@ -369,9 +369,26 @@ Rules:
     worker rollout); the worker rollout is short of CPU only on cca-deploy-worker-1. Read: pass logged before it is
     triggered, first bad slice ends the load, driver ends itself below the `cca exec` limit, overlap ends before starts at
     equal times. Not proven until 4.3: the driver against a real Airflow, and whether it keeps the slots busy.
-- [ ] 4.3 Verification run on cca-iso: apply the corrected `airflow.cca` (it rolls the workers one at a time: record
+- [x] 4.3 Verification run on cca-iso: apply the corrected `airflow.cca` (it rolls the workers one at a time: record
   that both new workers are placed). Then run the DAG-load check (15-minute load). Expected PASS: every run succeeds, 0 OOM
   kills on both workers, concurrency reached. Record the per-worker report and the host CPU.
+
+  - 2026-12-23 18:02-18:27, workers at 1344Mi / 2, DNS build of e487ebed, output in
+    `~/ccattler-handoff/m336/iso-cluster/exp-m341/4.3/`: **PASS.** 7 passes, 63 of 63 runs `success`, no failed task, 0 OOM
+    kills, cleanup all zero, host CPU 52.5 % average, 60.9 % peak. The configuration stays applied, 16/16 running.
+
+    | Worker | Node | Peak working set | p99 | Limit | CPU average | Throttled | Both slots busy |
+    |---|---|---|---|---|---|---|---|
+    | worker-6f9a9692a5 | worker-2 | 1184 MiB | 1048 MiB | 1344 MiB | 766m | 69.7 % | 63 s |
+    | worker-ccccfdb51c | worker-1 | 1213 MiB | 1043 MiB | 1344 MiB | 792m | 83.8 % | 68 s |
+
+  - The workers were stopped before the new ones started, not rolled one at a time: a rolling update lacks CPU (M336 3.7).
+  - The reworked check works live (V6). V7 is only partly solved: 7 passes instead of 3 to 5, but both slots still ran tasks
+    together for only about 65 s. The workers are at their CPU limit much of the time.
+  - **Open, user decision: the margin is smaller than approved.** The peak is 1213 MiB, not the 1094 MiB of the sizing
+    run, so T for c = 2 is 368 MiB, above the 322 used. 1344 MiB is 1.11 x this peak; the approved factor 1.19 would ask
+    for 1472 MiB. The largest size that leaves memory for a worker rollout is 1379 MiB. The memory test still uses 322
+    and passes; it must not be cited as proof of the margin until this is decided.
 
 ## 5. Closing (after M336's task 2.5 rerun and M339, per D5)
 
