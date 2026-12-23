@@ -4,7 +4,7 @@
 
 ### Requirement: A node's DNS answer matches the record type asked for
 The DNS service on each node SHALL answer a query from its cache only when the cached reply was given for the same
-name, record type and class; names compare without regard to letter case. A reply for one record type SHALL NOT
+name, record type and class and the same query options; names compare without regard to letter case. A reply for one record type SHALL NOT
 answer a query for another, whichever was asked first.
 
 #### Scenario: IPv6 query after an IPv4 query for a service
@@ -31,6 +31,12 @@ answer a query for another, whichever was asked first.
 - **WHEN** a client asks for the A record of `Redis.CCA.local`
 - **THEN** it is answered from the cache
 - Test: `network/TestDNSForwarder_CacheIgnoresLetterCase`
+
+#### Scenario: A client that accepts large replies does not affect one that does not
+- **GIVEN** a cached 1000-byte reply to a client whose query allows large replies (EDNS)
+- **WHEN** another client asks the same question without that option
+- **THEN** its query goes to the upstream server and it gets the reply made for it
+- Test: `network/TestDNSForwarder_QueryOptionsDoNotShareReplies`
 
 #### Scenario: Lookups in a container do not stall
 - **GIVEN** a running cluster and a container that resolves names through its node
@@ -59,3 +65,43 @@ running and answering other queries.
 - **THEN** none of the cut-off queries gets a reply, the server is still running, and the complete query is answered
   with the VIP
 - Test: `network/TestDNSServerIgnoresIncompleteQuestion`
+
+### Requirement: A node accepts only the reply to its own DNS query
+The DNS service on each node SHALL send each upstream query with an unpredictable transaction ID and SHALL relay or
+cache only a reply that carries that ID, is marked as a response and repeats the question. It SHALL ignore any other
+packet, keep waiting for the matching reply until its time limit, and keep running.
+
+#### Scenario: Wrong replies arrive before the right one
+- **GIVEN** an upstream that first sends a reply with another ID, one for another name, one for another type, one that
+  is not marked as a response, and packets of 0, 1 and 11 bytes
+- **WHEN** it then sends the matching reply
+- **THEN** the client gets only the matching reply, with the client's own ID, and only that reply is cached
+- Test: `network/TestDNSForwarder_IgnoresRepliesThatDoNotMatch`
+
+#### Scenario: Only wrong replies arrive
+- **GIVEN** an upstream that sends only packets that do not match
+- **WHEN** a client asks for a name
+- **THEN** it gets no reply, nothing is cached, and the next query with a correct upstream reply is answered
+- Test: `network/TestDNSForwarder_SurvivesOnlyWrongReplies`
+
+#### Scenario: The upstream ID is not the client's
+- **GIVEN** a client that sends many queries with one fixed ID
+- **WHEN** the node forwards them
+- **THEN** the IDs seen by the upstream differ from each other
+- Test: `network/TestDNSForwarder_UsesItsOwnTransactionID`
+
+### Requirement: A node passes large DNS replies on whole
+The DNS service on each node SHALL relay a reply of any UDP size unchanged except for the transaction ID. It SHALL NOT
+cache a reply that is marked as cut or is larger than 4096 bytes.
+
+#### Scenario: Reply larger than 512 bytes
+- **GIVEN** an upstream that answers with 1000 bytes and one that answers with 5000 bytes
+- **WHEN** a client that accepts such replies asks
+- **THEN** it gets every byte, and a repeat of the query is answered from the cache only for the 1000-byte reply
+- Test: `network/TestDNSForwarder_RelaysLargeRepliesWhole`
+
+#### Scenario: Reply marked as cut
+- **GIVEN** an upstream whose reply is marked as cut (TC)
+- **WHEN** a client asks twice
+- **THEN** both replies carry the mark and both queries reach the upstream
+- Test: `network/TestDNSForwarder_DoesNotCacheCutReplies`

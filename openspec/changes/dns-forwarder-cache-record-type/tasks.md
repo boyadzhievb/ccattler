@@ -1,6 +1,6 @@
 # Tasks
 
-Milestones M342 and M343. See proposal.md. Requirements: specs/service-discovery/spec.md. Decisions: design.md D1–D3.
+Milestones M342, M343 and M346. See proposal.md. Requirements: specs/service-discovery/spec.md. Decisions: design.md D1–D6.
 
 Who does what (CLAUDE.md): the `lead-developer` subagent implements groups 1 and 2; the main session does groups 0, 3
 and 4; the user pushes and dispatches the Deploy Testbed run. Each ticked task records its evidence.
@@ -105,10 +105,51 @@ and 4; the user pushes and dispatches the Deploy Testbed run. Each ticked task r
       forging one on a cluster was not tried.
     - S3 (Medium): a reply is cut at 512 bytes without the TC flag, and a reply to an EDNS query is cached for clients
       without EDNS, so a name with a large reply can fail on the node for up to 30 s.
-    Out of this change's approved scope: waiting for the user's decision. No code changed.
+    Decided 2026-12-23 (user: "Go"): fixed in this change as M346, group 5.
 - [x] 4.2 Patterns review against design/Anti-pattern.md and its references, including data structures and algorithms.
   - 2026-12-23, `code-reviewer` on 7e92290f: approve. Checked against design/Anti-pattern.md, GoF patterns, and the data
     structures and algorithms checklist (struct map key O(1), linear parsing, bounded eviction). The linked reference
     sites were not opened.
 - [ ] 4.3 Full Deploy Testbed run (`full run` in its job summary); it may be shared with M336 and M341. Record the run
   ID.
+
+## 5. M346: upstream replies (design.md D4-D6; closed together with group 4)
+
+- [x] 5.1 (lead-developer) Tests first: the six new `TestDNSForwarder_*` tests named in the spec, over real UDP sockets.
+  Verify on 7e92290f's `network/dns_forwarder.go`: each fails for the reason the spec gives (the short-reply case
+  panics, so run it alone). Record the output.
+  - 2026-12-23, `network/dns_forwarder.go` as in 7e92290f (`git diff --stat 7e92290f -- network` empty before the tests):
+    `go test ./network -run 'TestDNSForwarder_(QueryOptions|IgnoresReplies|UsesItsOwn|RelaysLarge|DoesNotCache)' -count=1 -v`
+    exit 1, all five fail: replies cut at 512 bytes, one upstream query where two are wanted, the other-ID reply relayed,
+    one upstream ID in 20 queries. `-run 'TestDNSForwarder_SurvivesOnlyWrongReplies$'` alone: exit 1,
+    `panic: runtime error: slice bounds out of range [:2] with capacity 1` in `handleForwardedQuery`.
+- [x] 5.2 (lead-developer) Fix `network/dns_forwarder.go` (D4-D6). All `TestDNS*` tests pass, also with `-race` and with
+  `-count=20`; `gofmt -l .` and `golangci-lint run ./network/...` are clean; `go test ./... -short -count=1` fails only
+  in the three `integration` tests that are red on purpose. Update NETWORK_GRAPH.md section 5, the constants table and
+  the line numbers.
+  - 2026-12-23: `go test ./network -run TestDNS -count=1` ok, with `-race` ok, with `-count=20` ok; `gofmt -l .` empty;
+    `golangci-lint run ./network/...` 0 issues; `go test ./... -short -count=1` fails only in the three red-on-purpose
+    `integration` tests (StartupWindow..., DefaultWorkloadsFit..., AirflowWorkerMemory...). NETWORK_GRAPH.md section 5,
+    constants table and reverse index updated. No existing mock upstream or assertion was changed.
+  - 2026-12-23, rework V2 (a waiting query holds no reply buffer). `TestDNSForwarder_WaitingQueriesHoldNoReplyBuffer`
+    against the first version's read loop (`go test -overlay`): fails, 132091 bytes per waiting query, limit 16383; on
+    the rework about 1-9 KB (the buffer had been on the stack, so the test counts stacks too). `TestDNS*` ok plain,
+    `-race` and `-count=20`; the package ok three times with `-race`; `gofmt -l .` empty; lint 0 issues;
+    `GOOS=darwin go build ./cmd/cca` ok; short suite fails only in `integration` (StartupWindow..., DefaultWorkloads...;
+    AirflowWorkerMemory... passes since 88a21e13).
+- [x] 5.3 (main session) Verify as in 3.1, with the three reproductions of review round 1.
+  - Main session, 2026-12-23, first version: all six 5.1 tests fail on the old code and pass on the new; `-race` and
+    `-count=20` ok; lint clean; S1 and S2 no longer reproduce. The round 1 reproduction of S3 could not tell a shared
+    reply from a cut one (its mock padded both); `TestDNSForwarder_QueryOptionsDoNotShareReplies` does, and fails on the
+    old code.
+  - Finding V2 (one rework): memory under a flood of queries to a silent upstream, 394 MB against 47 MB before
+    (`TestFloodMemory`, scratchpad, 8 s). Fixed as recorded in design.md.
+  - V2 fixed, checked by the main session: the same flood now ends at 41 MB. `-race`, the forwarder tests 10 times, lint,
+    `gofmt` and `GOOS=darwin go build` ok; the short suite fails only in two M336 tests that are red on purpose
+    (`TestE2EWorkloadStartupWindow...`, `TestE2EDefaultWorkloadsFit...`). Not changed: the number of waiting queries is
+    unlimited, as before; a client that puts a random option in every query (`dig` by default) is never answered from the
+    cache.
+- [ ] 5.4 (main session) Agents on cca-iso, one node at a time, rollback copy first; the 3.2 checks repeated, plus an
+  external name and a reply over 512 bytes from inside a container. The server binary changes only with the agents' and
+  its restart is not needed for M346.
+- [ ] 5.5 (main session) Review round 2 (the last one): `code-reviewer` with patterns, and `security-audit`.

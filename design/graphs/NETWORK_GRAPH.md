@@ -205,30 +205,37 @@ DNSServer.handleDNSQuery(ctx, conn, addr, packet)             :129
 
 ## 5. DNS Forwarder (network/dns_forwarder.go)
 
-### DNSForwarder.Start :99
+### DNSForwarder.Start :129
 ```
 DNSForwarder.Start(ctx)                                        [blocks, goroutine per query]
 ├── net.ListenUDP("udp", listenAddress)
 └── loop: ReadFromUDP → go handleForwardedQuery
 
-DNSForwarder.handleForwardedQuery(ctx, conn, addr, packet)     :154
+DNSForwarder.handleForwardedQuery(ctx, conn, addr, packet)     :184
 ├── parseDNSQuestion(packet)                                   (network/dns.go:209)
 │   └── false → drop: not answered, forwarded or cached (M343)
 ├── lowercaseASCII(queryName)                                  (network/dns.go:244)  [upstream choice, log]
-├── cache.get(dnsCacheKey{wire name, type, class})             :276
-│   └── IF hit: patch txid → WriteToUDP → return
+├── newDNSCacheKey(packet, question)                           :220  [all but the ID; name folded]
+├── cache.get(cacheKey)                                        :402
+│   └── IF hit: relayDNSResponse → return
 ├── determine upstream:
 │   ├── IF *.cca.local → ccaUpstream (control plane :15353)
 │   └── ELSE → systemUpstream (host DNS)
-├── forwardToUpstream(ctx, upstream, packet)                    :197
-│   └── DialUDP → Write → Read → return response
-├── extractTTLFromDNSResponse(response)                        :229
+├── forwardToUpstream(ctx, upstream, packet, question)          :248
+│   ├── copy of the query with a random ID (crypto/rand)
+│   ├── DialUDP → 3s deadline → Write
+│   └── readMatchingDNSResponse(conn, id, question)             :276  [loop until match or deadline]
+│       ├── waitForDNSPacket(rawConn)                           :297  [one-byte MSG_PEEK, holds no buffer]
+│       └── readDNSPacket(conn, id, question)                   :318  [65535-byte buffer from dnsReplyBufferPool]
+│           └── answersDNSQuery(packet, id, question)           :340  [ID, QR, question; else skip]
+├── extractTTLFromDNSResponse(response)                        :355
 │   └── parse answer section → TTL capped at dnsCacheMaxTTL (30s)
-├── cache.put(cacheKey, response, ttl)                         :289
+├── isCacheableDNSResponse(response)                           :241  [no TC, ≤ 4096 bytes]
+├── cache.put(cacheKey, response, ttl)                         :415
 │   └── evicts expired entries when cache >= 1000 entries
-└── patch txid → WriteToUDP(response, addr)
+└── relayDNSResponse(conn, addr, packet, response)             :232  [client's ID on a copy] → WriteToUDP
 
-ParseSystemResolvers(resolvConfPath, excludeAddress)           :320
+ParseSystemResolvers(resolvConfPath, excludeAddress)           :446
 └── reads /etc/resolv.conf → first nameserver != excludeAddress
 ```
 
@@ -241,9 +248,14 @@ ParseSystemResolvers(resolvConfPath, excludeAddress)           :320
 | `dnsHeaderLength` | `12` | `network/dns.go:31` | DNS message header size |
 | `dnsTypeAndClassLength` | `4` | `network/dns.go:35` | QTYPE + QCLASS after the name |
 | `dnsRecordTypeA` | `1` | `network/dns.go:38` | The only type the control plane answers with records |
-| `dnsCacheMaxTTL` | `30s` | `network/dns_forwarder.go:22` | Max cache TTL |
-| `dnsForwarderReadTimeout` | `3s` | `network/dns_forwarder.go:26` | Upstream read deadline |
-| `dnsForwarderMaxCacheEntries` | `1000` | `network/dns_forwarder.go:30` | Cache size limit |
+| `dnsCacheMaxTTL` | `30s` | `network/dns_forwarder.go:26` | Max cache TTL |
+| `dnsForwarderReadTimeout` | `3s` | `network/dns_forwarder.go:30` | One deadline for the matching upstream reply |
+| `dnsForwarderMaxCacheEntries` | `1000` | `network/dns_forwarder.go:34` | Cache size limit |
+| `dnsUpstreamReadBufferSize` | `65535` | `network/dns_forwarder.go:38` | Upstream replies are read whole |
+| `dnsReplyBufferPool` (var) | buffers of 65535 bytes | `network/dns_forwarder.go:42` | Held only while a packet is read |
+| `dnsMaxCachedResponseSize` | `4096` | `network/dns_forwarder.go:48` | Larger replies are relayed, not cached |
+| `dnsTransactionIDLength` | `2` | `network/dns_forwarder.go:51` | Bytes of the message ID |
+| `dnsFlagResponse`, `dnsFlagTruncated` | `0x80`, `0x02` | `network/dns_forwarder.go:54` | QR and TC bits of header byte 2 |
 
 ---
 
@@ -797,7 +809,11 @@ it connected to. The `bpf_skb_ct_lookup` direction check enforces this.
 | `DNSServer.Start` | `cmd/server.go` (control plane startup) |
 | `DNSForwarder.Start` | `Agent.Run` (goroutine) |
 | `StoreBackedResolver.ResolveVIP` | `DNSServer.handleDNSQuery` |
-| `parseDNSQuestion` | `DNSServer.handleDNSQuery`, `DNSForwarder.handleForwardedQuery` |
+| `parseDNSQuestion` | `DNSServer.handleDNSQuery`, `DNSForwarder.handleForwardedQuery`, `answersDNSQuery` |
+| `newDNSCacheKey`, `relayDNSResponse`, `isCacheableDNSResponse` | `DNSForwarder.handleForwardedQuery` |
+| `readMatchingDNSResponse` | `DNSForwarder.forwardToUpstream` |
+| `waitForDNSPacket`, `readDNSPacket` | `readMatchingDNSResponse` |
+| `answersDNSQuery` | `readDNSPacket` |
 | `StoreBackedResolver.ResolveEndpoints` | `SimulatorProxy.RouteRequest`, `UserSpaceProxy` |
 | `VXLANReconciler.Reconcile` | `Agent.dataPlaneLoop` (1s ticker) |
 | `VXLANReconciler.EnsureSubnetPublished` | `Agent.Run` (startup) |

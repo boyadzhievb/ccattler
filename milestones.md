@@ -79,7 +79,9 @@ after their isolated verification on cca-iso, then M344, then M264, then M345** 
 can demonstrate cleanup"; its design decision stays separate from its implementation approval). **Nothing is pushed
 or published** until both fixes pass their required tests, the isolated-cluster verification passes, the
 security-sensitive changes are reviewed, and the release and disclosure sequence is agreed with the user; passing on
-cca-iso resumes M341 but does not approve publishing (same decision).
+cca-iso resumes M341 but does not approve publishing (same decision). The user pushed the commits up to a2985074 later
+that day. **M346 joins M342 + M343 and goes before the rest of M341** (filed 2026-12-23, user decision: "Go"). M347
+(a restarted container gets no startup time) was filed the same day; its priority is not set yet.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -227,6 +229,8 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M343 — A Cut-Off DNS Query Crashes the Server | 343 | Bug fix (found 2026-12-23 while proposing M342): a DNS query that ended right after the name crashed `cca server`, and anyone who could reach its DNS port could send one without logging in. Such a query is now ignored. | 0S | approved 2026-12-23, in M342's OpenSpec change |
 | M344 — The First Commands We Recommend Fail | 344 | Bug fix (external user feedback, 2026-12-23): `cca demo` and `cca apply --simulate` ended with no instance running, the README quick start used files the installer does not ship, and the documented production install ran the Vagrant demo instead. The demo and the simulation now wait until the instances run, the documented commands are corrected, and a test runs them. | 0S | open, no OpenSpec change yet |
 | M345 — Delete Services and Gates | 345 | Feature (external user request, 2026-12-23): a service or a gate can be deleted with one command, which shows what it removes; until now it could only be scaled to 0. | 1 | open, no OpenSpec change yet |
+| M346 — Node DNS Trusts Any Upstream Reply | 346 | Security fix (found 2026-12-23 in the review of M342 and M343): each node's DNS forwarder relayed and cached a reply without checking that it belonged to the query, crashed on a reply shorter than two bytes, and cut replies at 512 bytes. It now accepts only the reply to its own query and passes large replies on whole. | 0S | approved 2026-12-23, in M342's OpenSpec change |
+| M347 — A Restarted Container Gets No Startup Time | 347 | Product bug (found 2026-12-23 while deploying M342): after an agent restart restarted a container, its startup probe still counted as passed, so a slow application was stopped by its liveness probe and replaced. A restarted container now gets its full startup time again. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -2521,6 +2525,32 @@ the direct command, and M206 should reuse its delete path.
   and every fact of the deleted service or gate is removed by the component that owns it.
 - [ ] Unknown names, a repeated delete, and a delete during a rollout or drain have defined, tested results.
 - [ ] Checked on a real cluster: VIP, DNS name, gate and containers are gone, and the same name can be applied again.
+
+To be proposed as an OpenSpec change.
+
+### M346 — Node DNS Trusts Any Upstream Reply
+
+**Tier:** 0S · **Status:** approved 2026-12-23, in implementation · **Change:** [dns-forwarder-cache-record-type](openspec/changes/dns-forwarder-cache-record-type/)
+
+#### Phase 346 — Node DNS Trusts Any Upstream Reply (M346, product bug, security)
+
+Found on 2026-12-23 by the security review of M342 and M343, older than both. User decision the same day ("Go"): fixed
+in their change and released with them. What was seen and what must hold: the change's proposal.md and spec. The
+checklist is group 5 of its `tasks.md`.
+
+### M347 — A Restarted Container Gets No Startup Time
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user
+
+#### Phase 347 — A Restarted Container Gets No Startup Time (M347, product bug)
+
+Found on 2026-12-23 on cca-iso, when the agent restarts for M342 restarted every container on their node.
+- **Seen:** the Airflow webserver was replaced after five failed liveness probes. By code reading, the stored
+  startup-probe result stays `succeeded` for the instance (`executeStartupProbe`, agent/probes.go), so the liveness
+  probe starts at once on the restarted container. It recovered in about 3 minutes.
+- [ ] A failing test first: a container restarted under the same instance ID goes through its startup probe again.
+- [ ] Every way a container restarts under the same instance ID is covered: agent restart, crash, `cca restart`.
+- [ ] Checked on a real cluster with a slow-starting service: an agent restart causes no replacement.
 
 To be proposed as an OpenSpec change.
 

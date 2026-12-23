@@ -1,8 +1,9 @@
 # Proposal
 
-Two DNS product bugs, one change (milestones.md Phases 342 and 343):
+Three DNS milestones, one change (milestones.md Phases 342, 343 and 346):
 - **M342 — Name Lookups in Containers Stall for Seconds**
 - **M343 — A Cut-Off DNS Query Crashes the Server**
+- **M346 — Node DNS Trusts Any Upstream Reply** (added 2026-12-23, user decision; design.md D4-D6)
 
 Position in the queue: ahead of the rest of M341 (user decision 2026-12-23: "Fix it"). M343 joined on 2026-12-23 (user:
 "Plan everything in milestone or milestones"): both bugs are in how a DNS question is read.
@@ -28,6 +29,14 @@ is needed. Anything that reaches UDP 15353 on the control plane can send it; by 
 because the node's forwarder passes the query on. Reproduced on 2026-12-23 in a local test against the real
 `DNSServer`.
 
+**M346.** The security review of M342/M343 found three older faults in how a node handles its upstream's reply. Each was
+reproduced in a local test on 2026-12-23:
+- a reply shorter than two bytes crashes the agent;
+- a reply is relayed and cached for up to 30 s without checking that it belongs to the query, so a forged one could
+  send every container on the node to a wrong address (forging was not tried on a cluster);
+- a reply over 512 bytes is cut without saying so, and a reply to a client that accepts large replies is cached for
+  clients that do not.
+
 ## What Changes
 
 - The forwarder's cache tells queries apart by name, record type and class. A cached reply answers only the same
@@ -35,6 +44,10 @@ because the node's forwarder passes the query on. Reproduced on 2026-12-23 in a 
 - A query that ends before its type and class is dropped, because it has no complete question to answer or cache.
   Today it is passed to the upstream server.
 - The control plane DNS server ignores such a query too, instead of crashing.
+- A node accepts only a reply that matches the query it sent (its own random ID and the same question). Anything else is
+  ignored while it keeps waiting for the real reply.
+- Replies are passed on whole. A cached reply answers only the same query with the same options; replies marked as cut
+  or over 4096 bytes are not cached.
 - Unchanged: which upstream a name goes to, the 30 s maximum cache time, the 1000-entry limit, and that replies
   without an answer record are not cached.
 
