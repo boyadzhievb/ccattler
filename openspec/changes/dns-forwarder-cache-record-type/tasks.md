@@ -1,6 +1,6 @@
 # Tasks
 
-Milestone M342. See proposal.md. Requirements: specs/service-discovery/spec.md. Decisions: design.md D1–D3.
+Milestones M342 and M343. See proposal.md. Requirements: specs/service-discovery/spec.md. Decisions: design.md D1–D3.
 
 Who does what (CLAUDE.md): the `lead-developer` subagent implements groups 1 and 2; the main session does groups 0, 3
 and 4; the user pushes and dispatches the Deploy Testbed run. Each ticked task records its evidence.
@@ -16,23 +16,28 @@ and 4; the user pushes and dispatches the Deploy Testbed run. Each ticked task r
   `go test ./network -run 'TestDNSForwarder_' -count=1 -v`. ServiceAAAAAfterAHasNoAnswer,
   CachesEachRecordTypeSeparately, ConcurrentRecordTypes and IgnoresIncompleteQuestion fail for the reason the spec
   gives; CacheIgnoresLetterCase and the existing tests pass (they guard unchanged behaviour). Record the output.
+- [ ] 1.2 Add `TestDNSServerIgnoresIncompleteQuestion` (M343). Verify on the base commit, run alone because the panic
+  ends the test binary: `go test ./network -run 'TestDNSServerIgnoresIncompleteQuestion$' -count=1 -v` panics with
+  `slice bounds out of range` in `handleDNSQuery`. Record the output.
 
 ## 2. Fix (lead-developer)
 
-- [ ] 2.1 `network/dns_forwarder.go`: D1 and D2, and correct the comments that say "keyed by query name". Verify: the
-  1.1 command passes, and `go test -race ./network -run 'TestDNSForwarder_' -count=1` passes.
-- [ ] 2.2 `design/graphs/NETWORK_GRAPH.md` section 5: the new helper, the key and the line numbers. Verify: every line
-  number in section 5 matches the source.
+- [ ] 2.1 `network/dns_forwarder.go` and `network/dns.go`: D1 and D2, and correct the comments that say "keyed by query name". Verify: the
+  1.1 and 1.2 commands pass, and `go test -race ./network -run 'TestDNSForwarder_|TestDNSServer' -count=1` passes.
+- [ ] 2.2 `design/graphs/NETWORK_GRAPH.md` sections 4 and 5: the new helper, the key and the line numbers. Verify: every
+  line number in both sections matches the source.
 - [ ] 2.3 `gofmt -l`, `golangci-lint run ./network/...` and `go test ./... -short -count=1` are clean.
 
 ## 3. Verification (main session)
 
 - [ ] 3.1 Rerun 1.1 on the base commit and on the fix, read the code against each requirement, look for missed
   reachable cases, and record the findings.
-- [ ] 3.2 Live check on cca-iso: record the old binary's checksum and keep a copy; install the fixed `cca` and restart
-  the agent, one node at a time, away from the nodes' upgrade timers. Verify: 16/16 instances run; in the worker and
+- [ ] 3.2 Live check on cca-iso: record the old binary's checksum and keep a copy; install the fixed `cca`, restart
+  `cca server` on the control node and then the agents, one node at a time, away from the nodes' upgrade timers. Verify: 16/16 instances run; in the worker and
   scheduler containers, ten lookups each of `metadata-db` and `redis` for A and AAAA together take under 1 s each and
-  return the VIP; one DAG run records the new slot time per task (about 133 s before).
+  return the VIP; one DAG run records the new slot time per task (about 133 s before). Then send one
+  cut-off query to the control plane's DNS port and one through a node's forwarder: `cca server` keeps the same process
+  ID and still answers.
 
 ## 4. Reviews and closing
 

@@ -1,7 +1,11 @@
 # Proposal
 
-Milestone **M342 — Name Lookups in Containers Stall for Seconds** (product bug, milestones.md Phase 342). Position in
-the queue: ahead of the rest of M341 (user decision 2026-12-23: "Fix it").
+Two DNS product bugs, one change (milestones.md Phases 342 and 343):
+- **M342 — Name Lookups in Containers Stall for Seconds**
+- **M343 — A Cut-Off DNS Query Crashes the Server**
+
+Position in the queue: ahead of the rest of M341 (user decision 2026-12-23: "Fix it"). M343 joined on 2026-12-23 (user:
+"Plan everything in milestone or milestones"): both bugs are in how a DNS question is read.
 
 ## Why
 
@@ -18,12 +22,19 @@ reply. The resolver discards the mismatch and waits for its timeout.
 It blocks M341: Airflow tasks hold their slots for about 133 s at about 8% of one CPU, so the worker sizing runs are
 not representative.
 
+**M343.** A DNS query that ends right after the name crashes `cca server`: `handleDNSQuery` slices four bytes past the
+end of the packet (network/dns.go:150), and nothing recovers the panic. One 27-byte UDP packet is enough and no login
+is needed. Anything that reaches UDP 15353 on the control plane can send it; by code reading, so can any container,
+because the node's forwarder passes the query on. Reproduced on 2026-12-23 in a local test against the real
+`DNSServer`.
+
 ## What Changes
 
 - The forwarder's cache tells queries apart by name, record type and class. A cached reply answers only the same
   question.
 - A query that ends before its type and class is dropped, because it has no complete question to answer or cache.
   Today it is passed to the upstream server.
+- The control plane DNS server ignores such a query too, instead of crashing.
 - Unchanged: which upstream a name goes to, the 30 s maximum cache time, the 1000-entry limit, and that replies
   without an answer record are not cached.
 
@@ -35,13 +46,13 @@ None.
 
 ### Modified Capabilities
 
-- `service-discovery`: two new requirements, that a node's DNS answer always matches the record type asked for, and
-  that an incomplete query is ignored.
+- `service-discovery`: three new requirements: a node's DNS answer always matches the record type asked for, and an
+  incomplete query is ignored, by a node and by the control plane.
 
 ## Impact
 
-- Code: `network/dns_forwarder.go` and its tests; `design/graphs/NETWORK_GRAPH.md` section 5.
-- No store key, API, CLI flag or configuration changes. Agents need the new binary and a restart; the server does not.
+- Code: `network/dns_forwarder.go`, `network/dns.go` and their tests; `design/graphs/NETWORK_GRAPH.md` sections 4 and 5.
+- No store key, API, CLI flag or configuration changes. Agents (M342) and the server (M343) need the new binary and a restart.
 - AAAA queries for `*.cca.local` now reach the control plane each time, since empty replies are not cached (design.md,
   Risks).
 
@@ -49,8 +60,7 @@ None.
 
 - Caching empty or negative replies.
 - IPv6 addresses for services.
-- The control plane DNS server (`network/dns.go`), including its crash on a truncated query, found while writing this
-  proposal. That is a separate bug, waiting for the user's decision.
+- Rate limits or authentication for DNS queries.
 - The rest of M341 (repeating 2.3 and 2.4), and re-measuring M336's startup times.
 
 ## Proven done by

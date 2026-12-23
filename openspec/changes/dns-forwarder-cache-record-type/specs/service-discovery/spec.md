@@ -47,3 +47,15 @@ and SHALL keep serving other queries.
 - **WHEN** a client sends a query for `web.cca.local` that ends right after the name, and then a complete A query
 - **THEN** the first gets no reply and does not reach the upstream server, and the second is answered normally
 - Test: `network/TestDNSForwarder_IgnoresIncompleteQuestion`
+
+### Requirement: The control plane DNS server survives an incomplete query
+The control plane's DNS server SHALL ignore a query that ends before its record type and class, and SHALL keep
+running and answering other queries.
+
+#### Scenario: Cut-off query does not stop the server
+- **GIVEN** a running control plane DNS server and a service `web` with a VIP
+- **WHEN** a client sends queries for `web.cca.local` cut off at every length from the header to one byte short of
+  complete, and then a complete A query
+- **THEN** none of the cut-off queries gets a reply, the server is still running, and the complete query is answered
+  with the VIP
+- Test: `network/TestDNSServerIgnoresIncompleteQuestion`

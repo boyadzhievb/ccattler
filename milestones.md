@@ -72,7 +72,10 @@ run out of memory under DAG load) was filed the same day from M336's task 2.5 me
 2026-12-20: "task 2.5 must wait until M341 is fixed and verified"); M336's independent work (budget guard, startup
 configuration checks, documentation) continues meanwhile. M337 stays separate from M341. **M342 goes before the rest of
 M341** (user decision 2026-12-23: "Fix it"): DNS lookups in containers stall for seconds, which distorts M341's
-measurements.
+measurements. **M343 ships in the same change as M342** (filed 2026-12-23, user: "Plan everything in milestone or
+milestones"; the bundling was proposed by the main session). M344 and M345 were filed the same day from an external
+user's feedback, and M264 was extended. Order proposed by the main session, to be confirmed by the user: M344 right
+after M342 and M343, because it affects every new user; M264 after M344; M345's priority is not set.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -217,6 +220,9 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M340 — Per-Ordinal Volume Records Are Never Deleted | 340 | Product bug (found 2026-12-20 while verifying M336): the per-ordinal volume records generated for a stateful service stayed in the store after the service or its `stateful` keyword was removed. They are now deleted with it. | 0S | open, no checklist items |
 | M341 — Airflow Workers Run Out of Memory Under DAG Load | 341 | Testbed workload bug (found 2026-12-20 in M336's worker measurement, task 2.5): with four concurrent tasks, each Airflow worker in the test workload hit its 1536Mi memory limit and the kernel killed task processes, so most DAG work failed. The workers' memory and concurrency now fit real DAG activity without out-of-memory kills, and the workload still fits the deploy cluster. Goes before M336's remaining worker measurements (task 2.5). | 0S | approved 2026-12-20, in implementation |
 | M342 — Name Lookups in Containers Stall for Seconds | 342 | Product bug (found 2026-12-22 in M341's sizing runs): each node's DNS forwarder cached replies by name and ignored the record type, so a container asking for a name's IPv4 and IPv6 address together got a wrong reply for one of them and waited 5 to 15 seconds. A cached reply now answers only the same name and record type. | 0S | OpenSpec change open, proposal in review |
+| M343 — A Cut-Off DNS Query Crashes the Server | 343 | Bug fix (found 2026-12-23 while proposing M342): a DNS query that ended right after the name crashed `cca server`, and anyone who could reach its DNS port could send one without logging in. Such a query is now ignored. | 0S | in M342's OpenSpec change, proposal in review |
+| M344 — The First Commands We Recommend Fail | 344 | Bug fix (external user feedback, 2026-12-23): `cca demo` and `cca apply --simulate` ended with no instance running, the README quick start used files the installer does not ship, and the documented production install ran the Vagrant demo instead. The demo and the simulation now wait until the instances run, the documented commands are corrected, and a test runs them. | 0S | open, no OpenSpec change yet |
+| M345 — Delete Services and Gates | 345 | Feature (external user request, 2026-12-23): a service or a gate can be deleted with one command, which shows what it removes; until now it could only be scaled to 0. | 1 | open, no OpenSpec change yet |
 
 ### Future (unscheduled)
 
@@ -1204,6 +1210,17 @@ Found testing v1.95.0-beta on 192.168.100.99 (2026-11-23).
     places nothing. To check; if it is a bug, its own milestone.
 
 Wanted: one path in order (prepare → install → control plane → workers → CLI without sudo → upgrade), with Vagrant, Lima, Ansible and build from source after it; an "Upgrade" section (binary, then restart server before agents, check `cca status`; mention the BREAKING notes in the changelog); `install.sh` says to restart the services when it finds them running; the example version kept current (or written as a placeholder). Tested on a fresh control-plane VM plus a fresh worker VM, following the page literally.
+
+**Extended 2026-12-23** after an external user's feedback ("very confusing", "I would add more examples/use-cases that
+are easy to deploy and play with", "feels just like a k8s with a different syntax"). Their working setup used
+`cca init` → `setup.sh` → start the services, the path this milestone puts first.
+- [ ] Gates work on a cluster set up by hand: `setup.sh` writes an agent unit without `--proxy`, and the guide has no
+  step for it (the user's Ansible role edits the unit). Decide with the user: a `cca init` flag or a documented step.
+- [ ] Four or five small examples, each with its command, expected output and clean-up, run on a real cluster before
+  release. The first: three nginx instances behind a gate, opened from another machine. Clean-up needs M345; until then
+  `cca scale <service> 0`.
+- [ ] Getting Started shows early what CCattler does differently from Kubernetes, with something the reader can run.
+- [ ] A simulated run, a run without a cluster and a real cluster are separate paths, so a reader follows only one.
 
 ### M268 — Docs State What Is Done
 
@@ -2444,6 +2461,64 @@ Found on 2026-12-22 on cca-iso during M341's sizing runs (task 2.4).
 
 User decision 2026-12-23: "Fix it", in answer to filing it ahead of the rest of M341. The checklist is the change's
 `tasks.md`.
+
+### M343 — A Cut-Off DNS Query Crashes the Server
+
+**Tier:** 0S · **Status:** proposal in review with M342 · **Change:** [dns-forwarder-cache-record-type](openspec/changes/dns-forwarder-cache-record-type/)
+
+#### Phase 343 — A Cut-Off DNS Query Crashes the Server (M343, product bug, security)
+
+Found on 2026-12-23 by reading `handleDNSQuery` for M342, reproduced in a local test against the real `DNSServer`.
+- **Seen:** a query that ends right after the name makes the server slice past the packet (network/dns.go:150). The
+  panic is not recovered, so the whole `cca server` process ends. It needs no login, only access to UDP 15353; by code
+  reading, containers reach it through their node's DNS forwarder.
+- **Wanted:** the server and the forwarder ignore an incomplete query and keep running.
+
+The checklist is the change's `tasks.md`.
+
+### M344 — The First Commands We Recommend Fail
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet
+
+#### Phase 344 — The First Commands We Recommend Fail (M344, bug)
+
+An external user reported on 2026-12-23 that the getting started steps "kept failing" and the documentation is "very
+confusing". They did not say which steps. Checked the same day on d22cee5b (no Go code change since v1.121.0-beta):
+- [ ] **`cca demo` ends with 0 of 3 instances running**, 4 of 4 runs. It prints its only status after 1 s
+  (`runInitialSettleTime`, cmd/cca/command_run.go), but the scheduler waits 10 s before the first placement (since
+  M135). It also ends with `ERROR ... context canceled` lines. Wanted: wait, with a limit, until the instances run; fail
+  clearly if they do not; no error lines on a normal end.
+- [ ] **`cca apply --simulate` ends the same way.** This answers M264's open question about the simulate output.
+- [ ] **README quick start:** `cca run examples/basic.cca` names a file `install.sh` does not install; the file holds a
+  container image, which `cca run` refuses; the table calls `cca apply` a simulator, but it needs a cluster; the
+  multi-node commands leave out etcd and `setup.sh`.
+- [ ] **`DEMO_MODE=inventory curl ... | bash`** (website/installation.md twice, website/operations/upgrading.md once)
+  sets the variable for `curl`, not `bash`, so the script runs in its default Vagrant mode.
+- [ ] **A test runs the documented first commands** (README and getting-started) from an empty directory with only the
+  `cca` binary, and checks their result, so they cannot break again unnoticed.
+
+Out of scope: short image names (M252), the page order and examples (M264). To be proposed as an OpenSpec change.
+
+### M345 — Delete Services and Gates
+
+**Tier:** 1 · **Status:** open, no OpenSpec change yet
+
+#### Phase 345 — Delete Services and Gates (M345, feature)
+
+Requested by an external user on 2026-12-23. There is no command or API for it, and `cca apply` of a file without the
+service or gate leaves it running. The closest today is `cca scale <service> 0`. M206 plans removal on apply; this is
+the direct command, and M206 should reuse its delete path.
+- [ ] Design with the user first, compared with `kubectl delete`, `nomad job stop` and `docker service rm`:
+  - what happens to the volumes and their data (proposal: kept unless asked for);
+  - a gate, network rule or service reference that points to a deleted service: refuse, or delete and report;
+  - confirmation and a preview of what will be removed;
+  - which capability it needs, and tenant scope.
+- [ ] `cca delete service <name>` and `cca delete gate <name>` with their API. Instances stop within their grace period,
+  and every fact of the deleted service or gate is removed by the component that owns it.
+- [ ] Unknown names, a repeated delete, and a delete during a rollout or drain have defined, tested results.
+- [ ] Checked on a real cluster: VIP, DNS name, gate and containers are gone, and the same name can be applied again.
+
+To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 
