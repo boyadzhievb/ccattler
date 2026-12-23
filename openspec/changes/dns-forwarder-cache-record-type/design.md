@@ -57,4 +57,12 @@ back restores the old behaviour.
 
 ## Decisions recorded during apply
 
-None yet.
+- **2026-12-23, user: approval and deployment order.** "I approve implementing M342 and M343 now, including deployment
+  to `cca-iso`." The sequence on cca-iso, also from the user: preserve the current binary and configuration for
+  rollback; install and restart the server; verify server health and DNS behaviour before going on; restart each agent
+  individually, checking reconnection and health before the next; run the DNS regression tests, including incomplete
+  queries and record-type variations; verify ordinary workloads and service discovery. The deploy cluster is not used
+  for this validation.
+- **2026-12-23, user: no publishing.** No push until the tests pass, the cca-iso verification passes, the
+  security-sensitive changes are reviewed, and the release and disclosure sequence is agreed. Passing on cca-iso is the
+  gate to resume M341, not an approval to publish.

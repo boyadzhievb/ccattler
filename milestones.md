@@ -74,8 +74,12 @@ configuration checks, documentation) continues meanwhile. M337 stays separate fr
 M341** (user decision 2026-12-23: "Fix it"): DNS lookups in containers stall for seconds, which distorts M341's
 measurements. **M343 ships in the same change as M342** (filed 2026-12-23, user: "Plan everything in milestone or
 milestones"; the bundling was proposed by the main session). M344 and M345 were filed the same day from an external
-user's feedback, and M264 was extended. Order proposed by the main session, to be confirmed by the user: M344 right
-after M342 and M343, because it affects every new user; M264 after M344; M345's priority is not set.
+user's feedback, and M264 was extended. **Order (user decision 2026-12-23): M342 + M343, then M341 resumes immediately
+after their isolated verification on cca-iso, then M344, then M264, then M345** ("immediately after M264 so the examples
+can demonstrate cleanup"; its design decision stays separate from its implementation approval). **Nothing is pushed
+or published** until both fixes pass their required tests, the isolated-cluster verification passes, the
+security-sensitive changes are reviewed, and the release and disclosure sequence is agreed with the user; passing on
+cca-iso resumes M341 but does not approve publishing (same decision).
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -219,8 +223,8 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M339 — Restarting a Stateful Instance Keeps Its Old Container | 339 | Product bug (found 2026-12-20 while verifying M336): `cca restart` and `cca rollout restart` of a stateful instance on an unchanged image left its old container running, because the instance controller re-created the ordinal before the agent saw it stopped and the agent adopted the running container. A restarted stateful instance now gets a new container while keeping its instance ID, its volume and its data, and becomes ready again. | 0S | open, no checklist items |
 | M340 — Per-Ordinal Volume Records Are Never Deleted | 340 | Product bug (found 2026-12-20 while verifying M336): the per-ordinal volume records generated for a stateful service stayed in the store after the service or its `stateful` keyword was removed. They are now deleted with it. | 0S | open, no checklist items |
 | M341 — Airflow Workers Run Out of Memory Under DAG Load | 341 | Testbed workload bug (found 2026-12-20 in M336's worker measurement, task 2.5): with four concurrent tasks, each Airflow worker in the test workload hit its 1536Mi memory limit and the kernel killed task processes, so most DAG work failed. The workers' memory and concurrency now fit real DAG activity without out-of-memory kills, and the workload still fits the deploy cluster. Goes before M336's remaining worker measurements (task 2.5). | 0S | approved 2026-12-20, in implementation |
-| M342 — Name Lookups in Containers Stall for Seconds | 342 | Product bug (found 2026-12-22 in M341's sizing runs): each node's DNS forwarder cached replies by name and ignored the record type, so a container asking for a name's IPv4 and IPv6 address together got a wrong reply for one of them and waited 5 to 15 seconds. A cached reply now answers only the same name and record type. | 0S | OpenSpec change open, proposal in review |
-| M343 — A Cut-Off DNS Query Crashes the Server | 343 | Bug fix (found 2026-12-23 while proposing M342): a DNS query that ended right after the name crashed `cca server`, and anyone who could reach its DNS port could send one without logging in. Such a query is now ignored. | 0S | in M342's OpenSpec change, proposal in review |
+| M342 — Name Lookups in Containers Stall for Seconds | 342 | Product bug (found 2026-12-22 in M341's sizing runs): each node's DNS forwarder cached replies by name and ignored the record type, so a container asking for a name's IPv4 and IPv6 address together got a wrong reply for one of them and waited 5 to 15 seconds. A cached reply now answers only the same name and record type. | 0S | approved 2026-12-23, in implementation |
+| M343 — A Cut-Off DNS Query Crashes the Server | 343 | Bug fix (found 2026-12-23 while proposing M342): a DNS query that ended right after the name crashed `cca server`, and anyone who could reach its DNS port could send one without logging in. Such a query is now ignored. | 0S | approved 2026-12-23, in M342's OpenSpec change |
 | M344 — The First Commands We Recommend Fail | 344 | Bug fix (external user feedback, 2026-12-23): `cca demo` and `cca apply --simulate` ended with no instance running, the README quick start used files the installer does not ship, and the documented production install ran the Vagrant demo instead. The demo and the simulation now wait until the instances run, the documented commands are corrected, and a test runs them. | 0S | open, no OpenSpec change yet |
 | M345 — Delete Services and Gates | 345 | Feature (external user request, 2026-12-23): a service or a gate can be deleted with one command, which shows what it removes; until now it could only be scaled to 0. | 1 | open, no OpenSpec change yet |
 
@@ -2449,7 +2453,7 @@ Observation, not a milestone (user decision 2026-12-20): in the same 2.5 run the
 
 ### M342 — Name Lookups in Containers Stall for Seconds
 
-**Tier:** 0S · **Status:** proposal in review, not approved for implementation · **Change:** [dns-forwarder-cache-record-type](openspec/changes/dns-forwarder-cache-record-type/)
+**Tier:** 0S · **Status:** approved 2026-12-23, in implementation · **Change:** [dns-forwarder-cache-record-type](openspec/changes/dns-forwarder-cache-record-type/)
 
 #### Phase 342 — Name Lookups in Containers Stall for Seconds (M342, product bug)
 
@@ -2464,7 +2468,7 @@ User decision 2026-12-23: "Fix it", in answer to filing it ahead of the rest of 
 
 ### M343 — A Cut-Off DNS Query Crashes the Server
 
-**Tier:** 0S · **Status:** proposal in review with M342 · **Change:** [dns-forwarder-cache-record-type](openspec/changes/dns-forwarder-cache-record-type/)
+**Tier:** 0S · **Status:** approved 2026-12-23 with M342, in implementation · **Change:** [dns-forwarder-cache-record-type](openspec/changes/dns-forwarder-cache-record-type/)
 
 #### Phase 343 — A Cut-Off DNS Query Crashes the Server (M343, product bug, security)
 
