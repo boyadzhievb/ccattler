@@ -149,7 +149,23 @@ and 4; the user pushes and dispatches the Deploy Testbed run. Each ticked task r
     (`TestE2EWorkloadStartupWindow...`, `TestE2EDefaultWorkloadsFit...`). Not changed: the number of waiting queries is
     unlimited, as before; a client that puts a random option in every query (`dig` by default) is never answered from the
     cache.
-- [ ] 5.4 (main session) Agents on cca-iso, one node at a time, rollback copy first; the 3.2 checks repeated, plus an
+- [x] 5.4 (main session) Agents on cca-iso, one node at a time, rollback copy first; the 3.2 checks repeated, plus an
   external name and a reply over 512 bytes from inside a container. The server binary changes only with the agents' and
   its restart is not needed for M346.
-- [ ] 5.5 (main session) Review round 2 (the last one): `code-reviewer` with patterns, and `security-audit`.
+  - 2026-12-23 17:53-17:56, build of e487ebed (sha256 df87ce24...), rollback copies in `/root/m346-rollback`, output in
+    `~/ccattler-handoff/m346/`. Order: worker-2, worker-1, ctrl; each alive with 16/16 ready before the next. `cca server`
+    was not restarted and kept its process ID. All DNS probes pass on the three forwarders; service lookups take at most
+    0.009 s in the scheduler and both workers.
+  - `google.com` TXT from inside the three containers: before, 512 bytes without a cut mark for every client; after, 1029
+    bytes with EDNS, and without EDNS the upstream's own cut reply with its mark (TC), as the upstream sent it.
+  - Not caused by this change: the webserver was replaced after five failed liveness probes (M347), and the scheduler
+    then moved one `whoami` instance to make room. Each agent's one ERROR line is the old process stopping.
+  - Noted: the forwarder listens on UDP only. A client without EDNS that gets a cut reply cannot ask again over TCP. It
+    was so before this change; no milestone filed.
+- [x] 5.5 (main session) Review round 2 (the last one): `code-reviewer` with patterns, and `security-audit`.
+  - 2026-12-23, on e487ebed, the last round. `code-reviewer`: correctness and patterns (Anti-pattern.md, GoF, data
+    structures and algorithms) approved, no finding; 72,000 lookups with wrong packets mixed in, none wrong or lost.
+    Codex not run (unreleased security fix). `security-audit`: approved, the three M346 problems are closed (480,000 bad
+    packets, 6 million parser cases) and the diff adds no finding.
+  - `security-audit` also reported two problems older than this change, reproduced by the main session. Not fixed here;
+    waiting for the user's decision. Their details are kept outside the repository until they are fixed.
