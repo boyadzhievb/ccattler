@@ -82,6 +82,7 @@ security-sensitive changes are reviewed, and the release and disclosure sequence
 cca-iso resumes M341 but does not approve publishing (same decision). The user pushed the commits up to a2985074 later
 that day. **M346 joins M342 + M343 and goes before the rest of M341** (filed 2026-12-23, user decision: "Go"). M347
 (a restarted container gets no startup time) was filed the same day; its priority is not set yet.
+M349 (checked source addresses for container DNS traffic) was filed on 2026-12-24; its priority is not set yet either.
 **Order (user decision 2026-12-23): M341's 45-minute worker load, then M348's implementation and isolated deployment, then
 M341 resumes.** No push or publishing until M348 passed its tests, the isolated verification and the security review, and
 the disclosure sequence is agreed.
@@ -235,6 +236,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M346 — Node DNS Trusts Any Upstream Reply | 346 | Security fix (found 2026-12-23 in the review of M342 and M343): each node's DNS forwarder relayed and cached a reply without checking that it belonged to the query, crashed on a reply shorter than two bytes, and cut replies at 512 bytes. It now accepts only the reply to its own query and passes large replies on whole. | 0S | approved 2026-12-23, in M342's OpenSpec change |
 | M347 — A Restarted Container Gets No Startup Time | 347 | Product bug (found 2026-12-23 while deploying M342): after an agent restart restarted a container, its startup probe still counted as passed, so a slow application was stopped by its liveness probe and replaced. A restarted container now gets its full startup time again. | 0S | open, no OpenSpec change yet, priority not set |
 | M348 — DNS Hardening, Second Part | 348 | Security fix (found 2026-12-23 in M346's review): two further improvements to the DNS service on the nodes and in `cca server`. The text for the changelog is written when the fixes are ready. | 0S | approved 2026-12-23, starts after M341's 45-minute load |
+| M349 — Checked Source Addresses for Container DNS Traffic | 349 | Security hardening (filed 2026-12-24): a node checks that a DNS query from a container carries that container's own address, so that lookups are counted for the client that really sent them. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -2572,6 +2574,31 @@ content until the fixes are ready. The OpenSpec change is added together with th
 - [ ] All DNS regression tests, including record types and incomplete or cut messages.
 - [ ] cca-iso: rollback copies, `cca server` first, then the agents one at a time; workloads and service discovery.
 - [ ] Security review, and the release and disclosure sequence agreed with the user before any push.
+
+### M349 — Checked Source Addresses for Container DNS Traffic
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user
+
+#### Phase 349 — Checked Source Addresses for Container DNS Traffic (M349, security)
+
+Filed on 2026-12-24 (user decision) after M348's last review round. The node's DNS service knows a client only by the
+source address of its packets, and nothing on the node checks that a container uses its own. Lookups are therefore not
+reliably attributed, and the isolation between clients is only as good as that address.
+
+Two different protections, both needed:
+- **The per-client lookup limit (M348)** bounds how many lookups one *address* may have waiting. It trusts the address.
+- **Source-address validation (this milestone)** makes sure that an address stands for one container.
+
+M348's total for external lookups contains the work of a node; it does not share it fairly between clients.
+- [ ] Decide with the user: where the check sits (per container interface, for each data plane), whether it covers DNS only
+  or all traffic of a container, and what a container may send at all.
+- [ ] Regression test: one client cannot claim another client's address; its packet does not reach the DNS service.
+- [ ] Regression test: one client that asks as much as it can cannot use up another client's lookup capacity.
+- [ ] Containers on the host network and traffic from the node itself keep working; the rules survive an agent restart and
+  are removed with the container.
+- [ ] Checked on cca-iso with nftables; the iptables and eBPF data planes are covered or named as open.
+
+To be proposed as an OpenSpec change. Details that do not belong in public content are kept outside the repository.
 
 ## Unscheduled work
 
