@@ -245,3 +245,13 @@ workers one at a time. That rollout is exactly the case the guard checks. Rollba
     count is removed. A retried task keeps only its last times, so the overlap can be too low, never too high.
   - The report adds, per worker, how long all its slots were busy. It is reported, not judged.
   - The order of the judgement, the 15 minutes and the DAG set are unchanged.
+- **Margin decision by a 45-minute load (2026-12-23, the user: "Approved on both"):** the current size (1344 MiB, two
+  tasks) is not changed during the test. "If there are no kills or failures and peak memory stays close to the observed
+  1213 MiB, accept the current size for this test workload, document the measured 11% margin, and correct the sizing
+  figures. This is an explicit acceptance of a smaller margin". If memory climbs materially above that peak or a task is
+  killed: one task per worker. No memory beyond the update budget. "If the two-task concurrency period is again too short
+  to exercise the workload meaningfully, call the result inconclusive rather than treating it as a pass."
+  - Limits set by the main session before the run started, reported to the user: "close" is a peak of at most 1274 MiB
+    (5 % above 1213) on each worker; "meaningful" is at least 5 minutes in total, per worker, with both slots holding a
+    task process (`airflow task supervisor`, counted every 2 s, so the task's startup counts too). Airflow's own task
+    times are reported next to it.

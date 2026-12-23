@@ -390,6 +390,9 @@ Rules:
     for 1472 MiB. The largest size that leaves memory for a worker rollout is 1379 MiB. The memory test still uses 322
     and passes; it must not be cited as proof of the margin until this is decided.
 
+- [ ] 4.4 (main session) The 45-minute load on cca-iso at 1344Mi / 2, judged by the user's rule (design.md, last recorded
+  decision). Report per worker: peak memory, OOM kills, failures, how long two tasks ran at once, CPU throttling.
+
 ## 5. Closing (after M336's task 2.5 rerun and M339, per D5)
 
 - [ ] 5.1 Lint and the full unit tests: `gofmt -l .`, `golangci-lint run ./...`, `go test ./... -count=1`. Record the
