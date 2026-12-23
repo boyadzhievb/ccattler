@@ -70,7 +70,9 @@ cleanup bug ("do not make it a prerequisite for M336 closure"); its priority is 
 run out of memory under DAG load) was filed the same day from M336's task 2.5 measurement (user decision 2026-12-20:
 "yes, file the worker memory milestone"). **M341 goes before M336's remaining worker measurements** (user decision
 2026-12-20: "task 2.5 must wait until M341 is fixed and verified"); M336's independent work (budget guard, startup
-configuration checks, documentation) continues meanwhile. M337 stays separate from M341.
+configuration checks, documentation) continues meanwhile. M337 stays separate from M341. **M342 goes before the rest of
+M341** (user decision 2026-12-23: "Fix it"): DNS lookups in containers stall for seconds, which distorts M341's
+measurements.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -214,6 +216,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M339 — Restarting a Stateful Instance Keeps Its Old Container | 339 | Product bug (found 2026-12-20 while verifying M336): `cca restart` and `cca rollout restart` of a stateful instance on an unchanged image left its old container running, because the instance controller re-created the ordinal before the agent saw it stopped and the agent adopted the running container. A restarted stateful instance now gets a new container while keeping its instance ID, its volume and its data, and becomes ready again. | 0S | open, no checklist items |
 | M340 — Per-Ordinal Volume Records Are Never Deleted | 340 | Product bug (found 2026-12-20 while verifying M336): the per-ordinal volume records generated for a stateful service stayed in the store after the service or its `stateful` keyword was removed. They are now deleted with it. | 0S | open, no checklist items |
 | M341 — Airflow Workers Run Out of Memory Under DAG Load | 341 | Testbed workload bug (found 2026-12-20 in M336's worker measurement, task 2.5): with four concurrent tasks, each Airflow worker in the test workload hit its 1536Mi memory limit and the kernel killed task processes, so most DAG work failed. The workers' memory and concurrency now fit real DAG activity without out-of-memory kills, and the workload still fits the deploy cluster. Goes before M336's remaining worker measurements (task 2.5). | 0S | approved 2026-12-20, in implementation |
+| M342 — Name Lookups in Containers Stall for Seconds | 342 | Product bug (found 2026-12-22 in M341's sizing runs): each node's DNS forwarder cached replies by name and ignored the record type, so a container asking for a name's IPv4 and IPv6 address together got a wrong reply for one of them and waited 5 to 15 seconds. A cached reply now answers only the same name and record type. | 0S | OpenSpec change open, proposal in review |
 
 ### Future (unscheduled)
 
@@ -2426,6 +2429,21 @@ approved 2026-12-20 ("approved, record the webserver memory as an observation"),
 
 Observation, not a milestone (user decision 2026-12-20): in the same 2.5 run the webserver reached its 1024Mi limit
 (`memory.peak` = `memory.max`) with no OOM kill and no restart. Recorded only; not filed, not in M341's scope.
+
+### M342 — Name Lookups in Containers Stall for Seconds
+
+**Tier:** 0S · **Status:** proposal in review, not approved for implementation · **Change:** [dns-forwarder-cache-record-type](openspec/changes/dns-forwarder-cache-record-type/)
+
+#### Phase 342 — Name Lookups in Containers Stall for Seconds (M342, product bug)
+
+Found on 2026-12-22 on cca-iso during M341's sizing runs (task 2.4).
+- **Seen:** the node's DNS forwarder caches replies by name and ignores the record type
+  (`handleForwardedQuery`, network/dns_forwarder.go; since M146). An IPv6 query gets the cached IPv4 reply, and the
+  resolver waits 5–15 s for its timeout. Evidence: M341's tasks.md 2.4.
+- **Wanted:** a cached reply answers only the same name, record type and class.
+
+User decision 2026-12-23: "Fix it", in answer to filing it ahead of the rest of M341. The checklist is the change's
+`tasks.md`.
 
 ## Unscheduled work
 
