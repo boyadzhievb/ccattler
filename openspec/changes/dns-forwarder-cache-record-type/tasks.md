@@ -94,6 +94,20 @@ and 4; the user pushes and dispatches the Deploy Testbed run. Each ticked task r
 
 - [ ] 4.1 `code-reviewer` and `security-audit` on the diff (network-facing), at most two rounds, stopping after each
   for the user. Findings recorded as fixed or rejected with a reason.
-- [ ] 4.2 Patterns review against design/Anti-pattern.md and its references, including data structures and algorithms.
+  - Round 1 (2026-12-23, on 7e92290f). `code-reviewer`: approve, no Critical/High/Medium. Codex was not run on purpose:
+    the diff shows an unpublished crash and must not leave this machine. `security-audit`: no finding introduced by the
+    diff, both requirements hold (about 4 million packets, no panic on any query). It reported three problems that
+    existed before, all in `network/dns_forwarder.go`; the main session reproduced each in a local test:
+    - S1 (Medium): an upstream reply shorter than 2 bytes panics the agent (`patchedResponse[0:2]`).
+    - S2 (reported High): an upstream reply is relayed and cached for up to 30 s without checking its transaction ID or
+      question. Containers have CAP_NET_RAW and rp_filter is off or loose on cca-iso, so a forged reply is conceivable;
+      forging one on a cluster was not tried.
+    - S3 (Medium): a reply is cut at 512 bytes without the TC flag, and a reply to an EDNS query is cached for clients
+      without EDNS, so a name with a large reply can fail on the node for up to 30 s.
+    Out of this change's approved scope: waiting for the user's decision. No code changed.
+- [x] 4.2 Patterns review against design/Anti-pattern.md and its references, including data structures and algorithms.
+  - 2026-12-23, `code-reviewer` on 7e92290f: approve. Checked against design/Anti-pattern.md, GoF patterns, and the data
+    structures and algorithms checklist (struct map key O(1), linear parsing, bounded eviction). The linked reference
+    sites were not opened.
 - [ ] 4.3 Full Deploy Testbed run (`full run` in its job summary); it may be shared with M336 and M341. Record the run
   ID.
