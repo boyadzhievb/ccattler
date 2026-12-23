@@ -206,24 +206,32 @@ Rules:
       also at 1280. Margin at 1344: 1.23 x the measured peak, 1.20 x (B + 2T).
     - The scheduler rollout is short of memory (1536 MiB) with the committed files too, and stays so at c = 2.
   - The c = 3 run's check verdict was FAIL ("at most 2 tasks at once"). Airflow's own task times show 3 at once for
-    14 s, so the peak is used here. Finding V4 on the check: one count takes 11-18 s or more and a task now about 2 s, so
+    14 s, so the peak is used here. Finding V6 on the check: one count takes 11-18 s or more and a task now about 2 s, so
     the 5 s sampling misses overlaps.
-  - Limit of these runs (V5): the load was lighter than D2 assumes ("every slot stays busy"). Triggering one pass took
+  - Limit of these runs (V7): the load was lighter than D2 assumes ("every slot stays busy"). Triggering one pass took
     about 5 minutes, the backlog was often empty, and the worker ran no task for about half the time. A longer full
     overlap could peak higher. The verification run (4.3) needs a check that keeps the slots busy.
   - Restore checked 15:51: `cca diff` 0 changes, 16/16 running, two workers at 1536Mi / 4.
-- [ ] 2.5 The user approves the worker memory and concurrency from the 2.4 table. Record the date and the user's
+- [x] 2.5 The user approves the worker memory and concurrency from the 2.4 table. Record the date and the user's
   words. If no c ≥ 2 fits, stop here with the table (D2).
+  - 2026-12-23: no c >= 2 fitted the rule. The user answered "Go" to: "do you approve concurrency 2 at 1344 MiB with the
+    smaller margin, fixing the load check, and then applying that size to the two Airflow workers on cca-iso for a
+    15-minute test?" Recorded in design.md. An OOM kill in that test goes back to the user before any size change.
 
 ## 3. The corrected workload and the check (lead-developer; 3.2 right after group 1, 3.1 and 3.3 after 2.5)
 
-- [ ] 3.1 `test/e2e/workloads/airflow.cca`: the worker's approved memory and `AIRFLOW__CELERY__WORKER_CONCURRENCY`,
+- [x] 3.1 `test/e2e/workloads/airflow.cca`: the worker's approved memory and `AIRFLOW__CELERY__WORKER_CONCURRENCY`,
   with a comment naming M341 and the sizing runs. Set the measured B and T in the D3 test, with comments as the spec
   requires.
   Verify: `go test ./integration/ -run 'AirflowWorkerMemory|NodeMemoryShortfall|DefaultWorkloadsFit' -count=1 -v`.
   The memory test passes, the guard's steady state places every instance, `[rollout of "worker"]` names no node short
   of memory (its CPU shortfall stays, for M336 task 3.7; design.md "Recorded decisions"), and no rollout case reports
   a violation missing from the base list (1.2).
+  - Evidence (lead-developer, 2026-12-23, not committed): test constants B 478, T 322, headroom 1.19, rounding 64 MiB
+    (m(2) = 1344) recorded red on the committed 1536Mi / 4 ("below the 2112 MiB required", `m341-35/red-memory.txt`),
+    then the worker set to 1344Mi / 2: the memory tests pass. The guard stays red with the same 19 violations (same
+    cases, instances and nodes) as before the change; the worker rollout is now short of CPU only on
+    cca-deploy-worker-1 (1414 MiB free for 1344). `golangci-lint run ./integration/...` 0 issues, `gofmt` clean.
 - [x] 3.2 `test/e2e/airflow_dag_load.sh` (D1): modes, sampling, judgement, cleanup, trap, `timeout` on every
   `cca exec`. Verify: the self-test from 1.3 passes, and `bash -n` and `shellcheck` are clean. Runs right after
   group 1, before group 2 (user decision 2026-12-20, design.md "Recorded decisions").
@@ -270,6 +278,17 @@ Rules:
     "no cgroup samples for worker-aaa"). Green: 44 cases, "all passed" (`m341-v4/green.txt`; two nodes, one node, a
     silent node). `bash -n`, `shellcheck -x` and `go test ./integration/ -run 'AirflowDagLoad|AirflowContention'
     -count=1` pass. The fix itself was not run against a cluster.
+- [x] 3.5 (lead-developer) The load check, V6 and V7 (design.md "Recorded decisions" 2026-12-23): the load driver in one
+  long-lived process, the overlap from Airflow's own task times. Verify: new self-test cases recorded failing first, then
+  passing; `bash -n` and `shellcheck -x` clean; the Go wrapper passes. The live proof is 4.3.
+  - Evidence (lead-developer, 2026-12-23, on a2985074, not committed, never run against a cluster): one driver
+    (`PY_LOAD_DRIVER`) polls every 2 s in slices (no new poll after 75 s, ends itself at 120 s; `cca exec` limit 180 s);
+    `load_pass_decision` is pure Python; `PY_TASK_TIMES` and `worker_task_overlap` replace the live count. `cca exec`
+    returns output only when the command ends, so each pass is also logged before its trigger to
+    `/tmp/<run ID base>.passes` in the scheduler container, which the check reads after a failed slice (unreadable:
+    expected count unknown). The first failed slice ends the load. The driver refuses to trigger a paused DAG. Red
+    first: 30 failures on the unchanged script (session scratchpad `m341-35/red.txt`). Green: 62 cases, "all passed";
+    `bash -n` and `shellcheck -x` clean; `TestE2EAirflowDagLoadJudgementReadsTheEvidence` passes.
 - [ ] 3.3 Documentation: `design/TESTING.md` (the hand-run check, how to run it, what it changes) and
   `design/graphs/CI_GRAPH.md` (the script and its self-test). Verify: `go test ./integration/ -run 'DocCrossCheck'
   -count=1` passes.
@@ -344,6 +363,12 @@ Rules:
     check could only fail. Missed in round 4 ("No finding"), and by a self-test with one node. Fixed by splitting only
     the workers placed on the fetched node. Verified: 44 self-test cases pass, 5 fail on 18134979, lint clean, Go
     wrapper ok, and the fixed functions replayed on the live evidence judge both workers.
+  - Round 6 (main session, 2026-12-23), after the 3.5 and 3.1 hand-back: no finding. Rerun myself: self-test 62 cases
+    pass, 30 failures with the old script; `bash -n`, `shellcheck -x`, `gofmt` and `golangci-lint` clean; the memory test
+    passes on 1344Mi / 2. The guard's violations are the known ones (scheduler rollout memory, webserver rollout CPU,
+    worker rollout); the worker rollout is short of CPU only on cca-deploy-worker-1. Read: pass logged before it is
+    triggered, first bad slice ends the load, driver ends itself below the `cca exec` limit, overlap ends before starts at
+    equal times. Not proven until 4.3: the driver against a real Airflow, and whether it keeps the slots busy.
 - [ ] 4.3 Verification run on cca-iso: apply the corrected `airflow.cca` (it rolls the workers one at a time: record
   that both new workers are placed). Then run the DAG-load check (15-minute load). Expected PASS: every run succeeds, 0 OOM
   kills on both workers, concurrency reached. Record the per-worker report and the host CPU.

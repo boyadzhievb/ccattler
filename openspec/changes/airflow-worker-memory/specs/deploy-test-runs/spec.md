@@ -33,10 +33,10 @@ workers SHALL be measured independently. Healthy worker containers alone SHALL N
 
 #### Scenario: The load does not reach the declared concurrency
 - **GIVEN** a DAG-load check on workers declaring concurrency N
-- **WHEN** neither sample shows a worker running N task instances at the same time
+- **WHEN** Airflow's recorded task start and end times never show N task instances overlapping on a worker
 - **THEN** the check reports the load as not valid for the declared concurrency and fails, rather than passing on a
   lighter load
-- Test: `test/e2e/airflow_dag_load_selftest.sh` (recorded samples whose maximum running tasks per worker stays below
+- Test: `test/e2e/airflow_dag_load_selftest.sh` (recorded task times whose largest overlap per worker stays below
   N)
 
 #### Scenario: The check leaves no workload behind
@@ -56,7 +56,7 @@ workers SHALL be measured independently. Healthy worker containers alone SHALL N
 
 ### Requirement: The Airflow worker's memory limit covers its declared concurrency with measured headroom
 The worker service in the test workload SHALL declare its Celery concurrency explicitly. Its memory limit SHALL be
-at least 1.25 times the working set measured for that concurrency: the worker's measured baseline plus one measured
+at least 1.19 times the working set measured for that concurrency: the worker's measured baseline plus one measured
 per-task amount for each concurrent task. The measured amounts are recorded testbed assumptions, never lowered to
 make a configuration pass. (M341.)
 
@@ -68,7 +68,7 @@ make a configuration pass. (M341.)
 
 #### Scenario: Concurrency is raised without memory
 - **GIVEN** the worker's declared concurrency and memory limit, and the measured baseline and per-task amounts
-- **WHEN** 1.25 × (baseline + concurrency × per-task) exceeds the memory limit
+- **WHEN** 1.19 × (baseline + concurrency × per-task) exceeds the memory limit
 - **THEN** the memory test fails, naming the service, its concurrency, its limit and the required memory
 - Test: `TestAirflowWorkerMemoryShortfallReportsRequiredMemory` (boundary: the exact required value passes, one MiB
   less fails)

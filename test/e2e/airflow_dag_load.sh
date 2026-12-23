@@ -8,16 +8,19 @@
 #   2. any worker cgroup oom_kill increase fails, even when every run succeeded
 #      (an Airflow retry does not hide a kill);
 #   3. every triggered DAG run ends in success, with no failed or upstream_failed task;
-#   4. each worker reached its declared Celery concurrency, else the load is not valid.
+#   4. each worker reached its declared Celery concurrency, judged from the task
+#      start and end times in Airflow's database, else the load is not valid.
 # Prints per worker: memory limit, peak memory, peak working set (memory.current
 # minus inactive file cache), OOM kills, average and peak CPU, throttled share of
-# CPU periods, most tasks running at once. Prints PASS or FAIL; non-zero exit on FAIL.
+# CPU periods, most tasks running at once, seconds with all slots busy (reported,
+# not judged). Prints PASS or FAIL; non-zero exit on FAIL.
 #
 # Modes: --single (one run per DAG, one after the other: shows which DAGs
 # succeed alone) or the time-boxed load (default, --load-minutes N, default 15):
-# one pass (one run of every DAG) at the start, another whenever the task backlog
-# (running tasks included) has fallen to the workers' total slots, until N
-# minutes have passed; then every triggered run is waited for.
+# one Python driver in the scheduler container, run in slices, triggers a pass
+# (one run of every DAG) at the start and another whenever fewer than twice the
+# total slots of tasks are scheduled, queued or running and fewer than 3 passes
+# are unfinished, until N minutes have passed; then every run is waited for.
 # Changes cluster state: unpauses and triggers the DAG set, then pauses it again.
 # The workload definition is never touched. Never run it from CI; run it by
 # hand on a test cluster (design/TESTING.md). Every `cca exec` is limited by
@@ -44,9 +47,12 @@ DEFAULT_LOAD_MINUTES=15            # time during which new passes are triggered
 IDLE_BASELINE_SECONDS=60           # sampling before any DAG activity
 IDLE_TAIL_SECONDS=60               # sampling after the DAGs are paused
 WORKER_SAMPLE_SECONDS=1            # cgroup sampling period on the worker nodes
-TASK_COUNT_SECONDS=5               # period of the running-tasks-per-worker count
+LOAD_POLL_SECONDS=2                # period of the load driver's poll
+LOAD_SLICE_SECONDS=75              # the driver starts no further poll after this long
+LOAD_SLICE_HARD_SECONDS=120        # the driver ends itself after this long, below CCA_EXEC_TIMEOUT_SECONDS
+LOAD_PASS_LOG_DIRECTORY="/tmp"     # in the scheduler container: where the driver logs attempted passes
 HOST_SAMPLE_SECONDS=5              # period of the host CPU sample
-PROGRESS_SECONDS=30                # period of the backlog poll, under load and while draining
+PROGRESS_SECONDS=30                # period of the backlog poll while draining and in single mode
 DRAIN_LIMIT_SECONDS=3600           # longest wait for runs and tasks to finish, also in the cleanup
 CCA_EXEC_TIMEOUT_SECONDS=180       # limit of every `cca exec` (a hung one stalled run 2.5 for 3 min)
 STATUS_TIMEOUT_SECONDS=30          # limit of the status API call
@@ -87,8 +93,9 @@ Usage: airflow_dag_load.sh [--single | --load-minutes N] [--workers NAME,NAME]
 Runs representative stock example DAGs on the Airflow workers and checks:
 cleanup, no worker OOM kill, every run in success, declared concurrency reached.
 --single runs one run per DAG, one after the other. The default mode triggers a
-pass (one run of every DAG) at the start and another whenever the task backlog has
-fallen to the workers' total slots, for N minutes (default 15), then waits for all.
+pass (one run of every DAG) at the start and another whenever fewer than twice the
+total slots of tasks are scheduled, queued or running and fewer than 3 passes are
+unfinished, for N minutes (default 15), then waits for all.
 --workers takes the names "cca get instances" prints (worker-<id>); each must be a
 running worker. Keeps all evidence in DIR. PASS/FAIL summary; non-zero exit on FAIL.
 USAGE
@@ -116,11 +123,15 @@ worker_oom_increase() {
     awk -F'\t' 'NR == 1 { first = $8 } $8 > highest { highest = $8 } END { print highest - first }' "$1/samples-$2.tsv"
 }
 
-# worker_max_running_tasks prints the most tasks seen running on a worker's hostname.
-# Arguments: evidence directory, hostname.
-worker_max_running_tasks() {
-    awk -F'\t' -v host="$2" '$2 == host && $3 + 0 > highest { highest = $3 + 0 } END { print highest + 0 }' \
-        "$1/running-tasks.tsv" 2>/dev/null || echo 0
+# worker_task_overlap prints "<most tasks at once> <seconds with all slots busy>"
+# of a host from "host start end" rows. A task ending when another starts does not
+# overlap it. Arguments: task times file, hostname, slots.
+worker_task_overlap() {
+    awk -F'\t' -v host="$2" '$1 == host && $3 > $2 { print $2 "\t1"; print $3 "\t-1" }' "$1" 2>/dev/null \
+        | LC_ALL=C sort -k1,1n -k2,2n \
+        | awk -F'\t' -v slots="$3" '{ if (running >= slots) busy += $1 - previous; running += $2; previous = $1
+              if (running > most) most = running }
+              END { printf "%d %.0f\n", most, busy }'
 }
 
 # worker_cgroup_report prints a worker's memory, OOM and CPU figures from its samples.
@@ -145,12 +156,14 @@ worker_cgroup_report() {
                   average_cpu, peak_cpu, throttled }' "$1"
 }
 
-# build_worker_report prints one line per worker. Arguments: evidence directory.
+# build_worker_report prints one line per worker.
+# Arguments: evidence directory, declared concurrency.
 build_worker_report() {
-    local evidence_directory="$1" instance node hostname
+    local evidence_directory="$1" instance node hostname most busy_seconds
     while IFS=$'\t' read -r instance node hostname; do
         [[ -r "$evidence_directory/samples-$instance.tsv" ]] || { echo "$instance node=$node no samples"; continue; }
-        echo "$instance node=$node $(worker_cgroup_report "$evidence_directory/samples-$instance.tsv") max_running_tasks=$(worker_max_running_tasks "$evidence_directory" "$hostname")"
+        read -r most busy_seconds < <(worker_task_overlap "$evidence_directory/task-times.tsv" "$hostname" "$2")
+        echo "$instance node=$node $(worker_cgroup_report "$evidence_directory/samples-$instance.tsv") max_running_tasks=$most all_slots_busy_seconds=$busy_seconds"
     done < <(worker_rows "$evidence_directory")
 }
 
@@ -179,7 +192,7 @@ judge_oom_kills() {
     [[ -z "$killed" ]] || { echo "$killed"; return 1; }
 }
 
-# judge_run_states fails when a trigger failed, no run was recorded, the number of
+# judge_run_states fails when a trigger or a load slice failed, no run was recorded, the number of
 # runs differs from expected-runs.txt, a run is not in success, or a run has a failed
 # or upstream_failed task. Names DAG, run and tasks.
 # Arguments: evidence directory, declared concurrency, mode.
@@ -188,6 +201,9 @@ judge_run_states() {
     if [[ -s "$1/trigger-failures.txt" ]]; then
         trigger_failures=$(awk '{ message = "DAG " $1 " run " $2 " (" $3 ")"; result = result (result == "" ? "" : "; ") message } END { print result }' "$1/trigger-failures.txt")
         echo "trigger failed: $trigger_failures"; return 1
+    fi
+    if [[ -s "$1/load-failures.txt" ]]; then
+        echo "load driver failed: $(paste -sd ';' "$1/load-failures.txt")"; return 1
     fi
     [[ -r "$1/run-states.txt" ]] || { echo "no DAG run was recorded"; return 1; }
     problems=$(awk '
@@ -207,13 +223,15 @@ judge_run_states() {
     [[ "$recorded_runs" -eq "$expected_runs" ]] || { echo "$recorded_runs DAG runs recorded, $expected_runs expected"; return 1; }
 }
 
-# judge_concurrency fails when a worker never ran as many tasks at once as declared
-# (load mode only). Arguments: evidence directory, declared concurrency, mode.
+# judge_concurrency fails when a worker's task times never overlap as often as
+# declared, or none were recorded (load mode only).
+# Arguments: evidence directory, declared concurrency, mode.
 judge_concurrency() {
-    local instance node hostname highest short=""
+    local instance node hostname highest busy_seconds short=""
     [[ "$3" != "single" ]] || return 0
+    [[ -s "$1/task-times.tsv" ]] || { echo "load not valid for concurrency $2: no task times recorded"; return 1; }
     while IFS=$'\t' read -r instance node hostname; do
-        highest=$(worker_max_running_tasks "$1" "$hostname")
+        read -r highest busy_seconds < <(worker_task_overlap "$1/task-times.tsv" "$hostname" "$2")
         [[ "$highest" -ge "$2" ]] || short+="${short:+; }$instance ran at most $highest tasks at once"
     done < <(worker_rows "$1")
     [[ -z "$short" ]] || { echo "load not valid for concurrency $2: $short"; return 1; }
@@ -224,7 +242,7 @@ judge_concurrency() {
 # Arguments: evidence directory, declared concurrency, mode (single or load).
 judge_dag_load() {
     local judgement failure_reason
-    DAG_LOAD_REPORT=$(build_worker_report "$1")
+    DAG_LOAD_REPORT=$(build_worker_report "$1" "$2")
     DAG_LOAD_RESULT="PASS"
     for judgement in judge_cleanup judge_oom_kills judge_run_states judge_concurrency; do
         failure_reason=$("$judgement" "$1" "$2" "$3") && continue
@@ -304,12 +322,15 @@ for task in session.query(TaskInstance).filter(TaskInstance.run_id.like(sys.argv
     print('TASK', task.dag_id, task.run_id, task.task_id, task.state)
 PY
 
-define_python PY_RUNNING_PER_HOST <<'PY'
-from sqlalchemy import func
+define_python PY_TASK_TIMES <<'PY'
+import sys
 from airflow.settings import Session
 from airflow.models import TaskInstance
-for hostname, count in Session().query(TaskInstance.hostname, func.count()).filter(TaskInstance.state == 'running').group_by(TaskInstance.hostname).all():
-    print('HOST', hostname, count)
+times = Session().query(TaskInstance.hostname, TaskInstance.start_date, TaskInstance.end_date).filter(
+    TaskInstance.run_id.like(sys.argv[1] + '%'), TaskInstance.hostname != '',
+    TaskInstance.start_date.isnot(None), TaskInstance.end_date.isnot(None))
+for hostname, start_date, end_date in times:
+    print('TIME', hostname, '%.6f' % start_date.timestamp(), '%.6f' % end_date.timestamp())
 PY
 
 define_python PY_CLEANUP_DB <<'PY'
@@ -327,6 +348,116 @@ client = redis.Redis(host='redis')
 queued = sum(client.llen(key) for key in client.keys('*') if client.type(key) == b'list') + client.hlen('unacked')
 print('redis_queued', queued)
 PY
+
+# ---- load driver (runs in the scheduler container) ----------------------------------
+
+define_python PY_PASS_DECISION <<'PY'
+def load_pass_decision(passes_triggered, task_count, unfinished_passes, total_slots, seconds_left):
+    """Returns trigger, wait or stop. task_count is None when unreadable."""
+    if passes_triggered == 0:
+        return 'trigger'
+    if seconds_left <= 0:
+        return 'stop'
+    if task_count is not None and task_count < 2 * total_slots and unfinished_passes < 3:
+        return 'trigger'
+    return 'wait'
+PY
+
+define_python PY_LOAD_SLICE <<'PY'
+import sys
+import time
+
+def run_slice(pass_log, run_id_base, first_pass, total_slots, load_seconds_left, slice_seconds, started,
+              read_progress, trigger_pass, clock=time.monotonic, sleep=time.sleep):
+    """Polls and triggers for one slice. Returns the exit status: 1 when a trigger failed
+    or no poll was readable. Every pass is logged before it is triggered."""
+    def report(line):
+        print(line, flush=True)
+        with open(pass_log, 'a') as log_file:
+            log_file.write(line + '\n')
+    next_pass, polls, readable_polls, state = first_pass, 0, 0, 'more'
+    while True:
+        task_count = unfinished_passes = None
+        if next_pass > 1 and load_seconds_left - (clock() - started) > 0:
+            polls += 1
+            try:
+                task_count, unfinished_passes = read_progress()
+                readable_polls += 1
+            except Exception as error:
+                print('LOAD poll unreadable', type(error).__name__, flush=True)
+        decision = load_pass_decision(next_pass - 1, task_count, unfinished_passes, total_slots,
+                                      load_seconds_left - (clock() - started))
+        if decision == 'stop':
+            state = 'over'
+            break
+        if decision == 'trigger':
+            report('LOAD pass %d' % next_pass)
+            run_id = '%s-p%d' % (run_id_base, next_pass)
+            failures = trigger_pass(run_id)
+            for dag_id, reason in failures:
+                report('LOAD failed %s %s %s' % (dag_id, run_id, reason))
+            if failures:
+                return 1
+            next_pass += 1
+        if clock() - started >= slice_seconds:
+            break
+        sleep(__POLL__)
+    if polls and not readable_polls:
+        report('LOAD error no readable progress')
+        return 1
+    print('LOAD end next=%d state=%s' % (next_pass, state), flush=True)
+    return 0
+PY
+
+define_python PY_LOAD_AIRFLOW <<'PY'
+import os
+import threading
+started = time.monotonic()
+run_id_base, dag_ids = sys.argv[1], sys.argv[2].split()
+first_pass, total_slots, load_seconds_left = int(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5])
+slice_seconds, hard_seconds, pass_log = float(sys.argv[6]), float(sys.argv[7]), sys.argv[8]
+# A hung slice ends itself (a thread, because Airflow takes SIGALRM for its own timeouts).
+watchdog = threading.Timer(hard_seconds, os._exit, [124])
+watchdog.daemon = True
+watchdog.start()
+from sqlalchemy import func
+from airflow.api.common.trigger_dag import trigger_dag
+from airflow.models import DagModel, DagRun, TaskInstance
+from airflow.settings import Session
+
+class DagPaused(Exception):
+    """The check paused the DAG set: a driver left over from it must not trigger."""
+
+def read_progress():
+    """Returns (tasks scheduled, queued or running; unfinished passes of this check)."""
+    session = Session()
+    try:
+        task_count = session.query(func.count()).select_from(TaskInstance).filter(
+            TaskInstance.state.in_(['scheduled', 'queued', 'running'])).scalar()
+        unfinished_passes = session.query(DagRun.run_id).filter(
+            DagRun.run_id.like(run_id_base + '-p%'), DagRun.state.in_(['running', 'queued'])).distinct().count()
+        return task_count, unfinished_passes
+    finally:
+        session.close()
+
+def trigger_pass(run_id):
+    """Triggers one run of every DAG. Returns (dag_id, error name) of each failure."""
+    failures = []
+    for dag_id in dag_ids:
+        try:
+            if DagModel.get_dagmodel(dag_id).is_paused:
+                raise DagPaused(dag_id)
+            trigger_dag(dag_id, run_id=run_id, replace_microseconds=False)
+        except Exception as error:
+            failures.append((dag_id, type(error).__name__))
+    return failures
+
+sys.exit(run_slice(pass_log, run_id_base, first_pass, total_slots, load_seconds_left, slice_seconds, started,
+                   read_progress, trigger_pass))
+PY
+
+PY_LOAD_SLICE="${PY_LOAD_SLICE//__POLL__/$LOAD_POLL_SECONDS}"
+PY_LOAD_DRIVER="$PY_PASS_DECISION$PY_LOAD_SLICE$PY_LOAD_AIRFLOW"
 
 # ---- samplers -------------------------------------------------------------------------
 
@@ -362,17 +493,6 @@ start_node_sampler() {
 # stop_node_sampler asks a node's sampler to stop. Arguments: node.
 stop_node_sampler() {
     ssh_vm "$1" "touch $SAMPLER_STOP_FILE" >/dev/null 2>&1 || log "WARNING: could not stop the sampler on $1; it ends by itself after $((SAMPLER_HARD_LIMIT_SECONDS + LOAD_MINUTES * 60)) s"
-}
-
-# monitor_running_tasks appends "epoch hostname count" every TASK_COUNT_SECONDS. Runs in the background.
-monitor_running_tasks() {
-    local counts
-    while :; do
-        if counts=$(airflow_python "$PY_RUNNING_PER_HOST" 2>/dev/null); then
-            awk -v epoch="$(date +%s)" '$1 == "HOST" { printf "%s\t%s\t%s\n", epoch, $2, $3 }' <<< "$counts" >> "$EVIDENCE_DIRECTORY/running-tasks.tsv"
-        fi
-        sleep "$TASK_COUNT_SECONDS"
-    done
 }
 
 # monitor_host_cpu appends "epoch <first /proc/stat line>" of the experiment host. Runs in the background.
@@ -443,33 +563,70 @@ write_expected_runs() {
     echo $(($1 * $(wc -w <<< "$DAG_SET"))) > "$EVIDENCE_DIRECTORY/expected-runs.txt"
 }
 
-# load_pass_decision prints stop (load time over), trigger (backlog at or below the
-# slots) or wait; an unreadable progress reply only waits while time is left.
-# Arguments: PY_PROGRESS reply, total slots, seconds of load time left.
-load_pass_decision() {
-    local progress_line="$1" total_slots="$2" seconds_left="$3"
-    if [[ "$seconds_left" -le 0 ]]; then echo stop
-    elif [[ "$progress_line" =~ task_backlog=([0-9]+) && "${BASH_REMATCH[1]}" -le "$total_slots" ]]; then echo trigger
-    else echo wait
+# load_pass_log prints the path of this invocation's pass log in the scheduler container.
+load_pass_log() { echo "$LOAD_PASS_LOG_DIRECTORY/$RUN_ID_BASE.passes"; }
+
+# highest_pass prints the highest pass number in driver lines, else 0. Arguments: lines.
+highest_pass() {
+    awk '$1 == "LOAD" && $2 == "pass" && $3 + 0 > highest { highest = $3 + 0 } END { print highest + 0 }' <<< "$1"
+}
+
+# check_load_slice prints "more" or "over" for a usable slice, else why it is not:
+# it must exit 0, number its passes on from the first and end with its end line.
+# Arguments: exit status, output, first pass.
+check_load_slice() {
+    [[ "$1" -eq 0 ]] || { echo "exit status $1"; return 1; }
+    awk -v first="$3" '
+        $1 == "LOAD" && $2 == "pass" { if ($3 != first + passes) skipped = 1; passes++ }
+        $1 == "LOAD" && $2 == "end" { split($3, next_field, "="); split($4, state_field, "=")
+                                      next_pass = next_field[2]; state = state_field[2] }
+        END { if (skipped || next_pass != first + passes || (state != "more" && state != "over")) exit 1
+              print state }' <<< "$2" || { echo "unreadable reply"; return 1; }
+}
+
+# record_load_failure records a failed slice and recovers the attempted passes from
+# the pass log; without the log the expected run count stays unknown.
+# Arguments: first pass, reason, output, SECONDS when the slice started.
+record_load_failure() {
+    local trigger_lines pass_log_lines remaining
+    trigger_lines=$(awk '$1 == "LOAD" && $2 == "failed" { print $3, $4, $5 }' <<< "$3")
+    if [[ -n "$trigger_lines" ]]; then
+        echo "$trigger_lines" >> "$EVIDENCE_DIRECTORY/trigger-failures.txt"
+    else
+        echo "slice from pass $1: $2" >> "$EVIDENCE_DIRECTORY/load-failures.txt"
+    fi
+    remaining=$(($4 + LOAD_SLICE_HARD_SECONDS - SECONDS))
+    [[ "$remaining" -le 0 ]] || sleep "$remaining"   # the driver has then ended: no pass can follow the read
+    if pass_log_lines=$(timed_cca_exec "$SCHEDULER_INSTANCE" cat "$(load_pass_log)"); then
+        LOAD_PASSES=$(highest_pass "$pass_log_lines")
+        write_expected_runs "$LOAD_PASSES"
+    else
+        rm -f "$EVIDENCE_DIRECTORY/expected-runs.txt"
     fi
 }
 
-# run_timed_load triggers a first pass, then another whenever load_pass_decision
-# says so, until the load time has passed. Non-zero when a trigger failed.
+# run_timed_load runs driver slices until one reports that the load time is over.
+# The first unusable slice ends the load, so no pass is ever triggered twice.
 # Arguments: total slots (sampled workers x declared concurrency).
 run_timed_load() {
-    local total_slots="$1" deadline=$((SECONDS + LOAD_MINUTES * 60)) decision="trigger" progress_line=""
+    local total_slots="$1" deadline=$((SECONDS + LOAD_MINUTES * 60)) state="more"
+    local slice_output slice_status slice_started first_pass
     LOAD_PASSES=0
-    while [[ "$decision" != "stop" ]]; do
-        if [[ "$decision" == "trigger" ]]; then
-            LOAD_PASSES=$((LOAD_PASSES + 1))
-            log "Pass $LOAD_PASSES: one run of every DAG ($progress_line)"
-            write_expected_runs "$LOAD_PASSES"
-            trigger_runs "$RUN_ID_BASE-p$LOAD_PASSES" "$DAG_SET" || { log "ERROR: a trigger failed; stopping the load"; return 1; }
+    rm -f "$EVIDENCE_DIRECTORY/expected-runs.txt"
+    while [[ "$state" != "over" ]]; do
+        first_pass=$((LOAD_PASSES + 1)); slice_started=$SECONDS; slice_status=0
+        slice_output=$(airflow_python "$PY_LOAD_DRIVER" "$RUN_ID_BASE" "$DAG_SET" "$first_pass" "$total_slots" \
+            $((deadline - SECONDS)) "$LOAD_SLICE_SECONDS" "$LOAD_SLICE_HARD_SECONDS" "$(load_pass_log)") \
+            || slice_status=$?
+        printf '%s\n' "$slice_output" >> "$EVIDENCE_DIRECTORY/load-driver.txt"
+        if ! state=$(check_load_slice "$slice_status" "$slice_output" "$first_pass"); then
+            log "ERROR: a load slice failed ($state); stopping the load"
+            record_load_failure "$first_pass" "$state" "$slice_output" "$slice_started"
+            return 1
         fi
-        sleep "$PROGRESS_SECONDS"
-        progress_line=$(airflow_python "$PY_PROGRESS" 2>/dev/null) || progress_line=""
-        decision=$(load_pass_decision "$progress_line" "$total_slots" $((deadline - SECONDS)))
+        [[ "$(highest_pass "$slice_output")" -eq 0 ]] || LOAD_PASSES=$(highest_pass "$slice_output")
+        write_expected_runs "$LOAD_PASSES"
+        log "Load: $LOAD_PASSES passes triggered"
     done
 }
 
@@ -582,10 +739,9 @@ record_workers() {
     timed_cca_exec "${WORKER_INSTANCES[0]}" printenv "$CONCURRENCY_SETTING" | tr -d '\r\n'
 }
 
-# start_monitors starts the node samplers and the local task and host monitors.
+# start_monitors starts the node samplers and the local host monitor.
 start_monitors() {
     local node_name index node_instances
-    : > "$EVIDENCE_DIRECTORY/running-tasks.tsv"
     for node_name in $(printf '%s\n' "${WORKER_NODES[@]}" | sort -u); do
         node_instances=()
         for index in "${!WORKER_INSTANCES[@]}"; do
@@ -593,7 +749,6 @@ start_monitors() {
         done
         start_node_sampler "$node_name" "${node_instances[@]}"
     done
-    monitor_running_tasks & BACKGROUND_PIDS+=("$!")
     if [[ -n "$HOST_CPU_COMMAND" ]]; then monitor_host_cpu & BACKGROUND_PIDS+=("$!"); fi
 }
 
@@ -603,10 +758,21 @@ run_load() {
     log "Baseline: ${IDLE_BASELINE_SECONDS} s idle"; sleep "$IDLE_BASELINE_SECONDS"
     airflow_python "$PY_SET_PAUSED" False "$DAG_SET" > "$EVIDENCE_DIRECTORY/unpause.txt" || fail "unpausing the DAGs failed"
     : > "$EVIDENCE_DIRECTORY/trigger-failures.txt"
+    : > "$EVIDENCE_DIRECTORY/load-failures.txt"
     if [[ "$MODE" == "single" ]]; then run_single; else run_timed_load "$1"; fi
     wait_until_idle "$DRAIN_LIMIT_SECONDS" || log "WARNING: load not drained after ${DRAIN_LIMIT_SECONDS} s"
     run_cleanup
     log "Tail: ${IDLE_TAIL_SECONDS} s idle"; sleep "$IDLE_TAIL_SECONDS"
+}
+
+# read_task_times writes task-times.tsv (hostname, start, end) of this invocation's
+# tasks, read once after the load; a failed read leaves it empty.
+read_task_times() {
+    local task_times
+    task_times=$(airflow_python "$PY_TASK_TIMES" "$RUN_ID_BASE-") \
+        || { log "WARNING: could not read the task times"; task_times=""; }
+    awk '$1 == "TIME" && NF == 4 { printf "%s\t%s\t%s\n", $2, $3, $4 }' <<< "$task_times" \
+        > "$EVIDENCE_DIRECTORY/task-times.tsv"
 }
 
 # load_summary prints the load time and the number of passes for the summary.
@@ -645,6 +811,7 @@ main() {
     stop_background_monitors
     for node_name in $(printf '%s\n' "${WORKER_NODES[@]}" | sort -u); do fetch_node_samples "$node_name"; done
     airflow_python "$PY_RUN_STATES" "$RUN_ID_BASE-" > "$EVIDENCE_DIRECTORY/run-states.txt" || log "WARNING: could not read the run states"
+    read_task_times
     judge_dag_load "$EVIDENCE_DIRECTORY" "$declared_concurrency" "$MODE"
     { echo "$DAG_LOAD_REPORT"; load_summary "$MODE"; host_cpu_summary; echo "$DAG_LOAD_RESULT"; } | tee "$OUTPUT_DIRECTORY/summary.txt"
     echo "Evidence: $OUTPUT_DIRECTORY"

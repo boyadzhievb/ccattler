@@ -23,28 +23,27 @@ const airflowWorkerServiceName = "worker"
 // airflowWorkerConcurrencySetting is the environment variable that sets the worker's Celery concurrency.
 const airflowWorkerConcurrencySetting = "AIRFLOW__CELERY__WORKER_CONCURRENCY"
 
-// airflowWorkerBaselineMiB is the memory an idle worker holds, page cache included.
-// PROVISIONAL testbed budgeting assumption, not a guarantee about Airflow: the lowest
-// idle worker memory.current after M336 task 2.5's DAG load (cca-iso, Airflow 2.10.5,
-// stock example DAGs, 2026-12-20). The sizing runs (M341 task 3.1) replace it.
-const airflowWorkerBaselineMiB = 762
+// airflowWorkerBaselineMiB is the working set of an idle worker (M341 sizing runs: cca-iso,
+// 2026-12-23, Airflow 2.10.5, the nine stock example DAGs, one worker at 2560Mi, concurrency
+// 2, 3 and 4). A testbed budgeting assumption, not a guarantee about Airflow.
+const airflowWorkerBaselineMiB = 478
 
-// airflowWorkerPerTaskMiB is the memory one concurrent task holds: about 245 MB
-// anonymous plus 55 MB file memory per `airflow task supervisor` (M336 task 2.5).
-// PROVISIONAL testbed budgeting assumption, replaced by the sizing runs (task 3.1).
-const airflowWorkerPerTaskMiB = 286
+// airflowWorkerPerTaskMiB is the memory one concurrent task holds: the largest
+// (peak working set - baseline) / concurrency of the same sizing runs (cca-iso, 2026-12-23,
+// Airflow 2.10.5, nine stock example DAGs). A testbed budgeting assumption.
+const airflowWorkerPerTaskMiB = 322
 
-// airflowWorkerHeadroomNumerator and airflowWorkerHeadroomDenominator express the 1.25 headroom factor.
+// airflowWorkerHeadroomNumerator and airflowWorkerHeadroomDenominator express the 1.19 headroom factor.
 const (
-	airflowWorkerHeadroomNumerator   = 5
-	airflowWorkerHeadroomDenominator = 4
+	airflowWorkerHeadroomNumerator   = 119
+	airflowWorkerHeadroomDenominator = 100
 )
 
 // airflowWorkerMemoryRoundingMiB is the step the required memory is rounded up to.
-const airflowWorkerMemoryRoundingMiB = 128
+const airflowWorkerMemoryRoundingMiB = 64
 
-// requiredAirflowWorkerMemoryMiB returns m(c): 1.25 x (baseline + concurrency x per-task),
-// rounded up to the next 128 MiB.
+// requiredAirflowWorkerMemoryMiB returns m(c): 1.19 x (baseline + concurrency x per-task),
+// rounded up to the next 64 MiB.
 func requiredAirflowWorkerMemoryMiB(concurrency int) int64 {
 	workingSetMiB := int64(airflowWorkerBaselineMiB + concurrency*airflowWorkerPerTaskMiB)
 	withHeadroomMiB := (workingSetMiB*airflowWorkerHeadroomNumerator + airflowWorkerHeadroomDenominator - 1) / airflowWorkerHeadroomDenominator
@@ -58,7 +57,7 @@ func airflowWorkerMemoryShortfall(serviceName string, concurrency int, limitMiB 
 	if limitMiB >= requiredMiB {
 		return ""
 	}
-	return fmt.Sprintf("service %s: memory limit %d MiB is below the %d MiB required for %s %d (1.25 x (%d + %d x %d) MiB, rounded up to %d MiB)",
+	return fmt.Sprintf("service %s: memory limit %d MiB is below the %d MiB required for %s %d (1.19 x (%d + %d x %d) MiB, rounded up to %d MiB)",
 		serviceName, limitMiB, requiredMiB, airflowWorkerConcurrencySetting, concurrency,
 		airflowWorkerBaselineMiB, concurrency, airflowWorkerPerTaskMiB, airflowWorkerMemoryRoundingMiB)
 }
@@ -112,9 +111,10 @@ func TestAirflowWorkerMemoryShortfallReportsRequiredMemory(testContext *testing.
 		concurrency int
 		wantMiB     int64
 	}{
-		{"concurrency 1", 1, 1408},
-		{"concurrency 4", 4, 2432},
-		{"concurrency 8", 8, 3840},
+		{"concurrency 1", 1, 960},
+		{"concurrency 2", 2, 1344},
+		{"concurrency 4", 4, 2112},
+		{"concurrency 8", 8, 3648},
 	}
 	for _, testCase := range testCases {
 		if gotMiB := requiredAirflowWorkerMemoryMiB(testCase.concurrency); gotMiB != testCase.wantMiB {

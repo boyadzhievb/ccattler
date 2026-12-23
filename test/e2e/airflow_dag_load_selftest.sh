@@ -4,7 +4,8 @@
 # load, an OOM kill while every run succeeded, a failed run without OOM, concurrency
 # not reached, cleanup left over (alone and ahead of an OOM kill), cleanup not verified.
 # Also: worker names from real status records sampled by the real sampler, --workers,
-# the time-boxed load's trigger decision and loop, and the arguments.
+# the overlap of task times, the load driver's trigger decision and slice (with
+# python3, no Airflow), the slice loop, and the arguments.
 #   ./test/e2e/airflow_dag_load_selftest.sh
 set -uo pipefail
 
@@ -49,6 +50,15 @@ write_worker_samples() {
     > "$1/samples-$2.tsv"
 }
 
+# write_task_times writes a worker's task times: $3 tasks that all overlap from
+# 1005 to 1015 s. Arguments: evidence directory, hostname, number of tasks.
+write_task_times() {
+  local task_number
+  for ((task_number = 0; task_number < $3; task_number++)); do
+    printf '%s\t%s\t%s\n' "$2" $((1001 + task_number)) $((1015 + task_number)) >> "$1/task-times.tsv"
+  done
+}
+
 # write_evidence writes a passing evidence directory: two workers with 4 tasks
 # running at once, every run in success, a clean cleanup. Arguments: directory.
 write_evidence() {
@@ -57,7 +67,9 @@ write_evidence() {
   printf '%s\n' "worker-aaa	node-1	host-aaa" "worker-bbb	node-2	host-bbb" > "$directory/workers.tsv"
   write_worker_samples "$directory" worker-aaa 0
   write_worker_samples "$directory" worker-bbb 0
-  printf '%s\n' "1000	host-aaa	1" "1005	host-aaa	4" "1005	host-bbb	4" "1010	host-bbb	2" > "$directory/running-tasks.tsv"
+  : > "$directory/task-times.tsv"
+  write_task_times "$directory" host-aaa 4
+  write_task_times "$directory" host-bbb 4
   printf '%s\n' "RUN example_complex m341-w1-r0 success" "RUN tutorial m341-w1-r0 success" > "$directory/run-states.txt"
   echo 2 > "$directory/expected-runs.txt"
   printf '%s\n' "unpaused_dags 0" "active_runs 0" "active_task_instances 0" "celery_active 0" \
@@ -68,7 +80,7 @@ write_evidence "$FIXTURE_DIRECTORY/pass"
 judge_dag_load "$FIXTURE_DIRECTORY/pass" 4 load
 expect_equal "a clean load that reaches concurrency 4 passes" "$DAG_LOAD_RESULT" "PASS"
 expect_contains "the report lists worker-aaa with its measurements" "$DAG_LOAD_REPORT" \
-  "worker-aaa node=node-1 limit_mib=2432 peak_memory_mib=2003 peak_working_set_mib=1764 oom_kills=0 cpu_average_m=750 cpu_peak_m=1000 throttled_percent=10.0 max_running_tasks=4"
+  "worker-aaa node=node-1 limit_mib=2432 peak_memory_mib=2003 peak_working_set_mib=1764 oom_kills=0 cpu_average_m=750 cpu_peak_m=1000 throttled_percent=10.0 max_running_tasks=4 all_slots_busy_seconds=11"
 
 write_evidence "$FIXTURE_DIRECTORY/oom"
 write_worker_samples "$FIXTURE_DIRECTORY/oom" worker-bbb 3
@@ -83,7 +95,9 @@ expect_equal "a failed run without OOM fails and names DAG, run and tasks" "$DAG
   "FAIL: DAG tutorial run m341-w2-r1 ended in failed; task instances: print_date=failed templated=upstream_failed"
 
 write_evidence "$FIXTURE_DIRECTORY/light"
-printf '%s\n' "1005	host-aaa	4" "1005	host-bbb	3" > "$FIXTURE_DIRECTORY/light/running-tasks.tsv"
+: > "$FIXTURE_DIRECTORY/light/task-times.tsv"
+write_task_times "$FIXTURE_DIRECTORY/light" host-aaa 4
+write_task_times "$FIXTURE_DIRECTORY/light" host-bbb 3
 judge_dag_load "$FIXTURE_DIRECTORY/light" 4 load
 expect_equal "concurrency not reached fails and names the worker" "$DAG_LOAD_RESULT" \
   "FAIL: load not valid for concurrency 4: worker-bbb ran at most 3 tasks at once"
@@ -189,56 +203,155 @@ fetch_node_samples cca-iso-worker-1
 printf '%s\t%s\t%s\n' "${WORKER_INSTANCES[0]}" "${WORKER_NODES[0]}" "${WORKER_INSTANCES[0]}" > "$EVIDENCE_DIRECTORY/workers.tsv"
 expect_equal "the sampler's samples of a status-record worker reach the OOM judgement" \
   "$(judge_oom_kills "$EVIDENCE_DIRECTORY" 4 load && echo judged)" "judged"
-expect_contains "the report has the sampled worker's memory" "$(build_worker_report "$EVIDENCE_DIRECTORY")" \
+expect_contains "the report has the sampled worker's memory" "$(build_worker_report "$EVIDENCE_DIRECTORY" 4)" \
   "worker-15f44ea3ab node=cca-iso-worker-1 limit_mib=1536 peak_memory_mib=1100 peak_working_set_mib=900"
 
-# ---- time-boxed load -----------------------------------------------------------------
+# ---- overlap of task times -----------------------------------------------------------
 
-expect_equal "a backlog above the slots waits" "$(load_pass_decision "active_runs=3 task_backlog=9" 8 100)" "wait"
-expect_equal "a backlog at the slots triggers" "$(load_pass_decision "active_runs=3 task_backlog=8" 8 100)" "trigger"
-expect_equal "a backlog below the slots triggers" "$(load_pass_decision "active_runs=1 task_backlog=0" 8 100)" "trigger"
-expect_equal "after the load time nothing is triggered" "$(load_pass_decision "active_runs=1 task_backlog=0" 8 0)" "stop"
-expect_equal "unreadable progress neither triggers nor ends the load" "$(load_pass_decision "" 8 100)" "wait"
-expect_equal "a reply without a backlog figure is unreadable" "$(load_pass_decision "Traceback (most recent call last)" 8 100)" "wait"
-expect_equal "unreadable progress after the load time stops" "$(load_pass_decision "" 8 -5)" "stop"
+# A task that ends at the moment another starts does not overlap it.
+TIMES_FIXTURE="$FIXTURE_DIRECTORY/task-times.tsv"
+printf '%s\t%s\t%s\n' host-aaa 10 20 host-aaa 20 30 host-bbb 0 100 > "$TIMES_FIXTURE"
+expect_equal "back-to-back tasks do not overlap" "$(worker_task_overlap "$TIMES_FIXTURE" host-aaa 2)" "1 0"
+printf '%s\t%s\t%s\n' host-aaa 10.5 30 host-aaa 12 20.5 host-aaa 25 40 host-aaa 26 28 > "$TIMES_FIXTURE"
+expect_equal "the largest overlap and the time with 2 slots busy" \
+  "$(worker_task_overlap "$TIMES_FIXTURE" host-aaa 2)" "3 14"
+expect_equal "a host without tasks has no overlap" "$(worker_task_overlap "$TIMES_FIXTURE" host-zzz 2)" "0 0"
 
-# load_with runs run_timed_load on a simulated clock (2 min load, 8 slots) and prints
-# its status, its passes, each trigger (run ID, expected runs at that moment) and the
-# final expected runs. Arguments: number of the trigger that fails (0 = none), replies.
+for missing in empty absent; do
+  write_evidence "$FIXTURE_DIRECTORY/times-$missing"
+  if [[ "$missing" == empty ]]; then : > "$FIXTURE_DIRECTORY/times-$missing/task-times.tsv"
+  else rm "$FIXTURE_DIRECTORY/times-$missing/task-times.tsv"; fi
+  judge_dag_load "$FIXTURE_DIRECTORY/times-$missing" 4 load
+  expect_equal "$missing task times fail the concurrency judgement" "$DAG_LOAD_RESULT" \
+    "FAIL: load not valid for concurrency 4: no task times recorded"
+done
+
+write_evidence "$FIXTURE_DIRECTORY/slice-failed"
+echo "slice from pass 2: exit status 124" > "$FIXTURE_DIRECTORY/slice-failed/load-failures.txt"
+judge_dag_load "$FIXTURE_DIRECTORY/slice-failed" 4 load
+expect_equal "a failed load slice fails the check" "$DAG_LOAD_RESULT" \
+  "FAIL: load driver failed: slice from pass 2: exit status 124"
+
+# ---- the load driver's decision (pure) -----------------------------------------------
+
+# decide prints the driver's decision. Arguments: passes triggered, tasks
+# scheduled, queued or running, unfinished passes, slots, seconds of load left.
+decide() {
+  python3 -c "$PY_PASS_DECISION
+print(load_pass_decision($1, $2, $3, $4, $5))"
+}
+
+expect_equal "pass 1 is always triggered" "$(decide 0 None None 8 -5)" "trigger"
+expect_equal "fewer tasks than twice the slots triggers" "$(decide 1 15 1 8 100)" "trigger"
+expect_equal "twice the slots waits" "$(decide 1 16 1 8 100)" "wait"
+expect_equal "two unfinished passes still trigger" "$(decide 2 0 2 8 100)" "trigger"
+expect_equal "three unfinished passes wait" "$(decide 3 0 3 8 100)" "wait"
+expect_equal "after the load time nothing is triggered" "$(decide 1 0 0 8 0)" "stop"
+expect_equal "unreadable progress neither triggers nor ends the load" "$(decide 1 None None 8 100)" "wait"
+expect_equal "unreadable progress after the load time stops" "$(decide 1 None None 8 -5)" "stop"
+
+# ---- the load driver's slice ---------------------------------------------------------
+
+# slice_with runs the driver's slice on a simulated clock (8 slots, 60 s slice)
+# with scripted progress replies. A trigger prints the pass log it finds.
+# Arguments: first pass, seconds of load left, failing run ID, replies (Python list).
+slice_with() {
+  local pass_log="$FIXTURE_DIRECTORY/slice.passes"
+  rm -f "$pass_log"
+  python3 -c "$PY_PASS_DECISION$PY_LOAD_SLICE
+now = [0.0]
+replies = $4
+def read_progress():
+    reply = replies.pop(0) if replies else (99, 1)
+    if reply is None:
+        raise RuntimeError('unreadable')
+    return reply
+def trigger_pass(run_id):
+    logged = [line.split()[-1] for line in open('$pass_log')]
+    print('trigger', run_id, 'logged', logged[-1])
+    return [('tutorial', 'Boom')] if run_id == '$3' else []
+def advance(seconds):
+    now[0] += seconds
+sys.exit(run_slice('$pass_log', 'base', $1, 8, $2, 60, 0.0, read_progress, trigger_pass, lambda: now[0], advance))
+" 2>&1
+  echo "status=$?"
+}
+
+expect_equal "a first slice triggers pass 1 and names each pass before triggering it" \
+  "$(slice_with 1 500 none "[(0, 1)]" | tr '\n' ';')" \
+  "LOAD pass 1;trigger base-p1 logged 1;LOAD pass 2;trigger base-p2 logged 2;LOAD end next=3 state=more;status=0;"
+expect_equal "a later slice continues the numbering and ends at the load time" \
+  "$(slice_with 4 5 none "[(0, 0)]" | tr '\n' ';')" \
+  "LOAD pass 4;trigger base-p4 logged 4;LOAD end next=5 state=over;status=0;"
+expect_equal "a slice after the load time triggers nothing" "$(slice_with 4 -1 none "[(0, 0)]" | tr '\n' ';')" \
+  "LOAD end next=4 state=over;status=0;"
+expect_equal "a failed trigger ends the slice as failed" "$(slice_with 2 500 base-p2 "[(0, 1)]" | tr '\n' ';')" \
+  "LOAD pass 2;trigger base-p2 logged 2;LOAD failed tutorial base-p2 Boom;status=1;"
+expect_contains "a slice without one readable poll fails" \
+  "$(slice_with 2 500 none "[None] * 100" | tr '\n' ';')" "LOAD error no readable progress;status=1;"
+expect_contains "one unreadable poll is only waited out" \
+  "$(slice_with 2 500 none "[None, (0, 1)]" | tr '\n' ';')" "LOAD pass 2;trigger base-p2 logged 2;LOAD end next=3"
+expect_equal "the whole driver is valid Python" \
+  "$(python3 -c 'import sys; compile(sys.argv[1], "driver", "exec"); print("ok")' "$PY_LOAD_DRIVER" 2>&1)" "ok"
+
+# ---- the slice loop ------------------------------------------------------------------
+
+# load_with runs run_timed_load on a simulated clock (2 min load, 8 slots). Each
+# slice takes the next scripted reply "status|output" (lines split by ;), and the
+# pass log in the container reads $2 ("unreadable" = cannot be read). Prints the
+# result, the first pass and seconds left given to each slice, the expected runs
+# and the recorded failures. Arguments: case name, pass log, slice replies.
 load_with() {
   (
-    failing_trigger="$1"; shift
-    EVIDENCE_DIRECTORY="$FIXTURE_DIRECTORY/load-$failing_trigger"
+    case_name="$1"; container_log="$2"; shift 2
+    EVIDENCE_DIRECTORY="$FIXTURE_DIRECTORY/load-$case_name"
     mkdir -p "$EVIDENCE_DIRECTORY"
     printf '%s\n' "$@" > "$EVIDENCE_DIRECTORY/replies"
-    : > "$EVIDENCE_DIRECTORY/triggers"; : > "$EVIDENCE_DIRECTORY/trigger-failures.txt"
-    LOAD_MINUTES=2; RUN_ID_BASE="base"
+    : > "$EVIDENCE_DIRECTORY/slices"; : > "$EVIDENCE_DIRECTORY/trigger-failures.txt"
+    : > "$EVIDENCE_DIRECTORY/load-failures.txt"
+    LOAD_MINUTES=2; RUN_ID_BASE="base"; SCHEDULER_INSTANCE="scheduler-x"; SECONDS=0
     # sleep advances the script's clock instead of waiting.
     sleep() { SECONDS=$((SECONDS + $1)); }
-    # log keeps the progress lines out of the result.
-    log() { :; }
-    # airflow_python replays the progress replies and records the triggers.
+    # log keeps the progress lines out of the result. It runs in the loop's own
+    # shell after each slice, so it is where the slice's 60 s pass on the clock.
+    log() { SECONDS=$((SECONDS + 60)); }
+    # airflow_python replays one slice. Arguments: code, run ID base, DAGs, first pass, slots, seconds left.
     airflow_python() {
       local reply
-      if [[ "$1" == "$PY_TRIGGER" ]]; then
-        echo "$2 $(cat "$EVIDENCE_DIRECTORY/expected-runs.txt")" >> "$EVIDENCE_DIRECTORY/triggers"
-        [[ $(wc -l < "$EVIDENCE_DIRECTORY/triggers") -ne "$failing_trigger" ]] || { echo "failed tutorial $2 Boom"; return 1; }
-        return 0
-      fi
+      echo "$4@$6" >> "$EVIDENCE_DIRECTORY/slices"
       reply=$(head -n 1 "$EVIDENCE_DIRECTORY/replies"); sed -i 1d "$EVIDENCE_DIRECTORY/replies"
-      [[ "$reply" != "unreadable" ]] || return 1
-      echo "${reply:-active_runs=0 task_backlog=0}"
+      tr ';' '\n' <<< "${reply#*|}"
+      return "${reply%%|*}"
+    }
+    # timed_cca_exec replays the pass log of the scheduler container.
+    timed_cca_exec() {
+      [[ "$container_log" != unreadable ]] || return 1
+      tr ';' '\n' <<< "$container_log"
     }
     run_timed_load 8 && status=ok || status=failed
-    echo "$status passes=$LOAD_PASSES; $(tr '\n' ';' < "$EVIDENCE_DIRECTORY/triggers") expected=$(cat "$EVIDENCE_DIRECTORY/expected-runs.txt")"
+    echo "$status slices=$(tr '\n' ' ' < "$EVIDENCE_DIRECTORY/slices")expected=$(cat "$EVIDENCE_DIRECTORY/expected-runs.txt" 2>/dev/null || echo unknown) failures=$(cat "$EVIDENCE_DIRECTORY/trigger-failures.txt" "$EVIDENCE_DIRECTORY/load-failures.txt")"
   )
 }
 
-expect_equal "passes follow the backlog until the load time ends, with unique run IDs" \
-  "$(load_with 0 unreadable "active_runs=1 task_backlog=8" "active_runs=2 task_backlog=9")" \
-  "ok passes=2; base-p1 9;base-p2 18; expected=18"
-expect_equal "a failed trigger stops the load" "$(load_with 2 "active_runs=1 task_backlog=1")" \
-  "failed passes=2; base-p1 9;base-p2 18; expected=18"
+FIRST_SLICE="0|LOAD pass 1;a log line;LOAD pass 2;LOAD end next=3 state=more"
+expect_equal "slices continue the pass numbering until the load time is over" \
+  "$(load_with ok unreadable "$FIRST_SLICE" "0|LOAD pass 3;LOAD end next=4 state=over")" \
+  "ok slices=1@120 3@60 expected=27 failures="
+expect_equal "a cut-off slice fails, counts its attempted passes and is not repeated" \
+  "$(load_with cut "LOAD pass 1;LOAD pass 2;LOAD pass 3" "$FIRST_SLICE" "124|" "$FIRST_SLICE")" \
+  "failed slices=1@120 3@60 expected=27 failures=slice from pass 3: exit status 124"
+expect_equal "a reply without its end line fails" \
+  "$(load_with unread "LOAD pass 1" "0|LOAD pass 1")" \
+  "failed slices=1@120 expected=9 failures=slice from pass 1: unreadable reply"
+expect_equal "a reply that skips a pass number fails" \
+  "$(load_with skip "LOAD pass 2" "0|LOAD pass 2;LOAD end next=3 state=over")" \
+  "failed slices=1@120 expected=18 failures=slice from pass 1: unreadable reply"
+expect_equal "a failed trigger is recorded with DAG and run ID" \
+  "$(load_with trigger "LOAD pass 1;LOAD failed tutorial base-p1 Boom" "1|LOAD pass 1;LOAD failed tutorial base-p1 Boom")" \
+  "failed slices=1@120 expected=9 failures=tutorial base-p1 Boom"
+expect_equal "an unreadable pass log leaves the expected count unknown" \
+  "$(load_with lost unreadable "124|")" \
+  "failed slices=1@120 expected=unknown failures=slice from pass 1: exit status 124"
 expect_equal "the summary names the load time and the passes" "$(LOAD_MINUTES=15 LOAD_PASSES=3 load_summary load)" \
   "load: 15 min, 3 passes"
 
@@ -299,7 +412,7 @@ expect_equal "two nodes: the first node's worker keeps its own samples" "$(sampl
 expect_equal "two nodes: the second node's worker has its own samples" "$(sample_rows worker-bbb)" "3 worker-bbb"
 expect_equal "two nodes: the OOM judgement covers both workers" "$(judge_oom_kills "$EVIDENCE_DIRECTORY")" \
   "worker-aaa had 1 OOM kills (oom_kill increased during the load); worker-bbb had 2 OOM kills (oom_kill increased during the load)"
-two_node_report=$(build_worker_report "$EVIDENCE_DIRECTORY")
+two_node_report=$(build_worker_report "$EVIDENCE_DIRECTORY" 4)
 expect_contains "two nodes: the report measures worker-aaa" "$two_node_report" "worker-aaa node=node-1 limit_mib=2432"
 expect_contains "two nodes: the report measures worker-bbb" "$two_node_report" "worker-bbb node=node-2 limit_mib=2432"
 

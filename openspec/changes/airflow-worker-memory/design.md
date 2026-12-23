@@ -231,3 +231,17 @@ workers one at a time. That rollout is exactly the case the guard checks. Rollba
     worker needs about 30 minutes for it at concurrency 2, and about 20 at 3.
   - Unchanged: the judgement and its order, the 1.25 margin, m(c) and the selection rule.
   - Accepted risk: a memory peak that appears only after a long time under load can be missed.
+- **Worker size (2026-12-23, the user: "Go"):** concurrency 2 at 1344 MiB. No c >= 2 fitted D2's rule: at c = 2 it asks
+  for 1408 MiB and the freest node has 1350 free for a worker rollout. 1344 is 1.198 x (B + 2T) with B = 478 and
+  T = 322 MiB, and 1.23 x the measured peak (1094). So the headroom factor becomes 1.19 and the result is rounded up to
+  64 MiB instead of 128: m(2) = 1344. The memory test and the spec use these values. Alternative not taken: larger VMs.
+- **Load check rework (2026-12-23, the user: "Go", same message):** V6, the check counted running tasks with a new
+  Python process per count (11-18 s or more for each) and missed short overlaps. V7, polls and triggers cost the same, on
+  a scheduler limited to half a CPU, so the backlog was often empty and the workers idled about half the time.
+  - One driver process in the scheduler container polls and triggers. It runs in slices shorter than the `cca exec`
+    limit, so a hang stays bounded. It triggers the next pass when fewer than twice the total slots are scheduled,
+    queued or running, with at most three passes unfinished, so a slow scheduler is not flooded.
+  - The overlap comes from the start and end times and hostname in Airflow's database, read once after the load. The live
+    count is removed. A retried task keeps only its last times, so the overlap can be too low, never too high.
+  - The report adds, per worker, how long all its slots were busy. It is reported, not judged.
+  - The order of the judgement, the 15 minutes and the DAG set are unchanged.
