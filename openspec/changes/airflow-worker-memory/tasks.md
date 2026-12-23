@@ -158,7 +158,7 @@ Rules:
     worker-c6c0e83284 (worker-1): 22 kills, 1527 MiB, 586m, 76.5 % throttled. Both reached 4 of 4 tasks. 5 passes; 38 of
     45 runs `success`, 7 `failed`; cleanup all zero. Host CPU 47.5 % average, 69.9 % peak. Median task time 2.7 s (40.8 s
     before the fix). This run replaces the first one as the baseline.
-- [ ] 2.4 Sizing runs (D2): worker at `instances 1`, `memory 2560Mi`, concurrency 2, 3 and 4, one run each. Record
+- [x] 2.4 Sizing runs (D2): worker at `instances 1`, `memory 2560Mi`, concurrency 2, 3 and 4, one run each. Record
   B, peak working set per run, T, and m(c) for each c. Then run M336's guard with the worker at m(c) for each c, and
   record which c fit the steady state and the worker rollout without new violations elsewhere. The worker rollout
   is judged on memory only (user decision 2026-12-20, design.md "Recorded decisions"): no node short of memory for
@@ -187,6 +187,31 @@ Rules:
     paused. **Left over:** example_complex run `m341-load-20261222234148-p1` is `running` with one task `scheduled`;
     it cannot go on while the DAG is paused. Clear it before the next check, whose cleanup judgement would count it.
   - Evidence of both 2.4 runs and the sizing script: `~/ccattler-handoff/m336/iso-cluster/exp-m341/2.4-c2/`.
+  - **Repeated on the fixed DNS build** (M342; main session, 2026-12-23 14:22-15:50, one worker, 2560Mi, evidence in
+    `~/ccattler-handoff/m336/iso-cluster/exp-m341/2.4-dnsfix-*`). No OOM kill and every DAG run `success` in all four
+    runs; cleanup all zero. B = 478 MiB (median of the last 50 s of the `--single` run).
+
+    | c | Peak working set | (peak - B) / c | Seconds with c tasks at once | CPU average | Throttled | m(c), T = 322 |
+    |---|---|---|---|---|---|---|
+    | 2 | 1094 MiB | 308 | 48 | 660m | 80.3 % | 1408 MiB |
+    | 3 | 1442 MiB | 322 | 14 | 704m | 85.5 % | 1920 MiB |
+    | 4 | 1643 MiB | 292 | 7 | 749m | 85.9 % | 2304 MiB |
+
+  - Guard with the worker at m(c), "files as committed" case, rollout judged on memory only. **No c >= 2 fits:**
+    - c = 4: the second worker is not placed even in the steady state.
+    - c = 3: steady state fits; no node has memory for the rollout's extra worker (most free: 902 MiB); new violation:
+      the webserver rollout's extra instance is not placed (memory).
+    - c = 2: steady state fits, no new violation; the rollout's extra worker needs 1408 MiB, the freest node has 1350.
+    - What-if, outside the rule: c = 2 at 1344 MiB leaves 1414 MiB free on worker-1, so the rollout fits on memory;
+      also at 1280. Margin at 1344: 1.23 x the measured peak, 1.20 x (B + 2T).
+    - The scheduler rollout is short of memory (1536 MiB) with the committed files too, and stays so at c = 2.
+  - The c = 3 run's check verdict was FAIL ("at most 2 tasks at once"). Airflow's own task times show 3 at once for
+    14 s, so the peak is used here. Finding V4 on the check: one count takes 11-18 s or more and a task now about 2 s, so
+    the 5 s sampling misses overlaps.
+  - Limit of these runs (V5): the load was lighter than D2 assumes ("every slot stays busy"). Triggering one pass took
+    about 5 minutes, the backlog was often empty, and the worker ran no task for about half the time. A longer full
+    overlap could peak higher. The verification run (4.3) needs a check that keeps the slots busy.
+  - Restore checked 15:51: `cca diff` 0 changes, 16/16 running, two workers at 1536Mi / 4.
 - [ ] 2.5 The user approves the worker memory and concurrency from the 2.4 table. Record the date and the user's
   words. If no c ≥ 2 fits, stop here with the table (D2).
 
