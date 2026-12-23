@@ -70,6 +70,25 @@ and 4; the user pushes and dispatches the Deploy Testbed run. Each ticked task r
   return the VIP; one DAG run records the new slot time per task (about 133 s before). Then send one
   cut-off query to the control plane's DNS port and one through a node's forwarder: `cca server` keeps the same process
   ID and still answers.
+  - Evidence so far (main session, 2026-12-23 13:46-13:58, build of 7e92290f, sha256 eeb57971...; scripts and output in
+    `~/ccattler-handoff/m342/`), in the user's order:
+    - Rollback copies of the old binary (sha256 333f30da...), units and `/etc/ccattler` in `/root/m342-rollback` on each
+      node. The product Go code differs from the old build only in `network/dns.go` and `network/dns_forwarder.go`.
+    - Server first: active, `/healthz` 200, all DNS probes pass, 27 cut-off queries ignored, containers untouched.
+    - Agents one at a time (worker-2, worker-1, ctrl): alive for more than the 30 s lease, same instances, DNS probes
+      pass, cut-off queries through each forwarder ignored. `cca server` kept its process ID throughout.
+    - Lookups for IPv4 and IPv6 together, 10 each, slowest one, before and after: `metadata-db` 15.07 s and 0.007 s;
+      `redis` 5.07 s and 0.065 s, in the scheduler and both workers. AAAA and TXT replies failed on all three forwarders
+      before and pass after.
+    - A cut-off query sent from inside a container is ignored, and the next complete one is answered.
+    - 16/16 running; whoami, whoami-multiport (80), tls-auto, tls-manual, tls-sticky and the webserver answer 200 through
+      their VIPs from all three nodes, and by name from two containers. Port 8081 of whoami-multiport refuses
+      connections: nothing listens on it (known gap, M191).
+  - Two observations, both on the old build too (2026-12-21), not caused by this change:
+    - An agent restart restarts every container on its node; website/operations/upgrading.md says workloads keep running.
+    - The Airflow webserver was then replaced after five failed liveness probes: the stored startup-probe result stays
+      `succeeded` when the container is restarted (agent/probes.go, `executeStartupProbe`), so it got no startup time.
+  - Still open: the new slot time per task, from M341's run started 13:59.
 
 ## 4. Reviews and closing
 
