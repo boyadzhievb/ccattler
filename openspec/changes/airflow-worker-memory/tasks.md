@@ -172,6 +172,15 @@ Rules:
     Effect here: a task holds its slot for about 133 s while the worker averages 79m CPU. So task durations, queue
     waits and the load's length on cca-iso are distorted; the memory samples are real, but how many tasks overlap in
     their peak is not representative. Evidence: `~/ccattler-handoff/m336/iso-cluster/exp-m341/dns-aaaa/`.
+  - Concurrency 2, 15-minute load (main session, 2026-12-22 23:41 - 2026-12-23 02:04, `2.4-c2-load`, 1 pass): **FAIL**.
+    0 OOM kills, peak working set 1120 MiB of 2560, at most 2 tasks at once, CPU average 68m. The load did not drain in
+    3600 s: 7 of 9 runs `success`, example_setup_teardown `failed`, example_complex still running with 3 tasks
+    `failed`. The causes of these task failures were not checked. **Not usable for sizing** (DNS stalls above).
+    Concurrency 3 and 4 were not run (skipped: too close to the nodes' upgrade timers).
+  - Restore checked 2026-12-23 02:15: `cca diff` of the committed configuration shows 0 changes, 16/16 running, all DAGs
+    paused. **Left over:** example_complex run `m341-load-20261222234148-p1` is `running` with one task `scheduled`;
+    it cannot go on while the DAG is paused. Clear it before the next check, whose cleanup judgement would count it.
+  - Evidence of both 2.4 runs and the sizing script: `~/ccattler-handoff/m336/iso-cluster/exp-m341/2.4-c2/`.
 - [ ] 2.5 The user approves the worker memory and concurrency from the 2.4 table. Record the date and the user's
   words. If no c ≥ 2 fits, stop here with the table (D2).
 
