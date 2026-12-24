@@ -88,6 +88,11 @@ were filed on 2026-12-24; their priorities are not set yet either.
 M341 resumes.** No push or publishing until M348 passed its tests, the isolated verification and the security review, and
 the disclosure sequence is agreed.
 
+**M313 goes ahead of the closing Deploy Testbed run** of M339, M336, M335, M341 and M317 (user decision 2026-12-24: "Fix and verify
+M313 first, then run the closing Deploy Testbed for the relevant milestones"): a stateful service with random instance IDs can fail
+the Redis restart check by chance. This replaces its earlier place after M249 and M250. **Order: M336's option G trial on cca-iso, M313,
+then the closing run.** M351 (confirmed), M352, M353 and M354 were filed on 2026-12-24; their priorities are not set yet.
+
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
 the order; the index is sorted by number. Each bundle is one change with failing tests first, at most 2 review rounds, one full Deploy
@@ -227,7 +232,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M336 — Airflow Webserver Startup Has Insufficient CPU-Contention Margin | 336 | Testbed workload bug (found 2026-12-20 in M335's closing Deploy Testbed run 50639280033): the Airflow webserver in the test workload had about 10 s of startup margin, limited to half a CPU with Airflow's 120 s Gunicorn master timeout, and crash-looped when the deploy host was under CPU contention. Its CPU allocation and startup timeout now leave enough margin, it starts reliably under realistic contention, and its startup budget still fits the 720 s endpoint-readiness deadline. | 0S | approved 2026-12-20, in implementation |
 | M337 — Failure Logs Lose Containers Replaced During a Run | 337 | Testbed observability bug (found 2026-12-20 in M335's closing Deploy Testbed run 50639280033): the failure log collection keeps no container logs from instances replaced during the run, so the crashed Airflow webserver's own error was lost. | 0S | open, no checklist items |
 | M338 — Scheduler Offers CPU the Platform Itself Needs | 338 | Product bug (found 2026-12-20 while proposing M336): the agent advertises all node CPU as schedulable while platform processes (etcd, agent, containerd, server) use CPU outside workload accounting, so placement can hand out CPU the platform needs; the scheduler should respect a platform CPU reserve like the existing memory reserve. | 0S | open, no checklist items |
-| M339 — Restarting a Stateful Instance Keeps Its Old Container | 339 | Product bug (found 2026-12-20 while verifying M336): `cca restart` and `cca rollout restart` of a stateful instance on an unchanged image left its old container running, because the instance controller re-created the ordinal before the agent saw it stopped and the agent adopted the running container. A restarted stateful instance now gets a new container while keeping its instance ID, its volume and its data, and becomes ready again. | 0S | open, no checklist items |
+| M339 — Restarting a Stateful Instance Keeps Its Old Container | 339 | Product bug (found 2026-12-20 while verifying M336): `cca restart` and `cca rollout restart` of a stateful instance on an unchanged image left its old container running, because the instance controller re-created the ordinal before the agent saw it stopped and the agent adopted the running container. A restarted stateful instance now gets a new container while keeping its instance ID, its volume and its data, and becomes ready again. | 0S | code and reviews done, closing run open ([change](openspec/changes/stateful-restart-recreates-container/)) |
 | M340 — Per-Ordinal Volume Records Are Never Deleted | 340 | Product bug (found 2026-12-20 while verifying M336): the per-ordinal volume records generated for a stateful service stayed in the store after the service or its `stateful` keyword was removed. They are now deleted with it. | 0S | open, no checklist items |
 | M341 — Airflow Workers Run Out of Memory Under DAG Load | 341 | Testbed workload bug (found 2026-12-20 in M336's worker measurement, task 2.5): with four concurrent tasks, each Airflow worker in the test workload hit its 1536Mi memory limit and the kernel killed task processes, so most DAG work failed. The workers' memory and concurrency now fit real DAG activity without out-of-memory kills, and the workload still fits the deploy cluster. Goes before M336's remaining worker measurements (task 2.5). | 0S | approved 2026-12-20, in implementation |
 | M342 — Name Lookups in Containers Stall for Seconds | 342 | Product bug (found 2026-12-22 in M341's sizing runs): each node's DNS forwarder cached replies by name and ignored the record type, so a container asking for a name's IPv4 and IPv6 address together got a wrong reply for one of them and waited 5 to 15 seconds. A cached reply now answers only the same name and record type. | 0S | approved 2026-12-23, in implementation |
@@ -239,8 +244,10 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M348 — DNS Hardening, Second Part | 348 | Security fix (found 2026-12-23 in M346's review): the DNS services on the nodes and in `cca server` handled any number of queries at once, so one client could stop the service and the process it runs in. The work is now limited per client and in total, equal questions share one upstream query, a lost packet is sent again, and messages marked as answers are ignored. A container that sends very many queries can still slow down other containers' lookups of external names on its node (M349). | 0S | released in v1.121.1-beta, 2026-12-24 |
 | M349 — Checked Source Addresses for Container DNS Traffic | 349 | Security hardening (filed 2026-12-24): a node checks that a DNS query from a container carries that container's own address, so that lookups are counted for the client that really sent them. | 0S | open, no OpenSpec change yet, priority not set |
 | M350 — DNS Overload Fills the Log and the Connection Table | 350 | Follow-up to M348 (filed 2026-12-24): under a DNS overload, a node writes one log line for every failed lookup and uses much of its connection-tracking table. Repeated failures are summarised, and the table's headroom is checked. | 1 | open, no OpenSpec change yet, priority not set |
-| M351 — A Rolling Restart Stops Every Instance at Once | 351 | Product bug (found 2026-12-24 by reading the code for M339, not yet reproduced): `cca rollout restart` marks all instances of a service as stopped together, so a service with several instances can be down until the new ones run. It restarts them step by step. | 0S | open, unverified code finding, no OpenSpec change yet, priority not set |
+| M351 — A Rolling Restart Stops Every Instance at Once | 351 | Product bug (found 2026-12-24): `cca rollout restart` marked all instances of a service as stopped together, so a service with several instances was down until the new ones ran. It restarts them step by step. | 0S | open, confirmed on cca-iso 2026-12-24, no OpenSpec change yet, priority not set |
 | M352 — The Airflow Test Workload Re-reads Its Example Workflows Every 30 Seconds | 352 | Test workload (found 2026-12-24 while preparing M336's CPU options): the Airflow scheduler spends most of its CPU re-reading the example workflow files, also when no workflow runs. The interval is lengthened, or the examples are reduced, with the slower discovery of new workflows stated. | 1 | open, no OpenSpec change yet, priority not set |
+| M353 — localhost Does Not Work Inside Containers | 353 | Product bug (found 2026-12-24): a container's own network interface for `localhost` stayed switched off, so a program that connected to itself through `localhost` or 127.0.0.1 hung. It is now up in every container before the program starts. | 0S | open, no OpenSpec change yet, priority not set |
+| M354 — cca exec Rejects the Instance Name That cca get Shows | 354 | Product bug (found 2026-12-24): `cca get instances` shows the stateful instance `redis-0` as `redis-redis-0`, and `cca exec redis-redis-0` failed with "has no placement". The displayed name is now accepted. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -1822,7 +1829,8 @@ Filed 2026-12-12 (user decision), from M311's replay base run on the deploy clus
   effective facts arrive in. The failing test comes first.
 - **Not this milestone:** M311 dropped `stateful` from its replay case to avoid this defect. That does not fix it
   (user decision 2026-12-12).
-- **Order (user decision 2026-12-12):** after M249 and M250, before M306–M309. The agreed bug-bundle order is kept.
+- **Order (user decision 2026-12-24):** ahead of the closing Deploy Testbed run of M339, M336, M335, M341 and M317. It was after
+  M249 and M250 (user decision 2026-12-12).
 - **Possibly the same defect as M293:** `TestStatefulServiceThreeInstancesOrderedStartup` intermittently never
   sees `postgres-0` created (seen 2026-12-02, 2026-12-10 and 2026-12-12). Check whether it catches this race before
   treating M293 as a test bug.
@@ -2635,11 +2643,14 @@ To be proposed as an OpenSpec change. Details that do not belong in public conte
 
 ### M351 — A Rolling Restart Stops Every Instance at Once
 
-**Tier:** 0S · **Status:** open, unverified code finding, no OpenSpec change yet, priority not set by the user
+**Tier:** 0S · **Status:** open, confirmed on a cluster (2026-12-24), no OpenSpec change yet, priority not set by the user
 
 #### Phase 351 — A Rolling Restart Stops Every Instance at Once (M351, product bug)
 
-Filed on 2026-12-24 (user decision), found while proposing M339. **Unverified:** seen in the code, not reproduced.
+Filed on 2026-12-24 (user decision), found in the code while proposing M339. **Confirmed the same day on cca-iso** (user
+decision: "mark confirmed"): `cca rollout restart worker` during an Airflow load stopped both workers together. Neither ran for about
+19 s, and no task started for up to 55 s (all 27 workflow runs still succeeded). An update to another image, with the same settings,
+replaced them one at a time. Data: `~/ccattler-handoff/m336/cpu-options/trial/results/B2/{update,roll}`.
 - **Seen:** `handleRolloutRestart` (api/server.go) writes `stopped` for every running instance of the service in one request,
   stateless and stateful. The CLI and design/cli-reference.md call it a rolling restart.
 - [ ] A failing test first: a service with several instances is restarted, and its instances are never all stopped together.
@@ -2667,6 +2678,41 @@ It is not part of M336's CPU trial, which keeps the interval unchanged.
 - [ ] State the discovery delay next to the setting in the workload file.
 
 To be proposed as an OpenSpec change.
+
+### M353 — localhost Does Not Work Inside Containers
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 353 — localhost Does Not Work Inside Containers (M353, product bug)
+
+Filed on 2026-12-24 (user decision), found during M336's CPU trial.
+- **Seen on cca-iso:** in the containers of `redis-0` and `metadata-db-0`, `/sys/class/net/lo/flags` is `0x8` and the state `down`.
+  `cca exec redis-0 -- redis-cli llen default` hangs, while Redis answers over its service address.
+- **Cause, from the code:** a container gets its own network namespace, in which Linux creates the loopback interface switched off. No
+  code in `runtime/`, `network/` or `agent/` switches it on.
+- **Effect:** an application that connects to itself hangs, for example a client in the same container, a health command that uses
+  `localhost`, or a program with several processes that talk over 127.0.0.1.
+- [ ] A failing test first, on a real network namespace: a process in a container connects to its own listener on 127.0.0.1.
+- [ ] The interface is up before the first process of the container starts, for init steps too and with every container runtime.
+- [ ] Checked on a real cluster, IPv4 and, if the container has it, IPv6 (`::1`).
+
+Separate from M339 and M351 (user decision). To be proposed as an OpenSpec change.
+
+### M354 — cca exec Rejects the Instance Name That cca get Shows
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 354 — cca exec Rejects the Instance Name That cca get Shows (M354, product bug)
+
+Filed on 2026-12-24 (user decision), found while checking M339 on cca-iso.
+- **Seen:** `cca get instances` lists the stateful instance `redis-0` as `redis-redis-0` (service name, then ID).
+  `cca exec redis-redis-0 -- …` fails with `instance "redis-redis-0" has no placement — is it scheduled?`; `cca exec redis-0` works.
+- [ ] A regression test first that uses the displayed name: every name `cca get instances` prints, for a stateless and a stateful
+  instance, is accepted by `cca exec`.
+- [ ] Check the other commands that take an instance name (`cca restart`, `cca logs --instance`, `cca describe instance`) the same way.
+- [ ] Decide with the user whether a stateful instance should be listed as `redis-0` instead of `redis-redis-0`.
+
+Separate from M339 and M351 (user decision). To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 
