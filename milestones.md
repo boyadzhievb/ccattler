@@ -91,7 +91,7 @@ the disclosure sequence is agreed.
 **M313 goes ahead of the closing Deploy Testbed run** of M339, M336, M335, M341 and M317 (user decision 2026-12-24: "Fix and verify
 M313 first, then run the closing Deploy Testbed for the relevant milestones"): a stateful service with random instance IDs can fail
 the Redis restart check by chance. This replaces its earlier place after M249 and M250. **Order: M336's option G trial on cca-iso, M313,
-then the closing run.** M351 (confirmed), M352, M353 and M354 were filed on 2026-12-24; their priorities are not set yet.
+then the closing run.** M351 (confirmed), M352, M353, M354 and M355 were filed on 2026-12-24; their priorities are not set yet.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -211,7 +211,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M307 — Storage Contract Suite | 307 | Tests (2026-12-10, follows M304): one contract suite for volume storage runs against the simulator, local path and NFS providers, taking the list from the production wiring. | 0S | open, no checklist items |
 | M308 — Cloud Provider Contract Suite | 308 | Tests (2026-12-10, follows M304): one contract suite for cloud providers runs against the simulator, AWS and GCP, taking the list from the cloud provider registry. | 0S | open, no checklist items |
 | M309 — Key Provider Contract Suite | 309 | Tests (2026-12-10, follows M304): one contract suite for root key providers runs against the local root key and the cloud-backed providers (AWS KMS, GCP Cloud KMS), taking the list from the key provider registry. | 0S | open, no checklist items |
-| M313 — A Stateful Service Can Get Random Instance IDs | 313 | Bug fix (found 2026-12-12 in M311's replay run, first seen in M214): a service declared `stateful` could get random instance IDs instead of `{service}-0`, `{service}-1`, … on its first apply; stateful instances now always get ordinal IDs. | 0S | proposal in review, not approved ([change](openspec/changes/stateful-ids-from-first-apply/)) |
+| M313 — A Stateful Service Can Get Random Instance IDs | 313 | Bug fix (found 2026-12-12 in M311's replay run, first seen in M214): a service declared `stateful` could get random instance IDs instead of `{service}-0`, `{service}-1`, … on its first apply; stateful instances now always get ordinal IDs. | 0S | approved 2026-12-24, starts after the option G trial ([change](openspec/changes/stateful-ids-from-first-apply/)) |
 | M314 — Cancelling an Exec on nerdctl Leaves Its Command Running | 314 | Bug fix (filed 2026-12-14, deferred from M311): on the nerdctl runtime, a timed-out exec probe or a cancelled `cca exec` killed only the host-side nerdctl client, and the command kept running inside the container, so repeated probe timeouts accumulated processes; cancellation now stops the command and its attributable processes inside the container. | 0S | open, no checklist items |
 | M315 — Two-Volume Storage Test Compares Instances Outside Its Wait | 315 | Test bug (found 2026-12-16 in the v1.116.0-beta release run, seen 4 times since 2026-10-30): `TestMultipleServicesIndependentVolumes` compared the two volumes' instances after a wait that checked only their state, so it could fail on correct code. The wait now requires both volumes attached to different, non-empty instances; no product code changes. | 0S | open, no checklist items |
 | M317 — SSH Calls Inside Test Loops Skip Services | 317 | Testbed bug (found 2026-12-16): the health check's endpoint check and the cluster test's VIP, DNS and HTTP checks called SSH inside a loop that read its service list from stdin, so the first SSH call swallowed the list and only the first service was checked, while the run reported every service verified. Every service in each loop is now checked, with a test that proves it. | 0S | OpenSpec change open, 12/15 tasks done |
@@ -248,6 +248,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M352 — The Airflow Test Workload Re-reads Its Example Workflows Every 30 Seconds | 352 | Test workload (found 2026-12-24 while preparing M336's CPU options): the Airflow scheduler spends most of its CPU re-reading the example workflow files, also when no workflow runs. The interval is lengthened, or the examples are reduced, with the slower discovery of new workflows stated. | 1 | open, no OpenSpec change yet, priority not set |
 | M353 — localhost Does Not Work Inside Containers | 353 | Product bug (found 2026-12-24): a container's own network interface for `localhost` stayed switched off, so a program that connected to itself through `localhost` or 127.0.0.1 hung. It is now up in every container before the program starts. | 0S | open, no OpenSpec change yet, priority not set |
 | M354 — cca exec Rejects the Instance Name That cca get Shows | 354 | Product bug (found 2026-12-24): `cca get instances` shows the stateful instance `redis-0` as `redis-redis-0`, and `cca exec redis-redis-0` failed with "has no placement". The displayed name is now accepted. | 0S | open, no OpenSpec change yet, priority not set |
+| M355 — Setup Steps Hang on Larger Messages to a Service on Another Machine | 355 | Product bug (found 2026-12-24): a setup (`init`) step that sent a message of about 1,500 bytes to a service whose instance ran on another machine got no answer until its time limit ended it. Such messages now arrive on the first attempt. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -1804,7 +1805,7 @@ emulator (M220); GCP Cloud KMS needs its own environment.
 
 ### M313 — A Stateful Service Can Get Random Instance IDs
 
-**Tier:** 0S · **Status:** proposal in review, not approved for implementation
+**Tier:** 0S · **Status:** approved (2026-12-24), starts after the option G trial and the M293 investigation
 
 #### Phase 313 — A Stateful Service Can Get Random Instance IDs (M313, bug)
 
@@ -2713,6 +2714,33 @@ Filed on 2026-12-24 (user decision), found while checking M339 on cca-iso.
 - [ ] Decide with the user whether a stateful instance should be listed as `redis-0` instead of `redis-redis-0`.
 
 Separate from M339 and M351 (user decision). To be proposed as an OpenSpec change.
+
+### M355 — Setup Steps Hang on Larger Messages to a Service on Another Machine
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 355 — Setup Steps Hang on Larger Messages to a Service on Another Machine (M355, product bug)
+
+Filed on 2026-12-24 (user decision), found during M336's option G trial on cca-iso. Separate from M313.
+- **Observed:** the webserver's init step `airflow db migrate` ran on worker-1, the database on ctrl. The step connected and exchanged
+  small messages, then one of 1,571 bytes was re-sent (8 back-offs) without being acknowledged. The step used 9 s of CPU and was
+  ended by its own 300 s limit. The second attempt finished within seconds.
+- **Observed:** from worker-1 to the database container on ctrl, a ping that may not be split passes as a 1,450-byte packet and fails
+  at 1,451. `cca-vxlan0` has an MTU of 1450, the other interfaces 1500. After the failure the kernel's route to the service address
+  held "mtu 1450" for 600 s; the attempt that succeeded fell into that time.
+- **Suspected, not proven:** init steps run in the host's network. There the service address is local, so the connection starts with
+  the local interface's large packet size, and full-size packets are dropped at the tunnel. To be verified independently, with a
+  packet capture.
+- **Not known:** whether containers, probes from the host and other host programs are affected, and why other clusters do not show it.
+- [ ] A reproduction first: messages on both sides of the observed size boundary, from an init step and from a container, to a service on
+  the same and on another machine, with an empty route cache.
+- [ ] The mechanism verified, and the affected setup and networking path named.
+- [ ] Larger messages arrive on the first attempt. Not accepted as the fix: smaller messages, or relying on the remembered path size.
+- [ ] The behaviour after the smaller path size was learned, and after it expires, is tested.
+- [ ] A setup step that gets no answer fails within a stated time and is retried a stated number of times, also when the
+  configuration sets no `timeout`; it never hangs indefinitely.
+
+To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 

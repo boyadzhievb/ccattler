@@ -4,17 +4,21 @@ Milestone M313. Requirements: specs/service-scaling/spec.md. Decisions: design.m
 session groups 0, 3 and 4.
 
 ## 0. Records (main session)
-- [ ] 0.1 The user's approval recorded in design.md.
+- [x] 0.1 The user's approval recorded in design.md (2026-12-24).
+- [ ] 0.2 Before any code: the option G trial finished, and the deploy cluster restored and verified.
+- [ ] 0.3 Before any code: M293 investigated. A controller cycle forced between the count and the flag in
+  `TestStatefulServiceThreeInstancesOrderedStartup` gives its known failure ("postgres-0 created" times out), or it does not. If not, M293
+  stays open and is not touched.
 
 ## 1. Tests first
 - [ ] 1.1 Flow 44 in design/runtime-invariant-flows.md.
 - [ ] 1.2 The spec's tests, recorded failing on the base commit. `TestReapplyKeepsExistingStatefulInstance` should pass there already.
-- [ ] 1.3 M293: a controller cycle forced between the count and the flag in `TestStatefulServiceThreeInstancesOrderedStartup` gives its known
-  failure ("postgres-0 created" times out). If it does not, M293 stays open and is not touched.
+- [ ] 1.3 If 0.3 proved it: M293's failure as a deterministic regression test, failing on the base commit.
 
 ## 2. Implementation
-- [ ] 2.1 D1 in `WriteCompiledFacts`, after checking every reader of the declaration fact.
-- [ ] 2.2 If 1.3 proved it: the M293 test stores the count last. Its waits stay as they are.
+- [ ] 2.1 D1 in `WriteCompiledFacts` and D3 in the intent resolver, after checking every reader of the declaration fact and every
+  controller path that creates or re-creates an instance.
+- [ ] 2.2 If 0.3 proved it: the M293 test stores the count last. Its waits stay as they are.
 - [ ] 2.3 Graphs and etcd-schema.md; the remedy for an existing random ID in the operations documentation. gofmt, lint, full tests.
 
 ## 3. Verification and reviews (main session)

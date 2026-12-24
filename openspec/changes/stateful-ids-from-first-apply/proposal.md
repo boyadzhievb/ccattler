@@ -10,8 +10,9 @@ An apply stores its facts one at a time. The instance count is stored before the
 sees "one instance wanted" and nothing about `stateful`, and creates a stateless instance.
 
 ## What Changes
-- An apply stores what makes a service start (its declaration and its instance counts) after everything else it stores.
-  A controller therefore never sees a new service that wants instances but is not completely described.
+- An apply stores what makes a service start (its declaration, its instance counts and its kind) in one transaction, after
+  everything else it stores. A controller therefore never sees a new service that wants instances but is not completely described.
+- The intent resolver, the second writer of the count, stores a per-node service's count and placement mode together.
 - `TestStatefulServiceThreeInstancesOrderedStartup` (M293) stores the count before the flag itself, which may be its intermittent
   failure. That is proved first; if it holds, the test's order is corrected and M293 closes with this change.
 
@@ -30,5 +31,5 @@ the count last gives the same guarantee without a limit on the size of a configu
 - M339, M351, M353 and M354.
 
 ## Impact
-`lang/compiler.go` (`WriteCompiledFacts`, used by the API server, the tenant policy gate and local mode). No new store key.
+`lang/compiler.go` (`WriteCompiledFacts`, used by the API server, the tenant policy gate and local mode) and `controllers/intent.go`. No new store key.
 Proven done by the tests in the spec, repeated first applies on cca-iso, and the shared full Deploy Testbed run.
