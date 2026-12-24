@@ -60,3 +60,13 @@ session groups 0, 3 and 4.
 ## 4. Closing
 - [ ] 4.1 Push CI (user pushes).
 - [ ] 4.2 The full Deploy Testbed run shared with M339, M336, M335, M341 and M317 (user starts it).
+  - Preparation of a cluster carrying state from the older release (user approval, 2026-12-24/25), **not first-apply evidence**; that stays 3.2's
+    20 of 20 on cca-iso. The deploy cluster ran v1.121.1-beta, whose `airflow.cca` had no `stateful`, so both databases had random IDs, which an
+    apply keeps. Done with that release: the committed `airflow.cca` applied (8 facts added, 4 changed, 0 deleted), then each restarted alone.
+    - Redis: `87f8c99db7` -> `redis-0`, same volume and directory, all 4 keys, a marker written before included.
+    - Database: `5ad1be7e01` -> `metadata-db-0`, same volume, directory and system identifier. 45 of 50 tables identical; the other 5 lost no
+      row and differ in what Airflow updates itself (heartbeat, parse times, 4 new log rows). Primary-key index reads match.
+    - Dependent services needed 2 min 15 s (one worker) and 2 min 39 s (scheduler, all checks) to recover: M357.
+    - **Open finding:** both restarts started the new container before the old one had stopped, on the same exclusive volume. PostgreSQL
+      logged "was not properly shut down" and recovered. The agent starts missing containers before it removes old ones
+      (`executeReconciliationCycle`), so this happens when the ID changes. The documented remedy says the old one stops first.

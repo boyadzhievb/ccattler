@@ -91,7 +91,7 @@ the disclosure sequence is agreed.
 **M313 goes ahead of the closing Deploy Testbed run** of M339, M336, M335, M341 and M317 (user decision 2026-12-24: "Fix and verify
 M313 first, then run the closing Deploy Testbed for the relevant milestones"): a stateful service with random instance IDs can fail
 the Redis restart check by chance. This replaces its earlier place after M249 and M250. **Order: M336's option G trial on cca-iso, M313,
-then the closing run.** M351 (confirmed), M352, M353, M354, M355 and M356 were filed on 2026-12-24; their priorities are not set yet.
+then the closing run.** M351 (confirmed), M352, M353, M354, M355 and M356 were filed on 2026-12-24, M357 on 2026-12-25; their priorities are not set yet.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -250,6 +250,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M354 — cca exec Rejects the Instance Name That cca get Shows | 354 | Product bug (found 2026-12-24): `cca get instances` shows the stateful instance `redis-0` as `redis-redis-0`, and `cca exec redis-redis-0` failed with "has no placement". The displayed name is now accepted. | 0S | open, no OpenSpec change yet, priority not set |
 | M355 — Setup Steps Hang on Larger Messages to a Service on Another Machine | 355 | Product bug (found 2026-12-24): a setup (`init`) step that sent a message of about 1,500 bytes to a service whose instance ran on another machine got no answer until its time limit ended it. Such messages now arrive on the first attempt. | 0S | open, no OpenSpec change yet, priority not set |
 | M356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One | 356 | Product bugs (found 2026-12-24): a stateful instance that failed for good or lost its machine was replaced by one with a random ID, and scaling down a service with such an instance stopped a correctly named one, or none. A replacement now keeps the ordinal ID, and scale-down removes the intended instance. | 0S | open, no OpenSpec change yet, priority not set |
+| M357 — Connecting to a Service With No Running Instance Hangs | 357 | Product bug (found 2026-12-24): a program that connected to a service in the moment it had no running instance, for example during a restart of its only one, waited for the operating system's connection timeout (over two minutes), although the new instance was up within seconds. Such an attempt now fails promptly, and a retry reaches the new instance. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -2811,6 +2812,47 @@ be selected: it can stop the correct `db-0` and leave the random-ID instance run
 
 **Closing:** both bugs checked on a real cluster, including one lost and returned machine. Evidence so far:
 `~/ccattler-handoff/m313/` and M313's tasks.md 3.1 and 3.2. To be proposed as an OpenSpec change.
+
+### M357 — Connecting to a Service With No Running Instance Hangs
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 357 — Connecting to a Service With No Running Instance Hangs (M357, product bug)
+
+Filed on 2026-12-25 (user decision, proposal only), found while the deploy cluster's databases were given their ordinal names.
+
+**Requirement (user):** "A connection attempt to a service with no running instance must fail promptly rather than fall through to an
+unanswered service address and wait for the operating system's connection timeout."
+
+- **Seen (deploy cluster, eBPF data plane, v1.121.1-beta, 2026-12-24 UTC):** `cca restart` of the only Redis instance. The endpoint was
+  removed at 21:56:54.865 and the new one created at 21:56:55.615. An Airflow worker lost its connection at 21:56:55.578 and reconnected
+  only at 21:59:10.690, 2 min 15 s later. Its main process was blocked in `connect()`, with a socket in SYN-SENT to the service address
+  `10.246.0.2:6379`. Meanwhile other processes in the same container did
+  connect to the new instance. The worker on the other machine
+  reconnected after 23 s. The stuck worker failed 2 of the 5 liveness probes that would have replaced it.
+- **Seen again (same cluster, database restart, 22:02:48 UTC):** no endpoint for 2.1 s. The scheduler had 2 connections stuck in SYN-SENT to the
+  database's service address `10.246.0.1:5432`, sent no heartbeat for 2 min 18 s and failed 2 of 5 liveness probes. It recovered by itself.
+  All 16 containers read as ready from second 5 on: readiness did not show it. Nothing was replaced or restarted automatically.
+- **Strong evidence, not yet reproduced in a test:** with no backend, `cca_sock4_connect` (network/ebpf/cca_dataplane.c) lets the connection
+  go on to the service address unchanged, where nothing answers. The time matches the kernel's limit (`tcp_syn_retries` 6, about 130 s).
+- **Suspected, from reading the code only:** the repeated packets are not redirected when the instance is back, because `cca_tc_dnat` skips
+  a connection that connection tracking already knows.
+- **Not known:** what the UDP path (`cca_sock4_sendmsg`), traffic that only passes the tc program, and the nftables and iptables data planes
+  do in the same case; whether a service that has just been scaled to 0, or whose instances are all unready, behaves the same.
+
+- [ ] A failing test first, on the real data plane: during a restart of a single-instance service (the Redis case), a connection attempt in
+  the interval without an instance fails promptly. The proposal states the time limit and which error the program gets.
+- [ ] Retry: the same client, retrying after that failure, connects once an instance is back, also when it reuses its source port.
+- [ ] Coverage of every affected path: connections from a container and from the host, on the instance's machine and on another one, and each
+  data plane that production can select. A path that stays as it is, is named with its reason.
+- [ ] Unchanged: with instances available, routing, load balancing, session affinity and source addresses behave as before (guard tests), and
+  existing connections to other instances are not cut. An address that is no service is not affected.
+- [ ] Warm-zero services (0 instances, started by the first connection) still start on demand; decided in the proposal how they differ.
+- [ ] Not accepted as the fix: a shorter kernel timeout, or longer timeouts and retries in the workloads.
+- [ ] Checked on a real cluster by restarting Redis and the database while Airflow runs, with the reconnect times recorded.
+
+Related: M306 (one contract suite for the data planes), M351 (a rolling restart stops every instance at once, which makes the interval
+longer). Evidence: `~/ccattler-handoff/deploy-migration/`. To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 
