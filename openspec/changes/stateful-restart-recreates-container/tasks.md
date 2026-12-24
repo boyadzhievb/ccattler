@@ -44,8 +44,17 @@ and 2, the main session groups 0, 3 and 4.
     new IDs, so `createNextStatefulInstance` is the only re-creation of an ID.
   - Three broken versions fail their tests: no incarnation in `placementGuard` (51 failures), no compare while the key does not
     exist (29), a number for new IDs too (5).
-- [ ] 3.2 cca-iso: `cca server`, then the agents one at a time. Restart Redis with both commands and check the five acceptance
+- [x] 3.2 cca-iso: `cca server`, then the agents one at a time. Restart Redis with both commands and check the five acceptance
   points of M339 in milestones.md. Restart the Airflow database once, with Airflow healthy afterwards.
+  Result (2026-12-24, build of ae8f8165; scripts and output in `~/ccattler-handoff/m339/`):
+  - Old program: after `cca restart redis-0` and `cca rollout restart redis`, Redis is still the same process (PID 365949).
+  - Upgrade, server then agents: the server restart changed no container; no agent replaced one for its incarnation.
+  - New program: each command gave a new process (372911, 375635, 376587) with the same instance ID, node and volume; the marker
+    file was kept; ready at most 25 s after the command.
+  - `cca restart metadata-db-0`: new process, same node and volume, the 532 earlier DAG runs still there. Afterwards the webserver
+    answers through its service address and DAG run `m339-1798110292` succeeded with tasks on both workers.
+  - Not M339: both databases first had random IDs (M313) and were restarted once to get `-0`; the webserver is replaced after an
+    agent restart, as after the three before it on the old program; whoami-multiport port 8081 does not answer, as on 2026-12-23.
 - [ ] 3.3 `code-reviewer` (correctness, then patterns with data structures and algorithms): at most two rounds, stopping after
   each for the user.
 

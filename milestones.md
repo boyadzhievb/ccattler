@@ -1811,6 +1811,12 @@ Filed 2026-12-12 (user decision), from M311's replay base run on the deploy clus
   `effective/service/{svc}/stateful` (`parseEffectiveServiceFacts`, INSTANCE_LIFECYCLE_GRAPH "Instance Creation"),
   not from the desired fact. The suspected cause is a cycle that saw the effective instance count before the
   effective stateful flag. That is to be established, not assumed.
+- **Seen again and cause found (2026-12-24, main session, during M339's check):** on cca-iso the first apply of
+  `airflow.cca` (2026-12-20) gave both stateful databases random IDs. The compiler lists `effective/service/{svc}/instances`
+  (lang/compiler.go:345) before `effective/service/{svc}/stateful` (:388), the apply writes the facts one at a time (lang/compiler.go:1871), not in one
+  transaction, and the instance controller created the instances in between (server log 17:50:41, same second). So a deploy
+  check that expects `redis-0` (M316's, adapted in M336) can fail by chance. `cca restart` of the random ID
+  gave `redis-0` on the same volume. Still to be proved by a failing test.
 - **Wanted:** a stateful service's instances always get ordinal IDs, from its first apply, whatever order its
   effective facts arrive in. The failing test comes first.
 - **Not this milestone:** M311 dropped `stateful` from its replay case to avoid this defect. That does not fix it
