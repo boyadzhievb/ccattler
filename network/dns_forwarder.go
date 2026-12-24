@@ -5,13 +5,17 @@ package network
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/boyadzhievb/ccattler/logging"
@@ -29,6 +33,29 @@ const dnsForwarderReadTimeout = 3 * time.Second
 // query patterns.
 const dnsForwarderMaxCacheEntries = 1000
 
+// dnsUpstreamReadBufferSize holds the largest UDP payload, so that an upstream
+// reply is never cut while it is read.
+const dnsUpstreamReadBufferSize = 65535
+
+// dnsReplyBufferPool lends read buffers (*[]byte) for upstream replies. One is
+// held only while a packet is read, never while a query waits.
+var dnsReplyBufferPool = sync.Pool{New: func() any {
+	responseBuffer := make([]byte, dnsUpstreamReadBufferSize)
+	return &responseBuffer
+}}
+
+// dnsMaxCachedResponseSize bounds a cached reply; larger ones are only relayed.
+const dnsMaxCachedResponseSize = 4096
+
+// dnsTransactionIDLength is the byte size of the ID that starts a DNS message.
+const dnsTransactionIDLength = 2
+
+// Bits of the third header byte (RFC 1035 4.1.1).
+const (
+	dnsFlagResponse  byte = 0x80 // QR: the message is a response
+	dnsFlagTruncated byte = 0x02 // TC: the message was cut
+)
+
 // DNSForwarder is a caching DNS forwarder that runs on each agent node. It
 // listens on the agent's advertise address, port 53 (UDP), and serves as
 // the single DNS endpoint for containers and connection probes.
@@ -45,7 +72,7 @@ type DNSForwarder struct {
 	systemUpstream string
 	// domain is the DNS suffix to match (default "cca.local").
 	domain string
-	// cache stores recent DNS responses keyed by wire name, type and class.
+	// cache stores recent DNS responses keyed by the query they answer.
 	cache *dnsCache
 	// mutex protects the UDP connection during concurrent access.
 	mutex sync.Mutex
@@ -53,11 +80,14 @@ type DNSForwarder struct {
 	udpConnection *net.UDPConn
 }
 
-// dnsCacheKey identifies the question a cached response answers.
+// dnsCacheKey identifies the query a cached response answers: everything in it
+// that can change the reply, which is all but the transaction ID.
 type dnsCacheKey struct {
-	wireName   string // wire-form name, ASCII lowercased (dnsQuestion.wireName)
-	queryType  uint16 // QTYPE of the question
-	queryClass uint16 // QCLASS of the question
+	headerAfterID string // flags and section counts
+	wireName      string // wire-form name, ASCII lowercased (dnsQuestion.wireName)
+	queryType     uint16 // QTYPE of the question
+	queryClass    uint16 // QCLASS of the question
+	afterQuestion string // bytes after the question, e.g. EDNS options
 }
 
 // dnsCacheEntry holds a single cached DNS response with its expiry time.
@@ -73,7 +103,7 @@ type dnsCacheEntry struct {
 type dnsCache struct {
 	// mutex protects concurrent cache access.
 	mutex sync.RWMutex
-	// entries maps each question to its cached response.
+	// entries maps each query to its cached response.
 	entries map[dnsCacheKey]*dnsCacheEntry
 }
 
@@ -157,13 +187,10 @@ func (dnsForwarder *DNSForwarder) handleForwardedQuery(ctx context.Context, conn
 		return
 	}
 	queryNameLower := lowercaseASCII(question.queryName)
-	cacheKey := dnsCacheKey{wireName: question.wireName, queryType: question.queryType, queryClass: question.queryClass}
+	cacheKey := newDNSCacheKey(queryPacket, question)
 
 	if cachedResponse := dnsForwarder.cache.get(cacheKey); cachedResponse != nil {
-		patchedResponse := make([]byte, len(cachedResponse))
-		copy(patchedResponse, cachedResponse)
-		copy(patchedResponse[0:2], queryPacket[0:2])
-		_, _ = connection.WriteToUDP(patchedResponse, remoteAddress)
+		relayDNSResponse(connection, remoteAddress, queryPacket, cachedResponse)
 		return
 	}
 
@@ -172,7 +199,7 @@ func (dnsForwarder *DNSForwarder) handleForwardedQuery(ctx context.Context, conn
 		upstreamAddress = dnsForwarder.ccaUpstream
 	}
 
-	responsePacket, forwardError := dnsForwarder.forwardToUpstream(ctx, upstreamAddress, queryPacket)
+	responsePacket, forwardError := dnsForwarder.forwardToUpstream(ctx, upstreamAddress, queryPacket, question)
 	if forwardError != nil {
 		logging.Default().Warn("DNS forwarder: upstream failed",
 			"query", queryNameLower,
@@ -182,19 +209,48 @@ func (dnsForwarder *DNSForwarder) handleForwardedQuery(ctx context.Context, conn
 	}
 
 	responseTTL := extractTTLFromDNSResponse(responsePacket)
-	if responseTTL > 0 {
+	if responseTTL > 0 && isCacheableDNSResponse(responsePacket) {
 		dnsForwarder.cache.put(cacheKey, responsePacket, responseTTL)
 	}
 
+	relayDNSResponse(connection, remoteAddress, queryPacket, responsePacket)
+}
+
+// newDNSCacheKey builds the cache key of a complete query.
+func newDNSCacheKey(queryPacket []byte, question dnsQuestion) dnsCacheKey {
+	return dnsCacheKey{
+		headerAfterID: string(queryPacket[dnsTransactionIDLength:dnsHeaderLength]),
+		wireName:      question.wireName,
+		queryType:     question.queryType,
+		queryClass:    question.queryClass,
+		afterQuestion: string(queryPacket[question.endOffset:]),
+	}
+}
+
+// relayDNSResponse sends a copy of the response, carrying the client's
+// transaction ID, so that a cached packet is never modified.
+func relayDNSResponse(connection *net.UDPConn, remoteAddress *net.UDPAddr, queryPacket []byte, responsePacket []byte) {
 	patchedResponse := make([]byte, len(responsePacket))
 	copy(patchedResponse, responsePacket)
-	copy(patchedResponse[0:2], queryPacket[0:2])
+	copy(patchedResponse[:dnsTransactionIDLength], queryPacket[:dnsTransactionIDLength])
 	_, _ = connection.WriteToUDP(patchedResponse, remoteAddress)
 }
 
-// forwardToUpstream sends a DNS query packet to the given upstream address
-// and reads the response. Returns the raw response packet.
-func (dnsForwarder *DNSForwarder) forwardToUpstream(ctx context.Context, upstreamAddress string, queryPacket []byte) ([]byte, error) {
+// isCacheableDNSResponse reports whether an accepted reply may be cached: not
+// one marked as cut, nor one larger than dnsMaxCachedResponseSize.
+func isCacheableDNSResponse(responsePacket []byte) bool {
+	return len(responsePacket) <= dnsMaxCachedResponseSize && responsePacket[2]&dnsFlagTruncated == 0
+}
+
+// forwardToUpstream sends the query under a random transaction ID and returns
+// the reply that matches it. Other packets are skipped until the one deadline.
+// The given query is not modified; the reply carries the upstream ID.
+func (dnsForwarder *DNSForwarder) forwardToUpstream(ctx context.Context, upstreamAddress string, queryPacket []byte, question dnsQuestion) ([]byte, error) {
+	upstreamQuery := append([]byte(nil), queryPacket...)
+	if _, randomError := rand.Read(upstreamQuery[:dnsTransactionIDLength]); randomError != nil {
+		return nil, fmt.Errorf("choosing a transaction ID: %w", randomError)
+	}
+
 	upstreamUDP, resolveError := net.ResolveUDPAddr("udp", upstreamAddress)
 	if resolveError != nil {
 		return nil, fmt.Errorf("resolving upstream %s: %w", upstreamAddress, resolveError)
@@ -208,19 +264,89 @@ func (dnsForwarder *DNSForwarder) forwardToUpstream(ctx context.Context, upstrea
 
 	_ = upstreamConnection.SetDeadline(time.Now().Add(dnsForwarderReadTimeout))
 
-	if _, writeError := upstreamConnection.Write(queryPacket); writeError != nil {
+	if _, writeError := upstreamConnection.Write(upstreamQuery); writeError != nil {
 		return nil, fmt.Errorf("writing to upstream: %w", writeError)
 	}
 
-	responseBuffer := make([]byte, dnsReadBufferSize)
-	bytesRead, readError := upstreamConnection.Read(responseBuffer)
-	if readError != nil {
-		return nil, fmt.Errorf("reading from upstream: %w", readError)
-	}
+	return readMatchingDNSResponse(upstreamConnection, upstreamQuery[:dnsTransactionIDLength], question)
+}
 
+// readMatchingDNSResponse reads until a packet answers the query or the
+// connection's deadline passes. Returns a copy of exactly the reply's size.
+func readMatchingDNSResponse(upstreamConnection *net.UDPConn, transactionID []byte, question dnsQuestion) ([]byte, error) {
+	rawConnection, rawError := upstreamConnection.SyscallConn()
+	if rawError != nil {
+		return nil, fmt.Errorf("accessing the upstream socket: %w", rawError)
+	}
+	for {
+		if waitError := waitForDNSPacket(rawConnection); waitError != nil {
+			return nil, fmt.Errorf("reading from upstream: %w", waitError)
+		}
+		response, readError := readDNSPacket(upstreamConnection, transactionID, question)
+		if readError != nil {
+			return nil, fmt.Errorf("reading from upstream: %w", readError)
+		}
+		if response != nil {
+			return response, nil
+		}
+	}
+}
+
+// waitForDNSPacket blocks, holding no reply buffer, until the socket has a
+// packet (also an empty one). It returns socket errors and the deadline.
+func waitForDNSPacket(rawConnection syscall.RawConn) error {
+	var peekError error
+	waitError := rawConnection.Read(func(fileDescriptor uintptr) bool {
+		var firstByte [1]byte
+		for {
+			_, _, peekError = syscall.Recvfrom(int(fileDescriptor), firstByte[:], syscall.MSG_PEEK) //nolint:gosec // a descriptor fits
+			if !errors.Is(peekError, syscall.EINTR) {
+				break
+			}
+		}
+		// EWOULDBLOCK is the same value as EAGAIN on linux and darwin.
+		return !errors.Is(peekError, syscall.EAGAIN)
+	})
+	if waitError != nil {
+		return waitError
+	}
+	return os.NewSyscallError("recvfrom", peekError)
+}
+
+// readDNSPacket consumes the waiting packet in a pooled buffer. It returns a
+// copy if the packet answers the query, and nil for a packet to be skipped.
+func readDNSPacket(upstreamConnection *net.UDPConn, transactionID []byte, question dnsQuestion) ([]byte, error) {
+	pooledBuffer, isBuffer := dnsReplyBufferPool.Get().(*[]byte)
+	if !isBuffer {
+		return nil, errors.New("reply buffer pool holds another type")
+	}
+	defer dnsReplyBufferPool.Put(pooledBuffer)
+
+	bytesRead, readError := upstreamConnection.Read(*pooledBuffer)
+	if readError != nil {
+		return nil, readError
+	}
+	packet := (*pooledBuffer)[:bytesRead]
+	if !answersDNSQuery(packet, transactionID, question) {
+		return nil, nil
+	}
 	response := make([]byte, bytesRead)
-	copy(response, responseBuffer[:bytesRead])
+	copy(response, packet)
 	return response, nil
+}
+
+// answersDNSQuery reports whether a packet is a response that carries the given
+// transaction ID and repeats the question (names without letter case).
+func answersDNSQuery(responsePacket []byte, transactionID []byte, question dnsQuestion) bool {
+	if len(responsePacket) < dnsHeaderLength ||
+		!bytes.Equal(responsePacket[:dnsTransactionIDLength], transactionID) ||
+		responsePacket[2]&dnsFlagResponse == 0 ||
+		binary.BigEndian.Uint16(responsePacket[4:6]) == 0 { // QDCOUNT
+		return false
+	}
+	repeated, complete := parseDNSQuestion(responsePacket)
+	return complete && repeated.wireName == question.wireName &&
+		repeated.queryType == question.queryType && repeated.queryClass == question.queryClass
 }
 
 // extractTTLFromDNSResponse reads the TTL from the first answer record in a
@@ -271,7 +397,7 @@ func extractTTLFromDNSResponse(responsePacket []byte) time.Duration {
 	return ttlDuration
 }
 
-// get returns a cached DNS response packet for the given question, or nil if
+// get returns a cached DNS response packet for the given query, or nil if
 // the entry is missing or expired.
 func (dnsCache *dnsCache) get(cacheKey dnsCacheKey) []byte {
 	dnsCache.mutex.RLock()

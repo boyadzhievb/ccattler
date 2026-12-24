@@ -4,12 +4,14 @@
 package network
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -592,6 +594,371 @@ func TestDNSForwarder_LookAlikeNamesDoNotShareReplies(t *testing.T) {
 				t.Errorf("reply question = %q, want %q", reply[12:], secondQuery[12:])
 			}
 		})
+	}
+}
+
+// Values used by the upstream-reply tests.
+const (
+	testRecordTypeOPT      uint16 = 41    // EDNS pseudo-record type (RFC 6891)
+	testEDNSPayloadSize    uint16 = 65535 // reply size an EDNS test client accepts
+	testMaxDatagramSize           = 65535 // read buffer that holds any UDP reply
+	testLargestUDPPayload         = 65507 // largest payload a UDP datagram carries over IPv4
+	testRepeatWrongReplyAt        = 500 * time.Millisecond
+)
+
+// scriptedDNSUpstream is a mock upstream whose replies the test decides.
+type scriptedDNSUpstream struct {
+	mutex   sync.Mutex // protects queries
+	queries [][]byte   // every packet received, in order
+	address string     // UDP address the mock listens on
+}
+
+// received returns a copy of the list of packets the mock has received.
+func (upstream *scriptedDNSUpstream) received() [][]byte {
+	upstream.mutex.Lock()
+	defer upstream.mutex.Unlock()
+	return append([][]byte(nil), upstream.queries...)
+}
+
+// startScriptedDNSUpstream calls respond for every query with its number
+// (from 0) and a function that sends one packet back to the sender.
+func startScriptedDNSUpstream(t *testing.T, respond func(queryIndex int, query []byte, send func([]byte))) *scriptedDNSUpstream {
+	t.Helper()
+	connection, listenError := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if listenError != nil {
+		t.Fatalf("mock upstream listen: %v", listenError)
+	}
+	t.Cleanup(func() { _ = connection.Close() })
+	upstream := &scriptedDNSUpstream{address: connection.LocalAddr().String()}
+
+	go func() {
+		buffer := make([]byte, testMaxDatagramSize)
+		for {
+			bytesRead, remoteAddress, readError := connection.ReadFromUDP(buffer)
+			if readError != nil {
+				return
+			}
+			query := append([]byte(nil), buffer[:bytesRead]...)
+			upstream.mutex.Lock()
+			queryIndex := len(upstream.queries)
+			upstream.queries = append(upstream.queries, query)
+			upstream.mutex.Unlock()
+			respond(queryIndex, query, func(packet []byte) { _, _ = connection.WriteToUDP(packet, remoteAddress) })
+		}
+	}()
+	return upstream
+}
+
+// matchingDNSReply answers a query with one A record for the given address.
+func matchingDNSReply(query []byte, address net.IP) []byte {
+	_, nameEndOffset := parseDNSQuestionName(query, 12)
+	return buildMockDNSResponse(query, nameEndOffset, address, 30)
+}
+
+// sizedDNSReply answers a query with one record that pads the reply to size.
+func sizedDNSReply(query []byte, size int) []byte {
+	_, nameEndOffset := parseDNSQuestionName(query, 12)
+	reply := append([]byte(nil), query[:nameEndOffset+4]...)
+	binary.BigEndian.PutUint16(reply[2:4], 0x8180) // response, no error
+	binary.BigEndian.PutUint16(reply[6:8], 1)      // ANCOUNT
+	binary.BigEndian.PutUint16(reply[10:12], 0)    // ARCOUNT
+	reply = append(reply, 0xC0, 0x0C, 0, 16, 0, 1) // name pointer, TXT, IN
+	reply = binary.BigEndian.AppendUint32(reply, 30)
+	dataLength := size - len(reply) - 2
+	reply = binary.BigEndian.AppendUint16(reply, uint16(dataLength)) //nolint:gosec // below 65536
+	for index := 0; index < dataLength; index++ {
+		reply = append(reply, byte(index))
+	}
+	return reply
+}
+
+// ednsDNSQuery builds a query that carries an EDNS record allowing large replies.
+func ednsDNSQuery(transactionID uint16, domainName string) []byte {
+	query := buildDNSQuery(transactionID, domainName, testRecordTypeA)
+	binary.BigEndian.PutUint16(query[10:12], 1) // ARCOUNT
+	query = append(query, 0)                    // root name
+	query = binary.BigEndian.AppendUint16(query, testRecordTypeOPT)
+	query = binary.BigEndian.AppendUint16(query, testEDNSPayloadSize)
+	return append(query, 0, 0, 0, 0, 0, 0) // extended flags, RDLENGTH
+}
+
+// wrongDNSReplies returns packets that must not be taken as the reply to query.
+// Each well-formed one carries an address the matching reply does not have.
+func wrongDNSReplies(query []byte) [][]byte {
+	wrongAddress := net.IPv4(203, 0, 113, 66)
+	otherID := matchingDNSReply(query, wrongAddress)
+	otherID[1]++
+	otherName := matchingDNSReply(query, wrongAddress)
+	otherName[13] ^= 1
+	_, nameEndOffset := parseDNSQuestionName(query, 12)
+	otherType := matchingDNSReply(query, wrongAddress)
+	binary.BigEndian.PutUint16(otherType[nameEndOffset:], testRecordTypeAAAA)
+	otherClass := matchingDNSReply(query, wrongAddress)
+	binary.BigEndian.PutUint16(otherClass[nameEndOffset+2:], 3)
+	notResponse := matchingDNSReply(query, wrongAddress)
+	notResponse[2] &^= 0x80
+	noQuestion := matchingDNSReply(query, wrongAddress)
+	binary.BigEndian.PutUint16(noQuestion[4:6], 0)
+	full := matchingDNSReply(query, wrongAddress)
+	return [][]byte{otherID, otherName, otherType, otherClass, notResponse, noQuestion,
+		{}, full[:1], full[:11]}
+}
+
+// dialDNSClient opens a client socket to the forwarder, closed at test end.
+func dialDNSClient(t *testing.T, address string) net.Conn {
+	t.Helper()
+	connection, dialError := net.Dial("udp", address)
+	if dialError != nil {
+		t.Fatalf("dial %s: %v", address, dialError)
+	}
+	t.Cleanup(func() { _ = connection.Close() })
+	return connection
+}
+
+// exchangeDNS sends a query and reads one reply of any size within wait.
+func exchangeDNS(t *testing.T, connection net.Conn, query []byte, wait time.Duration) ([]byte, error) {
+	t.Helper()
+	if _, writeError := connection.Write(query); writeError != nil {
+		t.Fatalf("write query: %v", writeError)
+	}
+	_ = connection.SetReadDeadline(time.Now().Add(wait))
+	buffer := make([]byte, testMaxDatagramSize)
+	bytesRead, readError := connection.Read(buffer)
+	if readError != nil {
+		return nil, readError
+	}
+	return buffer[:bytesRead], nil
+}
+
+// askDNS sends a query from a new socket and returns the reply, failing if none comes.
+func askDNS(t *testing.T, address string, query []byte) []byte {
+	t.Helper()
+	reply, exchangeError := exchangeDNS(t, dialDNSClient(t, address), query, testListenWait)
+	if exchangeError != nil {
+		t.Fatalf("read reply: %v", exchangeError)
+	}
+	return reply
+}
+
+func TestDNSForwarder_QueryOptionsDoNotShareReplies(t *testing.T) {
+	t.Parallel()
+	const largeSize = 1000
+	plainAddress := net.IPv4(192, 0, 2, 7)
+	upstream := startScriptedDNSUpstream(t, func(_ int, query []byte, send func([]byte)) {
+		if binary.BigEndian.Uint16(query[10:12]) > 0 {
+			send(sizedDNSReply(query, largeSize))
+			return
+		}
+		send(matchingDNSReply(query, plainAddress))
+	})
+	forwarderAddress := startTestDNSForwarder(t, upstream.address, upstream.address)
+
+	if reply := askDNS(t, forwarderAddress, ednsDNSQuery(1, "example.com")); len(reply) != largeSize {
+		t.Errorf("EDNS reply length = %d, want %d", len(reply), largeSize)
+	}
+	plainQuery := buildDNSQuery(2, "example.com", testRecordTypeA)
+	reply := askDNS(t, forwarderAddress, plainQuery)
+	if want := matchingDNSReply(plainQuery, plainAddress); !bytes.Equal(reply, want) {
+		t.Errorf("plain query got %d bytes, want the %d-byte reply made for it", len(reply), len(want))
+	}
+	if count := len(upstream.received()); count != 2 {
+		t.Errorf("upstream queries = %d, want 2", count)
+	}
+}
+
+func TestDNSForwarder_IgnoresRepliesThatDoNotMatch(t *testing.T) {
+	t.Parallel()
+	rightAddress := net.IPv4(192, 0, 2, 8)
+	upstream := startScriptedDNSUpstream(t, func(_ int, query []byte, send func([]byte)) {
+		for _, packet := range wrongDNSReplies(query) {
+			send(packet)
+		}
+		// The matching reply repeats the name in another letter case.
+		reply := matchingDNSReply(query, rightAddress)
+		reply[13] -= 'a' - 'A'
+		send(reply)
+	})
+	forwarderAddress := startTestDNSForwarder(t, upstream.address, upstream.address)
+
+	query := buildDNSQuery(0x4242, "example.com", testRecordTypeA)
+	want := matchingDNSReply(query, rightAddress)
+	want[13] -= 'a' - 'A'
+	client := dialDNSClient(t, forwarderAddress)
+	for _, step := range []string{"forwarded", "cached"} {
+		reply, exchangeError := exchangeDNS(t, client, query, testListenWait)
+		if exchangeError != nil {
+			t.Fatalf("%s query: %v", step, exchangeError)
+		}
+		if !bytes.Equal(reply, want) {
+			t.Fatalf("%s reply = %x, want %x", step, reply, want)
+		}
+	}
+	if count := len(upstream.received()); count != 1 {
+		t.Errorf("upstream queries = %d, want 1", count)
+	}
+}
+
+// The first query gets only wrong packets until after the time limit, then a
+// matching reply that must be too late: wrong packets must not extend it.
+func TestDNSForwarder_SurvivesOnlyWrongReplies(t *testing.T) {
+	t.Parallel()
+	rightAddress := net.IPv4(192, 0, 2, 9)
+	upstream := startScriptedDNSUpstream(t, func(queryIndex int, query []byte, send func([]byte)) {
+		if queryIndex > 0 {
+			send(matchingDNSReply(query, rightAddress))
+			return
+		}
+		full := matchingDNSReply(query, rightAddress)
+		send(full[:1]) // first, so that a forwarder that relays it is shown to fail
+		go func() {
+			ticker := time.NewTicker(testRepeatWrongReplyAt)
+			defer ticker.Stop()
+			late := time.After(dnsForwarderReadTimeout + testRepeatWrongReplyAt)
+			for {
+				for _, packet := range wrongDNSReplies(query) {
+					send(packet)
+				}
+				select {
+				case <-late:
+					send(full)
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+	})
+	forwarderAddress := startTestDNSForwarder(t, upstream.address, upstream.address)
+
+	query := buildDNSQuery(5, "example.com", testRecordTypeA)
+	client := dialDNSClient(t, forwarderAddress)
+	if reply, exchangeError := exchangeDNS(t, client, query, dnsForwarderReadTimeout+time.Second); exchangeError == nil {
+		t.Fatalf("got a reply when only wrong ones arrived in time: %x", reply)
+	}
+	reply := askDNS(t, forwarderAddress, query)
+	if want := matchingDNSReply(query, rightAddress); !bytes.Equal(reply, want) {
+		t.Errorf("next reply = %x, want %x", reply, want)
+	}
+	if count := len(upstream.received()); count != 2 {
+		t.Errorf("upstream queries = %d, want 2 (nothing cached)", count)
+	}
+}
+
+func TestDNSForwarder_UsesItsOwnTransactionID(t *testing.T) {
+	t.Parallel()
+	const queryCount = 20
+	const clientID uint16 = 0x1234
+	// Two random 16-bit IDs may collide; three collisions in one run do not happen.
+	const allowedCollisions = 2
+	upstream := startScriptedDNSUpstream(t, func(_ int, query []byte, send func([]byte)) {
+		send(matchingDNSReply(query, net.IPv4(192, 0, 2, 10)))
+	})
+	forwarderAddress := startTestDNSForwarder(t, upstream.address, upstream.address)
+
+	for index := 0; index < queryCount; index++ {
+		query := buildDNSQuery(clientID, "host"+formatPort(index)+".example.com", testRecordTypeA)
+		if reply := askDNS(t, forwarderAddress, query); binary.BigEndian.Uint16(reply) != clientID {
+			t.Fatalf("reply ID = %#04x, want %#04x", binary.BigEndian.Uint16(reply), clientID)
+		}
+	}
+	seenIDs := make(map[uint16]bool)
+	for _, query := range upstream.received() {
+		seenIDs[binary.BigEndian.Uint16(query)] = true
+	}
+	if len(seenIDs) < queryCount-allowedCollisions {
+		t.Errorf("distinct upstream IDs = %d of %d queries: %v", len(seenIDs), queryCount, seenIDs)
+	}
+}
+
+func TestDNSForwarder_RelaysLargeRepliesWhole(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		size        int
+		wantQueries int // upstream queries after asking twice
+	}{
+		{"1000 bytes", 1000, 1},
+		{"4096 bytes", 4096, 1},
+		{"4097 bytes", 4097, 2},
+		{"5000 bytes", 5000, 2},
+		{"largest UDP payload", testLargestUDPPayload, 2},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			upstream := startScriptedDNSUpstream(t, func(_ int, query []byte, send func([]byte)) {
+				send(sizedDNSReply(query, testCase.size))
+			})
+			forwarderAddress := startTestDNSForwarder(t, upstream.address, upstream.address)
+			for _, transactionID := range []uint16{11, 12} {
+				query := ednsDNSQuery(transactionID, "example.com")
+				reply := askDNS(t, forwarderAddress, query)
+				if want := sizedDNSReply(query, testCase.size); !bytes.Equal(reply, want) {
+					t.Fatalf("reply %d: %d bytes, want %d unchanged but for the ID", transactionID, len(reply), len(want))
+				}
+			}
+			if count := len(upstream.received()); count != testCase.wantQueries {
+				t.Errorf("upstream queries = %d, want %d", count, testCase.wantQueries)
+			}
+		})
+	}
+}
+
+// Not parallel: it compares process memory before and while queries wait. Stacks
+// count too, because a buffer below 64 KiB can be allocated on one.
+func TestDNSForwarder_WaitingQueriesHoldNoReplyBuffer(t *testing.T) {
+	const pendingQueryCount = 200
+	// Far below the reply buffer, far above what a waiting query needs.
+	const maxBytesPerQuery = dnsUpstreamReadBufferSize / 4
+	arrived := make(chan struct{}, 1)
+	upstream := startScriptedDNSUpstream(t, func(int, []byte, func([]byte)) { arrived <- struct{}{} })
+	client := dialDNSClient(t, startTestDNSForwarder(t, upstream.address, upstream.address))
+
+	// Two collections also empty sync.Pool.
+	memoryInUse := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		var statistics runtime.MemStats
+		runtime.ReadMemStats(&statistics)
+		return int64(statistics.HeapAlloc + statistics.StackInuse) //nolint:gosec // far below the int64 limit
+	}
+	memoryBefore := memoryInUse()
+	// One at a time, so that no query is dropped. All stay pending: the whole
+	// loop and the measurement take far less than the forwarder's time limit.
+	for index := 0; index < pendingQueryCount; index++ {
+		query := buildDNSQuery(1, "host"+formatPort(index)+".example.com", testRecordTypeA)
+		if _, writeError := client.Write(query); writeError != nil {
+			t.Fatalf("write query: %v", writeError)
+		}
+		select {
+		case <-arrived:
+		case <-time.After(testListenWait):
+			t.Fatalf("query %d did not reach the upstream", index)
+		}
+	}
+	bytesPerQuery := (memoryInUse() - memoryBefore) / pendingQueryCount
+	t.Logf("memory growth per waiting query: %d bytes", bytesPerQuery)
+	if bytesPerQuery > maxBytesPerQuery {
+		t.Errorf("memory growth per waiting query = %d bytes, want at most %d", bytesPerQuery, maxBytesPerQuery)
+	}
+}
+
+func TestDNSForwarder_DoesNotCacheCutReplies(t *testing.T) {
+	t.Parallel()
+	upstream := startScriptedDNSUpstream(t, func(_ int, query []byte, send func([]byte)) {
+		reply := matchingDNSReply(query, net.IPv4(192, 0, 2, 11))
+		reply[2] |= 0x02 // TC
+		send(reply)
+	})
+	forwarderAddress := startTestDNSForwarder(t, upstream.address, upstream.address)
+
+	for _, transactionID := range []uint16{21, 22} {
+		reply := askDNS(t, forwarderAddress, buildDNSQuery(transactionID, "example.com", testRecordTypeA))
+		if reply[2]&0x02 == 0 {
+			t.Errorf("reply %d lost the TC mark: %x", transactionID, reply)
+		}
+	}
+	if count := len(upstream.received()); count != 2 {
+		t.Errorf("upstream queries = %d, want 2", count)
 	}
 }
 
