@@ -227,9 +227,8 @@ func startTestDNSServer(t *testing.T, ctx context.Context, facts map[string]stri
 	resolver := NewStoreBackedResolver(factStore)
 	dnsServer := NewDNSServer(resolver, "127.0.0.1:0")
 	go dnsServer.Start(ctx)
-	time.Sleep(50 * time.Millisecond)
 
-	return "127.0.0.1:" + intToString(dnsServer.ListenPort())
+	return waitForListenPort(t, dnsServer.ListenPort)
 }
 
 // TestDNSServerAAAAQueryReturnsEmptyResponse verifies that AAAA queries get a
@@ -440,6 +439,46 @@ func TestDNSServerConcurrentQueries(t *testing.T) {
 	}
 	if failureCount > 0 {
 		t.Errorf("%d/30 concurrent DNS queries failed", failureCount)
+	}
+}
+
+// TestDNSServerIgnoresIncompleteQuestion: spec service-discovery, "Cut-off
+// query does not stop the server" (M343). Every length from the header to one
+// byte short of complete gets no reply.
+func TestDNSServerIgnoresIncompleteQuestion(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	serverAddress := startTestDNSServer(t, ctx, map[string]string{
+		types.KeyNetworkVIPService("web"): "10.200.0.1",
+	})
+	completeQuery := buildDNSARecordQuery(0x3430, "web.cca.local")
+
+	var cutOffQueries [][]byte
+	for length := 12; length < len(completeQuery); length++ {
+		cutOffQueries = append(cutOffQueries, completeQuery[:length])
+	}
+	expectNoDNSReply(t, serverAddress, cutOffQueries)
+
+	if _, answeredIP := queryDNSAnswer(t, serverAddress, 0x3431, "web.cca.local"); answeredIP != "10.200.0.1" {
+		t.Errorf("web.cca.local answered %q, want VIP 10.200.0.1", answeredIP)
+	}
+}
+
+// TestDNSServerMatchesNamesInASCIIOnly: DNS folds only ASCII letters, so a
+// Kelvin sign (U+212A) is not "k" and does not resolve to service kafka.
+func TestDNSServerMatchesNamesInASCIIOnly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	serverAddress := startTestDNSServer(t, ctx, map[string]string{
+		types.KeyNetworkVIPService("kafka"): "10.200.0.5",
+	})
+
+	responseCode, answeredIP := queryDNSAnswer(t, serverAddress, 0x4A01, "\u212Aafka.cca.local")
+	if responseCode != dnsResponseCodeNXDomain || answeredIP != "" {
+		t.Errorf("Kelvin-sign name: RCODE %d answer %q, want NXDOMAIN without an answer", responseCode, answeredIP)
+	}
+	if _, upperIP := queryDNSAnswer(t, serverAddress, 0x4A02, "KAFKA.CCA.LOCAL"); upperIP != "10.200.0.5" {
+		t.Errorf("KAFKA.CCA.LOCAL answered %q, want VIP 10.200.0.5", upperIP)
 	}
 }
 

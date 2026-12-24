@@ -45,12 +45,19 @@ type DNSForwarder struct {
 	systemUpstream string
 	// domain is the DNS suffix to match (default "cca.local").
 	domain string
-	// cache stores recent DNS responses keyed by query name.
+	// cache stores recent DNS responses keyed by wire name, type and class.
 	cache *dnsCache
 	// mutex protects the UDP connection during concurrent access.
 	mutex sync.Mutex
 	// udpConnection is the active UDP listener.
 	udpConnection *net.UDPConn
+}
+
+// dnsCacheKey identifies the question a cached response answers.
+type dnsCacheKey struct {
+	wireName   string // wire-form name, ASCII lowercased (dnsQuestion.wireName)
+	queryType  uint16 // QTYPE of the question
+	queryClass uint16 // QCLASS of the question
 }
 
 // dnsCacheEntry holds a single cached DNS response with its expiry time.
@@ -66,8 +73,8 @@ type dnsCacheEntry struct {
 type dnsCache struct {
 	// mutex protects concurrent cache access.
 	mutex sync.RWMutex
-	// entries maps lowercase query names to cached responses.
-	entries map[string]*dnsCacheEntry
+	// entries maps each question to its cached response.
+	entries map[dnsCacheKey]*dnsCacheEntry
 }
 
 // NewDNSForwarder creates a caching DNS forwarder. The listenAddress is the
@@ -81,7 +88,7 @@ func NewDNSForwarder(listenAddress string, ccaUpstream string, systemUpstream st
 		systemUpstream: systemUpstream,
 		domain:         DefaultDNSDomain,
 		cache: &dnsCache{
-			entries: make(map[string]*dnsCacheEntry),
+			entries: make(map[dnsCacheKey]*dnsCacheEntry),
 		},
 	}
 }
@@ -145,17 +152,14 @@ func (dnsForwarder *DNSForwarder) ListenPort() int {
 // determining the upstream server, forwarding the query, caching the
 // response, and relaying it back to the client.
 func (dnsForwarder *DNSForwarder) handleForwardedQuery(ctx context.Context, connection *net.UDPConn, remoteAddress *net.UDPAddr, queryPacket []byte) {
-	if len(queryPacket) < 12 {
+	question, complete := parseDNSQuestion(queryPacket)
+	if !complete {
 		return
 	}
+	queryNameLower := lowercaseASCII(question.queryName)
+	cacheKey := dnsCacheKey{wireName: question.wireName, queryType: question.queryType, queryClass: question.queryClass}
 
-	queryName, _ := parseDNSQuestionName(queryPacket, 12)
-	if queryName == "" {
-		return
-	}
-	queryNameLower := strings.ToLower(queryName)
-
-	if cachedResponse := dnsForwarder.cache.get(queryNameLower); cachedResponse != nil {
+	if cachedResponse := dnsForwarder.cache.get(cacheKey); cachedResponse != nil {
 		patchedResponse := make([]byte, len(cachedResponse))
 		copy(patchedResponse, cachedResponse)
 		copy(patchedResponse[0:2], queryPacket[0:2])
@@ -179,7 +183,7 @@ func (dnsForwarder *DNSForwarder) handleForwardedQuery(ctx context.Context, conn
 
 	responseTTL := extractTTLFromDNSResponse(responsePacket)
 	if responseTTL > 0 {
-		dnsForwarder.cache.put(queryNameLower, responsePacket, responseTTL)
+		dnsForwarder.cache.put(cacheKey, responsePacket, responseTTL)
 	}
 
 	patchedResponse := make([]byte, len(responsePacket))
@@ -223,7 +227,7 @@ func (dnsForwarder *DNSForwarder) forwardToUpstream(ctx context.Context, upstrea
 // DNS response packet. Returns 0 if the response has no answer section or
 // cannot be parsed. Caps at dnsCacheMaxTTL.
 func extractTTLFromDNSResponse(responsePacket []byte) time.Duration {
-	if len(responsePacket) < 12 {
+	if len(responsePacket) < dnsHeaderLength {
 		return 0
 	}
 
@@ -233,12 +237,12 @@ func extractTTLFromDNSResponse(responsePacket []byte) time.Duration {
 	}
 
 	// Skip the question section to find the first answer record.
-	currentOffset := 12
+	currentOffset := dnsHeaderLength
 	_, questionEndOffset := parseDNSQuestionName(responsePacket, currentOffset)
 	if questionEndOffset == 0 {
 		return 0
 	}
-	currentOffset = questionEndOffset + 4 // skip QTYPE (2) + QCLASS (2)
+	currentOffset = questionEndOffset + dnsTypeAndClassLength // skip QTYPE and QCLASS
 
 	// Parse the answer record name (may be a pointer).
 	if currentOffset >= len(responsePacket) {
@@ -267,13 +271,13 @@ func extractTTLFromDNSResponse(responsePacket []byte) time.Duration {
 	return ttlDuration
 }
 
-// get returns a cached DNS response packet for the given query name, or nil
-// if the entry is missing or expired.
-func (dnsCache *dnsCache) get(queryName string) []byte {
+// get returns a cached DNS response packet for the given question, or nil if
+// the entry is missing or expired.
+func (dnsCache *dnsCache) get(cacheKey dnsCacheKey) []byte {
 	dnsCache.mutex.RLock()
 	defer dnsCache.mutex.RUnlock()
 
-	entry, exists := dnsCache.entries[queryName]
+	entry, exists := dnsCache.entries[cacheKey]
 	if !exists || time.Now().After(entry.expiresAt) {
 		return nil
 	}
@@ -282,20 +286,20 @@ func (dnsCache *dnsCache) get(queryName string) []byte {
 
 // put stores a DNS response packet in the cache with the given TTL. Evicts
 // expired entries when the cache exceeds dnsForwarderMaxCacheEntries.
-func (dnsCache *dnsCache) put(queryName string, responsePacket []byte, ttlDuration time.Duration) {
+func (dnsCache *dnsCache) put(cacheKey dnsCacheKey, responsePacket []byte, ttlDuration time.Duration) {
 	dnsCache.mutex.Lock()
 	defer dnsCache.mutex.Unlock()
 
 	if len(dnsCache.entries) >= dnsForwarderMaxCacheEntries {
 		currentTime := time.Now()
-		for entryName, entry := range dnsCache.entries {
+		for entryKey, entry := range dnsCache.entries {
 			if currentTime.After(entry.expiresAt) {
-				delete(dnsCache.entries, entryName)
+				delete(dnsCache.entries, entryKey)
 			}
 		}
 		if len(dnsCache.entries) >= dnsForwarderMaxCacheEntries {
-			for entryName := range dnsCache.entries {
-				delete(dnsCache.entries, entryName)
+			for entryKey := range dnsCache.entries {
+				delete(dnsCache.entries, entryKey)
 				break
 			}
 		}
@@ -303,7 +307,7 @@ func (dnsCache *dnsCache) put(queryName string, responsePacket []byte, ttlDurati
 
 	storedPacket := make([]byte, len(responsePacket))
 	copy(storedPacket, responsePacket)
-	dnsCache.entries[queryName] = &dnsCacheEntry{
+	dnsCache.entries[cacheKey] = &dnsCacheEntry{
 		responsePacket: storedPacket,
 		expiresAt:      time.Now().Add(ttlDuration),
 	}
