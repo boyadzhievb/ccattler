@@ -60,7 +60,7 @@ service redis {
         every 10s
     }
     resources {
-        cpu 250m
+        cpu 100m
         memory 256Mi
     }
     volume redisdata /data
@@ -116,6 +116,8 @@ service webserver {
         env AIRFLOW__CORE__EXECUTOR CeleryExecutor
         # 2 gunicorn workers (default 4): about 550 MB on the 4 GiB deploy VMs
         env AIRFLOW__WEBSERVER__WORKERS "2"
+        # M336: the image default, stated so the startup-window guard checks the value the container uses
+        env AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT "120"
         env AIRFLOW__DATABASE__SQL_ALCHEMY_CONN_CMD "cat /run/connections/airflow-db"
         env AIRFLOW__CELERY__BROKER_URL "redis://redis:6379/0"
         env AIRFLOW__CELERY__RESULT_BACKEND_CMD "cat /run/connections/airflow-celery-backend"
@@ -151,11 +153,16 @@ service scheduler {
         initial_delay 10s
     }
     resources {
+        # M336 option G, accepted compromise: at 500m the scheduler was throttled in 52% of its CPU periods under
+        # DAG load (target 25%, missed). Tested with 1024Mi (796 MiB used); 1152Mi is an untested extra margin.
         cpu 500m
-        memory 1536Mi
+        memory 1152Mi
     }
     config {
         env AIRFLOW__CORE__EXECUTOR CeleryExecutor
+        # M336 option G: unchanged DAG files are re-read every 5 minutes (default 30 s) to save scheduler CPU, so an
+        # indirect change (an imported module, a variable read at parse time) can take 5 minutes to show.
+        env AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL "300"
         env AIRFLOW__DATABASE__SQL_ALCHEMY_CONN_CMD "cat /run/connections/airflow-db"
         env AIRFLOW__CELERY__BROKER_URL "redis://redis:6379/0"
         env AIRFLOW__CELERY__RESULT_BACKEND_CMD "cat /run/connections/airflow-celery-backend"
@@ -210,6 +217,11 @@ service worker {
     resources {
         cpu 1000m
         memory 1344Mi
+    }
+    # M336 option G: no node has room for a third worker, so an update replaces one worker at a time
+    update {
+        max_extra 0
+        max_unavailable 1
     }
     config {
         env AIRFLOW__CORE__EXECUTOR CeleryExecutor

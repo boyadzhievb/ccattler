@@ -346,6 +346,22 @@ Rules:
     periods** (370,555 of 394,693); memory peak 816 of 1536 MiB. metadata-db 48m, Redis 6m, neither throttled. Usage of these
     three under DAG load is not measured.
   - Workers under the 45-minute load (M341 4.4): 867m and 900m on average, 72 % and 88 % of periods throttled.
+  - **Trials on cca-iso, 2026-12-24** (clean host; data in `~/ccattler-handoff/m336/cpu-options/trial/results/`). Option G is
+    option A with metadata-db at 500m and a 300 s DAG file interval. C was not run: same scheduler and database CPU as B.
+
+    | | B | G |
+    |---|---|---|
+    | Webserver starts | 35 / 36 / 35 s | 36 / 36 / 36 s |
+    | Tasks in the 45-minute load | 949, 0 failed | 1387 (171 of 171 runs), 0 failed |
+    | Out-of-memory kills | 0 | 0 |
+    | Scheduler, throttled periods (target at most 25 %) | 67 %, **missed** | 52 %, **missed** |
+    | metadata-db, throttled periods | 42 % (at 250m), **missed** | 2.3 % (at 500m) |
+    | Scheduler memory used, of 1024 MiB | 841 MiB | 796 MiB |
+
+  - G, one-at-a-time worker update under load: one worker always running, longest pause 12 s, 36 of 36 runs succeeded.
+  - G, discovery: changed DAG files were noticed in 5 and 6 s; a brand-new file was not measured.
+  - **User decision 2026-12-24: option G, permanent**, with the scheduler's missed CPU target recorded as an accepted
+    compromise, not a pass (design.md, "Recorded decision, 2026-12-24"). The 1000m webserver is dropped.
 
 ## 4. Main-session verification
 

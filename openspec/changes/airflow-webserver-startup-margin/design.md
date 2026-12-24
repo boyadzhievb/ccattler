@@ -365,6 +365,19 @@ capacity check passes."
 - **What B covers instead:** making the scheduler itself respect a platform CPU reserve, like the memory reserve
   (agent/capacity.go). It is filed as its own milestone. 600m and 200m do not become CCattler defaults.
 
+## Recorded decision, 2026-12-24 (user): option G replaces D1's 1000m webserver
+
+- **Settings**, permanent in `test/e2e/workloads/airflow.cca`: webserver 500m; each worker 1000m, updated one at a time
+  (`max_extra 0`, `max_unavailable 1`); scheduler 500m and 1152 MiB; metadata-db 500m; Redis 100m;
+  `AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL` 300 s. The master timeout stays 120 s and is now declared (D1, unchanged).
+- **Why not 1000m for the webserver:** it does not fit the node budgets next to 1000m workers. The reserves are not lowered.
+- **Known limitation, not a pass: the scheduler misses its CPU target.** Under the 45-minute DAG load it was throttled in 52 % of
+  its CPU periods; the target is 25 %. The user accepts this as a capacity and performance compromise. All 171 runs succeeded,
+  with 5 % fewer tasks than the earlier settings (1387 against 1460); that does not remove the limitation.
+- **1152 MiB is a deliberate margin** above the tested 1024 MiB (796 MiB used). The whole configuration is the selected
+  operating point, not proof that every resource limit has comfortable headroom.
+- The CPU miss stays visible in the milestone and in the release notes.
+
 ## Failure cases
 
 | Case | What happens |
