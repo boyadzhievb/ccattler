@@ -55,7 +55,7 @@ and 2, the main session groups 0, 3 and 4.
     answers through its service address and DAG run `m339-1798110292` succeeded with tasks on both workers.
   - Not M339: both databases first had random IDs (M313) and were restarted once to get `-0`; the webserver is replaced after an
     agent restart, as after the three before it on the old program; whoami-multiport port 8081 does not answer, as on 2026-12-23.
-- [ ] 3.3 `code-reviewer` (correctness, then patterns with data structures and algorithms): at most two rounds, stopping after
+- [x] 3.3 `code-reviewer` (correctness, then patterns with data structures and algorithms): at most two rounds, stopping after
   each for the user.
   Round 1 (2026-12-24, `code-reviewer` twice, on ae8f8165; Codex ran once, its finding discarded): request changes. Both found
   the same MEDIUM, reproduced by the main session; **open, waits for the user**:
@@ -67,6 +67,11 @@ and 2, the main session groups 0, 3 and 4.
   Round 1 rework: a recorded number lower than the started one is adopted in `isContainerOfEarlierIncarnation`; the running
   publish keeps the observed copy equal to it. New tests in `agent/incarnation_replacement_test.go` seen failing on HEAD or
   on a mutant; both test gaps covered; `-race` M339 `-count=10`, `./agent`, `./controllers` green; golangci-lint 0 issues.
+  Main session on the rework (7949f084): code read; agent (with etcd), controllers, types and integration packages with `-race`
+  fail only the two M336 tests; both reviewers' reproductions recover. cca-iso repeated with this build: 3.2's restarts of Redis
+  (both commands) and the database each give a new process with the same ID, node and data; no agent replaced a container for
+  its incarnation during the rollout.
+  Round 2 (2026-12-24, `code-reviewer`, correctness and patterns, on 7949f084; Codex once): **approve, no findings**.
 
 ## 4. Closing
 
