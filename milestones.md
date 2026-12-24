@@ -91,7 +91,7 @@ the disclosure sequence is agreed.
 **M313 goes ahead of the closing Deploy Testbed run** of M339, M336, M335, M341 and M317 (user decision 2026-12-24: "Fix and verify
 M313 first, then run the closing Deploy Testbed for the relevant milestones"): a stateful service with random instance IDs can fail
 the Redis restart check by chance. This replaces its earlier place after M249 and M250. **Order: M336's option G trial on cca-iso, M313,
-then the closing run.** M351 (confirmed), M352, M353, M354 and M355 were filed on 2026-12-24; their priorities are not set yet.
+then the closing run.** M351 (confirmed), M352, M353, M354, M355 and M356 were filed on 2026-12-24; their priorities are not set yet.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -249,6 +249,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M353 — localhost Does Not Work Inside Containers | 353 | Product bug (found 2026-12-24): a container's own network interface for `localhost` stayed switched off, so a program that connected to itself through `localhost` or 127.0.0.1 hung. It is now up in every container before the program starts. | 0S | open, no OpenSpec change yet, priority not set |
 | M354 — cca exec Rejects the Instance Name That cca get Shows | 354 | Product bug (found 2026-12-24): `cca get instances` shows the stateful instance `redis-0` as `redis-redis-0`, and `cca exec redis-redis-0` failed with "has no placement". The displayed name is now accepted. | 0S | open, no OpenSpec change yet, priority not set |
 | M355 — Setup Steps Hang on Larger Messages to a Service on Another Machine | 355 | Product bug (found 2026-12-24): a setup (`init`) step that sent a message of about 1,500 bytes to a service whose instance ran on another machine got no answer until its time limit ended it. Such messages now arrive on the first attempt. | 0S | open, no OpenSpec change yet, priority not set |
+| M356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One | 356 | Product bugs (found 2026-12-24): a stateful instance that failed for good or lost its machine was replaced by one with a random ID, and scaling down a service with such an instance stopped a correctly named one, or none. A replacement now keeps the ordinal ID, and scale-down removes the intended instance. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -2747,6 +2748,59 @@ Filed on 2026-12-24 (user decision), found during M336's option G trial on cca-i
   configuration sets no `timeout`; it never hangs indefinitely.
 
 To be proposed as an OpenSpec change.
+
+### M356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One (M356, product bugs)
+
+Filed on 2026-12-24 (user decision: one milestone for both, proposal only), found while checking M313. Both are older than M313, which
+fixes only the first apply. Two bugs, reproducible independently, each with its own tests and acceptance.
+
+**Suspected common area, not an assumed root cause:** how an instance's ID relates to its place (ordinal) in the service. Whether one
+change fixes both is to be established in the proposal.
+
+**Bug 1: a permanent loss changes the name.**
+- **Seen:** the failure controller replaced a stateful instance with one that has a random ID, after a crash that ended in `failed` and
+  after a machine loss (3 of 3), in throwaway tests with the real controllers.
+- **From the code:** `stopAndReplace` (controllers/failure.go) always takes a new random ID and does not look at `stateful`.
+- **Effect:** `{svc}-0` no longer exists; its DNS name and everything that expects the ordinal fail. The random instance fills the
+  count, so the ordinal is not created again.
+- [ ] Failing tests first, one per cause: `failed`, a failed startup probe, an unhealthy liveness probe, a lost machine.
+- [ ] After each, the replacement has the same ordinal ID and a new container, and the other instances keep ID, container and address.
+- [ ] An ordinary restart is not a loss: a container that exits is restarted in place, with the same ID, no replacement and the restart
+  counted, as the instance-restart spec says. A guard test shows this did not change.
+- [ ] `cca restart` still gives a new container under the same ID (M339).
+- [ ] A machine that is only unreachable may still run the old container. The proposal states when a loss counts as permanent, and what
+  prevents two running containers with one ordinal ID or one volume, also when the machine comes back. Tested in both directions:
+  the machine returns, and it never returns.
+- [ ] An instance whose local volume is on the lost machine is never started elsewhere with an empty volume (volume-attachment spec); it
+  waits and the reason is shown.
+- [ ] The crash-loop back-off and circuit breaker still limit replacements that reuse an ID.
+
+**Bug 2: scale-down does not select a random-ID instance.**
+- **Seen on cca-iso:** at 0 wanted instances, random-ID instances kept running (10 of 10); `cca restart` removes them.
+- **Seen with the real instance controller (probe, 2026-12-24):** in a mixed service it stops a correctly named instance instead.
+
+  | Running | Wanted | Stopped today |
+  |---|---|---|
+  | db-0, db-1, db-2 (control) | 2 | db-2, correct |
+  | db-0, db-1, random | 2 | db-1 |
+  | db-0, random | 1 | **db-0** |
+  | random | 0 | none |
+
+- **From the code:** the count includes random IDs, but `stopHighestOrdinalInstances` (controllers/instance.go) chooses only among ordinals.
+- [ ] Failing tests first, one per row; the control row stays a guard.
+- [ ] Scale-down reaches the wanted count, also 0, and stops only the intended instances. Survivors keep ID, container, address, volume.
+- [ ] The order is decided with the user and stated: proposed, random IDs first, then the highest ordinal. A random-ID instance may be
+  the one that holds the data (the only instance of a single database), so scaling to a count it still fits must not remove it unseen.
+- [ ] Independent of bug 1: the tests create the random ID directly, so they stay valid when bug 1 is fixed. Clusters upgraded from an
+  older version still have such instances.
+- [ ] Existing instances keep their IDs during an ordinary upgrade (M313's rule).
+
+**Closing:** both bugs checked on a real cluster, including one lost and returned machine. Evidence so far:
+`~/ccattler-handoff/m313/` and M313's tasks.md 3.1 and 3.2. To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 
