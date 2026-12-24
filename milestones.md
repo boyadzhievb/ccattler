@@ -2297,7 +2297,7 @@ the OpenSpec proposal only, not implementation, pushing or release").
 
 ### M336 — Airflow Webserver Startup Has Insufficient CPU-Contention Margin
 
-**Tier:** 0S · **Status:** option G in the workload file (user decision 2026-12-24), closing run open; scheduler CPU target missed (52 % throttled, target 25 %), accepted · **Change:** [airflow-webserver-startup-margin](openspec/changes/airflow-webserver-startup-margin/)
+**Tier:** 0S · **Status:** option G in the workload file (user decision 2026-12-24), closing run open; scheduler CPU target missed (52 % throttled, target 25 %), accepted; no spare CPU on a worker machine during some updates · **Change:** [airflow-webserver-startup-margin](openspec/changes/airflow-webserver-startup-margin/)
 
 #### Phase 336 — Airflow Webserver Startup Has Insufficient CPU-Contention Margin (M336, testbed workload bug)
 
@@ -2779,7 +2779,8 @@ change fixes both is to be established in the proposal.
   waits and the reason is shown.
 - [ ] The crash-loop back-off and circuit breaker still limit replacements that reuse an ID.
 
-**Bug 2: scale-down does not select a random-ID instance.**
+**Bug 2: scale-down selects the wrong instance.** An identity-selection correctness defect (user, 2026-12-24), not only a name that cannot
+be selected: it can stop the correct `db-0` and leave the random-ID instance running.
 - **Seen on cca-iso:** at 0 wanted instances, random-ID instances kept running (10 of 10); `cca restart` removes them.
 - **Seen with the real instance controller (probe, 2026-12-24):** in a mixed service it stops a correctly named instance instead.
 
@@ -2791,7 +2792,10 @@ change fixes both is to be established in the proposal.
   | random | 0 | none |
 
 - **From the code:** the count includes random IDs, but `stopHighestOrdinalInstances` (controllers/instance.go) chooses only among ordinals.
-- [ ] Failing tests first, one per row; the control row stays a guard.
+- [ ] Separate acceptance tests (user, 2026-12-24), apart from bug 1's permanent-loss tests; the last two are recorded failing first:
+  - only ordinal IDs: the highest ordinals stop, in order (guard, passes today);
+  - only random IDs: the wanted count is reached, also 0;
+  - mixed: the intended instance is removed, and the ordinal instance survives where appropriate (each mixed row above).
 - [ ] Scale-down reaches the wanted count, also 0, and stops only the intended instances. Survivors keep ID, container, address, volume.
 - [ ] The order is decided with the user and stated: proposed, random IDs first, then the highest ordinal. A random-ID instance may be
   the one that holds the data (the only instance of a single database), so scaling to a count it still fits must not remove it unseen.

@@ -377,6 +377,9 @@ capacity check passes."
 - **1152 MiB is a deliberate margin** above the tested 1024 MiB (796 MiB used). The whole configuration is the selected
   operating point, not proof that every resource limit has comfortable headroom.
 - The CPU miss stays visible in the milestone and in the release notes.
+- **Known limitation: a hard capacity boundary, not headroom** (user, 2026-12-24). During a scheduler or webserver update the capacity
+  guard puts worker-1 at 1800m of its 1800m budget, and during a whoami update worker-2 at 1800m of 1800m: 0m spare after the
+  200m platform reserve. Any larger CPU request, or a further default workload, can make an update impossible to place.
 
 ## Failure cases
 
