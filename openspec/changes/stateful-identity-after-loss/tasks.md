@@ -1,0 +1,36 @@
+# Tasks
+
+Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: design.md D1-D6. **Implementation is not approved.** The `lead-developer` does groups
+1 to 3, the main session groups 0 and 4. Group 2 is needed before the closing Deploy Testbed run, group 3 is not.
+
+## 0. Before the start (main session)
+
+- [ ] 0.1 The user's decisions on D3, D4 and D5 and the go recorded in design.md. Verify: date and wording there.
+
+## 1. Tests first
+
+- [ ] 1.1 A new flow for losses of stateful instances in design/runtime-invariant-flows.md. Verify: `go test ./integration/ -run TestDocCrossCheck`.
+- [ ] 1.2 The naming tests with the real controllers, scheduler and agents. Verify: recorded failing on the base commit; the guards
+  (`TestExitedStatefulContainerIsNotReplaced`, `TestStatelessReplacementUnchanged`) pass there and fail with a broken version.
+- [ ] 1.3 How the back-off grows for a stateless service today. Verify: the times here; if it resets, a finding for the user.
+- [ ] 1.4 The scale-down tests, which create the random IDs directly. Verify: `only_random` and both `mixed` cases fail on the base commit, `only_ordinals` passes.
+
+## 2. Naming after a loss
+
+- [ ] 2.1 D1 and D2. Verify: `TestPermanentLossKeepsOrdinal`, `TestPermanentLossIsReplacedOnce`, `TestStatefulReplacementRespectsBackoff`.
+- [ ] 2.2 D3. Verify: `TestUnreachableNodeKeepsStatefulInstance`.
+- [ ] 2.3 D4: key, API route, command, audit, scheduler. Verify: `TestConfirmedNodeLoss`, `TestConfirmNodeLostRefusals`, the route-authorization tests.
+- [ ] 2.4 `deploy-run:stateful-identity-after-node-loss` in the node-failure test. Verify: it fails on cca-iso with the old program.
+- [ ] 2.5 etcd-schema.md, CLI reference, the call graphs. Verify: `TestDocCrossCheck*`.
+
+## 3. Scale-down
+
+- [ ] 3.1 D5. Verify: `TestStatefulScaleDownSelection`, and the existing scale-down tests unchanged.
+
+## 4. Verification and closing (main session)
+
+- [ ] 4.1 gofmt, `golangci-lint run ./...`, `go test ./...`; every requirement read against the code; broken versions fail their tests. Verify: output and findings here.
+- [ ] 4.2 cca-iso: a machine lost and returned, one lost and confirmed, each scale-down case. Verify: script output with IDs, incarnations and container times.
+- [ ] 4.3 `code-reviewer` (correctness, then patterns with data structures and algorithms) and `security-audit` (new route): at most two rounds, stopping after each
+  for the user. Verify: each finding fixed or rejected here.
+- [ ] 4.4 Push CI, then one full Deploy Testbed run together with M358, both started by the user. Verify: run ID and `full run` in its summary.

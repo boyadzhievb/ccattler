@@ -251,7 +251,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M353 — localhost Does Not Work Inside Containers | 353 | Product bug (found 2026-12-24): a container's own network interface for `localhost` stayed switched off, so a program that connected to itself through `localhost` or 127.0.0.1 hung. It is now up in every container before the program starts. | 0S | open, no OpenSpec change yet, priority not set |
 | M354 — cca exec Rejects the Instance Name That cca get Shows | 354 | Product bug (found 2026-12-24): `cca get instances` shows the stateful instance `redis-0` as `redis-redis-0`, and `cca exec redis-redis-0` failed with "has no placement". The displayed name is now accepted. | 0S | open, no OpenSpec change yet, priority not set |
 | M355 — Setup Steps Hang on Larger Messages to a Service on Another Machine | 355 | Product bug (found 2026-12-24): a setup (`init`) step that sent a message of about 1,500 bytes to a service whose instance ran on another machine got no answer until its time limit ended it. Such messages now arrive on the first attempt. | 0S | open, no OpenSpec change yet, priority not set |
-| M356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One | 356 | Product bugs (found 2026-12-24): a stateful instance that failed for good or lost its machine was replaced by one with a random ID, and scaling down a service with such an instance stopped a correctly named one, or none. A replacement now keeps the ordinal ID, and scale-down removes the intended instance. | 0S | open, no OpenSpec change yet, priority not set |
+| M356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One | 356 | Product bugs (found 2026-12-24): a stateful instance that failed for good or lost its machine was replaced by one with a random ID, and scaling down a service with such an instance stopped a correctly named one, or none. A replacement now keeps the ordinal ID, and scale-down removes the intended instance. | 0S | proposed, not approved; naming part blocks the closing Deploy Testbed run |
 | M357 — Connecting to a Service With No Running Instance Hangs | 357 | Product bug (found 2026-12-24): a program that connected to a service in the moment it had no running instance, for example during a restart of its only one, waited for the operating system's connection timeout (over two minutes), although the new instance was up within seconds. Such an attempt now fails promptly, and a retry reaches the new instance. | 0S | open, no OpenSpec change yet, priority not set |
 | M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. | 0S | proposed, not approved; blocks the closing Deploy Testbed run |
 
@@ -2761,7 +2761,7 @@ To be proposed as an OpenSpec change.
 
 ### M356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One
 
-**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+**Tier:** 0S · **Status:** proposed 2026-12-25, implementation not approved; the naming part goes before the closing Deploy Testbed run · **Change:** [stateful-identity-after-loss](openspec/changes/stateful-identity-after-loss/)
 
 #### Phase 356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One (M356, product bugs)
 
@@ -2819,7 +2819,7 @@ be selected: it can stop the correct `db-0` and leave the random-ID instance run
 - [ ] Existing instances keep their IDs during an ordinary upgrade (M313's rule).
 
 **Closing:** both bugs checked on a real cluster, including one lost and returned machine. Evidence so far:
-`~/ccattler-handoff/m313/` and M313's tasks.md 3.1 and 3.2. To be proposed as an OpenSpec change.
+`~/ccattler-handoff/m313/` and M313's tasks.md 3.1 and 3.2. The change's spec and tasks replace the checklists above.
 
 ### M357 — Connecting to a Service With No Running Instance Hangs
 
