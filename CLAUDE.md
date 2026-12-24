@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M329 — The Storage Demo Exits Before Postgres Is Placed (v1.121.0-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M342 — Name Lookups in Containers Stall for Seconds; M343 — A Cut-Off DNS Query Crashes the Server; M346 — Node DNS Trusts Any Upstream Reply; M348 — DNS Hardening, Second Part (v1.121.1-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 

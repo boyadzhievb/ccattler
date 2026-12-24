@@ -236,7 +236,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M345 — Delete Services and Gates | 345 | Feature (external user request, 2026-12-23): a service or a gate can be deleted with one command, which shows what it removes; until now it could only be scaled to 0. Thanks to GitHub user [oxdeca](https://github.com/oxdeca) for reporting it. | 1 | open, no OpenSpec change yet |
 | M346 — Node DNS Trusts Any Upstream Reply | 346 | Security fix (found 2026-12-23 in the review of M342 and M343): each node's DNS forwarder relayed and cached a reply without checking that it belonged to the query, crashed on a reply shorter than two bytes, and cut replies at 512 bytes. It now accepts only the reply to its own query and passes large replies on whole. | 0S | approved 2026-12-23, in M342's OpenSpec change |
 | M347 — A Restarted Container Gets No Startup Time | 347 | Product bug (found 2026-12-23 while deploying M342): after an agent restart restarted a container, its startup probe still counted as passed, so a slow application was stopped by its liveness probe and replaced. A restarted container now gets its full startup time again. | 0S | open, no OpenSpec change yet, priority not set |
-| M348 — DNS Hardening, Second Part | 348 | Security fix (found 2026-12-23 in M346's review): the DNS services on the nodes and in `cca server` handled any number of queries at once, so one client could stop the service and the process it runs in. The work is now limited per client and in total, equal questions share one upstream query, a lost packet is sent again, and messages marked as answers are ignored. A container that sends very many queries can still slow down other containers' lookups of external names on its node (M349). | 0S | implemented and verified on cca-iso 2026-12-24, not released |
+| M348 — DNS Hardening, Second Part | 348 | Security fix (found 2026-12-23 in M346's review): the DNS services on the nodes and in `cca server` handled any number of queries at once, so one client could stop the service and the process it runs in. The work is now limited per client and in total, equal questions share one upstream query, a lost packet is sent again, and messages marked as answers are ignored. A container that sends very many queries can still slow down other containers' lookups of external names on its node (M349). | 0S | released in v1.121.1-beta, 2026-12-24 |
 | M349 — Checked Source Addresses for Container DNS Traffic | 349 | Security hardening (filed 2026-12-24): a node checks that a DNS query from a container carries that container's own address, so that lookups are counted for the client that really sent them. | 0S | open, no OpenSpec change yet, priority not set |
 | M350 — DNS Overload Fills the Log and the Connection Table | 350 | Follow-up to M348 (filed 2026-12-24): under a DNS overload, a node writes one log line for every failed lookup and uses much of its connection-tracking table. Repeated failures are summarised, and the table's headroom is checked. | 1 | open, no OpenSpec change yet, priority not set |
 
@@ -2565,7 +2565,7 @@ To be proposed as an OpenSpec change.
 
 ### M348 — DNS Hardening, Second Part
 
-**Tier:** 0S · **Status:** implemented and verified on cca-iso 2026-12-24, not released · **Change:** [dns-bounded-queries](openspec/changes/dns-bounded-queries/)
+**Tier:** 0S · **Status:** released in v1.121.1-beta, 2026-12-24 · **Change:** [dns-bounded-queries](openspec/changes/dns-bounded-queries/)
 
 #### Phase 348 — DNS Hardening, Second Part (M348, product bugs, security)
 

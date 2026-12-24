@@ -1,7 +1,21 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.121.0-beta <Badge type="tip" text="latest" /> {#v1-121-0-beta}
+## v1.121.1-beta <Badge type="tip" text="latest" /> {#v1-121-1-beta}
+
+**2026-12-24** — Security: DNS fixes, please update.
+
+All earlier releases with the DNS services are affected. What to do, and what stays open:
+[release notes](https://github.com/boyadzhievb/ccattler/releases/tag/v1.121.1-beta). This release starts from v1.121.0-beta and contains only these fixes.
+
+- **Name Lookups in Containers Stall for Seconds** (M342) — Product bug (found 2026-12-22 in M341's sizing runs): each node's DNS forwarder cached replies by name and ignored the record type, so a container asking for a name's IPv4 and IPv6 address together got a wrong reply for one of them and waited 5 to 15 seconds. A cached reply now answers only the same name and record type.
+- **A Cut-Off DNS Query Crashes the Server** (M343) — Bug fix (found 2026-12-23 while proposing M342): a DNS query that ended right after the name crashed `cca server`, and anyone who could reach its DNS port could send one without logging in. Such a query is now ignored.
+- **Node DNS Trusts Any Upstream Reply** (M346) — Security fix (found 2026-12-23 in the review of M342 and M343): each node's DNS forwarder relayed and cached a reply without checking that it belonged to the query, crashed on a reply shorter than two bytes, and cut replies at 512 bytes. It now accepts only the reply to its own query and passes large replies on whole.
+- **DNS Hardening, Second Part** (M348) — Security fix (found 2026-12-23 in M346's review): the DNS services on the nodes and in `cca server` handled any number of queries at once, so one client could stop the service and the process it runs in. The work is now limited per client and in total, equal questions share one upstream query, a lost packet is sent again, and messages marked as answers are ignored. A container that sends very many queries can still slow down other containers' lookups of external names on its node (M349).
+
+---
+
+## v1.121.0-beta {#v1-121-0-beta}
 
 **2026-12-20** — The Storage Demo Exits Before Postgres Is Placed.
 

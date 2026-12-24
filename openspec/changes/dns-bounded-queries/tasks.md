@@ -153,4 +153,4 @@ problems were fixed and verified.
     The limit contains the load; it does not share it fairly (design.md D2, M349).
   - 16 of 16 instances running. The webserver was replaced after ctrl's agent restart (M347) and answers again; every
     service answers by VIP and name except port 8081 of `whoami-multiport` (M191).
-- [ ] 4.4 Full Deploy Testbed run, may be shared with M336 and M341.
+- [x] 4.4 Full Deploy Testbed run: 51556275246 on the release branch (6b339aaf), 2026-12-24, passed. Released as v1.121.1-beta.
