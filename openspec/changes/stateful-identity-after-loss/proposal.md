@@ -23,8 +23,9 @@ the limit, and its later volume check needs the name to stay.
 - **BREAKING:** a machine that is only unreachable is not a permanent loss. Its stateful instances keep their ID and place and wait for it; today
   they are replaced after 30 s. When the machine returns, they run again under the same ID.
 - New command `cca confirm-node-lost <node-id>`: the administrator states that an unreachable machine is off for good. Its stateful instances are then
-  re-created elsewhere with the same ID, unless their data is on that machine.
-- Scale-down reaches the wanted count, also 0, and removes random-ID instances before ordinals.
+  re-created elsewhere with the same ID, unless their data is on that machine. The confirmation is audited and releases no volume by itself.
+- Scale-down reaches the wanted count and removes random-ID instances before ordinals. The last instance goes only if the wanted count is 0.
+- This change decides that an instance needs a replacement; M358 decides whether that replacement is safe to start.
 - Stateless and per-node services are unchanged.
 
 ## Capabilities

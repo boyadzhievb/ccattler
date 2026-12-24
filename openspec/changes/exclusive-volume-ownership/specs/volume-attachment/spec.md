@@ -3,15 +3,27 @@
 ## ADDED Requirements
 
 ### Requirement: An unreachable machine keeps its exclusive volumes
-The storage controller SHALL NOT move an exclusive volume away from a node that is only unreachable, because its container may still
-run there. It SHALL move it only after the node's loss is confirmed (M356), and the waiting instance's reason SHALL name the node.
-(M358.)
+An exclusive volume SHALL stay claimed by a node that is only unreachable, whatever its storage provider: the node may still run the container
+and write. It SHALL be moved only after the node's loss is confirmed (M356), in a write that fails if the node has reported again. The
+waiting instance's reason SHALL name the node. (M358.)
 
 #### Scenario: Unreachable, then back
 - **GIVEN** a network-backed exclusive volume (the simulator provider) attached to node X
 - **WHEN** X is unreachable for longer than the limit and then returns
 - **THEN** every key of the volume's record keeps its value, and no other node attaches it
 - Test: `TestUnreachableNodeKeepsExclusiveVolume/returns`
+
+#### Scenario: A volume on the machine's own disk
+- **GIVEN** a `local` volume attached to node X, and X unreachable
+- **WHEN** the controllers run for much longer than the limit, and the loss is then confirmed
+- **THEN** the claim stays before the confirmation, and after it no other node starts the instance: its data is on X
+- Test: `TestUnreachableNodeKeepsExclusiveVolume/local`
+
+#### Scenario: The node reports while the loss is confirmed
+- **GIVEN** a confirmed loss of X whose volume has not moved yet
+- **WHEN** X reports again before the move is written
+- **THEN** the move is refused, and the record keeps X
+- Test: `TestUnreachableNodeKeepsExclusiveVolume/returns_before_move`
 
 #### Scenario: The loss is confirmed
 - **GIVEN** the same volume, X unreachable

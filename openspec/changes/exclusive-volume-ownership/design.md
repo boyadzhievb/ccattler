@@ -44,7 +44,7 @@ the next cycle starts the new one. The record is claimed only once the volume is
 
 **D3. A stop is finished when the runtime says so.** After the kill, the runtime deletes the task and the container and looks again. Only
 "not found" is success; every other error, and a container still there after the wait, is a failed stop. It keeps its tracking, its
-volume record stays `detaching`, and the next cycle tries again. The reason is shown on the waiting instance.
+volume record keeps the node and the instance as holder (`detaching`), and the next cycle tries again. The reason is shown on the waiting instance.
 There is no time after which the new one starts anyway: an unavailable database can be repaired, a corrupted one perhaps not.
 
 **D4. Rollouts replace in place when the service mounts an exclusive volume.** Its extra instance would wait for the volume while the rollout
@@ -53,25 +53,52 @@ extra instance, one at a time. The volume's access mode decides, not the `statef
 one instance; the rollout stays put and says so. A rollback runs the old program on files the new one may have changed. That is true
 today for stateful services and is not solved here.
 
-**D5. Graceful shutdown.** For a container with an exclusive volume: the image's stop signal (SIGTERM if it names none), then
+**D5. Graceful shutdown, then confirmation (approved).** For a container with an exclusive volume: the image's stop signal (SIGTERM if it names none), then
 `termination_grace_period`, 30 s if not set, then SIGKILL. The same when the agent stops, in parallel for all containers, inside
 systemd's default stop limit of 90 s (our unit file sets none); a longer configured period is cut there and logged.
+**Mandatory (user):** the replacement starts only after the old container is confirmed stopped (D3). A stop call that returns success is not enough:
+the agent looks at the runtime again. If the end cannot be confirmed, the claim stays with the old instance and the blocked replacement is reported.
 Other services keep today's immediate kill: one loop does all stops, so a default wait would delay every start on a node.
 
-**D6. Consequence of the strict meaning (needs the user's confirmation).** A second instance or service on the same exclusive volume waits, with a
-reason naming the container that has it. For a stateful service with several instances, only one runs.
+**D6. A second instance waits (approved).** A second instance or service on the same exclusive volume waits for ownership, with a reason naming the
+container that has it. It is never started silently. **This is an intentional compatibility change, not a scheduling delay:** multi-instance stateful
+services that share a local directory, and WordPress with two instances on local storage, no longer have all replicas running. It is announced
+in the release notes. One volume per instance and explicitly shared storage are separate design work.
 
-- *Recommended:* accept this. For databases, today's behaviour is the damage this change prevents. File two milestones: mount each
-  ordinal's own volume, and let a user declare that a local volume may be shared.
-- *Alternative:* add that declaration in this change, so shared local content keeps working. Larger, and it adds DSL syntax.
+**D7. Existing overlap is a migration exception (approved).** The new agent does not choose which of two running containers to stop. Both keep running and the
+conflict is reported. This is a transition, not an exception to the invariant:
 
-**D7. Upgrade.** The new agent stops no container because of this change. Where two already run on one exclusive volume, both keep running, a
-warning names them, and the invariant holds from the first stop of one of them. *Alternative:* stop all but one, which makes the
-agent choose which database to end.
+- no further container gets the volume, also not one of the two after it has ended;
+- while the conflict exists, nothing reports the volume as exclusively owned;
+- the conflict is a stored fact, not a log line. It is shown by `cca get volumes` and on both instances, survives agent restarts, and is deleted only
+  when the runtime confirms that at most one container is left. The end is logged with its cause;
+- the resolution is explicit: the administrator scales down, removes the volume from one service and restarts its instance, or restarts the instance that shall give it up.
+  If one of the two ends by itself, it waits, and that is shown.
 
-**D8. Between machines.** An exclusive volume of an unreachable machine is no longer moved automatically: the machine may still be running
-the container, and only its power state could tell. It moves after the loss is confirmed (M356). `local` volumes never move. NFS
-volumes are shared, so this change does not protect two databases on one NFS volume; keeping one instance per ordinal does (M356).
+**Limit found on 2026-12-25:** the documented upgrade stops the agent service, and the *old* agent then ends all containers of the node. After that upgrade
+nothing overlaps any more: the new agent starts the instance the volume record names, or the lowest ID if it names none, and the others wait. Both keep running
+only where the containers outlive the agent (a crash or a kill). The old program cannot be changed, so the server, which is upgraded first, names
+volumes wanted by several instances before the agents are upgraded.
+
+**D8. Between machines (approved).** Unreachable does not mean stopped: the machine may still run the container and write to its disk. An exclusive volume therefore
+stays claimed by it until the loss is confirmed (M356). The rule does not depend on the storage provider. What differs is the effect:
+
+| Storage | Effect today | Rule |
+|---|---|---|
+| `local` | the data is on the lost machine, so no other machine can use it | the claim stays |
+| network, exclusive | another machine could mount it while the old one writes | the claim stays until the loss is confirmed |
+| network, shared (NFS) | several may mount it by design; two databases on it are still unsafe | not exclusive; one instance per ordinal is M356's rule |
+
+**D9. Who decides what (user).** M356 may decide that an instance needs a replacement. This change decides whether that replacement may start. Neither the recovery of a
+name nor the confirmation of a loss passes the check in D1.
+
+**D10. Three kinds of state.** *Exclusive:* one running container. *Shared:* only where the storage backend states that it supports concurrent use; no statement means
+exclusive. *Conflict:* a state found, never created, by this version (D7).
+
+## Decisions of the user
+
+2026-12-25: D5 to D8 approved with the conditions above; D9 and D10 required by the user. Approved for the proposal text only. Implementation, push and
+Deploy Testbed each need a separate go.
 
 ## Failure cases
 
@@ -82,12 +109,13 @@ volumes are shared, so this change does not protect two databases on one NFS vol
 | the agent crashes between stop and start | the next agent reads the mounts and goes on |
 | the agent was killed, its containers still run | the same; they are listed again |
 | the machine returns after a long absence | its agent removes what is not placed there; the new instance waits for that |
-| the machine returns after its loss was confirmed | its container may still run until its agent acts: the confirmation states that the machine is off |
+| a machine confirmed as lost was in fact running | the one case the software cannot exclude: its container runs until its agent acts. The confirmation asks the administrator to make sure the machine is off (M356) |
 | the exclusive volume becomes shared, or the reverse | the storage provider decides at each start |
 
 ## Store keys
 
-No new key. `observed/instance/{id}/status_reason` (agent, guarded by placement and incarnation) carries the wait.
+New: `observed/node/{node}/volume_conflict/{volume}`, written and deleted only by that node's agent; the value names the containers. An unreadable runtime
+leaves it as it is. `observed/instance/{id}/status_reason` (agent, guarded by placement and incarnation) carries the wait.
 `observed/volume/{name}/*` keeps its writers: the agent of its node with a compare over the whole record, and the storage controller,
 which now writes `migrating` only after a confirmed loss. Claim and release keep their transaction size.
 
@@ -97,5 +125,5 @@ which now writes `migrating` only after a confirmed loss. Claim and release keep
   cca-iso and written in the release notes.
 - **A graceful stop blocks the node's loop** for up to 30 s per container. → Only for containers with an exclusive volume; measured. If it delays
   other services, stop and ask the user.
-- **Order with M356.** Until M356, a network-backed exclusive volume of a lost machine stays there. → No production backend has one.
+- **Order with M356.** Until M356, an exclusive volume of a lost machine stays claimed with no way to confirm the loss. → Both ship before the closing run.
 - **The specs of M326 and a test required the overlap.** → Those tests are rewritten because the requirement changed; each is listed in tasks.md.

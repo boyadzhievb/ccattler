@@ -48,8 +48,14 @@ that container. It SHALL NOT start after a time limit. (M358.)
 - **GIVEN** instance A, no longer wanted on node N, whose stop fails, and its replacement B placed on N
 - **WHEN** the agent runs several cycles
 - **THEN** it tries to stop A in each, never starts B, and B's reason names the volume and A
-- **AND** once A is gone, B starts
+- **AND** the volume's record names A as holder all the time; once A is gone, B starts
 - Test: `TestAgentWaitsForVolumeUntilOldContainerIsGone/stop_fails`
+
+#### Scenario: The stop reports success, but the container is still there
+- **GIVEN** the same A and B, and a runtime whose stop returns success while it still lists A's container as running
+- **WHEN** the agent runs several cycles
+- **THEN** the claim stays with A, and B does not start and is shown as blocked by A
+- Test: `TestAgentWaitsForVolumeUntilOldContainerIsGone/false_success`
 
 #### Scenario: Containers the store does not know
 - **GIVEN** a running container with the volume mounted and, in turn, no store facts, another service, a paused state, and a mount
@@ -70,11 +76,71 @@ that container. It SHALL NOT start after a time limit. (M358.)
 - **THEN** A keeps running, B waits, and B's reason names V and A
 - Test: `TestAgentSecondInstanceWaitsForExclusiveVolume`
 
-#### Scenario: Upgrade with two containers already running
-- **GIVEN** two running containers that an earlier version started on one exclusive volume
-- **WHEN** the new agent starts, and later one of the two is restarted
-- **THEN** it stops neither at its start and logs one warning naming both; the restarted one then waits for the other
-- Test: `TestUpgradeKeepsContainersThatShareAnExclusiveVolume`
+### Requirement: No recovery path bypasses volume ownership
+The decision that an instance needs a replacement, the recovery of its ordinal ID, and the confirmation that a node is lost SHALL NOT start a
+container by themselves. Each replacement SHALL pass the same ownership check as any other start. (M356, M358.)
+
+#### Scenario: Replacement decided, volume still in use
+- **GIVEN** in turn a replacement after a failure, one that takes over an ordinal ID, and one after a confirmed node loss, while the runtime of the target
+  node still reports another container with the volume, or the volume's record is still claimed by another node
+- **WHEN** the controllers and the agent work through it
+- **THEN** the replacement exists and waits with its reason, and starts only after the volume is free
+- Test: `TestReplacementNeverBypassesVolumeOwnership` (one case each)
+
+### Requirement: Only storage that states it supports sharing is shared
+A volume SHALL count as shared only if its storage backend states that it supports concurrent use. Without that statement, or if it cannot be
+read, the volume SHALL count as exclusive. (M358.)
+
+#### Scenario: Each backend
+- **GIVEN** in turn a volume on `local`, on NFS, on the simulator, and one whose access mode is not recorded
+- **WHEN** a second instance on the node declares it
+- **THEN** it starts on NFS only, and waits in the other cases
+- Test: `TestOnlyDeclaredSharedStorageIsShared`
+
+### Requirement: An existing overlap is reported and not disrupted
+When the agent finds several running containers with one exclusive volume, it SHALL stop none of them for that reason, SHALL start no further one,
+and SHALL record a conflict that names them. While it exists, the volume SHALL NOT be shown as exclusively owned. (M358.)
+
+#### Scenario: Two containers outlive the agent
+- **GIVEN** two running containers that an earlier version started on one exclusive volume, and an agent that was killed
+- **WHEN** the new agent starts and runs several cycles, and a third instance that declares the volume is placed on the node
+- **THEN** both keep running, the third waits, and `cca get volumes` and both instances show the conflict with the names
+- Test: `TestExistingOverlapIsReportedAndKept/kept`, `/third_waits`
+
+#### Scenario: One of the two ends by itself
+- **GIVEN** the same conflict
+- **WHEN** the process of one of the two exits
+- **THEN** it is not started again while the other runs, and its reason names the other
+- Test: `TestExistingOverlapIsReportedAndKept/exited_one_waits`
+
+#### Scenario: Volume wanted by several instances, before the agents are upgraded
+- **GIVEN** an upgraded server, agents of the earlier version, and two instances on one node that declare one exclusive volume
+- **WHEN** the volumes are listed
+- **THEN** the list names the volume and both instances, and says that only one of them will run
+- Test: `TestVolumeListNamesContendedExclusiveVolumes`
+
+#### Scenario: The documented upgrade
+- **GIVEN** the same two instances, whose containers ended with the old agent, and a record that names one of them, or none
+- **WHEN** the new agent starts
+- **THEN** the recorded instance starts, or the lowest ID if none is recorded, and the other waits with a reason
+- Test: `TestUpgradeStartsRecordedVolumeHolderFirst`
+
+### Requirement: A conflict ends only when it is really resolved
+The conflict SHALL be removed only after the container runtime confirms that at most one container has the volume. An agent restart, a failed
+read or elapsed time SHALL NOT remove it. (M358.)
+
+#### Scenario: Not resolved
+- **GIVEN** a recorded conflict
+- **WHEN**, in turn, the agent restarts, the runtime's mounts cannot be read, and an hour passes
+- **THEN** the conflict is still shown
+- Test: `TestVolumeConflictIsNotClearedSilently`
+
+#### Scenario: Resolved by the administrator
+- **GIVEN** a recorded conflict of A and B
+- **WHEN** the administrator, in turn, scales B's service down, removes the volume from it and restarts B, and only restarts B
+- **THEN** after B's container is confirmed gone the conflict is removed and its end is logged with the cause, A was not interrupted, and B does not run
+  with the volume while A has it
+- Test: `TestVolumeConflictResolvedExplicitly`
 
 ### Requirement: The image is fetched before the old container is stopped
 When an instance waits for its predecessor's exclusive volume on the same node, the agent SHALL have its image available before it stops

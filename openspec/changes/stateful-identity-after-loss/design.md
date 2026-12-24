@@ -28,20 +28,32 @@ Flows: 43 (incarnation) and 44 (first apply). Checked on 2026-12-25 by reading t
 **D2. Same node after a failure.** The placement stays, so the old container's agent is the one that starts the new one, and M339's order holds.
 A fault of that machine alone does not move the instance; the reason and the back-off make it visible, and the administrator decides.
 
-**D3. Unreachable is not permanent.** For stateful services the failure controller ignores `node_failure` until the loss is confirmed. An unreachable machine may
-still run `db-0`; no timer can tell. Cost: a stateful service without local data waits for its machine, where today it moves after 30 s, possibly
-running twice. For a local volume nothing is lost: its replacement cannot start elsewhere today either.
-*Alternative for the user:* move after a longer time limit, set per service. More available, but two instances can run at once.
+**D3. Unreachable is not permanent (approved).** For stateful services the failure controller ignores `node_failure` until the loss is confirmed. An unreachable machine may
+still run `db-0` and write; no timer can tell. Accepted cost: a stateful service waits for the administrator even when its data is not local, where today it
+moves after 30 s, possibly running twice.
 
-**D4. The confirmation.** `cca confirm-node-lost` writes one fact for the node. The controllers then delete the placement of its stateful instances and re-create them.
-The scheduler gives the node no new instance while the fact exists; it is deleted when the node reports again and its agent has removed the containers that
-are not placed there. It is a statement by the administrator: if the machine in fact still runs, two containers run until its agent acts.
+**D4. The confirmation is a deliberate transition, not a bypass (approved).** `cca confirm-node-lost` first shows the instances and volumes concerned, then asks for the
+node's name. It writes one fact with who and when, and an audit entry. It starts nothing and releases no volume by itself:
 
-**D5. Scale-down order (needs the user's confirmation).** Random IDs first, then the highest ordinal. The random one may hold the newest data, but only in a
-service whose instances do not share it; today all instances of a service mount the same volume. With one instance and a wanted count of 1, nothing is stopped.
-If `db-0` waits for a volume the random instance holds (M358), removing the random one lets `db-0` start with that data.
+1. confirmed: the placements of the node's stateful instances are deleted, and their ordinals are re-created as pending;
+2. volumes: the storage controller moves a claim only under M358's conditions, in a write that fails if the node has reported again;
+3. start: the target node's agent applies M358's ownership check like for any start.
+
+The scheduler gives the node no new instance while the fact exists. It is deleted when the node reports again and its agent has removed the containers that are not
+placed there. The software cannot verify the statement: if the machine in fact still runs, two containers run until its agent acts.
+
+**D5. Scale-down order (approved).** Random IDs first, in ID order; then the highest ordinal; never the only remaining instance unless the wanted count is 0. The same facts always
+give the same choice. `{db-0, random}` scaled to 1 removes the random one and keeps `db-0`, also when `db-0` still waits for a volume the random one holds: it then
+starts with that data (M358). A count of 0 must be the stored, explicit request. A missing or unreadable count stops nothing.
 
 **D6. Independent parts.** Naming (D1 to D4) and scale-down (D5) are separate commits with separate tests. Naming is needed before the closing run, scale-down is not.
+
+**D7. Relation to M358 (user).** This change decides *that* an instance needs a replacement and *which name* it gets. M358 decides *whether it may start*.
+
+## Decisions of the user
+
+2026-12-25: D3, D4 and D5 approved with the conditions above; D7 required by the user. Approved for the proposal text only. Implementation, push and Deploy
+Testbed each need a separate go.
 
 ## Failure cases
 

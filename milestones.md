@@ -2761,7 +2761,7 @@ To be proposed as an OpenSpec change.
 
 ### M356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One
 
-**Tier:** 0S · **Status:** proposed 2026-12-25, implementation not approved; the naming part goes before the closing Deploy Testbed run · **Change:** [stateful-identity-after-loss](openspec/changes/stateful-identity-after-loss/)
+**Tier:** 0S · **Status:** proposed and design decisions approved 2026-12-25, implementation not approved; the naming part goes before the closing Deploy Testbed run · **Change:** [stateful-identity-after-loss](openspec/changes/stateful-identity-after-loss/)
 
 #### Phase 356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One (M356, product bugs)
 
@@ -2864,7 +2864,7 @@ longer). Evidence: `~/ccattler-handoff/deploy-migration/`. To be proposed as an 
 
 ### M358 — Two Containers Can Use One Exclusive Volume
 
-**Tier:** 0S · **Status:** proposed 2026-12-25, before the closing Deploy Testbed run, implementation not approved · **Change:** [exclusive-volume-ownership](openspec/changes/exclusive-volume-ownership/)
+**Tier:** 0S · **Status:** proposed and design decisions approved 2026-12-25, before the closing Deploy Testbed run, implementation not approved · **Change:** [exclusive-volume-ownership](openspec/changes/exclusive-volume-ownership/)
 
 #### Phase 358 — Two Containers Can Use One Exclusive Volume (M358, product bug)
 

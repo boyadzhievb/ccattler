@@ -1,11 +1,12 @@
 # Tasks
 
-Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: design.md D1-D6. **Implementation is not approved.** The `lead-developer` does groups
+Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: design.md D1-D7. **Implementation is not approved.** The `lead-developer` does groups
 1 to 3, the main session groups 0 and 4. Group 2 is needed before the closing Deploy Testbed run, group 3 is not.
 
 ## 0. Before the start (main session)
 
-- [ ] 0.1 The user's decisions on D3, D4 and D5 and the go recorded in design.md. Verify: date and wording there.
+- [x] 0.1 The user's decisions on D3, D4 and D5 recorded. Result: design.md "Decisions of the user", 2026-12-25.
+- [ ] 0.2 The user's go for the implementation. Verify: date and wording in design.md.
 
 ## 1. Tests first
 
@@ -13,19 +14,21 @@ Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: desi
 - [ ] 1.2 The naming tests with the real controllers, scheduler and agents. Verify: recorded failing on the base commit; the guards
   (`TestExitedStatefulContainerIsNotReplaced`, `TestStatelessReplacementUnchanged`) pass there and fail with a broken version.
 - [ ] 1.3 How the back-off grows for a stateless service today. Verify: the times here; if it resets, a finding for the user.
-- [ ] 1.4 The scale-down tests, which create the random IDs directly. Verify: `only_random` and both `mixed` cases fail on the base commit, `only_ordinals` passes.
+- [ ] 1.4 The scale-down tests, which create the random IDs directly. Verify: `only_random` and the `mixed` cases fail on the base
+  commit, `only_ordinals` passes; how a missing or unreadable count behaves today is recorded.
 
 ## 2. Naming after a loss
 
 - [ ] 2.1 D1 and D2. Verify: `TestPermanentLossKeepsOrdinal`, `TestPermanentLossIsReplacedOnce`, `TestStatefulReplacementRespectsBackoff`.
 - [ ] 2.2 D3. Verify: `TestUnreachableNodeKeepsStatefulInstance`.
-- [ ] 2.3 D4: key, API route, command, audit, scheduler. Verify: `TestConfirmedNodeLoss`, `TestConfirmNodeLostRefusals`, the route-authorization tests.
+- [ ] 2.3 D4: key, API route, command, audit, scheduler. Verify: `TestConfirmedNodeLoss`, `TestConfirmNodeLostRefusals`,
+  `TestConfirmNodeLostIsAuditedAndVisible`, and M358's `TestReplacementNeverBypassesVolumeOwnership`, the route-authorization tests.
 - [ ] 2.4 `deploy-run:stateful-identity-after-node-loss` in the node-failure test. Verify: it fails on cca-iso with the old program.
 - [ ] 2.5 etcd-schema.md, CLI reference, the call graphs. Verify: `TestDocCrossCheck*`.
 
 ## 3. Scale-down
 
-- [ ] 3.1 D5. Verify: `TestStatefulScaleDownSelection`, and the existing scale-down tests unchanged.
+- [ ] 3.1 D5. Verify: `TestStatefulScaleDownSelection`, `TestStatefulScaleDownIsDeterministic`, `TestStatefulScaleToZeroOnlyWhenRequested`, and the existing scale-down tests unchanged.
 
 ## 4. Verification and closing (main session)
 

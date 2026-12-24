@@ -76,8 +76,15 @@ long it lasts. It SHALL be shown as failed with a reason that names the node and
 - Test: `deploy-run:stateful-identity-after-node-loss`
 
 ### Requirement: An administrator can confirm that a machine is lost
-`cca confirm-node-lost <node-id>` SHALL be accepted only for an unreachable node, from a caller with the cluster-wide capability to manage nodes, and
-SHALL be audited. It SHALL say that the machine must be switched off and stay off, and ask for the node's name again. (M356.)
+`cca confirm-node-lost <node-id>` SHALL be accepted only for an unreachable node, from a caller with the cluster-wide capability to manage nodes. It
+SHALL first name the instances and volumes concerned, say that the machine must be off and stay off, and ask for the node's name. The
+confirmation SHALL be stored and audited with caller and time. (M356.)
+
+#### Scenario: Audited and visible
+- **GIVEN** an unreachable node X with stateful instances and volumes
+- **WHEN** an administrator confirms its loss
+- **THEN** the text before the question names them, the audit log has one entry with caller, node and time, and the node is shown as confirmed lost
+- Test: `TestConfirmNodeLostIsAuditedAndVisible`
 
 #### Scenario: Confirmed, data not on that machine
 - **GIVEN** `db-0` on the unreachable node X, without a volume or with one that is not local to X
@@ -90,6 +97,13 @@ SHALL be audited. It SHALL say that the machine must be switched off and stay of
 - **WHEN** the loss of X is confirmed
 - **THEN** `db-0` waits, its reason says that its data is on X, and it never starts with an empty volume
 - Test: `TestConfirmedNodeLoss/local_volume_waits`
+
+#### Scenario: Confirmed, but the volume is not free
+- **GIVEN** `db-0` with an exclusive network volume, X confirmed as lost and, in turn, X reporting again before the volume has moved, and another
+  container on the target node that has the volume mounted
+- **WHEN** the controllers and the agents run
+- **THEN** `db-0` exists as pending and does not start, and its reason names who holds the volume
+- Test: `TestConfirmedNodeLoss/does_not_bypass_volume_ownership`
 
 #### Scenario: A confirmed machine returns
 - **GIVEN** `db-0` re-created on Y after the loss of X was confirmed, and X returns with the old container
@@ -104,8 +118,9 @@ SHALL be audited. It SHALL say that the machine must be switched off and stay of
 - Test: `TestConfirmNodeLostRefusals`
 
 ### Requirement: Scale-down of a stateful service removes the intended instances
-Scale-down SHALL reach the wanted count, also 0. It SHALL stop instances without an ordinal ID first, then the highest ordinals. While the
-service has no more instances than wanted, it SHALL stop none. Survivors SHALL keep ID, container, address and volume. (M356.)
+Scale-down SHALL reach the wanted count. It SHALL stop instances without an ordinal ID first, in ID order, then the highest ordinals. It SHALL
+stop the only remaining instance only when the wanted count is 0, and none while there are no more than wanted. The same facts SHALL
+always give the same choice. Survivors SHALL keep ID, container, address and volume. (M356.)
 
 #### Scenario: Only ordinal IDs
 - **GIVEN** `db-0`, `db-1` and `db-2` running
@@ -120,10 +135,29 @@ service has no more instances than wanted, it SHALL stop none. Survivors SHALL k
 - Test: `TestStatefulScaleDownSelection/only_random`
 
 #### Scenario: Mixed
-- **GIVEN** in turn `db-0`, `db-1` and a random ID scaled to 2, and `db-0` and a random ID scaled to 1
+- **GIVEN** in turn `db-0`, `db-1` and a random ID scaled to 2, `db-0` and a random ID scaled to 1, and `db-0`, `db-1` and two random IDs scaled to 3, to 1 and
+  to 0
 - **WHEN** the scale-down is done
-- **THEN** the random-ID instance is gone, and the ordinals kept their containers
-- Test: `TestStatefulScaleDownSelection/mixed_to_two`, `/mixed_to_one`
+- **THEN** the random-ID instances went first in ID order, then `db-1`, and `db-0` only at 0; the survivors kept their containers
+- Test: `TestStatefulScaleDownSelection/mixed_to_two`, `/mixed_to_one`, `/two_random`
+
+#### Scenario: The random instance holds the volume
+- **GIVEN** a running random-ID instance with the service's exclusive volume, and `db-0` waiting for it
+- **WHEN** the service is scaled to 1
+- **THEN** the random one stops, and `db-0` starts with the same data after that container is confirmed gone
+- Test: `TestStatefulScaleDownSelection/random_holds_volume`
+
+#### Scenario: Same facts, same choice
+- **GIVEN** a mixed set, evaluated many times with its facts in different order
+- **WHEN** the instance controller selects
+- **THEN** it selects the same instances each time
+- Test: `TestStatefulScaleDownIsDeterministic`
+
+#### Scenario: Zero must be requested
+- **GIVEN** a running stateful service whose wanted count is, in turn, set to 0, missing, and unreadable
+- **WHEN** the instance controller reconciles
+- **THEN** all instances stop only in the first case
+- Test: `TestStatefulScaleToZeroOnlyWhenRequested`
 
 #### Scenario: The only instance has a random ID
 - **GIVEN** one running instance with a random ID, which may hold the only data

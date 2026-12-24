@@ -24,14 +24,16 @@ old one writes after the new one has read is lost.
 
 - A container with an exclusive volume starts only after the node's runtime confirms that no other running container has that
   volume mounted. Otherwise it waits and says for which container. The check reads the mounts, not names or records.
-- **BREAKING:** two instances on one node can no longer share an exclusive volume. The second one waits (design.md D6).
+- **BREAKING, intentionally:** two instances can no longer share an exclusive volume. The second one waits and says why (design.md D6).
+- Two containers that already share one when the new agent starts are not stopped. The conflict stays visible until it is resolved (D7).
 - A stop is successful only when the container is confirmed gone. A failed stop is retried, shown, and never leads to a start.
 - Containers with an exclusive volume are shut down gracefully, also when the agent itself stops: the image's stop signal, time to
   finish, then a kill.
 - Rollouts of a service with an exclusive volume replace in place instead of starting an extra instance first, which would wait
   for ever. Shared volumes and services without volumes keep today's start-first behaviour and have no new interruption.
 - A machine that is only unreachable no longer loses its exclusive volumes to another machine; the move needs the confirmation
-  that M356 adds. Of the storage backends, only the simulator (tests, `cca demo-storage`) is affected.
+  that M356 adds. The rule is the same for every storage provider (D8). `cca demo-storage` shows the new step.
+- M356 decides that an instance needs a replacement; this change decides whether it is safe to start (D9).
 
 ## Capabilities
 
@@ -50,7 +52,7 @@ old one writes after the new one has read is lost.
 
 - Code: `agent/` (volume gate, claim, stop), `runtime/` (mounts in the status, confirmed stop, stop signal), `controllers/`
   (rollout, instance, storage), `cmd/cca/command_agent.go` (agent stop), `cca demo-storage`.
-- **Setups that change:**
+- **Compatibility change, to be announced:** these setups no longer have all replicas running:
   - a `stateful` service with several instances and a local volume: every ordinal mounts the *same* directory today, because the
     per-ordinal volumes are recorded but never mounted. Only one instance would run (D6);
   - several instances or services that share one volume on `local` storage, e.g. WordPress with 2 instances or
