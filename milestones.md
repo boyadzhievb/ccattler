@@ -91,7 +91,9 @@ the disclosure sequence is agreed.
 **M313 goes ahead of the closing Deploy Testbed run** of M339, M336, M335, M341 and M317 (user decision 2026-12-24: "Fix and verify
 M313 first, then run the closing Deploy Testbed for the relevant milestones"): a stateful service with random instance IDs can fail
 the Redis restart check by chance. This replaces its earlier place after M249 and M250. **Order: M336's option G trial on cca-iso, M313,
-then the closing run.** M351 (confirmed), M352, M353, M354, M355 and M356 were filed on 2026-12-24, M357 and M358 on 2026-12-25; their priorities are not set yet.
+then the closing run.** M351 (confirmed), M352, M353, M354, M355 and M356 were filed on 2026-12-24, M357 and M358 on 2026-12-25; except for M358 and M356's naming part,
+their priorities are not set yet. **The closing run is blocked until M358 and M356's naming part are implemented and verified** (user decision
+2026-12-25). M356's scale-down part does not block it.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -251,7 +253,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M355 — Setup Steps Hang on Larger Messages to a Service on Another Machine | 355 | Product bug (found 2026-12-24): a setup (`init`) step that sent a message of about 1,500 bytes to a service whose instance ran on another machine got no answer until its time limit ended it. Such messages now arrive on the first attempt. | 0S | open, no OpenSpec change yet, priority not set |
 | M356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One | 356 | Product bugs (found 2026-12-24): a stateful instance that failed for good or lost its machine was replaced by one with a random ID, and scaling down a service with such an instance stopped a correctly named one, or none. A replacement now keeps the ordinal ID, and scale-down removes the intended instance. | 0S | open, no OpenSpec change yet, priority not set |
 | M357 — Connecting to a Service With No Running Instance Hangs | 357 | Product bug (found 2026-12-24): a program that connected to a service in the moment it had no running instance, for example during a restart of its only one, waited for the operating system's connection timeout (over two minutes), although the new instance was up within seconds. Such an attempt now fails promptly, and a retry reaches the new instance. | 0S | open, no OpenSpec change yet, priority not set |
-| M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. | 0S | open, no OpenSpec change yet, priority not set |
+| M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. | 0S | proposed, not approved; blocks the closing Deploy Testbed run |
 
 ### Future (unscheduled)
 
@@ -2862,7 +2864,7 @@ longer). Evidence: `~/ccattler-handoff/deploy-migration/`. To be proposed as an 
 
 ### M358 — Two Containers Can Use One Exclusive Volume
 
-**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+**Tier:** 0S · **Status:** proposed 2026-12-25, before the closing Deploy Testbed run, implementation not approved · **Change:** [exclusive-volume-ownership](openspec/changes/exclusive-volume-ownership/)
 
 #### Phase 358 — Two Containers Can Use One Exclusive Volume (M358, product bug)
 
@@ -2900,7 +2902,11 @@ Deploy Testbed run is no evidence against this bug, also when the Redis name sta
 - [ ] Checked on a real cluster with timestamps of the old container's exit and the new one's start.
 
 Related: M356 (random IDs after a loss), M357 (the wait before the start makes the interval without an instance longer). Evidence:
-`~/ccattler-handoff/deploy-migration/`. To be proposed as an OpenSpec change.
+`~/ccattler-handoff/deploy-migration/`.
+
+**Precision (user, 2026-12-25):** the replaced names are observed; the unsafe order is supported by reading the code; the exact time in which both
+had the volume mounted is not measured and needs a direct regression test; PostgreSQL's message proves no overlap. The change's proposal
+and tasks replace the checklist above.
 
 ## Unscheduled work
 
