@@ -240,6 +240,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M349 — Checked Source Addresses for Container DNS Traffic | 349 | Security hardening (filed 2026-12-24): a node checks that a DNS query from a container carries that container's own address, so that lookups are counted for the client that really sent them. | 0S | open, no OpenSpec change yet, priority not set |
 | M350 — DNS Overload Fills the Log and the Connection Table | 350 | Follow-up to M348 (filed 2026-12-24): under a DNS overload, a node writes one log line for every failed lookup and uses much of its connection-tracking table. Repeated failures are summarised, and the table's headroom is checked. | 1 | open, no OpenSpec change yet, priority not set |
 | M351 — A Rolling Restart Stops Every Instance at Once | 351 | Product bug (found 2026-12-24 by reading the code for M339, not yet reproduced): `cca rollout restart` marks all instances of a service as stopped together, so a service with several instances can be down until the new ones run. It restarts them step by step. | 0S | open, unverified code finding, no OpenSpec change yet, priority not set |
+| M352 — The Airflow Test Workload Re-reads Its Example Workflows Every 30 Seconds | 352 | Test workload (found 2026-12-24 while preparing M336's CPU options): the Airflow scheduler spends most of its CPU re-reading the example workflow files, also when no workflow runs. The interval is lengthened, or the examples are reduced, with the slower discovery of new workflows stated. | 1 | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -2647,6 +2648,25 @@ Filed on 2026-12-24 (user decision), found while proposing M339. **Unverified:**
 - [ ] Checked on a real cluster: the service answers during the whole restart.
 
 Not part of M339. To be proposed as an OpenSpec change.
+
+### M352 — The Airflow Test Workload Re-reads Its Example Workflows Every 30 Seconds
+
+**Tier:** 1 · **Status:** open, no OpenSpec change yet, priority not set by the user
+
+#### Phase 352 — The Airflow Test Workload Re-reads Its Example Workflows Every 30 Seconds (M352)
+
+Filed on 2026-12-24 (user decision: "File or propose that optimization separately, with the discovery-delay trade-off explicit").
+It is not part of M336's CPU trial, which keeps the interval unchanged.
+- **Seen on cca-iso, no workflow running:** the scheduler was throttled in 94 % of its CPU periods at 500m, and in 72 % at 750m
+  (average 512m, quiet host). In a 30 s sample the file processor used most of the scheduler's CPU. `min_file_process_interval`
+  is 30 s, `parsing_processes` 2, and all stock example workflows are loaded.
+- **Trade-off:** with a longer interval a changed workflow file is noticed later, by up to that interval. In this test workload the
+  files are part of the image and never change while it runs. New files are found by a separate setting (`dag_dir_list_interval`).
+- [ ] Measure the scheduler's CPU and throttling, idle and under the DAG load, with the interval as the only change.
+- [ ] Choose the interval, or fewer examples (`load_examples`), with the user; the DAG-load check needs its example workflows.
+- [ ] State the discovery delay next to the setting in the workload file.
+
+To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 
