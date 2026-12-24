@@ -78,6 +78,12 @@ stateful service; one more fact and one more compare per agent transaction. Both
 
 `cca server` first, then the agents one node at a time. No data is migrated. A rollback leaves two unused keys.
 
-## Open Questions
+## Decisions recorded during apply
 
-None for this change. Whether `cca rollout restart` becomes really rolling is a separate decision.
+- **2026-12-24, user: approved for implementation, with two requirements.** (1) "Fence stale observations at the store
+  boundary. Suppressing observations in the node agent is not sufficient": D4 is mandatory for every agent write of an
+  instance fact, and has its own tests for delayed observations. (2) "Keep restart semantics distinct from ordinary
+  reconciliation": the number grows "only for an intentional instance recreation".
+- **Main session's reading of (2):** an intentional re-creation is `createNextStatefulInstance` re-creating an ID that is
+  stopped or failed: `cca restart`, `cca rollout restart`, a rollout to another image, scaling down and up again, and the
+  replacement after a node failure. Nothing else writes the number.

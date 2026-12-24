@@ -239,6 +239,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M348 — DNS Hardening, Second Part | 348 | Security fix (found 2026-12-23 in M346's review): the DNS services on the nodes and in `cca server` handled any number of queries at once, so one client could stop the service and the process it runs in. The work is now limited per client and in total, equal questions share one upstream query, a lost packet is sent again, and messages marked as answers are ignored. A container that sends very many queries can still slow down other containers' lookups of external names on its node (M349). | 0S | released in v1.121.1-beta, 2026-12-24 |
 | M349 — Checked Source Addresses for Container DNS Traffic | 349 | Security hardening (filed 2026-12-24): a node checks that a DNS query from a container carries that container's own address, so that lookups are counted for the client that really sent them. | 0S | open, no OpenSpec change yet, priority not set |
 | M350 — DNS Overload Fills the Log and the Connection Table | 350 | Follow-up to M348 (filed 2026-12-24): under a DNS overload, a node writes one log line for every failed lookup and uses much of its connection-tracking table. Repeated failures are summarised, and the table's headroom is checked. | 1 | open, no OpenSpec change yet, priority not set |
+| M351 — A Rolling Restart Stops Every Instance at Once | 351 | Product bug (found 2026-12-24 by reading the code for M339, not yet reproduced): `cca rollout restart` marks all instances of a service as stopped together, so a service with several instances can be down until the new ones run. It restarts them step by step. | 0S | open, unverified code finding, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -2368,7 +2369,7 @@ To be proposed as an OpenSpec change.
 
 ### M339 — Restarting a Stateful Instance Keeps Its Old Container
 
-**Tier:** 0S · **Status:** proposal in review, not approved for implementation · **Change:** [stateful-restart-recreates-container](openspec/changes/stateful-restart-recreates-container/)
+**Tier:** 0S · **Status:** approved 2026-12-24, in implementation · **Change:** [stateful-restart-recreates-container](openspec/changes/stateful-restart-recreates-container/)
 
 #### Phase 339 — Restarting a Stateful Instance Keeps Its Old Container (M339, product bug)
 
@@ -2624,6 +2625,22 @@ external lookups per node:
 - [ ] The headroom is measured again on cca-iso, on a node that carries normal service traffic at the same time.
 
 To be proposed as an OpenSpec change. Details that do not belong in public content are kept outside the repository.
+
+### M351 — A Rolling Restart Stops Every Instance at Once
+
+**Tier:** 0S · **Status:** open, unverified code finding, no OpenSpec change yet, priority not set by the user
+
+#### Phase 351 — A Rolling Restart Stops Every Instance at Once (M351, product bug)
+
+Filed on 2026-12-24 (user decision), found while proposing M339. **Unverified:** seen in the code, not reproduced.
+- **Seen:** `handleRolloutRestart` (api/server.go) writes `stopped` for every running instance of the service in one request,
+  stateless and stateful. The CLI and design/cli-reference.md call it a rolling restart.
+- [ ] A failing test first: a service with several instances is restarted, and its instances are never all stopped together.
+  If it does not fail on today's code, the finding is wrong and is closed with that result.
+- [ ] The restart follows the service's `update` settings, for stateless, stateful and per-node services.
+- [ ] Checked on a real cluster: the service answers during the whole restart.
+
+Not part of M339. To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 

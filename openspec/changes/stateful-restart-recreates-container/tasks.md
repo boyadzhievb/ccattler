@@ -5,13 +5,14 @@ and 2, the main session groups 0, 3 and 4.
 
 ## 0. Records (main session)
 
-- [ ] 0.1 The user's approval recorded in design.md.
+- [x] 0.1 The user's approval recorded in design.md (2026-12-24).
 
 ## 1. Tests first
 
 - [ ] 1.1 The flow "A re-created instance ID gets a new container" in design/runtime-invariant-flows.md.
 - [ ] 1.2 The Go tests named in the spec, recorded failing on the base commit. Expected to pass there already:
-  `TestAgentKeepsContainerWithoutIncarnation` (it guards the upgrade); verify it with a broken version instead.
+  `TestAgentKeepsContainerWithoutIncarnation`, `TestInPlaceRestartKeepsIncarnation` and
+  `TestIncarnationSurvivesAgentAndControllerRestart`; verify those with a broken version instead.
 
 ## 2. Implementation
 

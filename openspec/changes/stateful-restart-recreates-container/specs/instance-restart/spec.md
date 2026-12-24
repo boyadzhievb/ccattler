@@ -39,7 +39,8 @@ observed the state `stopped`. The instance's exclusive volumes SHALL stay attach
 
 ### Requirement: Facts of an earlier incarnation are never published for the new one
 A fact the agent observed on the container of an earlier incarnation SHALL NOT be written after the instance is re-created. The
-check and the write SHALL be one transaction. (M339.)
+incarnation SHALL be part of what the agent writes with, and the store SHALL refuse the write in the same transaction when it
+is no longer the current one; a check in the agent alone is not enough. (M339.)
 
 #### Scenario: Re-creation while the agent publishes
 - **GIVEN** an agent that listed `db-0`'s container as running
@@ -47,11 +48,40 @@ check and the write SHALL be one transaction. (M339.)
 - **THEN** the write is refused, and `db-0` stays `pending` until its new container runs
 - Test: `TestAgentDoesNotPublishEarlierIncarnation`
 
+#### Scenario: A delayed observation of the old container
+- **GIVEN** a state, probe result and start facts observed on incarnation n of `db-0`
+- **WHEN** they are written after `db-0` was re-created as n+1, also when the state reads `pending` or `running` again
+- **THEN** the store refuses each write and no fact of `db-0` changes
+- Test: `TestStoreRefusesDelayedFactsOfEarlierIncarnation` (one case per kind of write)
+
 #### Scenario: The next ordinal waits for the new container
 - **GIVEN** a stateful service with 2 instances, both stopped by `POST /api/rollout/restart`
 - **WHEN** `db-0` is re-created
 - **THEN** `db-1` is re-created only after `db-0`'s new container runs
 - Test: `TestStatefulRolloutRestartWaitsForNewContainer`
+
+### Requirement: Only a re-creation changes the incarnation
+The incarnation SHALL grow by one when the instance controller re-creates a stopped or failed instance under its ID, and at no
+other time. A restart of an agent or of the control plane, a change of leader, an upgrade, an in-place restart after a crash and
+ordinary reconciliation SHALL NOT change it. (M339.)
+
+#### Scenario: Restarts of CCattler itself
+- **GIVEN** a running `db-0` with incarnation 1
+- **WHEN** its agent restarts, then the controllers restart, and both reconcile again
+- **THEN** the incarnation is still 1, and no container is replaced because of the incarnation
+- Test: `TestIncarnationSurvivesAgentAndControllerRestart`
+
+#### Scenario: A crash is not a re-creation
+- **GIVEN** a running `db-0` with incarnation 1
+- **WHEN** its container exits and the agent restarts it in place
+- **THEN** the incarnation is still 1 and the restart is counted as today
+- Test: `TestInPlaceRestartKeepsIncarnation`
+
+#### Scenario: One re-creation, evaluated twice
+- **GIVEN** a stopped `db-0` with incarnation 1
+- **WHEN** the instance controller evaluates the same facts twice before it sees its own write
+- **THEN** the incarnation ends at 2, not 3
+- Test: `TestReCreationIsCountedOnce`
 
 ### Requirement: Instances without a recorded incarnation keep running
 An upgrade of the server or the agents SHALL NOT by itself replace a container. (M339.)
