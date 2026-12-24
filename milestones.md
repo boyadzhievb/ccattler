@@ -2368,7 +2368,7 @@ To be proposed as an OpenSpec change.
 
 ### M339 — Restarting a Stateful Instance Keeps Its Old Container
 
-**Tier:** 0S · **Status:** open, no checklist items
+**Tier:** 0S · **Status:** proposal in review, not approved for implementation · **Change:** [stateful-restart-recreates-container](openspec/changes/stateful-restart-recreates-container/)
 
 #### Phase 339 — Restarting a Stateful Instance Keeps Its Old Container (M339, product bug)
 

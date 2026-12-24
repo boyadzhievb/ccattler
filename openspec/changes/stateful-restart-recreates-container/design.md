@@ -1,0 +1,83 @@
+# Design
+
+## Context
+
+Call trees: design/graphs/INSTANCE_LIFECYCLE_GRAPH.md sections 1 and 4. `createNextStatefulInstance` re-creates an ordinal and
+`buildInstanceIncarnationChanges` clears the earlier run's facts. The agent compares images only
+(`replaceContainerOnAnotherImage`). A state publish is refused while the state is `stopped`; once the ID is `pending` again,
+the agent may publish `running` for the old container.
+
+## Goals / Non-Goals
+
+**Goals:** a re-created ID always gets a new container; nothing of the old one is reported for it.
+
+**Non-Goals:** see proposal.md, "Out of scope".
+
+## Decisions
+
+**D1. A re-created ID carries a counter.** `createNextStatefulInstance` writes `derived/instance/{id}/incarnation` = the known
+number + 1, in the creation group, only when facts of that ID already exist. New IDs get none, so stateless and per-node
+services are unchanged. The number is read from the instance's merged fields, so it still grows if only the observed copy is
+left.
+- Alternative: a random value. Rejected: a counter gives the same output for the same input and is easier to read.
+- Alternative: the agent watches states to catch `stopped`. Rejected: a component would depend on seeing a passing state.
+- Alternative: the API waits until the agent has stopped the container. Rejected: a dead node would block the command, and
+  components react to facts only.
+
+**D2. The agent records what it started.** `observed/instance/{id}/incarnation` joins the start facts that are already written
+in one transaction with the state. The agent also keeps the number in memory, so a failed store write does not cause a second
+replacement.
+
+**D3. One replacement rule.** `replaceContainerOnAnotherImage` becomes the check "earlier incarnation or another image", with
+the same steps: pre_stop hook, stop with the grace period, forget the crash back-off, start in the next cycle. The crash
+back-off check uses the same rule, so an exited old container does not delay the new one.
+
+| Recorded (`derived`) | Started (memory, else `observed`) | Action |
+|---|---|---|
+| none | any | none |
+| n | n | none |
+| n | less, or none | replace |
+| read error | any | none, retried next cycle |
+
+**D4. Every agent write names its incarnation.** The number and its revision are read with the placement at the start of the
+cycle. `placementGuard`, which all guarded instance writes already use, also compares that revision. A re-creation in between
+refuses the write; the next cycle replaces the container. Start facts kept for a later write are dropped when the incarnation
+changed.
+
+## Store keys
+
+| Key | Writer | Fence |
+|---|---|---|
+| `derived/instance/{id}/incarnation` | instance controller (leader only) | creation group, as the image |
+| `observed/instance/{id}/incarnation` | the agent of the instance's node | placement and incarnation revision (D4) |
+
+Both are removed with the instance's other facts. Worst case per cycle: one more change per re-created ordinal, at most one per
+stateful service; one more fact and one more compare per agent transaction. Both limits are checked in task 2.4.
+
+## Failure cases
+
+| Case | What happens |
+|---|---|
+| The agent never sees `stopped` | It sees the higher number and replaces the container |
+| The agent does see `stopped` | It stops the container, then starts the new incarnation, as today |
+| Restart during a start | The start's publish is refused; the next cycle replaces the container |
+| Stopping the old container fails | Retried every cycle; no second container, no `running` published |
+| The agent restarts in between | The observed number decides; at worst one more replacement |
+| The node is down | The instance stays `pending`; the agent replaces the container when it is back |
+| The store cannot be read | The container keeps running; retried next cycle |
+| Old agent, new server | As today: the container is kept until the agent is updated |
+| New agent, old server | No number is written, so nothing changes |
+
+## Risks / Trade-offs
+
+- [A database is now really stopped by `cca restart`] → That is what the command says. It gets its grace period first.
+- [A long grace period delays the agent's cycle] → As for an image change today; not made worse.
+- [One more read per instance and cycle] → Read together with the placement; measured in task 2.4.
+
+## Migration Plan
+
+`cca server` first, then the agents one node at a time. No data is migrated. A rollback leaves two unused keys.
+
+## Open Questions
+
+None for this change. Whether `cca rollout restart` becomes really rolling is a separate decision.
