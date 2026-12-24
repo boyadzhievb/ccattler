@@ -66,6 +66,11 @@ func (delayed *delayedStartRuntime) Status(ctx context.Context, instanceID strin
 	return delayed.inner.Status(ctx, instanceID)
 }
 
+// ContainerMounts reports the wrapped runtime's mounts.
+func (delayed *delayedStartRuntime) ContainerMounts(ctx context.Context) ([]runtime.ContainerMounts, error) {
+	return delayed.inner.ContainerMounts(ctx)
+}
+
 func (delayed *delayedStartRuntime) List(ctx context.Context) ([]runtime.Status, error) {
 	return delayed.inner.List(ctx)
 }
@@ -1694,6 +1699,11 @@ func TestAgentRestartsInstanceWhenResizeUnsupported(t *testing.T) {
 // Resize, forcing the agent to stop and restart the instance.
 type noResizeRuntime struct {
 	inner *runtime.SimulatorRuntime
+}
+
+// ContainerMounts reports the wrapped runtime's mounts.
+func (noResize *noResizeRuntime) ContainerMounts(ctx context.Context) ([]runtime.ContainerMounts, error) {
+	return noResize.inner.ContainerMounts(ctx)
 }
 
 func (noResize *noResizeRuntime) Start(ctx context.Context, spec runtime.Spec) error {

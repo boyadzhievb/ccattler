@@ -15,28 +15,62 @@ reading source.
 | `Stop` | `(ctx, id string) error` | `:68` |
 | `Status` | `(ctx, id string) (Status, error)` | `:72` |
 | `List` | `(ctx) ([]Status, error)` | `:75` |
-| `Exec` | `(ctx, id string, execSpec ExecSpec) error` | `:81` |
-| `ExecInit` | `(ctx, image string, execSpec ExecSpec) error` | `:87` |
-| `Stats` | `(ctx, id string) (ResourceStats, error)` | `:92` |
-| `Logs` | `(ctx, id string, options LogsOptions) (io.ReadCloser, error)` | `:96` |
-| `Resize` | `(ctx, id string, cpuMillicores int64, memoryBytes int64) error` | `:102` |
+| `Exec` | `(ctx, id string, execSpec ExecSpec) error` | `:103` |
+| `ExecInit` | `(ctx, image string, execSpec ExecSpec) error` | `:98` |
+| `Stats` | `(ctx, id string) (ResourceStats, error)` | `:103` |
+| `Logs` | `(ctx, id string, options LogsOptions) (io.ReadCloser, error)` | `:107` |
+| `Resize` | `(ctx, id string, cpuMillicores int64, memoryBytes int64) error` | `:113` |
+
+| `ContainerMounts` | `(ctx) ([]ContainerMounts, error)` | `:86` |
+
+### Stop, status and mount reports (M358)
+
+`Stop` succeeds only when the runtime confirms the workload gone; `Status` returns `ErrNotFound` only on the runtime's own answer. `Backends()`
+(runtime/backends.go) lists what `cca agent --runtime` accepts; `TestRuntimeStopAndMountContract` runs against each and the simulator.
+`ContainerMounts` has no production caller until M358 task 3.1.
+
+```
+containerd (runtime/containerd_stop.go)
+Stop :93 / StopWithGracePeriod :99 → stopInstance :106
+├── findInstanceContainers                    one label-filtered list; a failed list is an error
+├── removeContainer :133                      container.Task (only "not found" = no task)
+│   ├── endTask → Wait → [grace > 0: imageStopSignal → signalAndAwaitExit] → signalAndAwaitExit(SIGKILL, 10 s)
+│   ├── task.Delete
+│   └── container.Delete(WithSnapshotCleanup)
+├── findInstanceContainers                    looks again; still there = failed stop
+└── cleanupCNIState + removeContainerResources   only after confirmation
+Status (containerd.go:143) → findInstanceContainers → readContainerTask → statusOf
+List (containerd.go:177) → containerStore.Containers → readContainerTask (a failed query stays listed, with Error)
+Start (containerd.go:354) → removeExitedContainer (:481) → Status → Stop; either fails → StartError
+ContainerMounts :231 → Containers (no filter) → readContainerdMounts (Spec bind sources, label, task state)
+
+nerdctl (runtime/container_stop.go)
+Stop / StopWithGracePeriod → removeContainerConfirmed (stop -t, rm -f, ps -a) → forgetLocked
+Status → inspectContainer (inspect; on failure ps -a: only an unlisted name is ErrNotFound)
+List → Status per tracked ID (an unanswered one fails the list)
+Start → removeExitedContainer, adoptOrRemoveExistingContainer   (no confirmed removal → StartError)
+ContainerMounts → listContainerNames → inspectContainer "{{json .}}" → parseContainerMounts
+
+process: Stop / StopWithGracePeriod → stopProcess → signalAndAwaitExit(SIGTERM, grace) → (SIGKILL, 10 s); forgets on success
+ContainerMounts (process, simulator): from the tracked specs
+```
 
 ### Optional interfaces
 
 | Interface | Methods | File:Line | Implementors |
 |---|---|---|---|
-| `GracefulStopper` | `StopWithGracePeriod(ctx, id, duration) error` | `:108` | Containerd, Container, Process |
-| `HostPortProvider` | `HostPortsForInstance(id) map[int]int` | `:115` | Containerd, Container |
-| `ImageLister` | `ListImages(ctx) ([]ImageInfo, error)` | `:147` | Containerd, Container |
-| `ImagePuller` | `PullImage(ctx, ref, creds) error` / `IsImageCached(ctx, ref) bool` | `:161` | Containerd, Container |
-| `ExecCapturer` | `ExecCapture(ctx, id, ExecSpec, ExecCapturePolicy) (ExecCaptureResult, error)` | `:166` | Containerd, Container, Simulator |
+| `GracefulStopper` | `StopWithGracePeriod(ctx, id, duration) error` | `:120` | Containerd, Container, Process, Simulator |
+| `HostPortProvider` | `HostPortsForInstance(id) map[int]int` | `:127` | Containerd, Container |
+| `ImageLister` | `ListImages(ctx) ([]ImageInfo, error)` | `:169` | Containerd, Container |
+| `ImagePuller` | `PullImage(ctx, ref, creds) error` / `IsImageCached(ctx, ref) bool` | `:184` | Containerd, Container |
+| `ExecCapturer` | `ExecCapture(ctx, id, ExecSpec, ExecCapturePolicy) (ExecCaptureResult, error)` | `:177` | Containerd, Container, Simulator |
 
 Capture policies (runtime/exec_capture.go, M311): every `ExecCapture` call names `StopAtLimitPolicy(n)` (debug exec: keep the first n bytes, stop the
 exec, `Truncated` and `Cleanup`) or `KeepTailPolicy(n)` (probes: keep the last n, drain the rest, never stop for output); a zero policy is
 refused (`ErrExecCapturePolicyMissing`). One writer, `execOutputCapture` (`newExecOutputCapture`, `Write`, `setCleanup`, `result`, `stoppedByLimit`),
-serves `ContainerdRuntime.ExecCapture` (:958), `ContainerRuntime.ExecCapture` (runtime/container.go:548) and `SimulatorRuntime.ExecCapture`. Stop (M311 D6):
+serves `ContainerdRuntime.ExecCapture` (:896), `ContainerRuntime.ExecCapture` (runtime/container.go:377) and `SimulatorRuntime.ExecCapture`. Stop (M311 D6):
 - `Write` at the limit calls the stop function, which only starts the stop sequence (`execStopSequence.start`, runtime/exec_cleanup.go) so the copy keeps draining.
-- containerd: `execInContainer` (:983; `execProcessSpec` :969 adds `CCA_EXEC_ID`) → `containerdExecTerminator.requestStop` on the limit and on a
+- containerd: `execInContainer` (:921; `execProcessSpec` :907 adds `CCA_EXEC_ID`) → `containerdExecTerminator.requestStop` on the limit and on a
   cancelled context (`context.AfterFunc`) → `run` (runtime/containerd_exec_termination.go): `startProcessSweep` (identity, `newExecProcessSweep`,
   `execProcessSweep.start`, runtime/exec_sweep.go) → `completeStop`: `awaitTerminated(deadline)`, `abandon` when the sweep did not finish (SIGKILL to what it
   stopped), containerd Kill (`execRuntimeKillTimeout`), `finishCleanup` → `awaitExecCleanup` (EOF and `processesRemain`, an atomic the sweep's poll sets;
@@ -44,7 +78,7 @@ serves `ContainerdRuntime.ExecCapture` (:958), `ContainerRuntime.ExecCapture` (r
   `runExecProcessSweep` (runtime/exec_termination.go: `readExecProcessSnapshot` → `listDescriptorKeys` (stats only `pipe:[…]` links, `descriptorReadLink` /
   `descriptorStat`, FIFO type; an unreadable one sets `uncertain` → cleanup incomplete) → `selectExecTerminationSet`, SIGSTOP passes through
   `execSweepControl.signal`, `killStopped`), signals through `pidfdExecSignaller` (runtime/exec_termination_linux.go; the pidfd verified for a SIGSTOP is
-  kept for the SIGKILL), then polls `execProcessesRemain`. `awaitExecExit` (:1049) → `awaitOutputEnd` replaces the 2 s copy grace and, while a sequence
+  kept for the SIGKILL), then polls `execProcessesRemain`. `awaitExecExit` (:987) → `awaitOutputEnd` replaces the 2 s copy grace and, while a sequence
   runs, neither releases nor records; the exec is deleted afterwards under `execDeleteTimeout`.
 - nerdctl: `ExecCapture` adds `-e CCA_EXEC_ID=<marker>` → `containerExecTerminator.requestStop` on the limit only → `run` (runtime/container_exec_termination.go):
   `readInitProcessID` (`nerdctl inspect`), `startProcessSweep` (the same sweep, abandoned at the deadline) and `awaitExecCleanup` while the client drains, `stopClient` (kills the client's process group)
@@ -63,7 +97,7 @@ serves `ContainerdRuntime.ExecCapture` (:958), `ContainerRuntime.ExecCapture` (r
 ### Runtime selection → createAgentRuntimeAdapter
 ```
 createAgentRuntimeAdapter(runtimeBackend, advertiseAddr, clusterCIDR)
-                                               (cmd/cca/command_agent.go:387)
+                                               (cmd/cca/command_agent.go:363)
 ├── "containerd":
 │   ├── NewContainerdRuntime("")                (runtime/containerd.go:76)
 │   ├── .SetNetwork("cca-net")
@@ -276,12 +310,12 @@ CloudRouteController.Reconcile(ctx, facts)
 |---|---|---|
 | `CloudInstance` | `:59` | ProviderInstanceID, NodeID, State, Region, InstanceType |
 | `InstanceState` | `:73` | running, pending, terminated, stopped |
-| `InstanceConfig` | `:87` | InstanceType, Region, Zone, ImageID, Labels |
+| `InstanceConfig` | `:98` | InstanceType, Region, Zone, ImageID, Labels |
 | `LoadBalancerConfig` | `:101` | ServiceName, Port, TargetPort, Protocol, Backends |
 | `LoadBalancerBackend` | `:114` | NodeID, Address, Port |
 | `LoadBalancerStatus` | `:124` | ServiceName, ExternalAddress, State |
 | `LoadBalancerState` | `:135` | active, provisioning, deleting |
-| `RouteConfig` | `:147` | DestinationCIDR, TargetNodeID, TargetInstanceID |
+| `RouteConfig` | `:169` | DestinationCIDR, TargetNodeID, TargetInstanceID |
 | `RouteEntry` | `:157` | DestinationCIDR, TargetNodeID, TargetInstanceID |
 
 ---
@@ -515,7 +549,7 @@ CustomController.Reconcile(ctx, facts)               (:152)
 | `GetField` | `(entity, field) string` | `:63` | Get entity field value |
 | `HasEntity` | `(entity) bool` | `:72` | Check entity existence |
 | `EntityFields` | `(entity) map[string]string` | `:79` | Get all fields for entity |
-| `Raw` | `() []store.Fact` | `:92` | Get original fact list |
+| `Raw` | `() []store.Fact` | `:103` | Get original fact list |
 
 ### Convenience constructors (controllers/sdk.go:158–165)
 

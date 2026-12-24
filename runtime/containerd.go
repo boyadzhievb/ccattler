@@ -15,8 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"syscall"
-
 	cgroupstats "github.com/containerd/cgroups/v3/cgroup2/stats"
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
@@ -24,6 +22,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/oci"
+	"github.com/containerd/errdefs"
 	gocni "github.com/containerd/go-cni"
 	"github.com/containerd/typeurl/v2"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -88,6 +87,8 @@ type ContainerdRuntime struct {
 	dnsAddress         string                            // dnsAddress is the DNS server address for containers.
 	dnsSearchDomain    string                            // dnsSearchDomain is the search domain for containers.
 	cniNetwork         gocni.CNI                         // cniNetwork is the lazily-initialized go-cni instance.
+	containerStore     containerdContainerStore          // containerStore is the client as stop, status and mount reports see it.
+	killWaitTimeout    time.Duration                     // killWaitTimeout bounds the wait for a killed process.
 }
 
 // NewContainerdRuntime creates a ContainerdRuntime connected to the containerd
@@ -104,6 +105,8 @@ func NewContainerdRuntime(socketPath string) (*ContainerdRuntime, error) {
 
 	return &ContainerdRuntime{
 		client:             containerdClient,
+		containerStore:     containerdClient,
+		killWaitTimeout:    containerdKillWaitTimeout,
 		trackedContainers:  make(map[string]string),
 		instanceHostPorts:  make(map[string]map[int]int),
 		containerCNIStates: make(map[string]*containerNetworkState),
@@ -135,48 +138,46 @@ func (containerdRuntime *ContainerdRuntime) Close() error {
 
 // --- Runtime interface: Phase B (read-only) ---
 
-// Status returns the current state of the container identified by id.
+// Status returns the current state of the instance's container. ErrNotFound only when containerd confirms
+// there is none; an unanswered question is an error (M358).
 func (containerdRuntime *ContainerdRuntime) Status(ctx context.Context, id string) (Status, error) {
 	namespacedCtx := containerdRuntime.containerdContext(ctx)
-	containerName := containerdRuntime.resolveContainerName(id)
-
-	container, loadError := containerdRuntime.client.LoadContainer(namespacedCtx, containerName)
-	if loadError != nil {
+	containers, lookupError := containerdRuntime.findInstanceContainers(namespacedCtx, id)
+	if lookupError != nil {
+		return Status{}, lookupError
+	}
+	if len(containers) == 0 {
 		return Status{}, ErrNotFound
 	}
-
-	task, taskError := container.Task(namespacedCtx, nil)
-	if taskError != nil {
-		return Status{ID: id, Running: false}, nil
+	state, stateError := readContainerTask(namespacedCtx, containers[0])
+	if stateError != nil {
+		return Status{}, fmt.Errorf("status of %s: %w", id, stateError)
 	}
-
-	taskStatus, statusError := task.Status(namespacedCtx)
-	if statusError != nil {
-		return Status{ID: id, Running: false}, nil
-	}
-
-	status := Status{
-		ID:       id,
-		Running:  taskStatus.Status == containerd.Running,
-		PID:      int(task.Pid()),
-		ExitCode: int(taskStatus.ExitStatus),
-	}
-
-	containerdRuntime.mutex.Lock()
-	if cniState, hasCNI := containerdRuntime.containerCNIStates[id]; hasCNI {
-		status.IP = cniState.ipAddress
-	}
-	containerdRuntime.mutex.Unlock()
-
-	return status, nil
+	return containerdRuntime.statusOf(id, state), nil
 }
 
-// List returns the status of all containers managed by CCattler in the
-// containerd namespace.
+// statusOf turns a task state into the instance's status, with its CNI address.
+func (containerdRuntime *ContainerdRuntime) statusOf(instanceID string, state containerdTaskState) Status {
+	status := Status{ID: instanceID}
+	if state.task != nil {
+		status.Running = state.status.Status == containerd.Running
+		status.PID = int(state.task.Pid())
+		status.ExitCode = int(state.status.ExitStatus)
+	}
+	containerdRuntime.mutex.Lock()
+	defer containerdRuntime.mutex.Unlock()
+	if cniState, hasCNI := containerdRuntime.containerCNIStates[instanceID]; hasCNI {
+		status.IP = cniState.ipAddress
+	}
+	return status
+}
+
+// List returns the status of all containers managed by CCattler in the containerd namespace. A container
+// whose process cannot be queried stays listed with the error; one whose labels cannot be read fails the list.
 func (containerdRuntime *ContainerdRuntime) List(ctx context.Context) ([]Status, error) {
 	namespacedCtx := containerdRuntime.containerdContext(ctx)
 
-	containers, listError := containerdRuntime.client.Containers(namespacedCtx,
+	containers, listError := containerdRuntime.containerStore.Containers(namespacedCtx,
 		fmt.Sprintf("labels.%q", containerLabelInstanceID))
 	if listError != nil {
 		return nil, fmt.Errorf("list containers: %w", listError)
@@ -184,28 +185,26 @@ func (containerdRuntime *ContainerdRuntime) List(ctx context.Context) ([]Status,
 
 	var results []Status
 	for _, container := range containers {
-		labels, _ := container.Labels(namespacedCtx)
+		labels, labelError := container.Labels(namespacedCtx)
+		if errdefs.IsNotFound(labelError) {
+			continue
+		}
+		if labelError != nil {
+			return nil, fmt.Errorf("list containers: labels of %s: %w", container.ID(), labelError)
+		}
 		instanceID := labels[containerLabelInstanceID]
 		if instanceID == "" {
 			continue
 		}
 
-		status := Status{ID: instanceID}
-		task, taskError := container.Task(namespacedCtx, nil)
-		if taskError == nil {
-			taskStatus, statusError := task.Status(namespacedCtx)
-			if statusError == nil {
-				status.Running = taskStatus.Status == containerd.Running
-				status.PID = int(task.Pid())
-				status.ExitCode = int(taskStatus.ExitStatus)
-			}
+		state, stateError := readContainerTask(namespacedCtx, container)
+		status := containerdRuntime.statusOf(instanceID, state)
+		if stateError != nil {
+			status.Error = stateError.Error()
 		}
 		containerdRuntime.mutex.Lock()
 		if containerdRuntime.trackedContainers[instanceID] == "" {
 			containerdRuntime.trackedContainers[instanceID] = container.ID()
-		}
-		if cniState, hasCNI := containerdRuntime.containerCNIStates[instanceID]; hasCNI {
-			status.IP = cniState.ipAddress
 		}
 		containerdRuntime.mutex.Unlock()
 		results = append(results, status)
@@ -359,13 +358,13 @@ func (containerdRuntime *ContainerdRuntime) Start(ctx context.Context, spec Spec
 	containerdRuntime.mutex.Lock()
 	if containerdRuntime.trackedContainers[spec.ID] != "" {
 		containerdRuntime.mutex.Unlock()
-		currentStatus, _ := containerdRuntime.Status(ctx, spec.ID)
-		if currentStatus.Running {
+		running, removeError := containerdRuntime.removeExitedContainer(ctx, spec.ID)
+		if removeError != nil {
+			return &StartError{ID: spec.ID, Reason: removeError.Error()}
+		}
+		if running {
 			return nil
 		}
-		// The exited container and its snapshot still exist in containerd;
-		// remove them so NewContainer can reuse the name and snapshot key.
-		_ = containerdRuntime.Stop(ctx, spec.ID)
 	} else {
 		containerdRuntime.mutex.Unlock()
 	}
@@ -475,6 +474,22 @@ func (containerdRuntime *ContainerdRuntime) Start(ctx context.Context, spec Spec
 	containerdRuntime.mutex.Unlock()
 
 	return nil
+}
+
+// removeExitedContainer removes a tracked container that does not run, with its snapshot, so NewContainer
+// can reuse the name. It returns true when the container runs. Without a confirmed removal no other starts.
+func (containerdRuntime *ContainerdRuntime) removeExitedContainer(ctx context.Context, instanceID string) (bool, error) {
+	currentStatus, statusError := containerdRuntime.Status(ctx, instanceID)
+	if statusError != nil && !errors.Is(statusError, ErrNotFound) {
+		return false, fmt.Errorf("look up the previous container: %w", statusError)
+	}
+	if currentStatus.Running {
+		return true, nil
+	}
+	if stopError := containerdRuntime.Stop(ctx, instanceID); stopError != nil {
+		return false, fmt.Errorf("remove the previous container: %w", stopError)
+	}
+	return false, nil
 }
 
 const (
@@ -823,83 +838,6 @@ func (containerdRuntime *ContainerdRuntime) buildContainerName(serviceName strin
 		return serviceName + "-" + instanceID
 	}
 	return "cca-" + instanceID
-}
-
-// Stop terminates and removes the container identified by id via the containerd
-// gRPC API. Tears down CNI networking, kills the task, deletes it, then removes
-// the container and snapshot. Idempotent — returns nil if container doesn't exist.
-func (containerdRuntime *ContainerdRuntime) Stop(ctx context.Context, instanceID string) error {
-	namespacedCtx := containerdRuntime.containerdContext(ctx)
-	containerName := containerdRuntime.resolveContainerName(instanceID)
-
-	container, loadError := containerdRuntime.client.LoadContainer(namespacedCtx, containerName)
-	if loadError != nil {
-		containerdRuntime.cleanupCNIState(ctx, instanceID)
-		containerdRuntime.mutex.Lock()
-		containerdRuntime.trackedContainers[instanceID] = ""
-		containerdRuntime.mutex.Unlock()
-		return nil
-	}
-
-	task, taskError := container.Task(namespacedCtx, nil)
-	if taskError == nil {
-		exitChannel, waitError := task.Wait(namespacedCtx)
-		if waitError == nil {
-			_ = task.Kill(namespacedCtx, syscall.SIGKILL)
-			select {
-			case <-exitChannel:
-			case <-time.After(10 * time.Second):
-			}
-		}
-		_, _ = task.Delete(namespacedCtx)
-	}
-
-	containerdRuntime.cleanupCNIState(ctx, instanceID)
-	_ = container.Delete(namespacedCtx, containerd.WithSnapshotCleanup)
-
-	containerdRuntime.removeContainerResources(ctx, instanceID)
-	return nil
-}
-
-// StopWithGracePeriod stops a containerd container by sending SIGTERM first,
-// waiting up to gracePeriod, then escalating to SIGKILL. Tears down CNI after
-// the task exits.
-func (containerdRuntime *ContainerdRuntime) StopWithGracePeriod(ctx context.Context, instanceID string, gracePeriod time.Duration) error {
-	namespacedCtx := containerdRuntime.containerdContext(ctx)
-	containerName := containerdRuntime.resolveContainerName(instanceID)
-
-	container, loadError := containerdRuntime.client.LoadContainer(namespacedCtx, containerName)
-	if loadError != nil {
-		containerdRuntime.cleanupCNIState(ctx, instanceID)
-		containerdRuntime.mutex.Lock()
-		containerdRuntime.trackedContainers[instanceID] = ""
-		containerdRuntime.mutex.Unlock()
-		return nil
-	}
-
-	task, taskError := container.Task(namespacedCtx, nil)
-	if taskError == nil {
-		exitChannel, waitError := task.Wait(namespacedCtx)
-		if waitError == nil {
-			_ = task.Kill(namespacedCtx, syscall.SIGTERM)
-			select {
-			case <-exitChannel:
-			case <-time.After(gracePeriod):
-				_ = task.Kill(namespacedCtx, syscall.SIGKILL)
-				select {
-				case <-exitChannel:
-				case <-time.After(10 * time.Second):
-				}
-			}
-		}
-		_, _ = task.Delete(namespacedCtx)
-	}
-
-	containerdRuntime.cleanupCNIState(ctx, instanceID)
-	_ = container.Delete(namespacedCtx, containerd.WithSnapshotCleanup)
-
-	containerdRuntime.removeContainerResources(ctx, instanceID)
-	return nil
 }
 
 // cleanupCNIState tears down the CNI network and deletes the network namespace
@@ -1476,15 +1414,17 @@ func (containerdRuntime *ContainerdRuntime) HostPortsForInstance(instanceID stri
 }
 
 // StopAll terminates and removes every container managed by this runtime,
-// including stopped containers. Stop() is idempotent and handles both
-// running and exited tasks correctly.
+// including stopped containers. A failed stop is logged: the container stays.
 func (containerdRuntime *ContainerdRuntime) StopAll(ctx context.Context) {
 	statuses, listError := containerdRuntime.List(ctx)
 	if listError != nil {
+		logging.Default().Error("cannot list containers to stop", "error", listError.Error())
 		return
 	}
 	for _, status := range statuses {
-		_ = containerdRuntime.Stop(ctx, status.ID)
+		if stopError := containerdRuntime.Stop(ctx, status.ID); stopError != nil {
+			logging.Default().Error("failed to stop container", "container", status.ID, "error", stopError.Error())
+		}
 	}
 }
 

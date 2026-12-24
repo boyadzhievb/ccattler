@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -197,16 +196,13 @@ func (containerRuntime *ContainerRuntime) materializeConfigFilesToTempDirectory(
 // spec.ConfigFiles are materialized to a temp directory and bind-mounted
 // read-only into the container.
 func (containerRuntime *ContainerRuntime) Start(ctx context.Context, spec Spec) error {
-	containerRuntime.mutex.Lock()
-	if containerRuntime.trackedContainers[spec.ID] {
-		containerName := containerRuntime.resolveContainerName(spec.ID)
-		if containerRuntime.isContainerActuallyRunning(ctx, containerName) {
-			containerRuntime.mutex.Unlock()
-			return nil
-		}
-		containerRuntime.removeExitedContainerLocked(ctx, spec.ID, containerName)
+	running, removeError := containerRuntime.removeExitedContainer(ctx, spec.ID)
+	if removeError != nil {
+		return &StartError{ID: spec.ID, Reason: removeError.Error()}
 	}
-	containerRuntime.mutex.Unlock()
+	if running {
+		return nil
+	}
 
 	if containerRuntime.networkName != "" {
 		if err := containerRuntime.ensureNetworkExists(ctx); err != nil {
@@ -231,9 +227,13 @@ func (containerRuntime *ContainerRuntime) Start(ctx context.Context, spec Spec) 
 
 	containerName := buildContainerName(spec.ServiceName, spec.ID)
 
-	if containerRuntime.adoptOrRemoveExistingContainer(ctx, spec.ID, containerName) {
+	adopted, existingError := containerRuntime.adoptOrRemoveExistingContainer(ctx, spec.ID, containerName)
+	if adopted || existingError != nil {
 		if configTempDirectoryPath != "" {
 			_ = os.RemoveAll(configTempDirectoryPath)
+		}
+		if existingError != nil {
+			return &StartError{ID: spec.ID, Reason: existingError.Error()}
 		}
 		return nil
 	}
@@ -269,7 +269,8 @@ func (containerRuntime *ContainerRuntime) Start(ctx context.Context, spec Spec) 
 // for all exposed ports, and a validation error if the image reference is
 // invalid. This function is separated from Start for testability.
 func (containerRuntime *ContainerRuntime) buildRunArguments(spec Spec, containerName string, volumeMountArgs []string) ([]string, map[int]int, error) {
-	args := []string{"run", "-d", "--pull", "never", "--name", containerName}
+	args := []string{"run", "-d", "--pull", "never", "--name", containerName,
+		"--label", containerLabelInstanceID + "=" + spec.ID}
 
 	if containerRuntime.networkName != "" {
 		args = append(args, "--network", containerRuntime.networkName)
@@ -347,178 +348,6 @@ func (containerRuntime *ContainerRuntime) HostPortsForInstance(instanceID string
 	containerRuntime.mutex.Lock()
 	defer containerRuntime.mutex.Unlock()
 	return containerRuntime.instanceHostPorts[instanceID]
-}
-
-// Stop terminates and removes the nerdctl container for the workload identified
-// by id. It sends a stop command with a 10-second timeout, then force-removes
-// the container. Cleans up any materialized config file temp directory. Always
-// returns nil — errors from nerdctl are silently ignored to maintain idempotency.
-func (containerRuntime *ContainerRuntime) Stop(ctx context.Context, id string) error {
-	containerRuntime.mutex.Lock()
-	defer containerRuntime.mutex.Unlock()
-
-	containerName := containerRuntime.resolveContainerName(id)
-	stopCommand := containerRuntime.buildExecCommand(ctx, "stop", "-t", "10", containerName)
-	_ = stopCommand.Run()
-
-	removeCommand := containerRuntime.buildExecCommand(ctx, "rm", "-f", containerName)
-	_ = removeCommand.Run()
-
-	if configTempDir, hasConfigFiles := containerRuntime.configFileTempDirectories[id]; hasConfigFiles {
-		_ = os.RemoveAll(configTempDir)
-		delete(containerRuntime.configFileTempDirectories, id)
-	}
-
-	containerRuntime.trackedContainers[id] = false
-	return nil
-}
-
-// StopWithGracePeriod stops a container using a custom nerdctl stop -t timeout
-// instead of the default 10 seconds.
-func (containerRuntime *ContainerRuntime) StopWithGracePeriod(ctx context.Context, instanceID string, gracePeriod time.Duration) error {
-	containerRuntime.mutex.Lock()
-	defer containerRuntime.mutex.Unlock()
-
-	containerName := containerRuntime.resolveContainerName(instanceID)
-	timeoutSeconds := strconv.Itoa(int(gracePeriod.Seconds()))
-	stopCommand := containerRuntime.buildExecCommand(ctx, "stop", "-t", timeoutSeconds, containerName)
-	_ = stopCommand.Run()
-
-	removeCommand := containerRuntime.buildExecCommand(ctx, "rm", "-f", containerName)
-	_ = removeCommand.Run()
-
-	if configTempDir, hasConfigFiles := containerRuntime.configFileTempDirectories[instanceID]; hasConfigFiles {
-		_ = os.RemoveAll(configTempDir)
-		delete(containerRuntime.configFileTempDirectories, instanceID)
-	}
-
-	containerRuntime.trackedContainers[instanceID] = false
-	return nil
-}
-
-// isContainerActuallyRunning checks if a container is truly running by calling
-// nerdctl inspect. Must be called with the mutex held.
-func (containerRuntime *ContainerRuntime) isContainerActuallyRunning(ctx context.Context, containerName string) bool {
-	inspectContext, cancelInspect := context.WithTimeout(ctx, nerdctlCommandTimeout)
-	defer cancelInspect()
-
-	inspectCommand := containerRuntime.buildExecCommand(inspectContext, "inspect", "--format", "{{.State.Running}}", containerName)
-	var inspectOutput bytes.Buffer
-	inspectCommand.Stdout = &inspectOutput
-	if inspectError := inspectCommand.Run(); inspectError != nil {
-		return false
-	}
-	return strings.TrimSpace(inspectOutput.String()) == "true"
-}
-
-// removeExitedContainerLocked removes a stopped container and clears all
-// tracking state so Start can create a fresh container. Must be called with
-// the mutex held.
-func (containerRuntime *ContainerRuntime) removeExitedContainerLocked(ctx context.Context, instanceID string, containerName string) {
-	removeCommand := containerRuntime.buildExecCommand(ctx, "rm", "-f", containerName)
-	_ = removeCommand.Run()
-
-	if configTempDir, hasConfigFiles := containerRuntime.configFileTempDirectories[instanceID]; hasConfigFiles {
-		_ = os.RemoveAll(configTempDir)
-		delete(containerRuntime.configFileTempDirectories, instanceID)
-	}
-	delete(containerRuntime.trackedContainers, instanceID)
-	delete(containerRuntime.containerNames, instanceID)
-	delete(containerRuntime.instanceHostPorts, instanceID)
-}
-
-// adoptOrRemoveExistingContainer handles containers left over from a previous
-// agent run. If a container with containerName is running, it is adopted into
-// tracking and returns true. If it exists but is stopped, it is removed and
-// returns false so the caller can create a fresh one. Must be called with mutex held.
-func (containerRuntime *ContainerRuntime) adoptOrRemoveExistingContainer(ctx context.Context, instanceID string, containerName string) bool {
-	if containerRuntime.isContainerActuallyRunning(ctx, containerName) {
-		logging.Default().Info("adopting running container from previous agent run", "instance", instanceID, "container", containerName)
-		containerRuntime.trackedContainers[instanceID] = true
-		containerRuntime.containerNames[instanceID] = containerName
-		return true
-	}
-	removeCommand := containerRuntime.buildExecCommand(ctx, "rm", "-f", containerName)
-	_ = removeCommand.Run()
-	return false
-}
-
-// Status returns the current state of the nerdctl container for the workload
-// identified by id. It queries the container runtime via `nerdctl inspect` to
-// determine whether the container is running. Returns ErrNotFound if the
-// workload has never been started.
-func (containerRuntime *ContainerRuntime) Status(ctx context.Context, id string) (Status, error) {
-	containerRuntime.mutex.Lock()
-	defer containerRuntime.mutex.Unlock()
-
-	containerName := containerRuntime.resolveContainerName(id)
-
-	inspectContext, cancelInspect := context.WithTimeout(ctx, nerdctlCommandTimeout)
-	defer cancelInspect()
-
-	inspectCommand := containerRuntime.buildExecCommand(inspectContext, "inspect",
-		"--format", "{{.State.Running}}|{{.NetworkSettings.IPAddress}}|{{.State.ExitCode}}", containerName)
-	var inspectOutput bytes.Buffer
-	inspectCommand.Stdout = &inspectOutput
-	if err := inspectCommand.Run(); err != nil {
-		if !containerRuntime.trackedContainers[id] {
-			return Status{}, ErrNotFound
-		}
-		return Status{ID: id, Running: false}, nil
-	}
-
-	rawOutput := strings.TrimSpace(inspectOutput.String())
-	outputParts := strings.SplitN(rawOutput, "|", 3)
-	if len(outputParts) < 2 {
-		logging.Default().Warn("unexpected nerdctl inspect format", "id", id, "output", rawOutput)
-		return Status{ID: id, Running: false}, nil
-	}
-	running := outputParts[0] == "true"
-	containerIP := outputParts[1]
-
-	exitCode := 0
-	if len(outputParts) > 2 {
-		parsedCode, parseErr := strconv.Atoi(outputParts[2])
-		if parseErr == nil {
-			exitCode = parsedCode
-		}
-	}
-
-	exitReason := ""
-	if !running && exitCode != 0 {
-		oomContext, cancelOOM := context.WithTimeout(ctx, nerdctlCommandTimeout)
-		oomCommand := containerRuntime.buildExecCommand(oomContext, "inspect", "--format", "{{.State.OOMKilled}}", containerName)
-		var oomOutput bytes.Buffer
-		oomCommand.Stdout = &oomOutput
-		if oomCommand.Run() == nil && strings.TrimSpace(oomOutput.String()) == "true" {
-			exitReason = "OOMKilled"
-		}
-		cancelOOM()
-	}
-
-	return Status{ID: id, Running: running, IP: containerIP, ExitCode: exitCode, Error: exitReason}, nil
-}
-
-// List returns the status of every container the runtime has tracked, querying
-// nerdctl for each one's current running state. Containers that fail inspection
-// are silently skipped.
-func (containerRuntime *ContainerRuntime) List(ctx context.Context) ([]Status, error) {
-	containerRuntime.mutex.Lock()
-	ids := make([]string, 0, len(containerRuntime.trackedContainers))
-	for id := range containerRuntime.trackedContainers {
-		ids = append(ids, id)
-	}
-	containerRuntime.mutex.Unlock()
-
-	var result []Status
-	for _, id := range ids {
-		st, err := containerRuntime.Status(ctx, id)
-		if err != nil {
-			continue
-		}
-		result = append(result, st)
-	}
-	return result, nil
 }
 
 // Exec runs a command inside a running nerdctl container via `nerdctl exec`.

@@ -25,6 +25,11 @@ type slowStartRuntime struct {
 	startDelay time.Duration
 }
 
+// ContainerMounts reports the wrapped runtime's mounts.
+func (slowRuntime *slowStartRuntime) ContainerMounts(ctx context.Context) ([]runtime.ContainerMounts, error) {
+	return slowRuntime.delegate.ContainerMounts(ctx)
+}
+
 // Start delays for the configured duration before delegating to the wrapped runtime.
 func (slowRuntime *slowStartRuntime) Start(ctx context.Context, spec runtime.Spec) error {
 	select {

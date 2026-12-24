@@ -615,12 +615,12 @@ CREATE / ROTATE
           the run before, if any (runc's `exec: "…": …` is the exit-reason and starts the
           status-reason; the full containerd error is in the agent log)
 
-STOP — directory KEPT (removeContainerResources :863 forgets tracking only)
-├── Stop / StopWithGracePeriod                      :771 / :807
+STOP — directory KEPT (removeContainerResources containerd.go:861 forgets tracking only, after a confirmed removal)
+├── Stop / StopWithGracePeriod                      containerd_stop.go:93 / :99
 │   callers: Start (restart in place, Flow 33), detectConfigChange agent.go:1572,
 │   resize restart, cleanup paths below
-└── StopAll                                         :1423
-    callers: cca agent shutdown (command_agent.go:562), cca run-container (command_run.go:220)
+└── StopAll                                         containerd.go:1418
+    callers: cca agent shutdown (command_agent.go:561), cca run-container (command_run.go:220)
 
 REMOVE — directory DELETED (RemoveInstanceData :874 → removeInstanceLogDirectory container_log.go:82)
 ├── agent cleanupUndesiredInstance                  agent.go:1282  (placed elsewhere / removed, running)

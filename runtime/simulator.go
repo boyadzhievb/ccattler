@@ -320,6 +320,20 @@ func (simulator *SimulatorRuntime) Resize(_ context.Context, id string, cpuMilli
 	return nil
 }
 
+// ContainerMounts reports every simulated workload with the host paths of its spec.
+func (simulator *SimulatorRuntime) ContainerMounts(_ context.Context) ([]ContainerMounts, error) {
+	simulator.mutex.Lock()
+	defer simulator.mutex.Unlock()
+
+	reports := make([]ContainerMounts, 0, len(simulator.workloads))
+	for id, workload := range simulator.workloads {
+		reports = append(reports, ContainerMounts{ContainerName: id, InstanceID: id, Exited: !workload.isRunning,
+			HostPaths: sortedHostPaths(workload.workloadSpec.VolumeMounts)})
+	}
+	sortContainerMounts(reports)
+	return reports, nil
+}
+
 // List returns the status of every workload the simulator has ever seen,
 // including those that have been stopped.
 func (simulator *SimulatorRuntime) List(_ context.Context) ([]Status, error) {

@@ -65,16 +65,25 @@ type Runtime interface {
 	// workload is already running, this is a no-op.
 	Start(ctx context.Context, spec Spec) error
 
-	// Stop ensures a workload identified by id is not running. Idempotent — if
-	// the workload is already stopped or unknown, this returns nil.
+	// Stop ensures a workload identified by id is gone. Idempotent: an unknown
+	// workload returns nil. nil means the runtime itself confirms that the
+	// workload and its process are gone; anything it cannot confirm is an error
+	// naming the step, and the workload stays known (M358).
 	Stop(ctx context.Context, id string) error
 
 	// Status returns the current observed state of the workload identified by id.
-	// Returns ErrNotFound if the workload has never been started.
+	// Returns ErrNotFound only when the runtime confirms it has no such workload
+	// (never started, or stopped); a question it cannot answer is another error.
 	Status(ctx context.Context, id string) (Status, error)
 
 	// List returns the current state of all known workloads managed by this runtime.
 	List(ctx context.Context) ([]Status, error)
+
+	// ContainerMounts reports every workload of the runtime, also one it was not
+	// asked to start by this process, with its mounted host paths and whether it
+	// has exited. A failed read is an error, never an empty list (M358 D1). The
+	// agent calls it from M358 task 3.1.
+	ContainerMounts(ctx context.Context) ([]ContainerMounts, error)
 
 	// Exec runs a command inside the context of a workload. For init steps, the
 	// workload may not yet be started — implementations should handle this by
@@ -105,7 +114,8 @@ type Runtime interface {
 }
 
 // GracefulStopper is an optional interface for runtimes that support
-// a per-stop grace period between SIGTERM and SIGKILL. Runtimes that
+// a per-stop grace period: the image's stop signal (SIGTERM if it names none),
+// the period, then SIGKILL, with Stop's confirmation. Runtimes that
 // implement this are used when a service has termination_grace_period set.
 type GracefulStopper interface {
 	StopWithGracePeriod(ctx context.Context, instanceID string, gracePeriod time.Duration) error

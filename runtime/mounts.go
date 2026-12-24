@@ -1,0 +1,30 @@
+// Copyright (C) 2026 CCattler Contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+package runtime
+
+import "sort"
+
+// ContainerMounts is one container of a runtime with the host paths it has mounted (M358 D1). Every
+// container counts, also one the agent knows nothing about.
+type ContainerMounts struct {
+	ContainerName string   // ContainerName is the runtime's name of the container.
+	InstanceID    string   // InstanceID is the CCattler instance, empty when the container does not say.
+	Exited        bool     // Exited is true only when the runtime reports the container's process as ended.
+	HostPaths     []string // HostPaths lists the mounted host paths, sorted.
+}
+
+// sortedHostPaths returns the host paths of a spec's volume mounts, sorted.
+func sortedHostPaths(volumeMounts map[string]string) []string {
+	hostPaths := make([]string, 0, len(volumeMounts))
+	for hostPath := range volumeMounts {
+		hostPaths = append(hostPaths, hostPath)
+	}
+	sort.Strings(hostPaths)
+	return hostPaths
+}
+
+// sortContainerMounts orders the containers by name, so equal states give equal reports.
+func sortContainerMounts(containers []ContainerMounts) {
+	sort.Slice(containers, func(left, right int) bool { return containers[left].ContainerName < containers[right].ContainerName })
+}

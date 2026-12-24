@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -133,8 +134,7 @@ func validateAgentCommandConfig(parsedConfig agentCommandConfig) error {
 	if _, backendError := store.ParseBackend(string(parsedConfig.storeBackend)); backendError != nil {
 		return backendError
 	}
-	knownRuntimeBackends := map[string]bool{"process": true, "container": true, "containerd": true}
-	if !knownRuntimeBackends[parsedConfig.runtimeBackend] {
+	if !slices.Contains(runtime.Backends(), runtime.Backend(parsedConfig.runtimeBackend)) {
 		return fmt.Errorf("unknown runtime %q (must be \"process\", \"container\", or \"containerd\")", parsedConfig.runtimeBackend)
 	}
 	knownDataPlaneBackends := map[string]bool{"auto": true, "nftables": true, "iptables": true, "shadow": true, "ebpf": true}
@@ -366,8 +366,8 @@ func createAgentRuntimeAdapter(runtimeBackend string, advertiseAddress string, c
 		overlayNetworkCIDR = clusterCIDR
 	}
 
-	switch runtimeBackend {
-	case "containerd":
+	switch runtime.Backend(runtimeBackend) {
+	case runtime.BackendContainerd:
 		containerdRuntime, connectError := runtime.NewContainerdRuntime("")
 		if connectError != nil {
 			fmt.Fprintf(os.Stderr, "error: cannot connect to containerd: %v\n", connectError)
@@ -379,7 +379,7 @@ func createAgentRuntimeAdapter(runtimeBackend string, advertiseAddress string, c
 		}
 		return containerdRuntime
 
-	case "container":
+	case runtime.BackendContainer:
 		if _, lookupError := exec.LookPath("nerdctl"); lookupError != nil {
 			fmt.Fprintln(os.Stderr, "error: nerdctl is not installed or not in PATH")
 			os.Exit(1)

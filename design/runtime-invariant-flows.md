@@ -1963,6 +1963,10 @@ Agent, per-node replacement on the node of the instance it replaces: the desired
         the brief overlap is safe (per-instance IPs, no host networking or host-port
         clash). Deliberate: stop-first would leave the node, or a one-node cluster,
         without the service for the pull, start and grace period                  [2g.3]
+        A service with an exclusive volume is the exception (M358, approved, not yet built): it gets no extra
+        instance and replaces in place, one at a time, also without `stateful`; the access mode decides. Its image
+        is fetched, the old container stopped and confirmed gone, then the new one starts (Flow 41). A rollback
+        goes the same way. max_unavailable 0 cannot be met: the rollout stays put and says so.
 
 RolloutController pass, per service (sorted), instances sorted by ID     [D3–D7]
   image(instance) = derived/instance/{id}/image, else observed image; "" → new
@@ -2255,6 +2259,8 @@ reconcileDesiredInstance (after the config hash, before secrets, pull and init s
                                                    (start cca agent with --storage-backend and --storage-dir)"
   attach (Flow 14; an exclusive volume recorded attached to this node WITHOUT a mount_path is attached again and
          its path saved, M316 2.5; a failed save of the attachment is returned, the start waits and retries next cycle)
+  exclusive volume (M358, approved, not yet built): another container that has not exited mounts it, or the mounts
+         cannot be read → wait with a reason, before the record is claimed (Flow 41)
   attach (Flow 14) → resolve each host path (attachment fact, else mount_path)
     no path recorded / read error       → refuse "waiting for volumes: no host path recorded for volume X on this node"
                                                   / "waiting for volumes: cannot read the host path of volume X: ..."
@@ -2290,26 +2296,55 @@ running branch, no backend: one Warn per running instance whose service declares
   [Flow 33](#flow-33-in-place-restart-with-back-off-m233). Behaviour: `openspec/specs/persistent-volumes` (M316).
   Calls: [graphs/INSTANCE_LIFECYCLE_GRAPH.md](graphs/INSTANCE_LIFECYCLE_GRAPH.md) "reconcileDesiredInstance".
 
-## Flow 41: Exclusive volume ownership on one node (M326)
+## Flow 41: Exclusive volume ownership (M326, M358)
 
-**Chain:** `executeReconciliationCycle` → start path (`ensureVolumeAttached`), running branch
+**Invariant (M358):** at most one running container has an exclusive volume mounted, regardless of instance name,
+incarnation, node failure or replacement path. **Design approved, implementation in progress:** the runtime part
+(confirmed stop, mounts, stop signal) is built; the check before the start, the conflict fact, the in-place rollout
+and the node rule below are M358's later tasks. Until then the agent still starts a replacement before it stops the
+old container.
+
+**Chain:** `executeReconciliationCycle` → start path (check, then `ensureVolumeAttached`), running branch
 (`repairRunningInstanceVolumeFacts`), stale teardown (`teardownStaleInstance`), sweep at the end of the cycle.
 
 ```
 Exclusive volume V, record observed/volume/{V}/*, agent of node N (one goroutine).
+The record is the lock between nodes. The runtime's mounts are the lock between containers (D1).
 States: available (no owner; node, mount_path, home_node kept after a release) · attached (node N,
 instance I) · detaching (node N, instance I, being released) · migrating (storage controller).
 
-Start of instance I on N:
+Start of instance I on N, after the image is fetched (D2):
+  ask the runtime for every container's mounted host paths (never records or names)
+    query fails                                   → wait ("cannot read the mounts")
+    another container, not exited, mounts V       → wait (names V and that container)
+      (paused, created, unknown: not exited; other service, no store facts: the same; no time limit)
+  conflict recorded for V on N                    → wait
+  several instances placed here want V, record attached/detaching names none → none starts (D7)
+  record names one of them                        → only that one may start
   read the record at one revision → M320 data-node wait
   attached N + path, instance I            → ready
-  attached N + path, other or none         → claim
+  attached N + path, other or none         → claim (only now, the volume being free)
   detaching N                              → claim
   attached/detaching on node M             → wait (names M)
   attached no node / no path, available, migrating → attach
   any other state                          → wait (names the state)
   claim/attach: node-local with a data node → no CreateVolume, directory must exist,
                 provider path = recorded path; AttachVolume → TXN(record + placement guard)
+
+Replacement on the same node (new ID, rollout, rollback, failure): image for B → stop A → the
+runtime confirms A gone → B claims → B starts. Same ID: stop, confirm, start in a later cycle.
+
+Stop of a container with an exclusive volume (D3, D5):
+  image's stop signal (SIGTERM if none) → termination_grace_period (30 s if unset) → SIGKILL
+  success only when the runtime confirms container and process gone; anything else is a failed
+  stop: tracking kept, record stays with the old instance, retried next cycle, reason on B
+  the agent looks at the runtime again after a stop that reported success
+  agent shutdown: the same, all containers in parallel, within the service manager's 90 s limit
+
+Existing overlap, two containers already on V (D7):
+  stop neither · start none further · observed/node/N/volume_conflict/{V} names them
+  shown by cca get volumes and on both instances; survives restarts and failed reads
+  deleted only when the runtime confirms at most one container; an ended one waits
 
 Running instance R on N (once per agent process):
   record on N, path = provider path, and available | detaching | attached naming none or an
@@ -2319,14 +2354,14 @@ Teardown of stale instance X on N:
   1 moved check
   2 read observed/volume/ at one revision (error → stop, retry next cycle)
     per exclusive V on N naming X, attached|detaching, in name order:
-      consumer T on N (placed, has a container, declares V; lowest ID)
-        → TXN(record + placement/node/N/T + desired/service/{svc}/volume/V): attached, T
+      consumer T on N (placed, has a container, declares V; lowest ID; only containers an earlier
+      version left) → TXN(record + placement/node/N/T + desired/service/{svc}/volume/V): attached, T
           (from detaching: provider AttachVolume first; a refused hand-over undoes only an attach it made itself,
           an IsAttached error counts as held)
       no consumer, attached   → TXN(record): detaching
       no consumer, detaching  → nothing
       refused or error        → stop the teardown, container kept; next cycle decides again
-  3 remove the container (reports its error)
+  3 remove the container (confirmed, or reports its error)
   4 per released V: container gone? → reread (detaching, N, X)? → provider DetachVolume
       → TXN(record): available, DEL instance; any failure, a refused finalize included → stays detaching, pending
         (dated by the cycle, not repeated in it); the sweep rereads the whole record and builds a new TXN, or ends the
@@ -2337,9 +2372,14 @@ Teardown of stale instance X on N:
 Sweep (first cycle of a process; every cycle while pending), per record detaching on N naming Y:
   Y has a container → skip · consumer T → hand-over · else → step 4
   attachment/N/Y, Y neither placed on N nor with a container → delete (+ provider detach if none left)
+
+Between nodes (D8): a node that is only unreachable keeps its exclusive volumes, whatever the
+provider. The storage controller writes migrating only after a confirmed loss (M356), in a write
+that fails when the node has reported again.
 ```
 
 - **Invariants:**
+  - At most one running container per exclusive volume. A conflict is found, never created (D7, D10).
   - Only N's agent moves a record on N between `attached`, `detaching` and `available`, and every such write
     compares the record it read.
   - A record goes from `detaching` to `available` only after its instance's container is gone and the provider
@@ -2347,11 +2387,14 @@ Sweep (first cycle of a process; every cycle while pending), per record detachin
   - No other node attaches a record that is `attached` or `detaching` on N. Agents of the previous release wait on
     `detaching` too.
   - No step creates the directory of a node-local volume whose record names a data node.
-- **Exclusive means one node:** every instance placed on that node whose service declares the volume may mount it;
-  the record's instance is bookkeeping of the claim, not a lock.
-- **Crash recovery:** a `detaching` record left by a crash blocks other nodes; the first cycle of the restarted
-  agent repeats the provider detach (every provider returns nil for a volume it does not hold) and finalizes.
-- Behaviour: `openspec/specs/volume-attachment`, `openspec/specs/persistent-volumes` (M326). Calls:
+  - No recovery path (replacement, ordinal takeover, confirmed loss) starts a container without the check (D9).
+- **Exclusive means one running container** (before M358: one node). Shared only where the storage backend states
+  concurrent use; no statement means exclusive.
+- **Crash recovery:** the next agent reads the mounts before it starts anything. A `detaching` record left by a
+  crash blocks other nodes; the first cycle of the restarted agent repeats the provider detach (every provider
+  returns nil for a volume it does not hold) and finalizes.
+- Behaviour: `openspec/specs/volume-attachment`, `openspec/specs/persistent-volumes`; until archived, the deltas in
+  `openspec/changes/exclusive-volume-ownership`. Calls:
   [graphs/CALL_GRAPH.md](graphs/CALL_GRAPH.md) "teardownStaleInstance".
 
 ## Flow 42: Initial placement hold and its deadline (M330)

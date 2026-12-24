@@ -5,6 +5,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,6 +21,9 @@ import (
 // defaultSIGTERMGracePeriod is the time the process runtime waits after sending
 // SIGTERM before escalating to SIGKILL during graceful shutdown.
 const defaultSIGTERMGracePeriod = 10 * time.Second
+
+// processKillWaitTimeout is how long a stop waits for the process to end after SIGKILL.
+const processKillWaitTimeout = 10 * time.Second
 
 // ProcessRuntime runs workloads as OS processes on the local machine.
 // The Spec.Image field is interpreted as a shell command string
@@ -130,53 +134,77 @@ func (processRuntime *ProcessRuntime) Start(_ context.Context, spec Spec) error 
 	return nil
 }
 
-// Stop gracefully terminates the process identified by id. It sends SIGTERM
-// first, waits up to the configured grace period, and then sends SIGKILL if the
-// process has not exited. Idempotent — returns nil if the process is already
-// stopped or was never started.
+// Stop gracefully terminates the process identified by id: SIGTERM, the runtime's grace period, then
+// SIGKILL. It returns nil only when the process has ended; then the workload is forgotten.
 func (processRuntime *ProcessRuntime) Stop(_ context.Context, id string) error {
-	processRuntime.mutex.Lock()
-	process, ok := processRuntime.processes[id]
-	processRuntime.mutex.Unlock()
-
-	if !ok || !process.isRunning() {
-		return nil
-	}
-
-	// SIGTERM → grace period → SIGKILL
-	_ = process.command.Process.Signal(syscall.SIGTERM)
-
-	select {
-	case <-process.completionSignal:
-		return nil
-	case <-time.After(processRuntime.gracePeriod):
-		_ = process.command.Process.Signal(syscall.SIGKILL)
-		<-process.completionSignal
-		return nil
-	}
+	return processRuntime.stopProcess(id, processRuntime.gracePeriod)
 }
 
-// StopWithGracePeriod stops the process using a custom grace period between
-// SIGTERM and SIGKILL instead of the runtime's default.
+// StopWithGracePeriod stops the process like Stop with a custom grace period.
 func (processRuntime *ProcessRuntime) StopWithGracePeriod(_ context.Context, instanceID string, gracePeriod time.Duration) error {
+	return processRuntime.stopProcess(instanceID, gracePeriod)
+}
+
+// stopProcess ends the workload's process and forgets it. A process that survives SIGKILL, or cannot be
+// signalled, is a failed stop and stays tracked (M358).
+func (processRuntime *ProcessRuntime) stopProcess(instanceID string, gracePeriod time.Duration) error {
 	processRuntime.mutex.Lock()
 	process, processExists := processRuntime.processes[instanceID]
 	processRuntime.mutex.Unlock()
-
-	if !processExists || !process.isRunning() {
+	if !processExists {
 		return nil
 	}
 
-	_ = process.command.Process.Signal(syscall.SIGTERM)
+	if process.isRunning() {
+		exited, signalError := process.signalAndAwaitExit(syscall.SIGTERM, gracePeriod)
+		if signalError == nil && !exited {
+			exited, signalError = process.signalAndAwaitExit(syscall.SIGKILL, processKillWaitTimeout)
+		}
+		if signalError != nil {
+			return fmt.Errorf("stop %s: %w", instanceID, signalError)
+		}
+		if !exited {
+			return fmt.Errorf("stop %s: process did not end within %s after SIGKILL", instanceID, processKillWaitTimeout)
+		}
+	}
 
+	processRuntime.mutex.Lock()
+	defer processRuntime.mutex.Unlock()
+	if processRuntime.processes[instanceID] == process {
+		delete(processRuntime.processes, instanceID)
+	}
+	return nil
+}
+
+// signalAndAwaitExit sends the signal and waits up to timeout; true means the process has ended.
+func (managedProc *managedProcess) signalAndAwaitExit(stopSignal syscall.Signal, timeout time.Duration) (bool, error) {
+	signalError := managedProc.command.Process.Signal(stopSignal)
+	if signalError != nil && !errors.Is(signalError, os.ErrProcessDone) {
+		return false, fmt.Errorf("signal process with %s: %w", stopSignal, signalError)
+	}
+	waitTimer := time.NewTimer(timeout)
+	defer waitTimer.Stop()
 	select {
-	case <-process.completionSignal:
-		return nil
-	case <-time.After(gracePeriod):
-		_ = process.command.Process.Signal(syscall.SIGKILL)
-		<-process.completionSignal
-		return nil
+	case <-managedProc.completionSignal:
+		return true, nil
+	case <-waitTimer.C:
+		return false, nil
 	}
+}
+
+// ContainerMounts reports every process the runtime tracks with the host paths of its spec. A process has
+// no mounts of its own, and processes of an earlier agent run are not tracked.
+func (processRuntime *ProcessRuntime) ContainerMounts(_ context.Context) ([]ContainerMounts, error) {
+	processRuntime.mutex.Lock()
+	defer processRuntime.mutex.Unlock()
+
+	reports := make([]ContainerMounts, 0, len(processRuntime.processes))
+	for id, process := range processRuntime.processes {
+		reports = append(reports, ContainerMounts{ContainerName: id, InstanceID: id, Exited: !process.isRunning(),
+			HostPaths: sortedHostPaths(process.workloadSpec.VolumeMounts)})
+	}
+	sortContainerMounts(reports)
+	return reports, nil
 }
 
 // Status returns the current observed state of the process identified by id,
