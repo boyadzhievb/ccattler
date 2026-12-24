@@ -57,6 +57,13 @@ and 2, the main session groups 0, 3 and 4.
     agent restart, as after the three before it on the old program; whoami-multiport port 8081 does not answer, as on 2026-12-23.
 - [ ] 3.3 `code-reviewer` (correctness, then patterns with data structures and algorithms): at most two rounds, stopping after
   each for the user.
+  Round 1 (2026-12-24, `code-reviewer` twice, on ae8f8165; Codex ran once, its finding discarded): request changes. Both found
+  the same MEDIUM, reproduced by the main session; **open, waits for the user**:
+  - The number the agent keeps in memory is not lowered when the recorded one falls back (etcd restored from an older snapshot,
+    or the ID garbage-collected and re-created within one agent cycle). The next restart then keeps the old container, and its
+    probes and telemetry stay off, so a service with a readiness probe stays out of its endpoints.
+  - Two test gaps, not findings: no test fails without the fence in `deleteUnlessPlacedElsewhere`, or without the reset of the
+    probe trackers.
 
 ## 4. Closing
 
