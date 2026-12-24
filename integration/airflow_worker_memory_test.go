@@ -29,20 +29,20 @@ const airflowWorkerConcurrencySetting = "AIRFLOW__CELERY__WORKER_CONCURRENCY"
 const airflowWorkerBaselineMiB = 478
 
 // airflowWorkerPerTaskMiB is the memory one concurrent task holds: the largest
-// (peak working set - baseline) / concurrency of the same sizing runs (cca-iso, 2026-12-23,
-// Airflow 2.10.5, nine stock example DAGs). A testbed budgeting assumption.
-const airflowWorkerPerTaskMiB = 322
+// (peak working set - baseline) / concurrency measured, (1250 - 478) / 2 in the 45-minute load
+// (cca-iso, 2026-12-23, Airflow 2.10.5, nine stock example DAGs). A testbed budgeting assumption.
+const airflowWorkerPerTaskMiB = 386
 
-// airflowWorkerHeadroomNumerator and airflowWorkerHeadroomDenominator express the 1.19 headroom factor.
+// airflowWorkerHeadroomNumerator and airflowWorkerHeadroomDenominator express the 1.07 headroom factor.
 const (
-	airflowWorkerHeadroomNumerator   = 119
+	airflowWorkerHeadroomNumerator   = 107
 	airflowWorkerHeadroomDenominator = 100
 )
 
 // airflowWorkerMemoryRoundingMiB is the step the required memory is rounded up to.
 const airflowWorkerMemoryRoundingMiB = 64
 
-// requiredAirflowWorkerMemoryMiB returns m(c): 1.19 x (baseline + concurrency x per-task),
+// requiredAirflowWorkerMemoryMiB returns m(c): 1.07 x (baseline + concurrency x per-task),
 // rounded up to the next 64 MiB.
 func requiredAirflowWorkerMemoryMiB(concurrency int) int64 {
 	workingSetMiB := int64(airflowWorkerBaselineMiB + concurrency*airflowWorkerPerTaskMiB)
@@ -57,7 +57,7 @@ func airflowWorkerMemoryShortfall(serviceName string, concurrency int, limitMiB 
 	if limitMiB >= requiredMiB {
 		return ""
 	}
-	return fmt.Sprintf("service %s: memory limit %d MiB is below the %d MiB required for %s %d (1.19 x (%d + %d x %d) MiB, rounded up to %d MiB)",
+	return fmt.Sprintf("service %s: memory limit %d MiB is below the %d MiB required for %s %d (1.07 x (%d + %d x %d) MiB, rounded up to %d MiB)",
 		serviceName, limitMiB, requiredMiB, airflowWorkerConcurrencySetting, concurrency,
 		airflowWorkerBaselineMiB, concurrency, airflowWorkerPerTaskMiB, airflowWorkerMemoryRoundingMiB)
 }
@@ -113,8 +113,8 @@ func TestAirflowWorkerMemoryShortfallReportsRequiredMemory(testContext *testing.
 	}{
 		{"concurrency 1", 1, 960},
 		{"concurrency 2", 2, 1344},
-		{"concurrency 4", 4, 2112},
-		{"concurrency 8", 8, 3648},
+		{"concurrency 4", 4, 2176},
+		{"concurrency 8", 8, 3840},
 	}
 	for _, testCase := range testCases {
 		if gotMiB := requiredAirflowWorkerMemoryMiB(testCase.concurrency); gotMiB != testCase.wantMiB {

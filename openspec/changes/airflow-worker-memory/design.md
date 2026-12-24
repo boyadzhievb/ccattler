@@ -258,3 +258,4 @@ workers one at a time. That rollout is exactly the case the guard checks. Rollba
   - Result (2026-12-23): the rule is met, so 1344 MiB with two tasks is accepted for this test workload, with a measured
     margin of 7 % above the highest peak (1250 MiB). It is an accepted small margin, not proof of headroom under other
     workloads.
+  - Figures corrected with that peak (2026-12-24): 386 MiB per task, (1250 - 478) / 2, and factor 1.07 replace 322 and 1.19.

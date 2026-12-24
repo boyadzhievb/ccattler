@@ -214,7 +214,7 @@ service worker {
     config {
         env AIRFLOW__CORE__EXECUTOR CeleryExecutor
         # M341: 2 Celery processes in 1344Mi, sized on cca-iso 2026-12-23 (Airflow 2.10.5, stock example
-        # DAGs; each task holds about 322 MiB). Raising concurrency needs more memory (airflow_worker_memory_test.go).
+        # DAGs; each task holds about 386 MiB). Raising concurrency needs more memory (airflow_worker_memory_test.go).
         env AIRFLOW__CELERY__WORKER_CONCURRENCY "2"
         env AIRFLOW__DATABASE__SQL_ALCHEMY_CONN_CMD "cat /run/connections/airflow-db"
         env AIRFLOW__CELERY__BROKER_URL "redis://redis:6379/0"

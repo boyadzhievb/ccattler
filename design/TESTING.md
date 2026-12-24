@@ -239,6 +239,16 @@ exits and its endpoint appears. Its measurement self-test, `airflow_startup_cont
 under host contention. It is a regression check; the case for 1000m rests on the original failure and the need for
 startup margin.
 
+**Airflow DAG-load check (M341, `test/e2e/airflow_dag_load.sh`, by hand, never in CI).** It runs stock example DAGs on
+the Airflow workers and judges the cleanup, worker OOM kills, run states and whether the declared concurrency was
+reached ([requirements](../openspec/changes/airflow-worker-memory/specs/deploy-test-runs/spec.md); the script header
+defines the report). Run it on a test cluster after any change to the worker's memory, concurrency or CPU:
+`./test/e2e/airflow_dag_load.sh --output-directory <dir>` (15-minute load by default; `--load-minutes N`, or `--single`
+for one run per DAG; other clusters through the environment overrides in the header). It changes cluster state: it
+unpauses and triggers the DAG set, then pauses it again, and leaves the DAG runs in Airflow's database and temporary
+files under `/tmp`. The workload definition is not touched. Its judgement self-test, `airflow_dag_load_selftest.sh`,
+runs in CI. The memory limit itself is guarded by `integration/airflow_worker_memory_test.go`.
+
 Each run logs `skipped check groups: …` before Step 5 and again in the final status (`none` for a full run). An unknown group name stops the run before anything is deployed. `--extended` (sticky sessions, DNS churn) is separate and unchanged.
 
 The adversarial replay runs all cases in `cases.yml`, or only those whose name matches `--case <glob>[,<glob>…]` (e.g. `--case 'scale-*'`). Identity setup and cleanup always run; a pattern that matches no case fails the run. `--list-cases` prints the selection without a cluster.

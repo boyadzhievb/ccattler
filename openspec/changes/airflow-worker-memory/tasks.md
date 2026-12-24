@@ -289,7 +289,7 @@ Rules:
     expected count unknown). The first failed slice ends the load. The driver refuses to trigger a paused DAG. Red
     first: 30 failures on the unchanged script (session scratchpad `m341-35/red.txt`). Green: 62 cases, "all passed";
     `bash -n` and `shellcheck -x` clean; `TestE2EAirflowDagLoadJudgementReadsTheEvidence` passes.
-- [ ] 3.3 Documentation: `design/TESTING.md` (the hand-run check, how to run it, what it changes) and
+- [x] 3.3 Documentation: `design/TESTING.md` (the hand-run check, how to run it, what it changes) and
   `design/graphs/CI_GRAPH.md` (the script and its self-test). Verify: `go test ./integration/ -run 'DocCrossCheck'
   -count=1` passes.
 
@@ -305,7 +305,7 @@ Rules:
     `TestE2EWorkloadStartupWindowHoldsApplicationAttempts` (M336 red first, webserver timeout not declared).
     Passing: `TestAirflowWorkerMemoryShortfallReportsRequiredMemory`, `TestAirflowWorkerMemoryMissingConcurrencyNamesSetting`,
     `TestNodeMemoryShortfallReportsFreeMemoryPerNode`, `TestE2EAirflowDagLoadJudgementReadsTheEvidence`.
-- [ ] 4.2 Read the implementation against every requirement and scenario in the spec, and look for reachable cases
+- [x] 4.2 Read the implementation against every requirement and scenario in the spec, and look for reachable cases
   the spec or tests missed. Record the findings here.
   - Round 1 (main session, 2026-12-20), after the group 1 + 3.2 hand-back:
     - **V1, fixed (High): a second run of the check on the same cluster judges the previous run's DAG runs.** Run IDs
@@ -369,6 +369,9 @@ Rules:
     worker rollout); the worker rollout is short of CPU only on cca-deploy-worker-1. Read: pass logged before it is
     triggered, first bad slice ends the load, driver ends itself below the `cca exec` limit, overlap ends before starts at
     equal times. Not proven until 4.3: the driver against a real Airflow, and whether it keeps the slots busy.
+  - Round 7 (main session, 2026-12-24), after 4.5 and 3.3: no finding. The new figures and the documentation match the spec
+    and the recorded runs; m(1), m(2), m(4), m(8) checked by hand (960, 1344, 2176, 3840). Lint 0 issues;
+    `go test ./integration/`: only the two M336 tests are red.
 - [x] 4.3 Verification run on cca-iso: apply the corrected `airflow.cca` (it rolls the workers one at a time: record
   that both new workers are placed). Then run the DAG-load check (15-minute load). Expected PASS: every run succeeds, 0 OOM
   kills on both workers, concurrency reached. Record the per-worker report and the host CPU.
@@ -415,10 +418,11 @@ Rules:
     touched the limit once (`memory.peak` 1344) without a kill.
   - CPU: both workers ran near their one-CPU limit, which slows and staggers tasks. More worker CPU (M336 3.7) can change
     the peak, so this load is repeated after any change of the worker's CPU.
-- [ ] 4.5 (lead-developer, when M341 resumes after M348) Correct the figures to the largest measured peak: T = 386 MiB
+- [x] 4.5 (lead-developer, when M341 resumes after M348) Correct the figures to the largest measured peak: T = 386 MiB
   ((1250 - 478) / 2), headroom factor 1.07, so m(2) = 1344 with 64 MiB rounding. In
   `integration/airflow_worker_memory_test.go`, the spec's 1.19 and the comment in `airflow.cca`. The test is still red
   on 1536Mi / 4.
+  - 2026-12-24: done. On 1536Mi / 4 the test fails with "below the 2176 MiB required"; on 1344Mi / 2 it passes.
 
 ## 5. Closing (after M336's task 2.5 rerun and M339, per D5)
 
