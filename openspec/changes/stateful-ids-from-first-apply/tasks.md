@@ -67,6 +67,7 @@ session groups 0, 3 and 4.
     - Database: `5ad1be7e01` -> `metadata-db-0`, same volume, directory and system identifier. 45 of 50 tables identical; the other 5 lost no
       row and differ in what Airflow updates itself (heartbeat, parse times, 4 new log rows). Primary-key index reads match.
     - Dependent services needed 2 min 15 s (one worker) and 2 min 39 s (scheduler, all checks) to recover: M357.
-    - **Open finding:** both restarts started the new container before the old one had stopped, on the same exclusive volume. PostgreSQL
-      logged "was not properly shut down" and recovered. The agent starts missing containers before it removes old ones
-      (`executeReconciliationCycle`), so this happens when the ID changes. The documented remedy says the old one stops first.
+    - **Open finding:** both restarts started the new container before the old one had stopped, on the same exclusive volume
+      (M358). The documented remedy says the old one stops first. PostgreSQL also ran its crash recovery: a default stop is a SIGKILL.
+    - **Closing run on hold (2026-12-25):** its node-failure test gives Redis a random ID again (M356), so its volume check would fail and
+      take M358's unsafe path.

@@ -91,7 +91,7 @@ the disclosure sequence is agreed.
 **M313 goes ahead of the closing Deploy Testbed run** of M339, M336, M335, M341 and M317 (user decision 2026-12-24: "Fix and verify
 M313 first, then run the closing Deploy Testbed for the relevant milestones"): a stateful service with random instance IDs can fail
 the Redis restart check by chance. This replaces its earlier place after M249 and M250. **Order: M336's option G trial on cca-iso, M313,
-then the closing run.** M351 (confirmed), M352, M353, M354, M355 and M356 were filed on 2026-12-24, M357 on 2026-12-25; their priorities are not set yet.
+then the closing run.** M351 (confirmed), M352, M353, M354, M355 and M356 were filed on 2026-12-24, M357 and M358 on 2026-12-25; their priorities are not set yet.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
 the code they touch, to save a full cycle (proposal, reviews, closing run, release) per small bug. This list sets
@@ -251,6 +251,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M355 — Setup Steps Hang on Larger Messages to a Service on Another Machine | 355 | Product bug (found 2026-12-24): a setup (`init`) step that sent a message of about 1,500 bytes to a service whose instance ran on another machine got no answer until its time limit ended it. Such messages now arrive on the first attempt. | 0S | open, no OpenSpec change yet, priority not set |
 | M356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One | 356 | Product bugs (found 2026-12-24): a stateful instance that failed for good or lost its machine was replaced by one with a random ID, and scaling down a service with such an instance stopped a correctly named one, or none. A replacement now keeps the ordinal ID, and scale-down removes the intended instance. | 0S | open, no OpenSpec change yet, priority not set |
 | M357 — Connecting to a Service With No Running Instance Hangs | 357 | Product bug (found 2026-12-24): a program that connected to a service in the moment it had no running instance, for example during a restart of its only one, waited for the operating system's connection timeout (over two minutes), although the new instance was up within seconds. Such an attempt now fails promptly, and a retry reaches the new instance. | 0S | open, no OpenSpec change yet, priority not set |
+| M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -2786,6 +2787,11 @@ change fixes both is to be established in the proposal.
   waits and the reason is shown.
 - [ ] The crash-loop back-off and circuit breaker still limit replacements that reuse an ID.
 
+- **Blocks the closing Deploy Testbed run (code read, 2026-12-25; not run):** its node-failure test stops the agent on cca-deploy-worker-1, where
+  Redis has its volume, for longer than the 30 s limit. In run 51556275246 Redis was replaced there (`4b144f1e7f` -> `7ef8de9c9e`). `redis-0`
+  would get a random ID the same way. The later volume check restarts that ID, `redis-0` comes back, and the check fails because the ID changed.
+  That restart also changes the ID with the volume in use (M358).
+
 **Bug 2: scale-down selects the wrong instance.** An identity-selection correctness defect (user, 2026-12-24), not only a name that cannot
 be selected: it can stop the correct `db-0` and leave the random-ID instance running.
 - **Seen on cca-iso:** at 0 wanted instances, random-ID instances kept running (10 of 10); `cca restart` removes them.
@@ -2853,6 +2859,48 @@ unanswered service address and wait for the operating system's connection timeou
 
 Related: M306 (one contract suite for the data planes), M351 (a rolling restart stops every instance at once, which makes the interval
 longer). Evidence: `~/ccattler-handoff/deploy-migration/`. To be proposed as an OpenSpec change.
+
+### M358 — Two Containers Can Use One Exclusive Volume
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 358 — Two Containers Can Use One Exclusive Volume (M358, product bug)
+
+Filed on 2026-12-25 (user decision, proposal only), found while the deploy cluster's databases were given their ordinal names.
+
+**Safety property (user):** exclusive volume ownership, not stable naming. At most one running container uses an exclusive volume. A successful
+Deploy Testbed run is no evidence against this bug, also when the Redis name stays the same.
+
+- **Seen (deploy cluster, v1.121.1-beta, 2026-12-24 UTC):** `cca restart` of a random-ID Redis, replaced by `redis-0` on the same machine. The
+  new Redis had loaded the data at 21:56:55.553; the clients of the old one lost their connections at 21:56:55.578. For PostgreSQL the new
+  server read the files at 22:02:50.665, and containerd reported the old container gone at 22:02:50.711. No damage was found.
+- **From the code (also at 7c5c027e):** `executeReconciliationCycle` (agent/agent.go) starts missing instances first and removes the
+  containers no longer wanted afterwards. With a new ID these are two different containers.
+- **Risk:** two databases writing the same files can corrupt them; what the old one writes after the new one has read is lost.
+- **Same ID, checked on 2026-12-25 by reading the code (user's question):** `cca restart redis-0` does not start a second container.
+  `replaceOutdatedContainer` stops the old one in one cycle, a later cycle starts the new one, and one loop does both. If the old one
+  is still running it is still listed, so the stop is repeated. A second container with the same ID is refused by containerd.
+- **Weakness on that path:** `ContainerdRuntime.Stop` ignores every error, waits at most 10 s after the kill and reports success also when
+  the container is still there. The protection comes from the list and the ID, not from a confirmed removal. The volume release
+  relies on that result ("finished after the container is gone").
+- **Contradicts:** the troubleshooting page (`website/operations/troubleshooting.md`, "Stateful instance has a random ID") recommends this
+  restart and says the old instance stops first.
+- **To decide with the user:** the volume-attachment spec's scenario "Hand-over to an instance on the same node" describes two running
+  containers with one exclusive volume, and rollouts start the new instance first to avoid an outage (user decision). For a service with an
+  exclusive volume the two cannot both hold.
+- **Related, to decide whether here or separate:** without `termination_grace_period` a stop sends SIGKILL at once (`ContainerdRuntime.Stop`), so a
+  database gets no clean shutdown. PostgreSQL's "not properly shut down" message has this cause too and does not prove the overlap.
+
+- [ ] Failing tests first, on ownership and not on names: at no time do two running containers use one exclusive volume. One case per way
+  to a new ID on the same machine: restart, rollout, replacement after a failure or a lost machine, and the machine's return.
+- [ ] The same assertion for a restart under the same ID, also when the stop fails or takes too long.
+- [ ] The new container starts only after the old one is confirmed gone. If that cannot be confirmed, it waits and the reason is shown.
+- [ ] The runtime reports a stop that did not remove the container as failed; the volume is then not released.
+- [ ] Unchanged: shared volumes, and services without an exclusive volume, are still replaced without an outage.
+- [ ] Checked on a real cluster with timestamps of the old container's exit and the new one's start.
+
+Related: M356 (random IDs after a loss), M357 (the wait before the start makes the interval without an instance longer). Evidence:
+`~/ccattler-handoff/deploy-migration/`. To be proposed as an OpenSpec change.
 
 ## Unscheduled work
 
