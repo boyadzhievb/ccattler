@@ -1,12 +1,12 @@
 # Tasks
 
-Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: design.md D1-D7. **Implementation is not approved.** The `lead-developer` does groups
+Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: design.md D1-D7. Implementation of group 2 approved 2026-12-25, after M358; group 3 not. The `lead-developer` does groups
 1 to 3, the main session groups 0 and 4. Group 2 is needed before the closing Deploy Testbed run, group 3 is not.
 
 ## 0. Before the start (main session)
 
 - [x] 0.1 The user's decisions on D3, D4 and D5 recorded. Result: design.md "Decisions of the user", 2026-12-25.
-- [ ] 0.2 The user's go for the implementation. Verify: date and wording in design.md.
+- [x] 0.2 The user's go for the naming part. Result: design.md "Decisions of the user", 2026-12-25; group 3 has no go.
 
 ## 1. Tests first
 

@@ -52,8 +52,10 @@ starts with that data (M358). A count of 0 must be the stored, explicit request.
 
 ## Decisions of the user
 
-2026-12-25: D3, D4 and D5 approved with the conditions above; D7 required by the user. Approved for the proposal text only. Implementation, push and Deploy
-Testbed each need a separate go.
+2026-12-25: D3, D4 and D5 approved with the conditions above; D7 required by the user. Approved for the proposal text only. 
+
+2026-12-25, later: **implementation of the naming part (group 2) approved**, after M358. Scale-down (group 3) is not part of it. Local commits only; no push, no Deploy
+Testbed run.
 
 ## Failure cases
 

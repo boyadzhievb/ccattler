@@ -1,12 +1,12 @@
 # Tasks
 
-Milestone M358. Requirements: `specs/`. Decisions: design.md D1-D10. **Implementation is not approved.** The `lead-developer` does groups 1
+Milestone M358. Requirements: `specs/`. Decisions: design.md D1-D10. Implementation approved 2026-12-25. The `lead-developer` does groups 1
 to 4, the main session groups 0 and 5.
 
 ## 0. Before the start (main session)
 
 - [x] 0.1 The user's decisions on D5 to D8 recorded. Result: design.md "Decisions of the user", 2026-12-25.
-- [ ] 0.2 The user's go for the implementation. Verify: date and wording in design.md.
+- [x] 0.2 The user's go for the implementation. Result: design.md "Decisions of the user", 2026-12-25; local commits only.
 
 ## 1. Tests first
 
@@ -36,7 +36,7 @@ to 4, the main session groups 0 and 5.
 - [ ] 3.2 D5: the agent's own stop. Verify: `TestAgentStopIsGracefulForExclusiveVolumes`.
 - [ ] 3.3 D7: the conflict fact, its display in `cca get volumes` and on the instances, and the server's list of contended volumes. Verify:
   `TestExistingOverlapIsReportedAndKept`, `TestVolumeConflictIsNotClearedSilently`, `TestVolumeConflictResolvedExplicitly`,
-  `TestVolumeListNamesContendedExclusiveVolumes`, `TestUpgradeStartsRecordedVolumeHolderFirst`.
+  `TestVolumeListNamesContendedExclusiveVolumes`, `TestUpgradeStartsOnlyRecordedVolumeOwner`.
 - [ ] 3.4 Cost: runtime and store calls per cycle before and after, and the longest time the loop is blocked by a stop. Verify: numbers here.
 
 ## 4. Controllers and docs

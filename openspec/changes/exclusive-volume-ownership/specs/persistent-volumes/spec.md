@@ -120,10 +120,16 @@ and SHALL record a conflict that names them. While it exists, the volume SHALL N
 - Test: `TestVolumeListNamesContendedExclusiveVolumes`
 
 #### Scenario: The documented upgrade
-- **GIVEN** the same two instances, whose containers ended with the old agent, and a record that names one of them, or none
+- **GIVEN** the same two instances, whose containers ended with the old agent, and a record that names one of them
 - **WHEN** the new agent starts
-- **THEN** the recorded instance starts, or the lowest ID if none is recorded, and the other waits with a reason
-- Test: `TestUpgradeStartsRecordedVolumeHolderFirst`
+- **THEN** it reads the runtime before any start, starts only the recorded instance, and the other waits with a reason
+- Test: `TestUpgradeStartsOnlyRecordedVolumeOwner/named`
+
+#### Scenario: No recorded owner
+- **GIVEN** the same two instances without containers, and a record `attached` to the node that names no instance
+- **WHEN** the new agent runs several cycles, and one of the two is then scaled away
+- **THEN** neither starts and the conflict names both, whatever their IDs; after the explicit resolution the remaining one starts
+- Test: `TestUpgradeStartsOnlyRecordedVolumeOwner/no_owner`
 
 ### Requirement: A conflict ends only when it is really resolved
 The conflict SHALL be removed only after the container runtime confirms that at most one container has the volume. An agent restart, a failed

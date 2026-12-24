@@ -76,8 +76,9 @@ conflict is reported. This is a transition, not an exception to the invariant:
   If one of the two ends by itself, it waits, and that is shown.
 
 **Limit found on 2026-12-25:** the documented upgrade stops the agent service, and the *old* agent then ends all containers of the node. After that upgrade
-nothing overlaps any more: the new agent starts the instance the volume record names, or the lowest ID if it names none, and the others wait. Both keep running
-only where the containers outlive the agent (a crash or a kill). The old program cannot be changed, so the server, which is upgraded first, names
+nothing overlaps any more. Both keep running only where the containers outlive the agent (a crash or a kill). In both cases the new agent reads the runtime before it
+starts anything, may start the instance the volume record names as owner, and keeps the others blocked. **If the record names no owner, it starts none of several
+candidates** (user's correction, 2026-12-25: a deterministic choice such as the lowest ID proves no ownership): the conflict stays until an administrator resolves it. The old program cannot be changed, so the server, which is upgraded first, names
 volumes wanted by several instances before the agents are upgraded.
 
 **D8. Between machines (approved).** Unreachable does not mean stopped: the machine may still run the container and write to its disk. An exclusive volume therefore
@@ -97,8 +98,14 @@ exclusive. *Conflict:* a state found, never created, by this version (D7).
 
 ## Decisions of the user
 
-2026-12-25: D5 to D8 approved with the conditions above; D9 and D10 required by the user. Approved for the proposal text only. Implementation, push and
-Deploy Testbed each need a separate go.
+2026-12-25: D5 to D8 approved with the conditions above; D9 and D10 required by the user. Approved for the proposal text only.
+
+2026-12-25, later: **implementation approved**, M358 first, then M356's naming part, without M356's scale-down. Local commits only; no push, no Deploy Testbed run. Stop and
+report if the ownership model cannot keep existing storage semantics safely. Upgrade behaviour accepted with the correction in D7.
+
+**Reading of "names no owner" (main session, to be confirmed at the review):** a record `attached` or `detaching` without an instance has an unknown owner, so several candidates
+are blocked; a single candidate may start. A record `available` was written after the last user's container was gone: it states that nobody owns the volume, and one of the
+candidates may claim it, as D6 needs when a waiting instance follows one that has ended. A stored conflict blocks new claims in every state.
 
 ## Failure cases
 
