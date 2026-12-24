@@ -211,7 +211,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M307 — Storage Contract Suite | 307 | Tests (2026-12-10, follows M304): one contract suite for volume storage runs against the simulator, local path and NFS providers, taking the list from the production wiring. | 0S | open, no checklist items |
 | M308 — Cloud Provider Contract Suite | 308 | Tests (2026-12-10, follows M304): one contract suite for cloud providers runs against the simulator, AWS and GCP, taking the list from the cloud provider registry. | 0S | open, no checklist items |
 | M309 — Key Provider Contract Suite | 309 | Tests (2026-12-10, follows M304): one contract suite for root key providers runs against the local root key and the cloud-backed providers (AWS KMS, GCP Cloud KMS), taking the list from the key provider registry. | 0S | open, no checklist items |
-| M313 — A Stateful Service Can Get Random Instance IDs | 313 | Bug fix (found 2026-12-12 in M311's replay run, first seen in M214): a service declared `stateful` could get random instance IDs instead of `{service}-0`, `{service}-1`, … on its first apply; stateful instances now always get ordinal IDs. | 0S | approved 2026-12-24, starts after the option G trial ([change](openspec/changes/stateful-ids-from-first-apply/)) |
+| M313 — A Stateful Service Can Get Random Instance IDs | 313 | Bug fix (found 2026-12-12 in M311's replay run, first seen in M214): a service declared `stateful` could get random instance IDs instead of `{service}-0`, `{service}-1`, … on its first apply; stateful instances now always get ordinal IDs. | 0S | code and review done, closing run open ([change](openspec/changes/stateful-ids-from-first-apply/)) |
 | M314 — Cancelling an Exec on nerdctl Leaves Its Command Running | 314 | Bug fix (filed 2026-12-14, deferred from M311): on the nerdctl runtime, a timed-out exec probe or a cancelled `cca exec` killed only the host-side nerdctl client, and the command kept running inside the container, so repeated probe timeouts accumulated processes; cancellation now stops the command and its attributable processes inside the container. | 0S | open, no checklist items |
 | M315 — Two-Volume Storage Test Compares Instances Outside Its Wait | 315 | Test bug (found 2026-12-16 in the v1.116.0-beta release run, seen 4 times since 2026-10-30): `TestMultipleServicesIndependentVolumes` compared the two volumes' instances after a wait that checked only their state, so it could fail on correct code. The wait now requires both volumes attached to different, non-empty instances; no product code changes. | 0S | open, no checklist items |
 | M317 — SSH Calls Inside Test Loops Skip Services | 317 | Testbed bug (found 2026-12-16): the health check's endpoint check and the cluster test's VIP, DNS and HTTP checks called SSH inside a loop that read its service list from stdin, so the first SSH call swallowed the list and only the first service was checked, while the run reported every service verified. Every service in each loop is now checked, with a test that proves it. | 0S | OpenSpec change open, 12/15 tasks done |
@@ -1809,7 +1809,7 @@ emulator (M220); GCP Cloud KMS needs its own environment.
 
 ### M313 — A Stateful Service Can Get Random Instance IDs
 
-**Tier:** 0S · **Status:** approved (2026-12-24), starts after the option G trial and the M293 investigation
+**Tier:** 0S · **Status:** code, review and cca-iso check done (2026-12-24), closing run open
 
 #### Phase 313 — A Stateful Service Can Get Random Instance IDs (M313, bug)
 

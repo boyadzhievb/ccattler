@@ -43,8 +43,19 @@ session groups 0, 3 and 4.
     (controllers/failure.go, `stopAndReplace`), after a crash and after a node loss. Reproduced for both (node loss 3 of 3). It predates M313.
   - Test bug, not from this change: the DAG-load selftest expects `3@60` and once got `3@59` in a race run (M341's script).
   - design.md D1 writes `desired/.../placement_mode`; the stored key is `desired/service/{svc}/placement/mode`, as the code has it.
-- [ ] 3.2 cca-iso: 20 first applies of a small stateful service, each with an ordinal ID; the random IDs of running services unchanged.
-- [ ] 3.3 `code-reviewer`: correctness, then patterns. At most 2 rounds, stopping for the user after each.
+- [x] 3.2 cca-iso: 20 first applies of a small stateful service, each with an ordinal ID; the random IDs of running services unchanged.
+  Result (2026-12-24, build of 95012057; scripts and output in `~/ccattler-handoff/m313/`):
+  - First applies: old server (7949f084) 0 of 10 ordinal, new server 20 of 20.
+  - Server upgraded: every container kept its process. Two instances with random IDs, made on the old server, kept ID, address and restart
+    count through the upgrade and a re-apply. `cca restart` then gave each its ordinal ID. All 16 other instances ready, no server error.
+  - Finding B, **outside this change, decision open:** a stateful instance with a random ID is never scaled down, because
+    `stopHighestOrdinalInstances` only sees ordinals (10 of 10 kept running at desired 0). `cca restart` removes it. It predates M313.
+- [x] 3.3 `code-reviewer`: correctness, then patterns. At most 2 rounds, stopping for the user after each.
+  Result (round 1, 2026-12-24, 95012057): approved, no findings in either pass; Codex approves too. The new tests fail on the base (6; 3 guards
+  pass) and pass with `-race -count=5`; a temporary test on a real etcd confirms one revision per service.
+  Noted, accepted: a transaction writes unchanged values too (fact-store-contract), so an unchanged re-apply now writes 4 to 6 facts per service
+  and wakes their watchers. design.md's "The set of facts stays the same" holds, the number of writes on a re-apply does not. A `cca scale`
+  during a re-apply answers 409, as its spec says.
 
 ## 4. Closing
 - [ ] 4.1 Push CI (user pushes).
