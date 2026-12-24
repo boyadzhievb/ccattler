@@ -1431,7 +1431,9 @@ func (nodeAgent *Agent) findOutdatedContainer(ctx context.Context, instanceInfo 
 		outdated.recordedImage, outdated.startedImage = string(recordedImageFact.Value), string(startedImageFact.Value)
 	}
 	onAnotherImage := outdated.recordedImage != "" && outdated.startedImage != "" && outdated.recordedImage != outdated.startedImage
-	return outdated, onAnotherImage || nodeAgent.isContainerOfEarlierIncarnation(ctx, instanceInfo.id, instanceInfo.incarnation)
+	// Compared on every call: it also adopts a number that fell back.
+	ofEarlierIncarnation := nodeAgent.isContainerOfEarlierIncarnation(ctx, instanceInfo.id, instanceInfo.incarnation)
+	return outdated, onAnotherImage || ofEarlierIncarnation
 }
 
 // cleanupStaleImageFallbackLogs forgets the logged image fallbacks and new
@@ -2199,19 +2201,19 @@ func instanceIdentityChanges(instanceInfo placedInstanceInfo, publishedContainer
 func (nodeAgent *Agent) publishRunningInstance(ctx context.Context, instanceInfo placedInstanceInfo, runtimeIP string) {
 	observedState := nodeAgent.observeInstanceState(ctx, instanceInfo.id)
 	uncommittedStartFacts, startNotPublished := nodeAgent.uncommittedStartFacts[instanceInfo.id]
-	if startedNumber, startedHere := nodeAgent.startedIncarnations[instanceInfo.id]; startedHere && startedNumber != instanceInfo.incarnation.number {
-		// Kept for an earlier incarnation's start: never written for this one (M339).
-		delete(nodeAgent.uncommittedStartFacts, instanceInfo.id)
-		uncommittedStartFacts, startNotPublished = nil, false
-	}
 	runningFacts := append(slices.Clone(uncommittedStartFacts),
 		store.Op{Type: store.OpDelete, Key: types.KeyObservedInstanceExitReason(instanceInfo.id)})
 	// The entry exists only if this process started the container and that start
 	// publish did not commit: the retry is still the start's publish, so an
 	// unresolved IP means none and a move's source IP is cleared (M278 R2.2).
 	ipHandling := keepUnresolvedIP
-	if startNotPublished {
+	number, remembered := nodeAgent.startedIncarnations[instanceInfo.id]
+	switch {
+	case startNotPublished:
 		ipHandling = clearUnresolvedIP
+	case remembered && number == instanceInfo.incarnation.number:
+		// The published copy follows also after a restore or a failed write (M339).
+		runningFacts = append(runningFacts, incarnationChange(instanceInfo.id, number))
 	}
 	if nodeAgent.publishInstanceStateWithIPHandling(ctx, instanceInfo, observedState, runtimeIP, ipHandling,
 		nodeAgent.hostPortChangesIfSupported(instanceInfo.id), runningFacts...) {

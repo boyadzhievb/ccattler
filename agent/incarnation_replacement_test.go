@@ -489,6 +489,12 @@ func delayedWrites() []delayedWrite {
 		}, write: func(fixture *incarnationFixture, info placedInstanceInfo) {
 			fixture.nodeAgent.probeScheduler.publishProbeProgress(fixture.ctx, info, nil, nil, nil, &instanceProbeState{})
 		}},
+		{name: "cleanup delete", prepare: func(fixture *incarnationFixture) {
+			fixture.put(types.KeyObservedInstancePullStatus(instanceID), "{}")
+		}, write: func(fixture *incarnationFixture, info placedInstanceInfo) {
+			fixture.nodeAgent.instanceFacts.deleteUnlessPlacedElsewhere(fixture.ctx, instanceID, info.incarnation,
+				types.KeyObservedInstancePullStatus(instanceID))
+		}},
 		{name: "status reason", write: func(fixture *incarnationFixture, info placedInstanceInfo) {
 			fixture.nodeAgent.publishStatusReason(fixture.ctx, info, "old reason")
 		}},
@@ -564,4 +570,175 @@ func TestStoreRefusesDelayedFactsOfEarlierIncarnation(t *testing.T) {
 		fixture.nodeAgent.teardownStaleInstance(fixture.ctx, incarnationInstanceID, newCycleView(nil, nil), func() error { return nil })
 		fixture.expectState(types.InstancePending)
 	})
+}
+
+// restartDB re-creates db-0 and runs the cycles that replace its container.
+func (fixture *incarnationFixture) restartDB() {
+	fixture.t.Helper()
+	fixture.recreate(types.InstancePending)
+	fixture.cycle() // stops the old container
+	fixture.cycle() // starts the new one
+}
+
+// restoreIncarnations sets the recorded and observed numbers back, as an older
+// store snapshot or a re-created ID leaves them ("": no key).
+func (fixture *incarnationFixture) restoreIncarnations(recorded string, observed string) {
+	fixture.t.Helper()
+	for key, value := range map[string]string{recordedIncarnationKey: recorded, startedIncarnationKey: observed} {
+		if value != "" {
+			fixture.put(key, value)
+		} else if deleteError := fixture.factStore.Delete(fixture.ctx, key); deleteError != nil && !errors.Is(deleteError, store.ErrKeyNotFound) {
+			fixture.t.Fatal(deleteError)
+		}
+	}
+}
+
+// serveReadiness gives db an HTTP readiness probe that passes after
+// successThreshold passes.
+func (fixture *incarnationFixture) serveReadiness(successThreshold int) {
+	fixture.t.Helper()
+	listener, port := startTestHTTPServer(fixture.t, 200)
+	fixture.t.Cleanup(func() { listener.Close() })
+	writeHTTPProbeConfig(fixture.ctx, fixture.factStore, "db", types.ProbeReadiness, port, "/", time.Nanosecond, 3, successThreshold)
+}
+
+// probe runs one probe pass against db-0 and returns its readiness fact.
+func (fixture *incarnationFixture) probe() string {
+	fixture.t.Helper()
+	fixture.put(types.KeyObservedInstanceIP(incarnationInstanceID), "127.0.0.1")
+	fixture.nodeAgent.probeScheduler.ExecuteProbePass(fixture.ctx, fixture.nodeAgent.findInstancesPlacedOnThisNode)
+	return fixture.fact(types.KeyObservedInstanceProbeState(incarnationInstanceID, types.ProbeReadiness))
+}
+
+// expectReported checks that probes and telemetry still report db-0.
+func (fixture *incarnationFixture) expectReported() {
+	fixture.t.Helper()
+	for _, key := range []string{types.KeyObservedInstanceProbeState(incarnationInstanceID, types.ProbeReadiness),
+		types.KeyObservedInstanceCPU(incarnationInstanceID)} {
+		if deleteError := fixture.factStore.Delete(fixture.ctx, key); deleteError != nil && !errors.Is(deleteError, store.ErrKeyNotFound) {
+			fixture.t.Fatal(deleteError)
+		}
+	}
+	if readiness := fixture.probe(); readiness != string(types.ReadinessProbeReady) {
+		fixture.t.Fatalf("readiness = %q, want %q", readiness, types.ReadinessProbeReady)
+	}
+	fixture.nodeAgent.nodeReporter.CollectAndReportTelemetry(fixture.ctx)
+	if fixture.fact(types.KeyObservedInstanceCPU(incarnationInstanceID)) == "" {
+		fixture.t.Fatal("no telemetry reported")
+	}
+}
+
+// TestAgentAdoptsLowerRecordedIncarnation: M339 review round 1, the recorded
+// number falls back (store restored, or the ID collected and created again):
+// the container is kept and reported, and the next re-creation replaces it.
+func TestAgentAdoptsLowerRecordedIncarnation(t *testing.T) {
+	cases := []struct {
+		name           string // name names the case.
+		recorded       string // recorded is the number after the reset ("": none).
+		observed       string // observed is the agent's published copy after it.
+		agentRestarted bool   // agentRestarted loses the agent's memory with the reset.
+	}{
+		{name: "observed equal", recorded: "2", observed: "2"},
+		{name: "observed higher", recorded: "2", observed: "3"},
+		{name: "observed lower", recorded: "2", observed: "1"},
+		{name: "observed missing", recorded: "2"},
+		{name: "observed higher, agent restarted", recorded: "2", observed: "3", agentRestarted: true},
+		{name: "no number, observed higher", observed: "3"},
+		{name: "no number, observed higher, agent restarted", observed: "3", agentRestarted: true},
+		{name: "no number, facts collected"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newIncarnationFixture(t, 1)
+			fixture.serveReadiness(1)
+			fixture.restartDB()
+			fixture.restartDB() // recorded 3
+			fixture.restoreIncarnations(testCase.recorded, testCase.observed)
+			if testCase.agentRestarted {
+				fixture.nodeAgent = New("node-1", fixture.factStore, fixture.recorder)
+			}
+
+			fixture.cycle()
+			fixture.cycle()
+			fixture.expectCounts(3, 2)
+			fixture.expectReported()
+			if observed := fixture.fact(startedIncarnationKey); observed != testCase.recorded {
+				t.Errorf("observed incarnation = %q, want %q", observed, testCase.recorded)
+			}
+
+			fixture.restartDB()
+			fixture.cycle()
+			fixture.expectCounts(4, 3)
+			fixture.expectReported()
+		})
+	}
+}
+
+// TestAgentAdoptsLowerIncarnationOfExitedContainer: M339 review round 1, a
+// container that exited after the reset is still replaced at once, uncounted,
+// by the next re-creation.
+func TestAgentAdoptsLowerIncarnationOfExitedContainer(t *testing.T) {
+	fixture := newIncarnationFixture(t, 1)
+	fixture.restartDB()
+	fixture.restartDB()
+	fixture.restoreIncarnations("1", "1")
+	fixture.nodeAgent.crashLoopBaseDelay = time.Hour
+	fixture.nodeAgent.crashLoopMaxDelay = time.Hour
+	fixture.recorder.KillWorkload(incarnationInstanceID, 1, "")
+	fixture.cycle() // records the exit of the kept container and waits
+	fixture.expectState(types.InstanceCrashLoopBackoff)
+
+	fixture.recreate(types.InstancePending)
+	fixture.cycle()
+
+	fixture.expectCounts(4, 2)
+	fixture.expectState(types.InstanceRunning)
+	if restarts := fixture.fact(types.KeyObservedInstanceRestarts(incarnationInstanceID)); restarts != "" {
+		t.Errorf("restarts = %q, want none", restarts)
+	}
+}
+
+// TestAgentDropsStartFactsOfHigherIncarnation: M339 review round 1, start facts
+// kept for a number the store no longer has are never written.
+func TestAgentDropsStartFactsOfHigherIncarnation(t *testing.T) {
+	fixture := newIncarnationFixture(t, 1)
+	fixture.restartDB()
+	fixture.nodeAgent.uncommittedStartFacts[incarnationInstanceID] = []store.Op{
+		instanceImageChange(incarnationInstanceID, "redis:old"),
+		{Type: store.OpPut, Key: startedIncarnationKey, Value: []byte("2")},
+	}
+	fixture.restoreIncarnations("1", "1")
+
+	fixture.cycle()
+	fixture.cycle()
+
+	fixture.expectCounts(2, 1)
+	fixture.expectState(types.InstanceRunning)
+	if image := fixture.fact(types.KeyObservedInstanceImage(incarnationInstanceID)); image != "redis:7" {
+		t.Errorf("observed image = %q, want redis:7", image)
+	}
+	if observed := fixture.fact(startedIncarnationKey); observed != "1" {
+		t.Errorf("observed incarnation = %q, want 1", observed)
+	}
+	if kept := len(fixture.nodeAgent.uncommittedStartFacts[incarnationInstanceID]); kept != 0 {
+		t.Errorf("%d start facts still kept", kept)
+	}
+}
+
+// TestProbeTrackersStartOverForNewContainer: M339, passes counted on the old
+// container do not count for the new one.
+func TestProbeTrackersStartOverForNewContainer(t *testing.T) {
+	fixture := newIncarnationFixture(t, 1)
+	fixture.serveReadiness(2)
+	if readiness := fixture.probe(); readiness == string(types.ReadinessProbeReady) {
+		t.Fatalf("ready after one pass, want two")
+	}
+	fixture.restartDB()
+
+	if readiness := fixture.probe(); readiness == string(types.ReadinessProbeReady) {
+		t.Fatalf("new container ready after one pass of its own, want two")
+	}
+	if readiness := fixture.probe(); readiness != string(types.ReadinessProbeReady) {
+		t.Fatalf("readiness = %q after two passes, want ready", readiness)
+	}
 }

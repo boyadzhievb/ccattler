@@ -87,3 +87,11 @@ stateful service; one more fact and one more compare per agent transaction. Both
 - **Main session's reading of (2):** an intentional re-creation is `createNextStatefulInstance` re-creating an ID that is
   stopped or failed: `cca restart`, `cca rollout restart`, a rollout to another image, scaling down and up again, and the
   replacement after a node failure. Nothing else writes the number.
+- **2026-12-24, user: approved after review round 1.** When the recorded number is lower than the one the agent remembers (the
+  store was restored from an older snapshot, or the ID was garbage-collected and re-created within one agent cycle), the agent
+  adopts the recorded number and keeps the container. The next re-creation replaces it. Replacing at once was rejected: a
+  restored backup would recreate healthy databases, against requirement (2). Accepted limit: if an ID is deleted, re-created
+  and restarted within one agent cycle, that one restart can keep the old container.
+- **Consequence of that fix, main session, 2026-12-24:** the agent also remembers the observed number it first reads, and its
+  running publish keeps the observed copy equal to the adopted number, so probes and telemetry are not left off after a reset.
+  A stale read cannot trigger it: the store's reads are linearizable.

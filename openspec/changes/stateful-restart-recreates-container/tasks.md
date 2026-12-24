@@ -64,6 +64,9 @@ and 2, the main session groups 0, 3 and 4.
     probes and telemetry stay off, so a service with a readiness probe stays out of its endpoints.
   - Two test gaps, not findings: no test fails without the fence in `deleteUnlessPlacedElsewhere`, or without the reset of the
     probe trackers.
+  Round 1 rework: a recorded number lower than the started one is adopted in `isContainerOfEarlierIncarnation`; the running
+  publish keeps the observed copy equal to it. New tests in `agent/incarnation_replacement_test.go` seen failing on HEAD or
+  on a mutant; both test gaps covered; `-race` M339 `-count=10`, `./agent`, `./controllers` green; golangci-lint 0 issues.
 
 ## 4. Closing
 

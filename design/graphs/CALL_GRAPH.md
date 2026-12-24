@@ -406,7 +406,8 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `replaceOutdatedContainer` | `reconcileRunningInstance` (M241 2e.1, M339) |
 | `forgetOldIncarnationBackoff` | `reconcileInstanceWithoutRunningContainer` (exited / start-failed container that is outdated, M241 2f, M339) |
 | `findOutdatedContainer` | `replaceOutdatedContainer`, `forgetOldIncarnationBackoff` |
-| `isContainerOfEarlierIncarnation` | `findOutdatedContainer`, `removalIncarnation` |
+| `isContainerOfEarlierIncarnation` | `findOutdatedContainer`, `removalIncarnation` (also adopts a recorded number that fell back) |
+| `incarnationChange` | `recordStartedIncarnation`, `publishRunningInstance` (put, or delete for none) |
 | `recordStartedIncarnation` | `startInstanceAndPublishState`, `handleInstanceStartError` |
 | `detectConfigChange` | `executeReconciliationCycle` (if running) |
 | `hasConfigChangedSinceStart` | `detectConfigChange`, `isExitedInstanceDueForRestart` (M233) |

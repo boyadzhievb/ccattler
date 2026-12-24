@@ -86,24 +86,43 @@ func (instanceFactWriter instanceFactWriter) isObservedOnRecordedIncarnation(ctx
 }
 
 // startedIncarnation returns the incarnation the instance's container was
-// started on: what this process started, else the observed fact (0: none).
-// False when the fact cannot be read.
+// started on: what this process started or first read, else the observed fact
+// (0: none), which it remembers. False when the fact cannot be read.
 func (nodeAgent *Agent) startedIncarnation(ctx context.Context, instanceID string) (int64, bool) {
-	if number, startedHere := nodeAgent.startedIncarnations[instanceID]; startedHere {
+	if number, remembered := nodeAgent.startedIncarnations[instanceID]; remembered {
 		return number, true
 	}
 	number, _, readError := nodeAgent.instanceFacts.readIncarnationNumber(ctx, types.KeyObservedInstanceIncarnation(instanceID))
-	return number, readError == nil
+	if readError != nil {
+		return 0, false
+	}
+	nodeAgent.startedIncarnations[instanceID] = number
+	return number, true
 }
 
 // isContainerOfEarlierIncarnation reports whether the instance was re-created
-// after its container was started. Unreadable or unrecorded numbers are not.
+// after its container was started. A recorded number that fell back (store
+// restored, ID created again) is adopted, and facts kept for the higher one dropped.
 func (nodeAgent *Agent) isContainerOfEarlierIncarnation(ctx context.Context, instanceID string, recorded instanceIncarnation) bool {
-	if recorded.unreadable || recorded.number == 0 {
+	if recorded.unreadable {
 		return false
 	}
 	startedNumber, known := nodeAgent.startedIncarnation(ctx, instanceID)
+	if known && startedNumber > recorded.number {
+		nodeAgent.startedIncarnations[instanceID] = recorded.number
+		delete(nodeAgent.uncommittedStartFacts, instanceID)
+		return false
+	}
 	return known && startedNumber < recorded.number
+}
+
+// incarnationChange returns the write that makes the observed incarnation say
+// number: a put, or a delete for 0 (none).
+func incarnationChange(instanceID string, number int64) store.Op {
+	if number == 0 {
+		return store.Op{Type: store.OpDelete, Key: types.KeyObservedInstanceIncarnation(instanceID)}
+	}
+	return store.Op{Type: store.OpPut, Key: types.KeyObservedInstanceIncarnation(instanceID), Value: []byte(strconv.FormatInt(number, 10))}
 }
 
 // recordStartedIncarnation remembers the incarnation a start (or a failed one)
@@ -113,8 +132,7 @@ func (nodeAgent *Agent) recordStartedIncarnation(instanceInfo placedInstanceInfo
 	if instanceInfo.incarnation.number == 0 {
 		return nil
 	}
-	return []store.Op{{Type: store.OpPut, Key: types.KeyObservedInstanceIncarnation(instanceInfo.id),
-		Value: []byte(strconv.FormatInt(instanceInfo.incarnation.number, 10))}}
+	return []store.Op{incarnationChange(instanceInfo.id, instanceInfo.incarnation.number)}
 }
 
 // removalIncarnation returns the incarnation the cleanup of an instance is

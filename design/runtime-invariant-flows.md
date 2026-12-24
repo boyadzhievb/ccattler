@@ -2437,6 +2437,7 @@ recorded one, so a result of the old container is not written while it waits to 
 ```
 
 - Start facts kept for a later write are dropped when the incarnation changed.
+- Recorded lower than started (store restored, ID collected and created again): the agent adopts the recorded number, keeps the container and writes the observed copy to match; the next re-creation replaces it.
 - Only the instance controller writes the number: an agent restart, a controller restart, a leader change, an upgrade and an in-place restart after a crash never change it.
 - Instances without a number keep running across an upgrade; their first restart writes 1 and replaces the container once.
 - Both keys are deleted with the instance's other facts.
