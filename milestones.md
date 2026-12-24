@@ -2735,6 +2735,8 @@ Filed on 2026-12-24 (user decision), found during M336's option G trial on cca-i
 - **Observed:** from worker-1 to the database container on ctrl, a ping that may not be split passes as a 1,450-byte packet and fails
   at 1,451. `cca-vxlan0` has an MTU of 1450, the other interfaces 1500. After the failure the kernel's route to the service address
   held "mtu 1450" for 600 s; the attempt that succeeded fell into that time.
+- **Seen again (2026-12-24, 20:28, M336's local closing check):** the same step between the same machines hung until its 300 s limit, once in
+  three webserver starts; the second attempt took 24 s. The container records of both timed-out steps are still on the machine.
 - **Suspected, not proven:** init steps run in the host's network. There the service address is local, so the connection starts with
   the local interface's large packet size, and full-size packets are dropped at the tunnel. To be verified independently, with a
   packet capture.

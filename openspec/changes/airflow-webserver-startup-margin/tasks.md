@@ -362,6 +362,24 @@ Rules:
   - G, discovery: changed DAG files were noticed in 5 and 6 s; a brand-new file was not measured.
   - **User decision 2026-12-24: option G, permanent**, with the scheduler's missed CPU target recorded as an accepted
     compromise, not a pass (design.md, "Recorded decision, 2026-12-24"). The 1000m webserver is dropped.
+  - Capacity tests on the committed file (46cfd89c, 2026-12-24): `TestE2EDefaultWorkloadsFitNodeCPUAfterPlatformReserve` and
+    `TestE2EWorkloadStartupWindowHoldsApplicationAttempts` pass.
+  - **Local closing check on cca-iso, 2026-12-24: FAILED, kept as failed** (file of 46cfd89c; data in `results/C46/`). Starts of 60, 61
+    and 62 s, limit 60 s; node idle 0.2 / 0.4 / 0.4 %; every start became ready, 0 restarts. The 15-minute load did not run.
+    - The deploy cluster was running on the same host. CPU between "Starting gunicorn" and the last worker (`boot.py`):
+
+      | Trial | Deploy cluster | Boot | CPU time needed | CPU rate | Node steal |
+      |---|---|---|---|---|---|
+      | B, first | running | 75-76 s | 29.9-30.5 s | 393-403m | 4.3 % |
+      | B, repeated | shut down | 35-36 s | 17.0-17.2 s | 472-493m | 0 % |
+      | G | shut down | 36 s | 16.5-17.2 s | 459-477m | 0.1 % |
+      | Committed file | running | 60-62 s | 28.6-29.3 s | 473-477m | 3.9-4.7 % |
+
+    - So the webserver got the same CPU rate as in G's trial, but the same start cost about 1.7 times the CPU time: the host's CPU did
+      less work per second. The workload file is not the likely cause; it differs from G's trial only in the scheduler's memory.
+      Not separated: shared physical cores, heat (96 C, thermal throttling counted) and steal booked as CPU time.
+    - **What it shows:** with a second cluster busy on the host, 500m does not keep the start within half of the 120 s timeout.
+    - Attempt 1 needed 5 minutes more before the webserver started: `airflow db migrate` hung until its 300 s limit, then passed (M355).
 
 ## 4. Main-session verification
 
