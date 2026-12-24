@@ -2579,6 +2579,8 @@ Found on 2026-12-23 on cca-iso, when the agent restarts for M342 restarted every
 - **Seen:** the Airflow webserver was replaced after five failed liveness probes. By code reading, the stored
   startup-probe result stays `succeeded` for the instance (`executeStartupProbe`, agent/probes.go), so the liveness
   probe starts at once on the restarted container. It recovered in about 3 minutes.
+- **Seen again (2026-12-24, 23:03):** after the deploy machines were started again, their webserver kept its ID, failed five liveness
+  probes while starting and was replaced after about 75 s. The replacement went through its startup probe and became ready.
 - [ ] A failing test first: a container restarted under the same instance ID goes through its startup probe again.
 - [ ] Every way a container restarts under the same instance ID is covered: agent restart, crash, `cca restart`.
 - [ ] Checked on a real cluster with a slow-starting service: an agent restart causes no replacement.
@@ -2737,6 +2739,8 @@ Filed on 2026-12-24 (user decision), found during M336's option G trial on cca-i
   held "mtu 1450" for 600 s; the attempt that succeeded fell into that time.
 - **Seen again (2026-12-24, 20:28, M336's local closing check):** the same step between the same machines hung until its 300 s limit, once in
   three webserver starts; the second attempt took 24 s. The container records of both timed-out steps are still on the machine.
+- **Seen a third time (2026-12-24, 22:29, the repeated check):** the same step between the same machines, again in the first of three starts;
+  it hung until its 300 s limit, the second attempt took 13 s. The steps and their limit were not changed.
 - **Suspected, not proven:** init steps run in the host's network. There the service address is local, so the connection starts with
   the local interface's large packet size, and full-size packets are dropped at the tunnel. To be verified independently, with a
   packet capture.

@@ -380,6 +380,21 @@ Rules:
       Not separated: shared physical cores, heat (96 C, thermal throttling counted) and steal booked as CPU time.
     - **What it shows:** with a second cluster busy on the host, 500m does not keep the start within half of the 120 s timeout.
     - Attempt 1 needed 5 minutes more before the webserver started: `airflow db migrate` hung until its 300 s limit, then passed (M355).
+  - **Local check repeated with the deploy cluster shut down, 2026-12-24: passed** (user approval; same file, scripts, CPU pressure and
+    60 s limit; data in `results/C46-single/`). It covers a host that runs one cluster. It does not replace the failed result above.
+    - Starts: 38, 35 and 37 s; node idle 0.1 / 0.3 / 0.4 %; 16.0-18.1 s of CPU at 458-475m, node steal 0.1 %; 0 restarts.
+    - 15-minute load: 63 of 63 runs succeeded; 588 tasks succeeded on the first try, 98 skipped by their workflow, 0 failed, 0 retried.
+      29.1 tasks/min (G: 29.4). No memory kill in the kernel logs or the containers' counters.
+
+      | Container | Limit | Average CPU | Throttled periods | Peak memory |
+      |---|---|---|---|---|
+      | scheduler | 500m, 1152 MiB | 288m | **51.5 %** (target 25 %, accepted miss) | 773 MiB |
+      | worker on worker-2 | 1000m, 1344 MiB | 796m | 70.7 % | 1207 MiB |
+      | worker on ctrl | 1000m, 1344 MiB | 689m | 45.9 % | 1306 MiB (1206 without cache) |
+      | PostgreSQL | 500m | 162m | 1.9 % | 118 MiB |
+      | Redis | 100m | 5m | 0 % | 11 MiB |
+    - Start 1 again needed 5 minutes more before the webserver started: `airflow db migrate` hung until its limit (M355). Not changed.
+    - Deploy cluster restored: same machines and disks, 3 nodes, 16/16 ready, webserver 200 after 274 s. Its webserver was replaced once (M347).
 
 ## 4. Main-session verification
 
