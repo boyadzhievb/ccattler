@@ -32,15 +32,18 @@ type instanceFactWriter struct {
 	nodeID    string           // nodeID is this agent's node, whose placement guards each write.
 }
 
-// placementGuard returns the compare that keeps an agent's write about an
-// instance from landing after the instance moved off nodeID: the revision of
-// placement/node/{nodeID}/{id} its scan read (a move deletes the key, M267
-// R2-1). None when the revision is unknown (0: infos built without a scan).
+// placementGuard returns the compares that keep an agent's write about an
+// instance from landing after it moved off nodeID (the revision of
+// placement/node/{nodeID}/{id}, M267 R2-1) or was re-created (the incarnation's,
+// M339). None when the placement is unknown (0: infos built without a scan).
 func placementGuard(nodeID string, instanceInfo placedInstanceInfo) []store.Compare {
 	if instanceInfo.placementRevision == 0 {
 		return nil
 	}
-	return []store.Compare{{Key: types.KeyPlacementNodeInstance(nodeID, instanceInfo.id), Revision: instanceInfo.placementRevision}}
+	return []store.Compare{
+		{Key: types.KeyPlacementNodeInstance(nodeID, instanceInfo.id), Revision: instanceInfo.placementRevision},
+		instanceInfo.incarnation.guard(instanceInfo.id),
+	}
 }
 
 // dropNoOpChanges returns the changes that would change the store: puts whose
@@ -64,7 +67,7 @@ func dropNoOpChanges(ctx context.Context, factStore store.StateStore, changes []
 // writeGuarded commits the changes about one instance, without no-ops, in
 // transactions of at most maxInstanceFactChangesPerTransaction, each guarded
 // by placementGuard; true when every chunk committed (3g R6-1). A lost guard
-// (moved off this node) or a logged store error stops the rest.
+// (moved off this node, re-created) or a logged store error stops the rest.
 func (instanceFactWriter instanceFactWriter) writeGuarded(ctx context.Context, instanceInfo placedInstanceInfo, changes ...store.Op) bool {
 	effectiveChanges := dropNoOpChanges(ctx, instanceFactWriter.factStore, changes)
 	for len(effectiveChanges) > 0 {
@@ -77,29 +80,31 @@ func (instanceFactWriter instanceFactWriter) writeGuarded(ctx context.Context, i
 			return false
 		}
 		if !swapped {
-			logging.Default().Info("instance moved off this node, not writing its facts", "agent", instanceFactWriter.nodeID, "instance", instanceInfo.id)
+			logging.Default().Info("instance moved off this node or was re-created, not writing its facts", "agent", instanceFactWriter.nodeID, "instance", instanceInfo.id)
 			return false
 		}
 	}
 	return true
 }
 
-// currentPlacement returns the instance as placed on this node right now, for
-// writers without a placement scan (telemetry of a running container): false
-// when it is not placed here (moved, removed) or the read fails.
+// currentPlacement returns the instance as placed on this node now, for writers
+// without a placement scan (telemetry): false when not placed here or unread.
+// Call it before observing, so that the write is refused if the instance changed since.
 func (instanceFactWriter instanceFactWriter) currentPlacement(ctx context.Context, instanceID string) (placedInstanceInfo, bool) {
 	placementFact, readError := instanceFactWriter.factStore.Get(ctx, types.KeyPlacementNodeInstance(instanceFactWriter.nodeID, instanceID))
 	if readError != nil {
 		return placedInstanceInfo{}, false
 	}
-	return placedInstanceInfo{id: instanceID, placementRevision: placementFact.Revision}, true
+	return placedInstanceInfo{id: instanceID, placementRevision: placementFact.Revision,
+		incarnation: instanceFactWriter.readRecordedIncarnation(ctx, instanceID)}, true
 }
 
 // deleteUnlessPlacedElsewhere is the cleanup of an instance that left this
 // node's desired set: it deletes keys unless placement/instance/{id} names
 // another node (they may be the target's, M267 B2), in one transaction on that
-// placement's revision (0: still absent). Read errors leave everything.
-func (instanceFactWriter instanceFactWriter) deleteUnlessPlacedElsewhere(ctx context.Context, instanceID string, keys ...string) {
+// placement's revision (0: still absent) and on incarnation (M339).
+func (instanceFactWriter instanceFactWriter) deleteUnlessPlacedElsewhere(ctx context.Context, instanceID string,
+	incarnation instanceIncarnation, keys ...string) {
 	placementKey := types.KeyPlacementInstance(instanceID)
 	var placementRevision int64 // 0: the placement must still not exist
 	placementFact, readError := instanceFactWriter.factStore.Get(ctx, placementKey)
@@ -121,7 +126,7 @@ func (instanceFactWriter instanceFactWriter) deleteUnlessPlacedElsewhere(ctx con
 		return
 	}
 	if _, transactionError := instanceFactWriter.factStore.Transaction(ctx,
-		[]store.Compare{{Key: placementKey, Revision: placementRevision}}, effectiveDeletes, nil); transactionError != nil {
+		[]store.Compare{{Key: placementKey, Revision: placementRevision}, incarnation.guard(instanceID)}, effectiveDeletes, nil); transactionError != nil {
 		logging.Default().Error("failed to delete instance facts", "instance", instanceID, "error", transactionError.Error())
 	}
 }

@@ -50,6 +50,7 @@ The store schema for CCattler. Every key lives under a top-level prefix that sep
 │   ├── instance/{instance-id}/node           # which node it runs on
 │   ├── instance/{instance-id}/state          # pending | starting | pulling | image-pull-backoff | waiting-for-secrets | running | crash-loop-backoff | failed | stopped
 │   ├── instance/{instance-id}/image          # image the agent last started (shadowed by derived/instance/{id}/image in merged reads)
+│   ├── instance/{instance-id}/incarnation    # incarnation the agent last started the container on; written with the start, guarded like every agent write (M339)
 │   ├── instance/{instance-id}/ip             # assigned overlay IP
 │   ├── instance/{instance-id}/health         # healthy | unhealthy | unknown
 │   ├── instance/{instance-id}/created-at     # RFC3339 timestamp (write-once)
@@ -96,6 +97,7 @@ The store schema for CCattler. Every key lives under a top-level prefix that sep
 │   ├── instance/{instance-id}/init/phase     # pending | running | complete | failed
 │   ├── instance/{instance-id}/drain_since    # Unix millis when drain began
 │   ├── instance/{instance-id}/drain_readiness  # readiness override during drain
+│   ├── instance/{instance-id}/incarnation    # how often the ID was re-created; written only by the instance controller in the creation group; every agent write compares it (M339, Flow 43)
 │   ├── instance/{instance-id}/node_failure   # "true" when node is unreachable
 │   ├── instance/{instance-id}/controller_stopped  # "true" when replaced by failure controller
 │   ├── crash-loop/{serviceName}              # JSON: {count, since} — crash-loop backoff + circuit breaker

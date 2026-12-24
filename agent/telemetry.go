@@ -151,6 +151,12 @@ func (nodeReporter *NodeReporter) reportWorkloadTelemetry(ctx context.Context, w
 			continue
 		}
 
+		// Read before the sample, so the store refuses it if the instance changed since. Only for a
+		// container whose instance is placed here: after a move the source's samples never land on
+		// the target's (M267 3e), nor an earlier incarnation's on a re-created instance (M339).
+		placedInfo, placedHere := nodeReporter.instanceFacts.currentPlacement(ctx, workloadStatus.ID)
+		mayReport := placedHere && nodeReporter.instanceFacts.isObservedOnRecordedIncarnation(ctx, placedInfo)
+
 		resourceStats, statsError := nodeReporter.runtimeAdapter.Stats(ctx, workloadStatus.ID)
 		if statsError != nil {
 			continue
@@ -164,9 +170,7 @@ func (nodeReporter *NodeReporter) reportWorkloadTelemetry(ctx context.Context, w
 			telemetryFacts = append(telemetryFacts, store.Op{Type: store.OpPut,
 				Key: types.KeyObservedInstanceOOMKills(workloadStatus.ID), Value: fmt.Appendf(nil, "%d", resourceStats.OOMKillCount)})
 		}
-		// Only for a container whose instance is placed here now: after a move the
-		// source's samples never land on the target's instance (M267 3e).
-		if placedInfo, placedHere := nodeReporter.instanceFacts.currentPlacement(ctx, workloadStatus.ID); placedHere {
+		if mayReport {
 			nodeReporter.instanceFacts.writeGuarded(ctx, placedInfo, telemetryFacts...)
 		}
 

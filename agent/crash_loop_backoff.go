@@ -67,17 +67,18 @@ func (nodeAgent *Agent) reconcileInstanceWithoutRunningContainer(ctx context.Con
 }
 
 // forgetOldIncarnationBackoff reports whether the exited (or start-failed)
-// container ran another image than the instance's recorded one: the ID was
-// re-created on another image (M241 2f). Its exit, back-off and restart belong
-// to the old image, so the back-off entry is dropped and the start is not counted.
+// container is outdated: the ID was re-created (M339) or runs on another image
+// (M241 2f). Its exit, back-off and restart belong to the old container, so the
+// back-off entry is dropped and the start is not counted.
 func (nodeAgent *Agent) forgetOldIncarnationBackoff(ctx context.Context, instanceInfo placedInstanceInfo) bool {
-	startedImage, recordedImage, isNewIncarnation := nodeAgent.findNewIncarnationOnAnotherImage(ctx, instanceInfo)
-	if !isNewIncarnation {
+	outdated, isOutdated := nodeAgent.findOutdatedContainer(ctx, instanceInfo)
+	if !isOutdated {
 		return false
 	}
-	if nodeAgent.isFirstSightOfIncarnation(instanceInfo.id, recordedImage) {
-		logging.Default().Info("exited container ran another image than recorded, starting the recorded image at once",
-			"agent", nodeAgent.nodeID, "instance", instanceInfo.id, "exited_image", startedImage, "recorded_image", recordedImage)
+	if nodeAgent.isFirstSightOfIncarnation(instanceInfo.id, fmt.Sprintf("%s (incarnation %d)", outdated.recordedImage, outdated.incarnation)) {
+		logging.Default().Info("exited container is outdated, starting the recorded one at once", "agent", nodeAgent.nodeID,
+			"instance", instanceInfo.id, "exited_image", outdated.startedImage, "recorded_image", outdated.recordedImage,
+			"incarnation", strconv.FormatInt(outdated.incarnation, 10))
 	}
 	delete(nodeAgent.crashLoopBackoffs, instanceInfo.id)
 	return true

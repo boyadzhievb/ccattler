@@ -205,11 +205,14 @@ func TestStatefulStoppedOrdinalsNotCounted(t *testing.T) {
 		t.Fatal(reconcileErr)
 	}
 
-	// postgres-1 is stopped, so only postgres-0 is active → need to create postgres-1
-	if len(changes) != 4 {
-		t.Fatalf("expected 4 changes (create ordinal 1), got %d", len(changes))
+	// postgres-1 is stopped, so only postgres-0 is active → need to create postgres-1.
+	// It is a re-creation, so its incarnation is written too (M339).
+	if len(changes) != 5 {
+		t.Fatalf("expected 5 changes (re-create ordinal 1), got %d", len(changes))
 	}
 	assertChangeKey(t, changes[0], types.KeyObservedInstance("postgres-1"))
+	assertChangeKey(t, changes[4], types.KeyDerivedInstanceIncarnation("postgres-1"))
+	assertChangeValue(t, changes[4], "1")
 }
 
 // TestMixedStatefulAndStatelessServices verifies that stateful and stateless

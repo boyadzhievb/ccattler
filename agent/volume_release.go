@@ -24,6 +24,8 @@ type cycleView struct {
 	placed     []placedInstanceInfo      // placed lists the instances placed on this node, sorted by ID.
 	placedByID map[string]bool           // placedByID is the set of the IDs in placed.
 	containers map[string]runtime.Status // containers maps an instance ID to its container, running or exited.
+	// incarnations holds what the placement scan read for every instance placed here, desired or not (M339).
+	incarnations map[string]instanceIncarnation
 }
 
 // newCycleView builds the view of a cycle from its placement result and its runtime list.

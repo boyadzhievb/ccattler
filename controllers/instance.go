@@ -436,9 +436,9 @@ func parseExistingOrdinals(serviceName string, activeIDs []string) []int {
 // ordinal position if all lower ordinals are running. Stateful services
 // enforce ordered startup: instance N+1 is only created when instance N is
 // running. Returns at most one instance creation per reconciliation cycle.
-// Stale derived markers (controller_stopped, node_failure) and the restart
-// count of a previous incarnation of the same ordinal ID are deleted
-// atomically with recreation, and the service's image is recorded (M241).
+// Stale derived markers (controller_stopped, node_failure) and the facts of an
+// earlier incarnation of the same ordinal ID are deleted atomically with
+// recreation, the service's image (M241) and the incarnation (M339) recorded.
 func createNextStatefulInstance(
 	serviceName string, wantCount int,
 	existingOrdinals []int, stateByInstanceID map[string]types.InstanceState,
@@ -467,6 +467,9 @@ func createNextStatefulInstance(
 		)
 		previousFields := creation.fieldsByInstanceID[instanceID]
 		changes = append(changes, creation.buildIncarnationChanges(groupID, serviceName, instanceID)...)
+		if len(previousFields) > 0 {
+			changes = append(changes, buildNextIncarnationChange(groupID, instanceID, previousFields))
+		}
 		if previousFields["controller_stopped"] == "true" {
 			changes = append(changes, Change{
 				Type: store.OpDelete, Key: types.KeyDerivedInstanceControllerStopped(instanceID), Group: groupID,

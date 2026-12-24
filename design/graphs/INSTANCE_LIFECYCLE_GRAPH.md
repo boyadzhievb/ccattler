@@ -62,7 +62,9 @@ InstanceController.Reconcile(ctx, facts)                     :80
     ├── remainder slots → largest unmet demand first
     ├── stateful → createNextStatefulInstance                 :442
     │   ├── writes observed/instance/{svc}-{ord}/*
-    │   └── buildIncarnationChanges                          :530  (same group)
+    │   ├── buildIncarnationChanges                          :530  (same group)
+    │   └── ID has facts → buildNextIncarnationChange [instance_incarnation.go]  (same group, M339):
+    │       derived/instance/{id}/incarnation = scanned + 1; the commit's compares count it once
     └── stateless → createPendingInstances                   :505
         └── FOR EACH count:
             └── writes grouped (instance-create/{id}):
@@ -80,8 +82,9 @@ image through buildInstanceIncarnationChanges.
 
 A recreated stateful ordinal keeps observed/instance/{id}/image (the image its
 old container runs) and its placement: the agent compares the two images and
-replaces the container (§4, replaceContainerOnAnotherImage), and the rollout
-counts the instance healthy only once they match (M241 2e.1).
+replaces the container (§4, replaceOutdatedContainer), and the rollout
+counts the instance healthy only once they match (M241 2e.1). On an unchanged
+image the higher incarnation makes the agent replace it (M339, Flow 43).
 ```
 
 ### Store Key Reads
@@ -105,6 +108,7 @@ counts the instance healthy only once they match (M241 2e.1).
 | `observed/instance/{id}/service` | `serviceName` | Scale up |
 | `observed/instance/{id}/state` | `"pending"` | Scale up |
 | `observed/instance/{id}/ordinal` | `"N"` | Stateful scale up |
+| `derived/instance/{id}/incarnation` | previous + 1 | Stateful re-creation of an ID that has facts (M339) |
 | `derived/instance/{id}/controller_stopped` | `"true"` | Scale down |
 | DELETE `derived/instance/{id}/controller_stopped` | — | Stateful re-create |
 | DELETE `derived/instance/{id}/node_failure` | — | Stateful re-create |
@@ -343,8 +347,9 @@ reconcileDesiredInstance(instanceInfo)                        :752
     │   ├── publishInstanceStateUnlessStopped(…, those puts)  [M241 2i.1]
     │   │   Get state → stopped (written by another component) → write nothing, return;
     │   │   else TXN compare the state revision read and the revision of
-    │   │   placement/node/{self}/{id} from findInstancesPlacedOnThisNode (placementRevision;
-    │   │   0 = no guard, only for test-built infos; a move deletes the key, so a source still
+    │   │   placement/node/{self}/{id} from the placement scan (placementRevision) and of
+    │   │   derived/instance/{id}/incarnation (M339; 0 = must still not exist). No guard without a
+    │   │   placement revision (test-built infos); a move deletes the key, so a source still
     │   │   in the cycle that scanned before the move never publishes, M267 R2-1) → PUT state
     │   │   = "running"|"starting" only if the read value differs, PUT observed/instance/{id}/node
     │   │   = nodeID only if the stored node differs (dropNoOpChanges, M266 D1) and the changed
@@ -378,15 +383,15 @@ executeReconciliationCycle                                   :539
     │   instance → restore a missing home node/locality; available | detaching | attached naming none or an instance not placed
     │   here this cycle, with a host path → claim = attachExclusiveVolumeForInstance (ONE TXN, record-wide compare + this
     │   instance's placement guard); never a record of another node; a refusal or error is retried next cycle
-    ├── replaceContainerOnAnotherImage(ctx, instanceInfo)    :1229  [M241 2e.1]
-    │   ├── findNewIncarnationOnAnotherImage                 :1249
-    │   ├── Get derived/instance/{id}/image (recorded) + observed/instance/{id}/image
-    │   │   (the image this agent last started)
-    │   ├── both set and different (ID recreated while the old container ran,
-    │   │   e.g. a stateful ordinal whose stop the agent never saw):
-    │   │   pre_stop hook → stopInstanceWithGracePeriod → forget crash-loop back-off
-    │   │   → next cycle starts the recorded image (not counted as a restart)
-    │   └── missing fact or read error → no change
+    ├── replaceOutdatedContainer(ctx, instanceInfo)          [M241 2e.1, M339; before anything else is reported]
+    │   ├── findOutdatedContainer
+    │   │   ├── Get derived/instance/{id}/image (recorded) + observed/instance/{id}/image (last started):
+    │   │   │   both set and different (ID recreated while the old container ran)
+    │   │   └── isContainerOfEarlierIncarnation: recorded n > 0 and started < n, started = memory
+    │   │       (startedIncarnations), else observed/instance/{id}/incarnation (read error → no change)
+    │   └── outdated → pre_stop hook → stopInstanceWithGracePeriod → forget crash-loop back-off
+    │       → next cycle starts anew (not counted as a restart); a failed stop is retried
+    │
     ├── detectConfigChange(ctx, instanceInfo)                :1479
     │   ├── no stored hash → no compare (instance started by an older agent)
     │   ├── computeServiceConfigHash(ctx, service)           :1562  [empty input → hash of "", never ""; M236 inputs above]
@@ -414,7 +419,7 @@ executeReconciliationCycle                                   :539
 ```
 ProbeScheduler.Run(ctx, findInstances)                       [probes.go:99]
 ├── ExecuteProbePass(ctx, findInstances)                     [probes.go:115]
-│   └── FOR EACH instance:
+│   └── FOR EACH instance:  [skipped unless isObservedOnRecordedIncarnation; trackers reset on a new incarnation, M339]
 │       ├── performHealthCheckAndReportResult(ctx, info)     [probes.go:534]
 │       │   └── writeInstanceFact observed/instance/{id}/health = "healthy"|"unhealthy"
 │       │
@@ -749,8 +754,8 @@ Flow 33 in design/runtime-invariant-flows.md. Called from `executeReconciliation
 reconcileInstanceWithoutRunningContainer(instanceInfo, runtimeStatus, containerExited)
 ├── retryAfterStartFailure = entry exists && entry.startFailed   [last attempt's process could not start, M238]
 ├── (containerExited || retryAfterStartFailure) && forgetOldIncarnationBackoff   [M241 2f]
-│   └── findNewIncarnationOnAnotherImage [agent.go]: observed image (last started) ≠ recorded
-│       image → the ID was re-created on another image: drop the back-off entry, treat as a
+│   └── findOutdatedContainer [agent.go]: earlier incarnation (M339) or observed image ≠ recorded
+│       → the ID was re-created: drop the back-off entry, treat as a
 │       missing container (start the recorded image at once, no exit recorded, no restart
 │       counted). The config hash has no image input, so hasConfigChangedSinceStart never
 │       ended this wait before (testbed: 1m20s, up to the 5 min cap)
@@ -880,7 +885,7 @@ executeReconciliationCycle: container not in this node's desired set
 | `reconcileInstanceWithoutRunningContainer` | executeReconciliationCycle (no running container) |
 | `isExitedInstanceDueForRestart` | reconcileInstanceWithoutRunningContainer |
 | `forgetOldIncarnationBackoff` | reconcileInstanceWithoutRunningContainer (exited or start-failed container, M241 2f) |
-| `findNewIncarnationOnAnotherImage` | replaceContainerOnAnotherImage, forgetOldIncarnationBackoff |
+| `findOutdatedContainer` | replaceOutdatedContainer, forgetOldIncarnationBackoff |
 | `recordInstanceExit` | isExitedInstanceDueForRestart |
 | `recordInstanceStartFailure` | handleInstanceStartError (StartError.ProcessFailed, M238) |
 | `beginCrashLoopWait` | recordInstanceExit, recordInstanceStartFailure |
@@ -888,7 +893,7 @@ executeReconciliationCycle: container not in this node's desired set
 | `ensureCrashLoopBackoffEntry` | recordInstanceStarted, recordInstanceStartFailure |
 | `handleInstanceStartError` | startInstanceAndPublishState |
 | `instanceConfigHashChange` / `instanceImageChange` | startInstanceAndPublishState (start publish), handleInstanceStartError (M267 3e) |
-| `replaceContainerOnAnotherImage` | executeReconciliationCycle (running path, before detectConfigChange; M241 2e.1) |
+| `replaceOutdatedContainer` | reconcileRunningInstance (before detectConfigChange; M241 2e.1, M339) |
 | `instanceFactWriter.writeGuarded` | every agent write of observed/instance/{id}/* outside a publish (Agent, ProbeScheduler, NodeReporter each hold an instanceFactWriter; M267 3e, 3f), and the host-port overflow (preparePublishChangesWithHostPorts, 3g); returns whether every chunk committed |
 | `preparePublishChangesWithHostPorts` | publishInstanceStateWithIPHandling (the state publish's changes with the host ports that fit; host ports beyond the publish's room written first after a `starting` publish with the identity facts, which the final publish then leaves out; M267 3g R6-1, 3h R7-1, 3i R8-1, 3j S1) |
 | `instanceIdentityChanges` | publishInstanceStateWithIPHandling (marker, service, ip, allocation: put; without an IP deleted only under clearUnresolvedIP, M278; also the starting publish, M267 3i) |

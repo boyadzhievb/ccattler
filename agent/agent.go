@@ -134,6 +134,7 @@ type Agent struct {
 	imagePullBackoffs        map[string]*imagePullBackoffEntry    // imagePullBackoffs tracks per-instance image pull retry state.
 	crashLoopBackoffs        map[string]*crashLoopBackoffEntry    // crashLoopBackoffs tracks per-instance in-place restart back-off (M233).
 	uncommittedStartFacts    map[string][]store.Op                // uncommittedStartFacts are start facts a store error kept out, carried until committed (M267 3f B2).
+	startedIncarnations      map[string]int64                     // startedIncarnations is the incarnation this process last started per instance (M339).
 	crashLoopBaseDelay       time.Duration                        // crashLoopBaseDelay is the wait after the first exit; tests set a short value.
 	crashLoopMaxDelay        time.Duration                        // crashLoopMaxDelay caps the wait between restarts; tests set a short value.
 	crashLoopResetPeriod     time.Duration                        // crashLoopResetPeriod is the run time after which the back-off starts over; tests set a short value.
@@ -160,6 +161,7 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 		imagePullBackoffs:        make(map[string]*imagePullBackoffEntry),
 		crashLoopBackoffs:        make(map[string]*crashLoopBackoffEntry),
 		uncommittedStartFacts:    make(map[string][]store.Op),
+		startedIncarnations:      make(map[string]int64),
 		crashLoopBaseDelay:       crashLoopBaseDelay,
 		crashLoopMaxDelay:        crashLoopMaxDelay,
 		crashLoopResetPeriod:     crashLoopResetPeriod,
@@ -559,7 +561,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 	ctx = tracing.ContextWithTrace(ctx, reconcileTrace)
 
 	// Find instances placed on this node.
-	desired, err := nodeAgent.findInstancesPlacedOnThisNode(ctx)
+	desired, incarnations, err := nodeAgent.scanPlacementsForThisNode(ctx)
 	if err != nil {
 		return err
 	}
@@ -584,6 +586,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 		desiredByID[instanceInfo.id] = true
 	}
 	cycleVolumeView := newCycleView(desired, running)
+	cycleVolumeView.incarnations = incarnations
 
 	// Sort instances: services without init steps first, so infrastructure
 	// services (databases, caches) start before dependent services that need
@@ -602,17 +605,15 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 	// Reconcile each desired instance: start missing, observe running, resize if needed.
 	for _, instanceInfo := range desired {
 		runtimeStatus, exists := runningByID[instanceInfo.id]
-		if !exists || !runtimeStatus.Running {
-			nodeAgent.reconcileInstanceWithoutRunningContainer(ctx, instanceInfo, runtimeStatus, exists)
-		} else {
-			nodeAgent.warnRunningInstanceWithoutStorage(ctx, instanceInfo)
-			nodeAgent.repairRunningInstanceVolumeFacts(ctx, instanceInfo, cycleVolumeView)
-			if !nodeAgent.replaceContainerOnAnotherImage(ctx, instanceInfo) && !nodeAgent.detectConfigChange(ctx, instanceInfo) {
-				nodeAgent.reconcileResourceChanges(ctx, instanceInfo)
-				nodeAgent.publishRunningInstance(ctx, instanceInfo, runtimeStatus.IP)
-			}
-		}
 		delete(runningByID, instanceInfo.id)
+		switch {
+		case instanceInfo.incarnation.unreadable:
+			// Nothing is stopped, started or published without it (M339).
+		case !exists || !runtimeStatus.Running:
+			nodeAgent.reconcileInstanceWithoutRunningContainer(ctx, instanceInfo, runtimeStatus, exists)
+		default:
+			nodeAgent.reconcileRunningInstance(ctx, instanceInfo, runtimeStatus, cycleVolumeView)
+		}
 	}
 
 	// Clean up stale instances no longer placed on this node. Both running
@@ -634,13 +635,15 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 	for backoffInstanceID := range nodeAgent.imagePullBackoffs {
 		if !desiredByID[backoffInstanceID] {
 			delete(nodeAgent.imagePullBackoffs, backoffInstanceID)
-			nodeAgent.instanceFacts.deleteUnlessPlacedElsewhere(ctx, backoffInstanceID, types.KeyObservedInstancePullStatus(backoffInstanceID))
+			nodeAgent.instanceFacts.deleteUnlessPlacedElsewhere(ctx, backoffInstanceID,
+				nodeAgent.removalIncarnation(ctx, backoffInstanceID, cycleVolumeView), types.KeyObservedInstancePullStatus(backoffInstanceID))
 		}
 	}
 
 	nodeAgent.cleanupStaleCrashLoopBackoffs(desiredByID)
 	nodeAgent.cleanupStaleVolumeGateState(desiredByID)
 	nodeAgent.cleanupStaleUncommittedStartFacts(desiredByID)
+	nodeAgent.cleanupStaleStartedIncarnations(desiredByID)
 	nodeAgent.cleanupStaleImageFallbackLogs(desiredByID)
 	nodeAgent.sweepInstanceData(ctx, desiredByID, running)
 
@@ -673,6 +676,23 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 	return nil
 }
 
+// reconcileRunningInstance handles a desired instance whose container runs: an
+// outdated container is replaced before anything is reported about it (M339),
+// then a config change restarts it, else it is resized and published.
+func (nodeAgent *Agent) reconcileRunningInstance(ctx context.Context, instanceInfo placedInstanceInfo,
+	runtimeStatus runtime.Status, view cycleView) {
+	nodeAgent.repairRunningInstanceVolumeFacts(ctx, instanceInfo, view)
+	if nodeAgent.replaceOutdatedContainer(ctx, instanceInfo) {
+		return
+	}
+	nodeAgent.warnRunningInstanceWithoutStorage(ctx, instanceInfo)
+	if nodeAgent.detectConfigChange(ctx, instanceInfo) {
+		return
+	}
+	nodeAgent.reconcileResourceChanges(ctx, instanceInfo)
+	nodeAgent.publishRunningInstance(ctx, instanceInfo, runtimeStatus.IP)
+}
+
 // placedInstanceInfo holds the identity of an instance that the scheduler has
 // placed on this node. It is used internally during reconciliation to pair
 // each instance with its owning service.
@@ -680,6 +700,8 @@ type placedInstanceInfo struct {
 	id                string // id is the unique instance identifier (e.g. "aaa").
 	service           string // service is the name of the service this instance belongs to (e.g. "web").
 	placementRevision int64  // placementRevision is placement/node/{self}/{id}'s revision at the scan; 0 = unknown, no guard (M267 R2-1).
+	// incarnation is derived/instance/{id}/incarnation at the scan, read before the instance's state (M339).
+	incarnation instanceIncarnation
 }
 
 // appliedResourceAllocation tracks the CPU and memory resources that were
@@ -691,19 +713,28 @@ type appliedResourceAllocation struct {
 	memoryBytes   int64 // memoryBytes is the memory allocation in bytes last applied to this instance.
 }
 
-// findInstancesPlacedOnThisNode scans the per-node placement index for this
-// agent's nodeID, returning only instances assigned to this node. Instances
-// that are in the "stopped" state or marked for drain eviction are excluded.
+// findInstancesPlacedOnThisNode returns the instances placed on this node that
+// should run (scanPlacementsForThisNode without the incarnations).
 func (nodeAgent *Agent) findInstancesPlacedOnThisNode(ctx context.Context) ([]placedInstanceInfo, error) {
+	placedInstances, _, scanError := nodeAgent.scanPlacementsForThisNode(ctx)
+	return placedInstances, scanError
+}
+
+// scanPlacementsForThisNode scans the per-node placement index, returning the
+// instances to run (not stopped, failed or evicted) and the incarnation of
+// every placed one, each read before the instance's state (M339).
+func (nodeAgent *Agent) scanPlacementsForThisNode(ctx context.Context) ([]placedInstanceInfo, map[string]instanceIncarnation, error) {
 	scanPrefix := types.ScanPlacementsForNode(nodeAgent.nodeID)
 	placements, err := nodeAgent.store.Scan(ctx, scanPrefix)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var result []placedInstanceInfo
+	incarnations := make(map[string]instanceIncarnation, len(placements))
 	for _, placementFact := range placements {
 		instanceID := strings.TrimPrefix(placementFact.Key, scanPrefix)
+		incarnations[instanceID] = nodeAgent.instanceFacts.readRecordedIncarnation(ctx, instanceID)
 
 		// Skip instances marked by controllers via derived/ markers.
 		if nodeAgent.isInstanceMarkedForSkip(ctx, instanceID) {
@@ -748,9 +779,10 @@ func (nodeAgent *Agent) findInstancesPlacedOnThisNode(ctx context.Context) ([]pl
 			id:                instanceID,
 			service:           serviceName,
 			placementRevision: placementFact.Revision,
+			incarnation:       incarnations[instanceID],
 		})
 	}
-	return result, nil
+	return result, incarnations, nil
 }
 
 // reconcileDesiredInstance brings up a single instance that should be running
@@ -985,14 +1017,15 @@ func (nodeAgent *Agent) startInstanceAndPublishState(ctx context.Context, instan
 	// One guarded transaction with the state and host ports (only ports beyond
 	// the limit are written first, M267 3g R6-1): started_at (a controller that
 	// sees running also sees when this start happened, M241 D10), the readiness
-	// reset (review B4), image and config hash (M267 3e). Start facts a store
-	// error kept out are carried by the next running publish (3f B2).
+	// reset (review B4), image, config hash (M267 3e) and incarnation (M339). Start
+	// facts a store error kept out are carried by the next running publish (3f B2).
 	observedState := nodeAgent.observeInstanceState(ctx, instanceInfo.id)
 	startFacts := []store.Op{
 		{Type: store.OpPut, Key: types.KeyObservedInstanceStartedAt(instanceInfo.id), Value: []byte(time.Now().UTC().Format(time.RFC3339Nano))},
 		{Type: store.OpDelete, Key: types.KeyObservedInstanceProbeState(instanceInfo.id, types.ProbeReadiness)},
 		instanceImageChange(instanceInfo.id, image), instanceConfigHashChange(instanceInfo.id, configHashBeforeBuild),
 	}
+	startFacts = append(startFacts, nodeAgent.recordStartedIncarnation(instanceInfo)...)
 	if observedState == types.InstanceRunning {
 		startFacts = append(startFacts, statusReasonChange(instanceInfo.id, "running"))
 	}
@@ -1016,11 +1049,13 @@ func (nodeAgent *Agent) handleInstanceStartError(ctx context.Context, instanceIn
 	if nodeAgent.secretAPIServer != nil {
 		nodeAgent.secretAPIServer.RevokeInstanceToken(instanceInfo.id)
 	}
+	// The failed start belongs to this incarnation: it is not replaced again.
+	startFacts := append(nodeAgent.recordStartedIncarnation(instanceInfo), instanceImageChange(instanceInfo.id, image))
 	var runtimeStartError *runtime.StartError
 	if errors.As(startError, &runtimeStartError) && runtimeStartError.ProcessFailed {
 		// The stored hash is what a config change during the wait is compared with.
-		nodeAgent.instanceFacts.writeGuarded(ctx, instanceInfo, instanceImageChange(instanceInfo.id, image),
-			instanceConfigHashChange(instanceInfo.id, configHashBeforeBuild))
+		nodeAgent.instanceFacts.writeGuarded(ctx, instanceInfo,
+			append(startFacts, instanceConfigHashChange(instanceInfo.id, configHashBeforeBuild))...)
 		processError := runtimeStartError.ProcessError
 		if processError == "" {
 			processError = runtimeStartError.Reason
@@ -1029,7 +1064,7 @@ func (nodeAgent *Agent) handleInstanceStartError(ctx context.Context, instanceIn
 		return true
 	}
 	nodeAgent.publishInstanceStateToStore(ctx, instanceInfo, types.InstanceFailed, "", nil,
-		instanceImageChange(instanceInfo.id, image), statusReasonChange(instanceInfo.id, "start failed: "+startError.Error()))
+		append(startFacts, statusReasonChange(instanceInfo.id, "start failed: "+startError.Error()))...)
 	return false
 }
 
@@ -1108,13 +1143,17 @@ func (nodeAgent *Agent) cleanupStoppedStaleInstance(ctx context.Context, instanc
 // touches nothing and the next cycle retries; after a move it keeps the facts
 // keyed by instance ID only. The volumes it holds are released before the
 // container is touched and finished after it is gone (M326 decisions 4 to 7);
-// a failed volume step stops the teardown with the container kept.
+// a failed volume step or incarnation read stops the teardown, container kept.
 func (nodeAgent *Agent) teardownStaleInstance(ctx context.Context, instanceID string, view cycleView, removeContainer func() error) {
 	movedElsewhere, checkedPlacementRevision, readError := nodeAgent.isInstanceMovedToAnotherNode(ctx, instanceID)
 	if readError != nil {
 		logging.Default().Warn("cannot read where the stale instance is placed, leaving its container until the next cycle",
 			"agent", nodeAgent.nodeID, "instance", instanceID, "error", readError.Error())
 		return
+	}
+	incarnation := nodeAgent.removalIncarnation(ctx, instanceID, view)
+	if incarnation.unreadable {
+		return // the container keeps running until the incarnation can be read (M339)
 	}
 	var releasePlan volumeReleasePlan
 	if nodeAgent.storageProvider != nil {
@@ -1127,7 +1166,7 @@ func (nodeAgent *Agent) teardownStaleInstance(ctx context.Context, instanceID st
 	delete(nodeAgent.imagePullBackoffs, instanceID)
 	delete(nodeAgent.uncommittedStartFacts, instanceID)
 	// Keyed by ID only: kept while placed on another node, maybe the target's (M267 B2).
-	nodeAgent.instanceFacts.deleteUnlessPlacedElsewhere(ctx, instanceID, types.KeyObservedInstancePullStatus(instanceID))
+	nodeAgent.instanceFacts.deleteUnlessPlacedElsewhere(ctx, instanceID, incarnation, types.KeyObservedInstancePullStatus(instanceID))
 	if nodeAgent.secretAPIServer != nil {
 		nodeAgent.secretAPIServer.RevokeInstanceToken(instanceID)
 	}
@@ -1136,42 +1175,43 @@ func (nodeAgent *Agent) teardownStaleInstance(ctx context.Context, instanceID st
 		nodeAgent.finishVolumeReleases(ctx, instanceID, releasePlan, removalError)
 	}
 	nodeAgent.removeInstanceDataIfSupported(ctx, instanceID)
-	nodeAgent.publishRemovedInstanceState(ctx, instanceID, movedElsewhere, checkedPlacementRevision)
+	nodeAgent.publishRemovedInstanceState(ctx, instanceID, incarnation, movedElsewhere, checkedPlacementRevision)
 	nodeAgent.probeScheduler.CleanupInstance(instanceID)
-	nodeAgent.releaseStaleInstanceNetwork(ctx, instanceID)
+	nodeAgent.releaseStaleInstanceNetwork(ctx, instanceID, incarnation)
 }
 
 // releaseStaleInstanceNetwork returns the instance's IP to this node's pool
 // and deletes network/allocation/{id} unless the instance is placed on another
 // node (M267 B2): keyed by instance ID only, it may already be the target's.
-func (nodeAgent *Agent) releaseStaleInstanceNetwork(ctx context.Context, instanceID string) {
+func (nodeAgent *Agent) releaseStaleInstanceNetwork(ctx context.Context, instanceID string, incarnation instanceIncarnation) {
 	if nodeAgent.networkProvider == nil {
 		return
 	}
 	if releaseError := nodeAgent.networkProvider.ReleaseIP(ctx, nodeAgent.nodeID, instanceID); releaseError != nil {
 		logging.Default().Error("failed to release IP for stale instance", "instance", instanceID, "error", releaseError.Error())
 	}
-	nodeAgent.instanceFacts.deleteUnlessPlacedElsewhere(ctx, instanceID, types.KeyNetworkAllocation(instanceID))
+	nodeAgent.instanceFacts.deleteUnlessPlacedElsewhere(ctx, instanceID, incarnation, types.KeyNetworkAllocation(instanceID))
 }
 
 // publishRemovedInstanceState writes stopped for an instance whose container
-// this agent removed, only while placement/instance/{id} still has the revision
-// the move check read (it may move during pre_stop and grace, 3f P2). A moved
+// this agent removed, only while placement/instance/{id} has the revision the
+// move check read (3f P2) and it was not re-created (M339). A moved
 // instance, before or during the stop (3g R6-3), is marked pending instead:
 // stopped is final (M267 D2, D4).
-func (nodeAgent *Agent) publishRemovedInstanceState(ctx context.Context, instanceID string, movedElsewhere bool, checkedPlacementRevision int64) {
+func (nodeAgent *Agent) publishRemovedInstanceState(ctx context.Context, instanceID string, incarnation instanceIncarnation,
+	movedElsewhere bool, checkedPlacementRevision int64) {
 	if movedElsewhere {
-		nodeAgent.markMovedInstancePending(ctx, instanceID)
+		nodeAgent.markMovedInstancePending(ctx, instanceID, incarnation)
 		return
 	}
 	swapped, transactionError := nodeAgent.store.Transaction(ctx,
-		[]store.Compare{{Key: types.KeyPlacementInstance(instanceID), Revision: checkedPlacementRevision}},
+		[]store.Compare{{Key: types.KeyPlacementInstance(instanceID), Revision: checkedPlacementRevision}, incarnation.guard(instanceID)},
 		[]store.Op{{Type: store.OpPut, Key: types.KeyObservedInstanceState(instanceID), Value: []byte(string(types.InstanceStopped))}}, nil)
 	switch {
 	case transactionError != nil:
 		logging.Default().Error("failed to publish stopped state", "instance", instanceID, "error", transactionError.Error())
 	case !swapped:
-		logging.Default().Info("placement changed during the removal, not publishing stopped", "agent", nodeAgent.nodeID, "instance", instanceID)
+		logging.Default().Info("placement or incarnation changed during the removal, not publishing stopped", "agent", nodeAgent.nodeID, "instance", instanceID)
 		// Moved during pre_stop or grace: the removed container must not stay running and ready (3g R6-3).
 		movedDuringStop, _, readError := nodeAgent.isInstanceMovedToAnotherNode(ctx, instanceID)
 		switch {
@@ -1179,7 +1219,7 @@ func (nodeAgent *Agent) publishRemovedInstanceState(ctx context.Context, instanc
 			logging.Default().Warn("cannot read where the removed instance is placed, leaving its state", "agent", nodeAgent.nodeID,
 				"instance", instanceID, "error", readError.Error())
 		case movedDuringStop:
-			nodeAgent.markMovedInstancePending(ctx, instanceID)
+			nodeAgent.markMovedInstancePending(ctx, instanceID, incarnation)
 		}
 	}
 }
@@ -1187,8 +1227,8 @@ func (nodeAgent *Agent) publishRemovedInstanceState(ctx context.Context, instanc
 // markMovedInstancePending sets a moved instance, whose container this agent
 // removed, to pending and deletes its readiness, so it leaves the endpoints
 // until the target publishes it (M267 D4). One transaction on the revisions of
-// node (still this node) and state: a target publish always wins.
-func (nodeAgent *Agent) markMovedInstancePending(ctx context.Context, instanceID string) {
+// node (still this node), state and incarnation: a target publish always wins.
+func (nodeAgent *Agent) markMovedInstancePending(ctx context.Context, instanceID string, incarnation instanceIncarnation) {
 	nodeKey := types.KeyObservedInstanceNode(instanceID)
 	nodeFact, nodeReadError := nodeAgent.store.Get(ctx, nodeKey)
 	switch {
@@ -1212,7 +1252,7 @@ func (nodeAgent *Agent) markMovedInstancePending(ctx context.Context, instanceID
 		return
 	}
 	swapped, transactionError := nodeAgent.store.Transaction(ctx,
-		[]store.Compare{{Key: nodeKey, Revision: nodeFact.Revision}, {Key: stateKey, Revision: stateRevision}},
+		[]store.Compare{{Key: nodeKey, Revision: nodeFact.Revision}, {Key: stateKey, Revision: stateRevision}, incarnation.guard(instanceID)},
 		[]store.Op{
 			{Type: store.OpPut, Key: stateKey, Value: []byte(string(types.InstancePending))},
 			{Type: store.OpDelete, Key: types.KeyObservedInstanceProbeState(instanceID, types.ProbeReadiness)},
@@ -1352,38 +1392,46 @@ func (nodeAgent *Agent) lookupInstanceImageFromStore(ctx context.Context, instan
 	return serviceImage
 }
 
-// replaceContainerOnAnotherImage ensures a running container runs its recorded
-// image (M241 2e.1): on a new incarnation on another image it stops the
-// container, and the next cycle starts the recorded image. Returns true when it
-// stopped the container.
-func (nodeAgent *Agent) replaceContainerOnAnotherImage(ctx context.Context, instanceInfo placedInstanceInfo) bool {
-	startedImage, recordedImage, isNewIncarnation := nodeAgent.findNewIncarnationOnAnotherImage(ctx, instanceInfo)
-	if !isNewIncarnation {
+// outdatedContainer is what differs between an instance's container and what
+// is recorded for it: the image (M241) or the incarnation (M339).
+type outdatedContainer struct {
+	startedImage  string // startedImage is the image the agent last started (observed).
+	recordedImage string // recordedImage is the image recorded for the instance.
+	incarnation   int64  // incarnation is the recorded incarnation.
+}
+
+// replaceOutdatedContainer ensures a running container belongs to the recorded
+// incarnation and image: an outdated one is stopped and the next cycle starts
+// anew. Returns true when the container is outdated, also if the stop failed.
+func (nodeAgent *Agent) replaceOutdatedContainer(ctx context.Context, instanceInfo placedInstanceInfo) bool {
+	outdated, isOutdated := nodeAgent.findOutdatedContainer(ctx, instanceInfo)
+	if !isOutdated {
 		return false
 	}
-	logging.Default().Info("container runs another image than recorded, replacing it",
-		"agent", nodeAgent.nodeID, "instance", instanceInfo.id,
-		"running_image", startedImage, "recorded_image", recordedImage)
+	logging.Default().Info("container is of an earlier incarnation or another image, replacing it",
+		"agent", nodeAgent.nodeID, "instance", instanceInfo.id, "incarnation", strconv.FormatInt(outdated.incarnation, 10),
+		"running_image", outdated.startedImage, "recorded_image", outdated.recordedImage)
 	nodeAgent.executeLifecycleHook(ctx, instanceInfo.id, instanceInfo.service, "pre_stop")
 	if stopError := nodeAgent.stopInstanceWithGracePeriod(ctx, instanceInfo.id, instanceInfo.service); stopError != nil {
-		logging.Default().Error("failed to stop instance on another image", "instance", instanceInfo.id, "error", stopError.Error())
+		logging.Default().Error("failed to stop outdated instance", "instance", instanceInfo.id, "error", stopError.Error())
 	}
 	delete(nodeAgent.crashLoopBackoffs, instanceInfo.id) // a new incarnation starts without the old one's back-off
 	return true
 }
 
-// findNewIncarnationOnAnotherImage returns the image this agent last started
-// (observed), the recorded image, and whether they differ: a new incarnation on
-// another image, which owns none of the container's exits, back-off or restarts
-// (M241 2e.1, 2f). A missing fact or read error is no new incarnation.
-func (nodeAgent *Agent) findNewIncarnationOnAnotherImage(ctx context.Context, instanceInfo placedInstanceInfo) (string, string, bool) {
+// findOutdatedContainer reports whether the instance's container is of an
+// earlier incarnation or runs another image than recorded: it owns none of the
+// new one's exits, back-off or restarts (M241 2e.1, 2f; M339). A missing image
+// fact or a read error is no difference.
+func (nodeAgent *Agent) findOutdatedContainer(ctx context.Context, instanceInfo placedInstanceInfo) (outdatedContainer, bool) {
+	outdated := outdatedContainer{incarnation: instanceInfo.incarnation.number}
 	recordedImageFact, recordedError := nodeAgent.store.Get(ctx, types.KeyDerivedInstanceImage(instanceInfo.id))
 	startedImageFact, startedError := nodeAgent.store.Get(ctx, types.KeyObservedInstanceImage(instanceInfo.id))
-	if recordedError != nil || startedError != nil || len(recordedImageFact.Value) == 0 || len(startedImageFact.Value) == 0 {
-		return "", "", false
+	if recordedError == nil && startedError == nil {
+		outdated.recordedImage, outdated.startedImage = string(recordedImageFact.Value), string(startedImageFact.Value)
 	}
-	startedImage, recordedImage := string(startedImageFact.Value), string(recordedImageFact.Value)
-	return startedImage, recordedImage, startedImage != recordedImage
+	onAnotherImage := outdated.recordedImage != "" && outdated.startedImage != "" && outdated.recordedImage != outdated.startedImage
+	return outdated, onAnotherImage || nodeAgent.isContainerOfEarlierIncarnation(ctx, instanceInfo.id, instanceInfo.incarnation)
 }
 
 // cleanupStaleImageFallbackLogs forgets the logged image fallbacks and new
@@ -2151,6 +2199,11 @@ func instanceIdentityChanges(instanceInfo placedInstanceInfo, publishedContainer
 func (nodeAgent *Agent) publishRunningInstance(ctx context.Context, instanceInfo placedInstanceInfo, runtimeIP string) {
 	observedState := nodeAgent.observeInstanceState(ctx, instanceInfo.id)
 	uncommittedStartFacts, startNotPublished := nodeAgent.uncommittedStartFacts[instanceInfo.id]
+	if startedNumber, startedHere := nodeAgent.startedIncarnations[instanceInfo.id]; startedHere && startedNumber != instanceInfo.incarnation.number {
+		// Kept for an earlier incarnation's start: never written for this one (M339).
+		delete(nodeAgent.uncommittedStartFacts, instanceInfo.id)
+		uncommittedStartFacts, startNotPublished = nil, false
+	}
 	runningFacts := append(slices.Clone(uncommittedStartFacts),
 		store.Op{Type: store.OpDelete, Key: types.KeyObservedInstanceExitReason(instanceInfo.id)})
 	// The entry exists only if this process started the container and that start

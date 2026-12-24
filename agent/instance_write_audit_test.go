@@ -117,7 +117,7 @@ func newAuditedInstanceStore(t *testing.T, innerStore store.StateStore, nodeID s
 	t.Helper()
 	auditedStore := &auditedInstanceStore{StateStore: innerStore, nodeID: nodeID, fault: fault}
 	t.Cleanup(func() {
-		for _, violation := range auditedStore.placementRuleViolations() {
+		for _, violation := range append(auditedStore.placementRuleViolations(), auditedStore.incarnationRuleViolations()...) {
 			t.Errorf("audit (%s): %s", nodeID, violation)
 		}
 	})
@@ -309,6 +309,23 @@ func (auditedStore *auditedInstanceStore) placementRuleViolations() []string {
 			violations = append(violations, fmt.Sprintf("write %d committed %s %s without comparing %s (compares %v)",
 				committedWrite.writeNumber, changeKind, change.Key, types.KeyPlacementNodeInstance(auditedStore.nodeID, instanceID),
 				slices.Sorted(maps.Keys(compared))))
+		}
+	}
+	return violations
+}
+
+// incarnationRuleViolations returns one line per committed instance write that
+// did not compare derived/instance/{id}/incarnation (M339): no exceptions.
+func (auditedStore *auditedInstanceStore) incarnationRuleViolations() []string {
+	_, committedWrites := auditedStore.writesCommitted()
+	var violations []string
+	for _, committedWrite := range committedWrites {
+		for _, change := range committedWrite.changes {
+			instanceID, _ := instanceIDOfKey(change.Key)
+			if !comparesKey(committedWrite.compares, types.KeyDerivedInstanceIncarnation(instanceID)) {
+				violations = append(violations, fmt.Sprintf("write %d committed %s without comparing the incarnation",
+					committedWrite.writeNumber, change.Key))
+			}
 		}
 	}
 	return violations

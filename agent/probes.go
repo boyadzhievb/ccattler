@@ -93,6 +93,8 @@ type instanceProbeState struct {
 	startup   *probeTracker
 	liveness  *probeTracker
 	readiness *probeTracker
+	// incarnation is the instance's incarnation these trackers belong to (M339).
+	incarnation int64
 }
 
 // Run starts the probe scheduling loop. It creates a ticker at the configured
@@ -122,6 +124,10 @@ func (probeScheduler *ProbeScheduler) ExecuteProbePass(ctx context.Context, find
 	}
 
 	for _, instanceInfo := range instances {
+		// A container waiting to be replaced is not probed for its successor (M339).
+		if !probeScheduler.instanceFacts.isObservedOnRecordedIncarnation(ctx, instanceInfo) {
+			continue
+		}
 		probeScheduler.performHealthCheckAndReportResult(ctx, instanceInfo)
 		probeScheduler.executeProbesForInstance(ctx, instanceInfo)
 	}
@@ -140,6 +146,10 @@ func (probeScheduler *ProbeScheduler) executeProbesForInstance(ctx context.Conte
 	}
 
 	probeState := probeScheduler.getOrCreateProbeState(instanceInfo.id)
+	if probeState.incarnation != instanceInfo.incarnation.number {
+		// A new container: its probes start over (M339).
+		*probeState = instanceProbeState{incarnation: instanceInfo.incarnation.number}
+	}
 	now := time.Now()
 
 	ipFact, ipErr := probeScheduler.factStore.Get(ctx, types.KeyObservedInstanceIP(instanceInfo.id))

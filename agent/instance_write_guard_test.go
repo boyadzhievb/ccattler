@@ -30,7 +30,7 @@ type transactionWriter struct {
 // receiver type and name (3g R6-2). What their transactions write is checked
 // on real store operations by the audit (instance_write_audit_test.go, 3g.0).
 var transactionWriters = map[string]transactionWriter{
-	"instanceFactWriter.writeGuarded":                {"the guarded writer (placementGuard on the scanned placement revision)", 1},
+	"instanceFactWriter.writeGuarded":                {"the guarded writer (placementGuard: scanned placement and incarnation revisions)", 1},
 	"instanceFactWriter.deleteUnlessPlacedElsewhere": {"cleanup of an instance that left the desired set, on placement/instance/{id}", 1},
 	"Agent.publishInstanceStateUnlessStopped":        {"the guarded publish transaction (state revision and placementGuard)", 1},
 	"Agent.createInstanceCreatedAtOnce":              {"create-only created-at, with placementGuard", 1},

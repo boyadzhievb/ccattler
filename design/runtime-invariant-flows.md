@@ -2400,3 +2400,43 @@ server restart, leader change: the new S reads started_at and holds until start 
 - Behaviour: `initial-placement` and `controller-runner` (change `placement-grace-deadline`, M330; synced to `openspec/specs/` when archived). Calls:
   [graphs/SCHEDULING_GRAPH.md](graphs/SCHEDULING_GRAPH.md) and
   [graphs/CONTROLLER_DATA_FLOW_GRAPH.md](graphs/CONTROLLER_DATA_FLOW_GRAPH.md) §1.
+
+## Flow 43: A re-created instance ID gets a new container (M339)
+
+**Problem**: A stateful instance keeps its ID. `cca restart` writes `stopped`, the instance controller re-creates the same ID as `pending` at once, and the agent, which looks once a second, usually never sees `stopped`. It adopted the old container and reported it `running`.
+
+**Invariant**: A re-created ID always gets a new container, and nothing observed on the old one is written for it. The store refuses such a write; a check in the agent alone is not enough.
+
+```
+instance controller: re-creates a stopped or failed ID that has facts
+    creation group (one transaction, every key compared with the scanned revision):
+      PUT derived/instance/{id}/incarnation = scanned number + 1     (absent counts as 0)
+      new ID → no number is written
+    two evaluations of the same facts write the same number, and only one commits
+
+agent reconcile cycle, per placement on this node:
+    read derived/instance/{id}/incarnation (number, revision) BEFORE the state and the runtime list
+    read error → the instance is left alone this cycle (no stop, no start, no write)
+
+    started = the number this process started it on, else observed/instance/{id}/incarnation
+    container running:
+      recorded n > 0 and started < n (or none), or another image than recorded
+          → pre_stop hook, stop with the grace period, forget the crash back-off
+          → next cycle starts it (not counted as a restart); a failed stop is retried every cycle
+    container missing or exited:
+      earlier incarnation or another image → start at once, not counted as a restart
+    every start (also a failed one)
+          → PUT observed/instance/{id}/incarnation = n, in the start's transaction
+
+every write of an instance fact compares, in the same transaction:
+    placement/node/{self}/{id}            revision read by the cycle (M267)
+    derived/instance/{id}/incarnation     revision read by the cycle (0: must still not exist)
+
+probes and telemetry (their own loops): skip a container whose observed incarnation is not the
+recorded one, so a result of the old container is not written while it waits to be replaced
+```
+
+- Start facts kept for a later write are dropped when the incarnation changed.
+- Only the instance controller writes the number: an agent restart, a controller restart, a leader change, an upgrade and an in-place restart after a crash never change it.
+- Instances without a number keep running across an upgrade; their first restart writes 1 and replaces the container once.
+- Both keys are deleted with the instance's other facts.

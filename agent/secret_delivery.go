@@ -280,7 +280,8 @@ func (nodeAgent *Agent) clearSecretDeliveryWait(ctx context.Context, instanceInf
 // placed on another node (instanceFactWriter.deleteUnlessPlacedElsewhere, M267 3e).
 func (nodeAgent *Agent) clearLeftSecretDeliveryWait(ctx context.Context, instanceID string) {
 	delete(nodeAgent.secretDeliveryWaits, instanceID)
-	nodeAgent.instanceFacts.deleteUnlessPlacedElsewhere(ctx, instanceID, types.KeyObservedInstanceSecretWait(instanceID))
+	nodeAgent.instanceFacts.deleteUnlessPlacedElsewhere(ctx, instanceID,
+		nodeAgent.instanceFacts.readRecordedIncarnation(ctx, instanceID), types.KeyObservedInstanceSecretWait(instanceID))
 }
 
 // buildInstanceSecretMounts writes connection files and returns the read-only

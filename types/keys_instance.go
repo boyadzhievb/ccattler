@@ -180,6 +180,20 @@ func ScanObservedInstanceInitSteps(instanceID string) string {
 	return fmt.Sprintf("%s/instance/%s/init/step/", PrefixObserved, instanceID)
 }
 
+// KeyDerivedInstanceIncarnation returns the store path for how often an
+// instance ID was re-created; written by the instance controller only (M339).
+// Path: derived/instance/{instanceID}/incarnation
+func KeyDerivedInstanceIncarnation(instanceID string) string {
+	return fmt.Sprintf("%s/instance/%s/incarnation", PrefixDerived, instanceID)
+}
+
+// KeyObservedInstanceIncarnation returns the store path for the incarnation
+// the agent last started the instance's container on (M339).
+// Path: observed/instance/{instanceID}/incarnation
+func KeyObservedInstanceIncarnation(instanceID string) string {
+	return fmt.Sprintf("%s/instance/%s/incarnation", PrefixObserved, instanceID)
+}
+
 // KeyDerivedInstanceImage returns the store path for the image an instance was
 // created with. The instance controller records it at creation; the agent starts
 // and restarts the instance only with it (M241 D1). It shadows the observed image

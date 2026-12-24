@@ -9,24 +9,41 @@ and 2, the main session groups 0, 3 and 4.
 
 ## 1. Tests first
 
-- [ ] 1.1 The flow "A re-created instance ID gets a new container" in design/runtime-invariant-flows.md.
-- [ ] 1.2 The Go tests named in the spec, recorded failing on the base commit. Expected to pass there already:
+- [x] 1.1 The flow "A re-created instance ID gets a new container" in design/runtime-invariant-flows.md.
+  Result: Flow 43 added.
+- [x] 1.2 The Go tests named in the spec, recorded failing on the base commit. Expected to pass there already:
   `TestAgentKeepsContainerWithoutIncarnation`, `TestInPlaceRestartKeepsIncarnation` and
   `TestIncarnationSurvivesAgentAndControllerRestart`; verify those with a broken version instead.
+  Result: final tests run on a HEAD copy: the spec tests fail (53 of 53 delayed-write cases, both integration tests, 4 of 5 counter cases; `new ID` passes); the three expected ones pass there and each fails on its broken version.
 
 ## 2. Implementation
 
-- [ ] 2.1 D1: the counter in the instance controller, and both keys. Verify: controller tests.
-- [ ] 2.2 D2 and D3: the agent records the number and replaces the container. Verify: the replacement tests, and the M241
+- [x] 2.1 D1: the counter in the instance controller, and both keys. Verify: controller tests.
+  Result: `buildNextIncarnationChange`, two keys; `TestReCreationIsCountedOnce` green; `TestStatefulStoppedOrdinalsNotCounted` now expects the added change (4 to 5).
+- [x] 2.2 D2 and D3: the agent records the number and replaces the container. Verify: the replacement tests, and the M241
   tests for another image unchanged.
-- [ ] 2.3 D4: the guard on every agent write. Verify: the publish tests, and M267's test that every agent write is guarded.
-- [ ] 2.4 Limits: the largest change group and agent transaction with one more entry each; store reads per cycle before and
+  Result: `replaceOutdatedContainer`; replacement tests and the unchanged M241 tests green, `-race -count=10`.
+- [x] 2.3 D4: the guard on every agent write. Verify: the publish tests, and M267's test that every agent write is guarded.
+  Result: `placementGuard` and the other agent writes compare the incarnation; audit checks it on every committed write; M267 guard test green.
+ Rework: telemetry read the incarnation after its sample; it now reads before `Stats` (new case in `TestAgentDoesNotPublishEarlierIncarnation`, red before the fix).
+- [x] 2.4 Limits: the largest change group and agent transaction with one more entry each; store reads per cycle before and
   after.
-- [ ] 2.5 etcd-schema.md, INSTANCE_LIFECYCLE_GRAPH.md, CALL_GRAPH.md. gofmt, `golangci-lint run ./...`, `go test ./...`.
+  Result: largest creation group 16 of 58; agent transaction at most 100 changes + 3 compares (limit 128); steady cycle, one instance: 18 to 19 Gets.
+- [x] 2.5 etcd-schema.md, INSTANCE_LIFECYCLE_GRAPH.md, CALL_GRAPH.md. gofmt, `golangci-lint run ./...`, `go test ./...`.
+  Result: docs updated; gofmt, golangci-lint (0 issues), darwin build; `go test ./...` fails only the two known M336 tests.
 
 ## 3. Verification and reviews (main session)
 
-- [ ] 3.1 Code read against each requirement, tests rerun, broken versions fail their tests.
+- [x] 3.1 Code read against each requirement, tests rerun, broken versions fail their tests.
+  Result (main session, 2026-12-24): the whole diff read against every requirement. Agent, controllers, types, api and
+  integration packages with `-race` and etcd: only the two known M336 tests fail; golangci-lint 0 issues.
+  - Finding 1, **fixed** by the lead-developer: telemetry sampled the container before it read the incarnation, so a slow sample
+    of the old container landed on the new one (proved with a probe test, now a case of
+    `TestAgentDoesNotPublishEarlierIncarnation`). The read now comes first; no other caller observes before it reads.
+  - Checked, no finding: the controller's number wins over the agent's copy when merged; the failure controller always creates
+    new IDs, so `createNextStatefulInstance` is the only re-creation of an ID.
+  - Three broken versions fail their tests: no incarnation in `placementGuard` (51 failures), no compare while the key does not
+    exist (29), a number for new IDs too (5).
 - [ ] 3.2 cca-iso: `cca server`, then the agents one at a time. Restart Redis with both commands and check the five acceptance
   points of M339 in milestones.md. Restart the Airflow database once, with Airflow healthy afterwards.
 - [ ] 3.3 `code-reviewer` (correctness, then patterns with data structures and algorithms): at most two rounds, stopping after

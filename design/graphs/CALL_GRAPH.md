@@ -26,8 +26,10 @@ Agent.Run
 ### executeReconciliationCycle → the core loop
 ```
 executeReconciliationCycle
-├── findInstancesPlacedOnThisNode
+├── scanPlacementsForThisNode                   [findInstancesPlacedOnThisNode (probes) returns its instances only]
 │   ├── store.Scan(placement/node/{nodeID}/)       [each key's revision → placedInstanceInfo.placementRevision, M267 R2-1]
+│   ├── instanceFactWriter.readRecordedIncarnation [derived/instance/{id}/incarnation, number + revision, BEFORE the
+│   │                                               state read and runtime.List, M339]
 │   ├── isInstanceMarkedForSkip
 │   │   ├── store.Get(derived/instance/{id}/node_failure)
 │   │   └── isControllerStopped → store.Get(derived/instance/{id}/controller_stopped) == "true"
@@ -41,14 +43,17 @@ executeReconciliationCycle
 ├── sort(desired): no-init-step services first
 │
 ├── FOR EACH desired instance:
+│   ├── IF incarnation unreadable: nothing this cycle   [M339]
 │   ├── IF not running:
 │   │   └── reconcileInstanceWithoutRunningContainer  [M233: missing → start; exited → back-off wait,
 │   │       │                                           publish crash-loop-backoff, then restart in place]
 │   │       └── reconcileDesiredInstance         [full startup, see below]
 │   │
-│   └── IF running:
-│       ├── warnRunningInstanceWithoutStorage    [M316 D4, agent/volume_gate.go:89; only without a storageProvider; one Warn per instance with volumes, no write]
-│       ├── replaceContainerOnAnotherImage       [observed image ≠ recorded → stop; next cycle starts it (M241 2e.1)]
+│   └── IF running: reconcileRunningInstance
+│       ├── repairRunningInstanceVolumeFacts     [M320, M326]
+│       ├── replaceOutdatedContainer             [earlier incarnation (M339) or observed image ≠ recorded (M241 2e.1)
+│       │                                           → pre_stop, stop, next cycle starts anew; nothing below runs]
+│       ├── warnRunningInstanceWithoutStorage    [M316 D4, agent/volume_gate.go; only without a storageProvider; one Warn per instance with volumes, no write]
 │       ├── detectConfigChange                   [if changed → stop+restart]
 │       ├── reconcileResourceChanges
 │       └── publishRunningInstance               [M267 3e, 3f, 3g]
@@ -62,6 +67,8 @@ executeReconciliationCycle
 │   ├── running → cleanupUndesiredInstance       [pre_stop hook, graceful stop]
 │   ├── exited  → cleanupStoppedStaleInstance    [no hook, container already dead]
 │   └── both → teardownStaleInstance(id, cycleView, removeContainer func() error), M267 D2/D4, M326:
+│       (removalIncarnation: the scan's, else read now and refused if the container is of an earlier one;
+│        unreadable → return untouched; guards the pull-status, allocation, stopped and pending writes, M339)
 │       ├── FIRST isInstanceMovedToAnotherNode (→ isControllerStopped)
 │       │   read error → return untouched (WARN); the next cycle retries the whole cleanup
 │       ├── volume step A (M326, only with a storageProvider): planVolumeReleases  (agent/volume_release.go)
@@ -301,6 +308,8 @@ command_demo_storage_test.go.
 | Key Pattern | Where Read |
 |---|---|
 | `placement/node/{nodeID}/{instanceID}` | findInstancesPlacedOnThisNode |
+| `derived/instance/{id}/incarnation` | readRecordedIncarnation: scanPlacementsForThisNode, currentPlacement, removalIncarnation, clearLeftSecretDeliveryWait (M339) |
+| `observed/instance/{id}/incarnation` | startedIncarnation (when not started by this process), isObservedOnRecordedIncarnation: probes, telemetry (M339) |
 | `derived/instance/{id}/node_failure` | isInstanceMarkedForSkip |
 | `derived/instance/{id}/controller_stopped` | isControllerStopped (isInstanceMarkedForSkip, isInstanceMovedToAnotherNode) |
 | `observed/instance/{id}/state` | findInstancesPlacedOnThisNode |
@@ -326,10 +335,11 @@ command_demo_storage_test.go.
 
 **Rule (M267 3e, 3g):** every agent write or delete under `observed/instance/{id}/` goes through
 `instanceFactWriter.writeGuarded` (placement_guard.go: placementGuard on the scanned `placement/node/{self}/{id}`
-revision, no-op changes dropped) or the guarded publish transaction (`publishInstanceStateToStore`'s
+and `derived/instance/{id}/incarnation` revisions, no-op changes dropped) or the guarded publish transaction (`publishInstanceStateToStore`'s
 sameCycleFacts). Exceptions: `publishRemovedInstanceState` (stopped, on the `placement/instance/{id}` revision the move check read, 3f P2),
 `markMovedInstancePending` (guarded by observed node + state revisions), `instanceFactWriter.deleteUnlessPlacedElsewhere`
-(cleanup of an instance that left the desired set). `TestAgentInstanceWritesAreGuarded` checks the closed world
+(cleanup of an instance that left the desired set). All of them compare the incarnation too; the audit checks it
+on every committed instance write (M339). `TestAgentInstanceWritesAreGuarded` checks the closed world
 (3f T1): every store Transaction in agent production code is on its list with a reason (instance writers and the
 non-instance vxlan, alive-state and volume-home transactions), every Put/Delete/PutWithLease key is a direct
 non-per-instance `types.Key*` call (`KeyNetworkAllocation` counts as per-instance), no store method is taken as a
@@ -344,6 +354,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `observed/instance/{id}/node` | publishInstanceStateUnlessStopped (same transaction as the state, M267 D4; only when the stored node differs, M266 D1); read by markMovedInstancePending |
 | `observed/instance/{id}/created-at` | createInstanceCreatedAtOnce (create-only, placementGuard) |
 | `network/allocation/{id}` | publishInstanceStateWithIPHandling (with a network provider; guarded publish transaction; DELETE right after a start without a provider IP, M278); DELETE by releaseStaleInstanceNetwork → instanceFactWriter.deleteUnlessPlacedElsewhere |
+| `observed/instance/{id}/incarnation` | recordStartedIncarnation: start publish, failed publish or writeGuarded (process start failure); only when a number is recorded (M339) |
 | `observed/instance/{id}/image`, `/config-hash` | instanceImageChange / instanceConfigHashChange in the start publish (startInstanceAndPublishState), the failed publish, or instanceFacts.writeGuarded (process start failure) |
 | `observed/instance/{id}/started_at` | start publish of startInstanceAndPublishState (every start; read by the rollout controller, M241 D10) |
 | `observed/instance/{id}/hostport/{port}` | hostPortChanges in the start publish and the running-path publish (same transaction; beyond the limit, preparePublishChangesWithHostPorts writes them first after a `starting` publish, 3g R6-1, 3h R7-1) |
@@ -379,6 +390,8 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `publishInstanceStateWithIPHandling` | `publishInstanceStateToStore` (keepUnresolvedIP), `startInstanceAndPublishState` (clearUnresolvedIP: just started here, so no resolved IP deletes ip and allocation, M278), `publishRunningInstance` from `executeReconciliationCycle` (if running; clearUnresolvedIP while `uncommittedStartFacts[id]` exists, else keepUnresolvedIP, M278 R2.2) |
 | `publishInstanceStateUnlessStopped` | `publishInstanceStateWithIPHandling`, `publishRefusalReason` (M316 2.4) (CAS on the state and on the scanned `placement/node/{self}/{id}` revision, node in the same transaction; never over another component's stopped, M241 2i.1, M267 D4, R2-1; state and node only when changed, no transaction when nothing differs, M266 D1) |
 | `resolvePublishedContainerIP` | `publishInstanceStateWithIPHandling` (before any write, M267 3c.6) |
+| `scanPlacementsForThisNode` | `executeReconciliationCycle`, `findInstancesPlacedOnThisNode` |
+| `reconcileRunningInstance` | `executeReconciliationCycle` (if running) |
 | `placementGuard` | `publishInstanceStateUnlessStopped`, `instanceFactWriter.writeGuarded`, `createInstanceCreatedAtOnce` (placement_guard.go; M267 R2-1, R3-S1, 3e) |
 | `instanceFactWriter.writeGuarded` | every agent write of observed/instance/{id}/* outside a publish: `Agent.instanceFacts`, `ProbeScheduler.instanceFacts` (probe states, health, progress put and delete), `NodeReporter.instanceFacts` (telemetry); split into transactions of at most `maxInstanceFactChangesPerTransaction` (100); `preparePublishChangesWithHostPorts` (host ports beyond the publish's room, 3g R6-1); returns whether every chunk committed |
 | `preparePublishChangesWithHostPorts` | `publishInstanceStateWithIPHandling` (M267 3g R6-1; `starting` first with marker, service, ip, allocation and readiness deleted, 3h R7-1, 3i R8-1; the final publish leaves out what that committed, 3j S1) |
@@ -390,9 +403,11 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `createInstanceCreatedAtOnce` | `publishInstanceStateToStore` (after a commit) |
 | `exitReasonChanges` / `exitReasonChange` | `recordInstanceExit` / `recordInstanceStartFailure` (into the crash-loop publish, M267 3e) |
 | `handleInstanceStartError` | `startInstanceAndPublishState` (runtime.Start error) |
-| `replaceContainerOnAnotherImage` | `executeReconciliationCycle` (if running, M241 2e.1) |
-| `forgetOldIncarnationBackoff` | `reconcileInstanceWithoutRunningContainer` (exited / start-failed on another image than recorded, M241 2f) |
-| `findNewIncarnationOnAnotherImage` | `replaceContainerOnAnotherImage`, `forgetOldIncarnationBackoff` |
+| `replaceOutdatedContainer` | `reconcileRunningInstance` (M241 2e.1, M339) |
+| `forgetOldIncarnationBackoff` | `reconcileInstanceWithoutRunningContainer` (exited / start-failed container that is outdated, M241 2f, M339) |
+| `findOutdatedContainer` | `replaceOutdatedContainer`, `forgetOldIncarnationBackoff` |
+| `isContainerOfEarlierIncarnation` | `findOutdatedContainer`, `removalIncarnation` |
+| `recordStartedIncarnation` | `startInstanceAndPublishState`, `handleInstanceStartError` |
 | `detectConfigChange` | `executeReconciliationCycle` (if running) |
 | `hasConfigChangedSinceStart` | `detectConfigChange`, `isExitedInstanceDueForRestart` (M233) |
 | `cleanupUndesiredInstance` | `executeReconciliationCycle` (stale instances) |
@@ -462,6 +477,7 @@ implicit coupling between server-side controllers and node agents.
 | Key Pattern | Written By (Controller) | Read By (Agent) |
 |---|---|---|
 | `placement/node/{nodeID}/{id}` | **Scheduler**.Reconcile | `findInstancesPlacedOnThisNode` |
+| `derived/instance/{id}/incarnation` | **InstanceController**.Reconcile (re-creation, M339) | `readRecordedIncarnation` |
 | `placement/instance/{id}` | **Scheduler**.Reconcile | (not directly, but placement/node is the agent view) |
 | `observed/instance/{id}/state` | **InstanceController**.Reconcile (→ pending) | `findInstancesPlacedOnThisNode` (skip if stopped/failed) |
 | `observed/instance/{id}/service` | **InstanceController**.Reconcile | `findInstancesPlacedOnThisNode` (get service name) |

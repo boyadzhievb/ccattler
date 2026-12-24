@@ -5,8 +5,10 @@ package controllers
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 
+	"github.com/boyadzhievb/ccattler/logging"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
 )
@@ -52,4 +54,23 @@ func buildInstanceIncarnationChanges(groupID string, instanceID string, desiredI
 		changes = append(changes, Change{Type: store.OpDelete, Key: staleKey, Group: groupID})
 	}
 	return changes
+}
+
+// incarnationFieldName is the incarnation's name in an instance's merged fields.
+const incarnationFieldName = "incarnation"
+
+// buildNextIncarnationChange returns the put of the number of a re-created ID:
+// the scanned number plus one, so evaluating the same facts again proposes the
+// same value and the commit's compares let only one through (M339).
+func buildNextIncarnationChange(groupID string, instanceID string, previousFields map[string]string) Change {
+	var previousNumber int64
+	if recordedValue := previousFields[incarnationFieldName]; recordedValue != "" {
+		parsedNumber, parseError := strconv.ParseInt(recordedValue, 10, 64)
+		if parseError != nil {
+			logging.Default().Error("corrupt incarnation, counting from 0", "instance", instanceID, "value", recordedValue, "error", parseError.Error())
+		}
+		previousNumber = parsedNumber
+	}
+	return Change{Type: store.OpPut, Key: types.KeyDerivedInstanceIncarnation(instanceID),
+		Value: []byte(strconv.FormatInt(previousNumber+1, 10)), Group: groupID}
 }
