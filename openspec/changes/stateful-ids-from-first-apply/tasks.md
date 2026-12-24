@@ -5,10 +5,14 @@ session groups 0, 3 and 4.
 
 ## 0. Records (main session)
 - [x] 0.1 The user's approval recorded in design.md (2026-12-24).
-- [ ] 0.2 Before any code: the option G trial finished, and the deploy cluster restored and verified.
-- [ ] 0.3 Before any code: M293 investigated. A controller cycle forced between the count and the flag in
+- [x] 0.2 Before any code: the option G trial finished, and the deploy cluster restored and verified.
+  Result (2026-12-24): 3 nodes alive, 16/16 instances ready, webserver 200, the three volumes on the same instances as before.
+- [x] 0.3 Before any code: M293 investigated. A controller cycle forced between the count and the flag in
   `TestStatefulServiceThreeInstancesOrderedStartup` gives its known failure ("postgres-0 created" times out), or it does not. If not, M293
   stays open and is not touched.
+  Result (2026-12-24, copy of 8cdfc6a6): **the same defect.** With 200 ms between the count and the flag, the test fails 2 of 2 with
+  "timed out waiting for: postgres-0 created", after three pending instances with random IDs were created. With the flag stored first and the
+  same delay it passes 20 of 20. The logs of CI runs 49366563811 and 46867919549 could not be retrieved, so their random IDs are not confirmed.
 
 ## 1. Tests first
 - [ ] 1.1 Flow 44 in design/runtime-invariant-flows.md.

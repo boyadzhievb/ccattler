@@ -1591,6 +1591,10 @@ Found on 2026-12-02 in the "Test" workflow, run 46867919549 on d28e802.
   catching it, not timing out because it is wrong. Settle this together when either is proposed.
 
 To be proposed as an OpenSpec change.
+- **Cause found (2026-12-24, main session): the same defect as M313.** The test stores the instance count before the `stateful` flag. A
+  controller cycle in between creates three instances with random IDs, and `postgres-0` is never created. Forced, it gives this failure
+  2 of 2; with the flag first, 20 of 20 pass. It is fixed and closed with M313
+  ([tasks 0.3, 1.3, 2.2](openspec/changes/stateful-ids-from-first-apply/tasks.md)). The CI logs of the earlier failures could not be retrieved.
 
 ### M294 — The Worker Role Exposes the Join Token in Ansible Output and the Process List
 
