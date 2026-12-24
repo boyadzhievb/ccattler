@@ -935,31 +935,31 @@ EnsureSubnetPublished
 ### DNSServer (control plane, port 15353)
 ```
 DNSServer.Start(ctx)
-├── net.ListenPacket("udp", listenAddress)
+├── net.ListenUDP("udp", listenAddress)
 └── FOR EACH incoming packet:
-    └── handleDNSQuery
-        ├── parseDNSQuestionName              [extract queried hostname]
-        ├── StoreBackedResolver.ResolveEndpoints(serviceName)
-        │   └── store.Scan(derived/endpoint/{serviceName}/)
-        ├── IF found:
-        │   └── buildDNSARecordResponse → reply with first IP
-        └── ELSE:
-            └── sendNXDomainResponse
+    ├── isDNSQueryMessage                     [too short or marked as an answer → drop]
+    ├── limiter.acquire(client)               [over a limit → drop]
+    └── goroutine: handleDNSQuery (3s context) → limiter.release
+        ├── parseDNSQuestion
+        ├── StoreBackedResolver.ResolveVIP / ResolveHostname
+        └── buildDNSARecordResponse | sendNXDomainResponse | sendEmptyResponse → sendDNSReply
 ```
 
 ### DNSForwarder (agent side, per-node, port 53)
 ```
 DNSForwarder.Start(ctx)
-├── net.ListenPacket("udp", listenAddress)
-└── FOR EACH incoming packet:
-    └── handleForwardedQuery
-        ├── parseDNSQuestionName
-        ├── dnsCache.get(queryName)           [return cached if hit]
-        ├── IF name ends in ".cca.local":
-        │   └── forwardToUpstream(ccaUpstream) [→ control plane :15353]
-        └── ELSE:
-            └── forwardToUpstream(systemUpstream) [→ /etc/resolv.conf]
-        └── dnsCache.put(queryName, response, ttl)
+├── net.ListenUDP("udp", listenAddress)
+└── FOR EACH incoming packet: serveDNSPacket  [too short or marked as an answer → drop]
+    ├── parseDNSQuestion
+    ├── dnsCache.get(cacheKey)                [hit → relayDNSResponse]
+    └── forwardUncachedQuery
+        ├── limiter.acquire(client)           [per upstream; over a limit → drop]
+        ├── dnsPendingQueries.join            [one upstream query per question]
+        └── goroutine: runSharedQuery
+            ├── askUpstream → forwardToUpstream   [*.cca.local → control plane :15353, else host DNS]
+            │   └── exchangeWithResend        [same packet again after 1s; 3s limit]
+            ├── dnsCache.put
+            └── answerWaitingClients, or dnsPendingQueries.expire (later clients get a new query)
 ```
 
 ### ParseSystemResolvers — called at agent startup

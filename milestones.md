@@ -82,7 +82,8 @@ security-sensitive changes are reviewed, and the release and disclosure sequence
 cca-iso resumes M341 but does not approve publishing (same decision). The user pushed the commits up to a2985074 later
 that day. **M346 joins M342 + M343 and goes before the rest of M341** (filed 2026-12-23, user decision: "Go"). M347
 (a restarted container gets no startup time) was filed the same day; its priority is not set yet.
-M349 (checked source addresses for container DNS traffic) was filed on 2026-12-24; its priority is not set yet either.
+M349 (checked source addresses for container DNS traffic) and M350 (DNS overload fills the log and the connection table)
+were filed on 2026-12-24; their priorities are not set yet either.
 **Order (user decision 2026-12-23): M341's 45-minute worker load, then M348's implementation and isolated deployment, then
 M341 resumes.** No push or publishing until M348 passed its tests, the isolated verification and the security review, and
 the disclosure sequence is agreed.
@@ -235,8 +236,9 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M345 — Delete Services and Gates | 345 | Feature (external user request, 2026-12-23): a service or a gate can be deleted with one command, which shows what it removes; until now it could only be scaled to 0. | 1 | open, no OpenSpec change yet |
 | M346 — Node DNS Trusts Any Upstream Reply | 346 | Security fix (found 2026-12-23 in the review of M342 and M343): each node's DNS forwarder relayed and cached a reply without checking that it belonged to the query, crashed on a reply shorter than two bytes, and cut replies at 512 bytes. It now accepts only the reply to its own query and passes large replies on whole. | 0S | approved 2026-12-23, in M342's OpenSpec change |
 | M347 — A Restarted Container Gets No Startup Time | 347 | Product bug (found 2026-12-23 while deploying M342): after an agent restart restarted a container, its startup probe still counted as passed, so a slow application was stopped by its liveness probe and replaced. A restarted container now gets its full startup time again. | 0S | open, no OpenSpec change yet, priority not set |
-| M348 — DNS Hardening, Second Part | 348 | Security fix (found 2026-12-23 in M346's review): two further improvements to the DNS service on the nodes and in `cca server`. The text for the changelog is written when the fixes are ready. | 0S | approved 2026-12-23, starts after M341's 45-minute load |
+| M348 — DNS Hardening, Second Part | 348 | Security fix (found 2026-12-23 in M346's review): the DNS services on the nodes and in `cca server` handled any number of queries at once, so one client could stop the service and the process it runs in. The work is now limited per client and in total, equal questions share one upstream query, a lost packet is sent again, and messages marked as answers are ignored. A container that sends very many queries can still slow down other containers' lookups of external names on its node (M349). | 0S | implemented and verified on cca-iso 2026-12-24, not released |
 | M349 — Checked Source Addresses for Container DNS Traffic | 349 | Security hardening (filed 2026-12-24): a node checks that a DNS query from a container carries that container's own address, so that lookups are counted for the client that really sent them. | 0S | open, no OpenSpec change yet, priority not set |
+| M350 — DNS Overload Fills the Log and the Connection Table | 350 | Follow-up to M348 (filed 2026-12-24): under a DNS overload, a node writes one log line for every failed lookup and uses much of its connection-tracking table. Repeated failures are summarised, and the table's headroom is checked. | 1 | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -2562,18 +2564,21 @@ To be proposed as an OpenSpec change.
 
 ### M348 — DNS Hardening, Second Part
 
-**Tier:** 0S · **Status:** approved 2026-12-23, starts after M341's 45-minute load · **Change:** added with the fixes
+**Tier:** 0S · **Status:** implemented and verified on cca-iso 2026-12-24, not released · **Change:** [dns-bounded-queries](openspec/changes/dns-bounded-queries/)
 
 #### Phase 348 — DNS Hardening, Second Part (M348, product bugs, security)
 
 Two problems older than M342, M343 and M346, found on 2026-12-23 by the security review of M346 and reproduced. User
 decision the same day: one milestone, with a separate task and regression tests for each, and no details in public
-content until the fixes are ready. The OpenSpec change is added together with the fixes.
-- [ ] Problem A: fixed, with its own regression tests.
-- [ ] Problem B: fixed, with its own regression tests.
-- [ ] All DNS regression tests, including record types and incomplete or cut messages.
-- [ ] cca-iso: rollback copies, `cca server` first, then the agents one at a time; workloads and service discovery.
-- [ ] Security review, and the release and disclosure sequence agreed with the user before any push.
+content until the fixes are ready. Evidence: the change's `tasks.md`.
+- [x] Problem A (unlimited work): fixed, with its own regression tests.
+- [x] Problem B (one upstream query for every equal question): fixed, with its own regression tests.
+- [x] All DNS regression tests, including record types and incomplete or cut messages.
+- [x] cca-iso: rollback copies, `cca server` first, then the agents one at a time; workloads and service discovery.
+- [x] Reviews: two rounds. The last one's Medium is contained by the limit of 4,096 external lookups per node and stays
+  open as M349; the change to 4,096 was checked by the main session only.
+- [ ] The release and disclosure sequence agreed with the user before any push.
+- [ ] Full Deploy Testbed run, after the push.
 
 ### M349 — Checked Source Addresses for Container DNS Traffic
 
@@ -2597,6 +2602,25 @@ M348's total for external lookups contains the work of a node; it does not share
 - [ ] Containers on the host network and traffic from the node itself keep working; the rules survive an agent restart and
   are removed with the container.
 - [ ] Checked on cca-iso with nftables; the iptables and eBPF data planes are covered or named as open.
+
+### M350 — DNS Overload Fills the Log and the Connection Table
+
+**Tier:** 1 · **Status:** open, no OpenSpec change yet, priority not set by the user
+
+#### Phase 350 — DNS Overload Fills the Log and the Connection Table (M350, follow-up to M348)
+
+Filed on 2026-12-24 (user decision); it does not hold M348's release. Measured on cca-iso at M348's limit of 4,096 waiting
+external lookups per node:
+- **Connection tracking is the tightest resource:** up to 28,155 of 65,536 entries (43 %), each kept for 30 s after its
+  lookup. The table is shared with all other traffic of the node. Memory (55 MB more) and open files (4,118 of 524,287)
+  have far more room.
+- **Log:** one line for every failed lookup, about 1,000 per second; journald then dropped some of the agent's lines once.
+  The code before M348 also wrote one line per failure.
+- [ ] Failed lookups are logged at most once per interval and upstream, with the number since the last line, like the
+  limiter's dropped queries.
+- [ ] Decide with the user from a measurement: keep the DNS service's own upstream traffic out of connection tracking,
+  or check the table's size against the limit when the agent starts. The limit is not raised before this is settled.
+- [ ] The headroom is measured again on cca-iso, on a node that carries normal service traffic at the same time.
 
 To be proposed as an OpenSpec change. Details that do not belong in public content are kept outside the repository.
 

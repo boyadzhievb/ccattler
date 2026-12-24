@@ -29,6 +29,10 @@ const dnsCacheMaxTTL = 30 * time.Second
 // upstream DNS server.
 const dnsForwarderReadTimeout = 3 * time.Second
 
+// dnsUpstreamResendDelay is how long an upstream query waits for its reply
+// before the same packet is sent once more.
+const dnsUpstreamResendDelay = time.Second
+
 // dnsForwarderMaxCacheEntries prevents unbounded memory growth from diverse
 // query patterns.
 const dnsForwarderMaxCacheEntries = 1000
@@ -74,6 +78,15 @@ type DNSForwarder struct {
 	domain string
 	// cache stores recent DNS responses keyed by the query they answer.
 	cache *dnsCache
+	// ccaLimiter bounds the queries waiting for the control plane.
+	ccaLimiter *dnsLimiter
+	// systemLimiter bounds the queries waiting for the external resolver.
+	systemLimiter *dnsLimiter
+	// upstreamTimeout is how long a client waits for an upstream reply; always
+	// dnsForwarderReadTimeout, except in tests that must not run out of time.
+	upstreamTimeout time.Duration
+	// pending lists the clients waiting for each upstream query in progress.
+	pending *dnsPendingQueries
 	// mutex protects the UDP connection during concurrent access.
 	mutex sync.Mutex
 	// udpConnection is the active UDP listener.
@@ -112,6 +125,7 @@ type dnsCache struct {
 // control plane DNS for *.cca.local queries. The systemUpstream is used for
 // all other queries.
 func NewDNSForwarder(listenAddress string, ccaUpstream string, systemUpstream string) *DNSForwarder {
+	dropLog := newDNSDropLog("DNS forwarder")
 	return &DNSForwarder{
 		listenAddress:  listenAddress,
 		ccaUpstream:    ccaUpstream,
@@ -120,12 +134,16 @@ func NewDNSForwarder(listenAddress string, ccaUpstream string, systemUpstream st
 		cache: &dnsCache{
 			entries: make(map[dnsCacheKey]*dnsCacheEntry),
 		},
+		ccaLimiter:      newDNSLimiter(dnsForwarderClientLimit, dnsForwarderClusterTotalLimit, dropLog),
+		systemLimiter:   newDNSLimiter(dnsForwarderClientLimit, dnsForwarderExternalTotalLimit, dropLog),
+		upstreamTimeout: dnsForwarderReadTimeout,
+		pending:         &dnsPendingQueries{queriesByKey: make(map[dnsCacheKey]dnsSharedQuery)},
 	}
 }
 
 // Start begins listening for DNS queries on the configured UDP address. It
-// blocks until the provided context is cancelled. Each incoming query is
-// handled in its own goroutine.
+// blocks until the provided context is cancelled. Cached replies are sent from
+// the read loop; only the first admitted query of a question gets a goroutine.
 func (dnsForwarder *DNSForwarder) Start(ctx context.Context) error {
 	udpAddress, resolveError := net.ResolveUDPAddr("udp", dnsForwarder.listenAddress)
 	if resolveError != nil {
@@ -160,9 +178,7 @@ func (dnsForwarder *DNSForwarder) Start(ctx context.Context) error {
 			}
 			continue
 		}
-		queryPacket := make([]byte, bytesRead)
-		copy(queryPacket, packetBuffer[:bytesRead])
-		go dnsForwarder.handleForwardedQuery(ctx, udpConnection, remoteAddress, queryPacket)
+		dnsForwarder.serveDNSPacket(ctx, udpConnection, remoteAddress, packetBuffer[:bytesRead])
 	}
 }
 
@@ -178,42 +194,109 @@ func (dnsForwarder *DNSForwarder) ListenPort() int {
 	return localAddress.Port
 }
 
-// handleForwardedQuery processes a single DNS query by checking the cache,
-// determining the upstream server, forwarding the query, caching the
-// response, and relaying it back to the client.
-func (dnsForwarder *DNSForwarder) handleForwardedQuery(ctx context.Context, connection *net.UDPConn, remoteAddress *net.UDPAddr, queryPacket []byte) {
+// serveDNSPacket answers one packet from the cache, or hands it on to an
+// upstream. queryPacket is the read buffer: it must not be kept.
+func (dnsForwarder *DNSForwarder) serveDNSPacket(ctx context.Context, connection *net.UDPConn, remoteAddress *net.UDPAddr, queryPacket []byte) {
+	if !isDNSQueryMessage(queryPacket) {
+		return
+	}
 	question, complete := parseDNSQuestion(queryPacket)
 	if !complete {
 		return
 	}
-	queryNameLower := lowercaseASCII(question.queryName)
 	cacheKey := newDNSCacheKey(queryPacket, question)
 
 	if cachedResponse := dnsForwarder.cache.get(cacheKey); cachedResponse != nil {
 		relayDNSResponse(connection, remoteAddress, queryPacket, cachedResponse)
 		return
 	}
+	dnsForwarder.forwardUncachedQuery(ctx, connection, remoteAddress, queryPacket, question, cacheKey)
+}
 
-	upstreamAddress := dnsForwarder.systemUpstream
-	if strings.HasSuffix(queryNameLower, "."+dnsForwarder.domain) {
-		upstreamAddress = dnsForwarder.ccaUpstream
+// upstreamFor returns the upstream that answers a name and its limiter.
+func (dnsForwarder *DNSForwarder) upstreamFor(queryName string) (string, *dnsLimiter) {
+	if strings.HasSuffix(lowercaseASCII(queryName), "."+dnsForwarder.domain) {
+		return dnsForwarder.ccaUpstream, dnsForwarder.ccaLimiter
 	}
+	return dnsForwarder.systemUpstream, dnsForwarder.systemLimiter
+}
 
-	responsePacket, forwardError := dnsForwarder.forwardToUpstream(ctx, upstreamAddress, queryPacket, question)
+// forwardUncachedQuery takes a slot of the name's upstream and joins the query
+// in progress for the question, or starts one; over the limit the query is
+// dropped. It keeps a copy of the packet only when it starts one.
+func (dnsForwarder *DNSForwarder) forwardUncachedQuery(ctx context.Context, connection *net.UDPConn, remoteAddress *net.UDPAddr, queryPacket []byte, question dnsQuestion, cacheKey dnsCacheKey) {
+	upstreamAddress, limiter := dnsForwarder.upstreamFor(question.queryName)
+	clientAddress := dnsClientAddress(remoteAddress)
+	if !limiter.acquire(clientAddress) {
+		return
+	}
+	client := dnsWaitingClient{remoteAddress: remoteAddress}
+	copy(client.transactionID[:], queryPacket)
+
+	cachedResponse, isFirst := dnsForwarder.pending.join(cacheKey, client, dnsForwarder.cache)
+	if cachedResponse != nil {
+		relayDNSResponse(connection, remoteAddress, client.transactionID[:], cachedResponse)
+		limiter.release(clientAddress)
+		return
+	}
+	if !isFirst {
+		return
+	}
+	ownedPacket := append([]byte(nil), queryPacket...)
+	go dnsForwarder.runSharedQuery(ctx, connection, limiter, upstreamAddress, ownedPacket, question, cacheKey)
+}
+
+// runSharedQuery asks the upstream for everybody on the list of cacheKey. After
+// a query that ran out of time, clients it did not ask for get a new one (D7).
+func (dnsForwarder *DNSForwarder) runSharedQuery(ctx context.Context, connection *net.UDPConn, limiter *dnsLimiter, upstreamAddress string, queryPacket []byte, question dnsQuestion, cacheKey dnsCacheKey) {
+	for {
+		responsePacket, askError := dnsForwarder.askUpstream(ctx, upstreamAddress, queryPacket, question, cacheKey)
+		if !errors.Is(askError, os.ErrDeadlineExceeded) || ctx.Err() != nil {
+			dnsForwarder.answerWaitingClients(connection, limiter, cacheKey, responsePacket)
+			return
+		}
+		expiredClients, remain := dnsForwarder.pending.expire(cacheKey, dnsForwarder.upstreamTimeout)
+		for _, client := range expiredClients {
+			limiter.release(dnsClientAddress(client.remoteAddress))
+		}
+		if !remain {
+			return
+		}
+	}
+}
+
+// askUpstream asks the upstream and caches its reply. The query ends by the
+// time the first client on the list has waited the upstream time limit.
+func (dnsForwarder *DNSForwarder) askUpstream(ctx context.Context, upstreamAddress string, queryPacket []byte, question dnsQuestion, cacheKey dnsCacheKey) ([]byte, error) {
+	deadline := dnsForwarder.pending.deadline(cacheKey, dnsForwarder.upstreamTimeout)
+	markSent := func() { dnsForwarder.pending.markSent(cacheKey) }
+	responsePacket, forwardError := dnsForwarder.forwardToUpstream(ctx, upstreamAddress, queryPacket, question, deadline, markSent)
 	if forwardError != nil {
 		logging.Default().Warn("DNS forwarder: upstream failed",
-			"query", queryNameLower,
+			"query", lowercaseASCII(question.queryName),
 			"upstream", upstreamAddress,
 			"error", forwardError.Error())
-		return
+		return nil, forwardError
 	}
 
 	responseTTL := extractTTLFromDNSResponse(responsePacket)
 	if responseTTL > 0 && isCacheableDNSResponse(responsePacket) {
 		dnsForwarder.cache.put(cacheKey, responsePacket, responseTTL)
 	}
+	return responsePacket, nil
+}
 
-	relayDNSResponse(connection, remoteAddress, queryPacket, responsePacket)
+// answerWaitingClients ends the query in progress: each client that waited gets
+// the reply, unless there is none, and then gives back its slot.
+func (dnsForwarder *DNSForwarder) answerWaitingClients(connection *net.UDPConn, limiter *dnsLimiter, cacheKey dnsCacheKey, responsePacket []byte) {
+	// The reply is cached before this, so a later query finds one or the other.
+	for _, client := range dnsForwarder.pending.take(cacheKey) {
+		if responsePacket != nil {
+			relayDNSResponse(connection, client.remoteAddress, client.transactionID[:], responsePacket)
+		}
+		// Only after the send: a goroutine that still sends holds a slot.
+		limiter.release(dnsClientAddress(client.remoteAddress))
+	}
 }
 
 // newDNSCacheKey builds the cache key of a complete query.
@@ -228,12 +311,13 @@ func newDNSCacheKey(queryPacket []byte, question dnsQuestion) dnsCacheKey {
 }
 
 // relayDNSResponse sends a copy of the response, carrying the client's
-// transaction ID, so that a cached packet is never modified.
-func relayDNSResponse(connection *net.UDPConn, remoteAddress *net.UDPAddr, queryPacket []byte, responsePacket []byte) {
+// transaction ID, so that a cached packet is never modified. transactionID is
+// the client's ID or its whole query, which starts with it.
+func relayDNSResponse(connection *net.UDPConn, remoteAddress *net.UDPAddr, transactionID []byte, responsePacket []byte) {
 	patchedResponse := make([]byte, len(responsePacket))
 	copy(patchedResponse, responsePacket)
-	copy(patchedResponse[:dnsTransactionIDLength], queryPacket[:dnsTransactionIDLength])
-	_, _ = connection.WriteToUDP(patchedResponse, remoteAddress)
+	copy(patchedResponse[:dnsTransactionIDLength], transactionID[:dnsTransactionIDLength])
+	sendDNSReply(connection, remoteAddress, patchedResponse)
 }
 
 // isCacheableDNSResponse reports whether an accepted reply may be cached: not
@@ -243,9 +327,9 @@ func isCacheableDNSResponse(responsePacket []byte) bool {
 }
 
 // forwardToUpstream sends the query under a random transaction ID and returns
-// the reply that matches it. Other packets are skipped until the one deadline.
-// The given query is not modified; the reply carries the upstream ID.
-func (dnsForwarder *DNSForwarder) forwardToUpstream(ctx context.Context, upstreamAddress string, queryPacket []byte, question dnsQuestion) ([]byte, error) {
+// the reply that matches it, or an error at the deadline. markSent is called
+// before each send. The given query is not modified.
+func (dnsForwarder *DNSForwarder) forwardToUpstream(ctx context.Context, upstreamAddress string, queryPacket []byte, question dnsQuestion, deadline time.Time, markSent func()) ([]byte, error) {
 	upstreamQuery := append([]byte(nil), queryPacket...)
 	if _, randomError := rand.Read(upstreamQuery[:dnsTransactionIDLength]); randomError != nil {
 		return nil, fmt.Errorf("choosing a transaction ID: %w", randomError)
@@ -262,13 +346,33 @@ func (dnsForwarder *DNSForwarder) forwardToUpstream(ctx context.Context, upstrea
 	}
 	defer func() { _ = upstreamConnection.Close() }()
 
-	_ = upstreamConnection.SetDeadline(time.Now().Add(dnsForwarderReadTimeout))
+	return exchangeWithResend(upstreamConnection, upstreamQuery, question, deadline, markSent)
+}
 
-	if _, writeError := upstreamConnection.Write(upstreamQuery); writeError != nil {
-		return nil, fmt.Errorf("writing to upstream: %w", writeError)
+// exchangeWithResend sends the query and, after dnsUpstreamResendDelay without a
+// reply, the same bytes once more if the deadline leaves time (design.md D7).
+func exchangeWithResend(upstreamConnection *net.UDPConn, upstreamQuery []byte, question dnsQuestion, deadline time.Time, markSent func()) ([]byte, error) {
+	waitEnds := []time.Time{deadline}
+	if resendAt := time.Now().Add(dnsUpstreamResendDelay); resendAt.Before(deadline) {
+		waitEnds = []time.Time{resendAt, deadline}
 	}
-
-	return readMatchingDNSResponse(upstreamConnection, upstreamQuery[:dnsTransactionIDLength], question)
+	var exchangeError error
+	// A send has the whole query's time: a stalled sender must not skip its packet.
+	_ = upstreamConnection.SetWriteDeadline(deadline)
+	for _, waitEnd := range waitEnds {
+		_ = upstreamConnection.SetReadDeadline(waitEnd)
+		markSent()
+		if _, writeError := upstreamConnection.Write(upstreamQuery); writeError != nil {
+			return nil, fmt.Errorf("writing to upstream: %w", writeError)
+		}
+		var response []byte
+		response, exchangeError = readMatchingDNSResponse(upstreamConnection, upstreamQuery[:dnsTransactionIDLength], question)
+		// Only a wait that ran out leads to another packet.
+		if !errors.Is(exchangeError, os.ErrDeadlineExceeded) {
+			return response, exchangeError
+		}
+	}
+	return nil, exchangeError
 }
 
 // readMatchingDNSResponse reads until a packet answers the query or the

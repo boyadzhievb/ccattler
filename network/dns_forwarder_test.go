@@ -804,7 +804,10 @@ func TestDNSForwarder_SurvivesOnlyWrongReplies(t *testing.T) {
 	t.Parallel()
 	rightAddress := net.IPv4(192, 0, 2, 9)
 	upstream := startScriptedDNSUpstream(t, func(queryIndex int, query []byte, send func([]byte)) {
-		if queryIndex > 0 {
+		if queryIndex == 1 {
+			return // the first query's packet, sent again
+		}
+		if queryIndex > 1 {
 			send(matchingDNSReply(query, rightAddress))
 			return
 		}
@@ -838,8 +841,10 @@ func TestDNSForwarder_SurvivesOnlyWrongReplies(t *testing.T) {
 	if want := matchingDNSReply(query, rightAddress); !bytes.Equal(reply, want) {
 		t.Errorf("next reply = %x, want %x", reply, want)
 	}
-	if count := len(upstream.received()); count != 2 {
-		t.Errorf("upstream queries = %d, want 2 (nothing cached)", count)
+	if count := len(upstream.received()); count != 3 {
+		t.Errorf("upstream queries = %d, want 3 (nothing cached)", count)
+	} else if received := upstream.received(); !bytes.Equal(received[1], received[0]) {
+		t.Errorf("second packet %x, want the first one again %x", received[1], received[0])
 	}
 }
 
@@ -925,7 +930,12 @@ func TestDNSForwarder_WaitingQueriesHoldNoReplyBuffer(t *testing.T) {
 	// One at a time, so that no query is dropped. All stay pending: the whole
 	// loop and the measurement take far less than the forwarder's time limit.
 	for index := 0; index < pendingQueryCount; index++ {
-		query := buildDNSQuery(1, "host"+formatPort(index)+".example.com", testRecordTypeA)
+		// Half for each upstream: one client may not hold 200 slots of one.
+		domain := ".example.com"
+		if index < pendingQueryCount/2 {
+			domain = ".cca.local"
+		}
+		query := buildDNSQuery(1, "host"+formatPort(index)+domain, testRecordTypeA)
 		if _, writeError := client.Write(query); writeError != nil {
 			t.Fatalf("write query: %v", writeError)
 		}

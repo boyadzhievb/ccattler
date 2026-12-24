@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/boyadzhievb/ccattler/logging"
 )
@@ -22,6 +23,10 @@ const DefaultDNSDomain = "cca.local"
 // queries. 512 bytes is the standard maximum size for DNS messages over UDP
 // (RFC 1035 Section 2.3.4).
 const dnsReadBufferSize = 512
+
+// dnsServerQueryTimeout bounds the handling of one query in the control plane's
+// server; a forwarder has given up after that time.
+const dnsServerQueryTimeout = 3 * time.Second
 
 // dnsLabelSeparator separates the labels of a DNS name; a service name is
 // one label (M230 D14).
@@ -57,6 +62,8 @@ type DNSServer struct {
 	listenAddress string
 	// domain is the DNS suffix to match (default "cca.local").
 	domain string
+	// limiter bounds the queries handled at once.
+	limiter *dnsLimiter
 	// mutex protects the connection during concurrent access and shutdown.
 	mutex sync.Mutex
 	// udpConnection is the active UDP listener, set after Start is called.
@@ -70,12 +77,13 @@ func NewDNSServer(resolver ServiceResolver, listenAddress string) *DNSServer {
 		resolver:      resolver,
 		listenAddress: listenAddress,
 		domain:        DefaultDNSDomain,
+		limiter:       newDNSLimiter(dnsServerClientLimit, dnsServerTotalLimit, newDNSDropLog("DNS server")),
 	}
 }
 
 // Start begins listening for DNS queries on the configured UDP address. It
-// blocks until the provided context is cancelled. Each incoming query is
-// handled in its own goroutine.
+// blocks until the provided context is cancelled. Each query within the limits
+// is handled in its own goroutine; one over a limit is dropped.
 func (dnsServer *DNSServer) Start(ctx context.Context) error {
 	udpAddress, err := net.ResolveUDPAddr("udp", dnsServer.listenAddress)
 	if err != nil {
@@ -105,9 +113,21 @@ func (dnsServer *DNSServer) Start(ctx context.Context) error {
 			}
 			continue
 		}
+		if !isDNSQueryMessage(packetBuffer[:bytesRead]) {
+			continue
+		}
+		clientAddress := dnsClientAddress(remoteAddress)
+		if !dnsServer.limiter.acquire(clientAddress) {
+			continue
+		}
 		packetCopy := make([]byte, bytesRead)
 		copy(packetCopy, packetBuffer[:bytesRead])
-		go dnsServer.handleDNSQuery(ctx, udpConnection, remoteAddress, packetCopy)
+		go func() {
+			defer dnsServer.limiter.release(clientAddress)
+			queryContext, cancelQuery := context.WithTimeout(ctx, dnsServerQueryTimeout)
+			defer cancelQuery()
+			dnsServer.handleDNSQuery(queryContext, udpConnection, remoteAddress, packetCopy)
+		}()
 	}
 }
 
@@ -160,6 +180,10 @@ func (dnsServer *DNSServer) handleDNSQuery(ctx context.Context, connection *net.
 	if err != nil || virtualIP == "" {
 		virtualIP, err = dnsServer.resolver.ResolveHostname(ctx, nameBelowDomain)
 		if err != nil || virtualIP == "" {
+			// A store that did not answer in time does not say the name is unknown.
+			if ctx.Err() != nil {
+				return
+			}
 			dnsServer.sendNXDomainResponse(connection, remoteAddress, transactionID, questionSection)
 			return
 		}
@@ -172,7 +196,7 @@ func (dnsServer *DNSServer) handleDNSQuery(ctx context.Context, connection *net.
 	}
 
 	responsePacket := buildDNSARecordResponse(transactionID, questionSection, parsedIP)
-	_, _ = connection.WriteToUDP(responsePacket, remoteAddress)
+	sendDNSReply(connection, remoteAddress, responsePacket)
 }
 
 // sendNXDomainResponse sends a DNS NXDOMAIN (name not found) response.
@@ -185,7 +209,7 @@ func (dnsServer *DNSServer) sendNXDomainResponse(connection *net.UDPConn, remote
 	binary.BigEndian.PutUint16(responseHeader[6:8], 0) // ANCOUNT = 0
 
 	responseHeader = append(responseHeader, questionSection...)
-	_, _ = connection.WriteToUDP(responseHeader, remoteAddress)
+	sendDNSReply(connection, remoteAddress, responseHeader)
 }
 
 // sendEmptyResponse sends a DNS response with no answer records and NOERROR
@@ -200,7 +224,13 @@ func (dnsServer *DNSServer) sendEmptyResponse(connection *net.UDPConn, remoteAdd
 	binary.BigEndian.PutUint16(responseHeader[6:8], 0) // ANCOUNT = 0
 
 	responseHeader = append(responseHeader, questionSection...)
-	_, _ = connection.WriteToUDP(responseHeader, remoteAddress)
+	sendDNSReply(connection, remoteAddress, responseHeader)
+}
+
+// isDNSQueryMessage reports whether a packet can be a question: long enough for
+// a header and not marked as an answer (RFC 1035 4.1.1).
+func isDNSQueryMessage(packet []byte) bool {
+	return len(packet) >= dnsHeaderLength && packet[2]&dnsFlagResponse == 0
 }
 
 // parseDNSQuestion reads the first question of a query. It returns false when
