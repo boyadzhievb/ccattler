@@ -2441,3 +2441,29 @@ recorded one, so a result of the old container is not written while it waits to 
 - Only the instance controller writes the number: an agent restart, a controller restart, a leader change, an upgrade and an in-place restart after a crash never change it.
 - Instances without a number keep running across an upgrade; their first restart writes 1 and replaces the container once.
 - Both keys are deleted with the instance's other facts.
+
+## Flow 44: A new service starts only when completely stored (M313)
+
+**Problem**: An apply stored its facts one at a time, the instance count before the `stateful` flag. A controller that ran in between saw "one instance wanted" and nothing about `stateful`, and created an instance with a random ID, which it kept.
+
+**Invariant**: At every store revision, a service that is declared and wants instances has all its other facts. No writer of an instance count shows the count without the kind.
+
+```
+apply (API server, tenant policy gate, local mode): lang.WriteCompiledFacts
+    1. every other fact, one Put each, in compile order
+    2. removals (gate settings, stale owner)
+    3. for each declared service, ONE transaction (at most 7 operations):
+         desired/service/{svc}                                    (declaration)
+         desired/service/{svc}/instances
+         intent/user/service/{svc}/instances
+         effective/service/{svc}/instances                        (not per-node)
+         desired/ and effective/service/{svc}/stateful            (stateful)
+         desired/service/{svc}/placement/mode                     (when set)
+
+intent resolver, per-node service: effective instances and placement_mode in one change group
+```
+
+- A reconcile reads one store revision (Flow 38), so it sees none of a service's activation facts or all of them.
+- A failed or interrupted first apply leaves the service undeclared or without a count, so nothing starts; the next apply completes it.
+- Instances that already have a random ID keep it. `cca restart {id}` of such an instance of a stateful service gives `{service}-0`.
+- Apply never removes `stateful` or `placement/mode` (M244), so no activation fact is ever deleted by an apply.

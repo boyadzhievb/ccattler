@@ -35,10 +35,9 @@ func (intentResolverController *IntentResolverController) Name() string { return
 
 // Watch returns the fact prefixes that drive intent resolution: user intents,
 // autoscaler intents, and desired service definitions (which carry scale
-// policy bounds and the declaration markers). The runner scans them in this
-// order, and desired/service/ must come last: apply writes a service's marker
-// before its intent and effective count, so every count already seen has its
-// marker visible, and a new service is never taken for an orphan (M217).
+// policy bounds and the declaration markers). All are read at one revision
+// (M265), and apply stores a service's marker in the same transaction as its
+// counts (Flow 44), so a new service is never taken for an orphan (M217).
 func (intentResolverController *IntentResolverController) Watch() []string {
 	return []string{
 		types.ScanIntentUserServices,
@@ -391,8 +390,9 @@ func resolvePerNodePlacementChanges(
 			effectiveCount = bounds.max
 		}
 
+		var serviceChanges []Change
 		if existingCount, exists := currentEffective[serviceName]; !exists || existingCount != effectiveCount {
-			changes = append(changes, Change{
+			serviceChanges = append(serviceChanges, Change{
 				Type:  store.OpPut,
 				Key:   types.KeyEffectiveServiceInstances(serviceName),
 				Value: []byte(strconv.Itoa(effectiveCount)),
@@ -400,12 +400,14 @@ func resolvePerNodePlacementChanges(
 		}
 
 		if types.PlacementMode(currentEffectiveModes[serviceName]) != types.PlacementModePerNode {
-			changes = append(changes, Change{
+			serviceChanges = append(serviceChanges, Change{
 				Type:  store.OpPut,
 				Key:   types.KeyEffectiveServicePlacementMode(serviceName),
 				Value: []byte(types.PlacementModePerNode),
 			})
 		}
+		// One group, so the count is never committed without the mode (Flow 44).
+		changes = append(changes, groupedChanges("per-node/"+serviceName, serviceChanges...)...)
 	}
 
 	return changes

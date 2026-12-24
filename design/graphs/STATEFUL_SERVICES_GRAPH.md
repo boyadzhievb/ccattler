@@ -30,6 +30,12 @@ compileServiceFacts(serviceDecl)
 └── IF serviceDecl.Stateful:                                   :357–362
     ├── Fact{ Key: desired/service/{name}/stateful,   Value: "true" }
     └── Fact{ Key: effective/service/{name}/stateful, Value: "true" }
+
+WriteCompiledFacts                                             (M313, Flow 44)
+├── splitServiceActivationFacts  [lang/service_activation.go]
+├── PUT every other fact, then the removals
+└── storeServiceActivations: one Transaction per service
+    (declaration, instance counts, both stateful keys, placement/mode)
 ```
 
 ---

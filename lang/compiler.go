@@ -1850,10 +1850,10 @@ var ErrRemovalNotAuthorized = errors.New("not authorized to remove")
 // RemovalAuthorizer returns an error when the caller may not delete factKey.
 type RemovalAuthorizer func(factKey string) error
 
-// WriteCompiledFacts writes the facts and deletes stored facts of each declared
-// gate the configuration no longer sets and the owner fact of each service it
-// declares without owner (collectRemovedDeclaredFacts). Every removal
-// is checked with authorizeRemoval (nil: local mode) before anything is written.
+// WriteCompiledFacts writes the facts, removes what collectRemovedDeclaredFacts
+// returns, and only then stores each service's activation facts in one
+// transaction (Flow 44). Removals are checked with authorizeRemoval (nil: local
+// mode) before anything is written.
 func WriteCompiledFacts(ctx context.Context, stateStore store.StateStore, file *File, facts []Fact, authorizeRemoval RemovalAuthorizer) error {
 	removedFacts, scanError := collectRemovedDeclaredFacts(ctx, stateStore, file, facts)
 	if scanError != nil {
@@ -1867,7 +1867,8 @@ func WriteCompiledFacts(ctx context.Context, stateStore store.StateStore, file *
 			return fmt.Errorf("%w %q: %w", ErrRemovalNotAuthorized, removedFact.Key, authError)
 		}
 	}
-	for _, fact := range facts {
+	otherFacts, activations := splitServiceActivationFacts(file.Services, facts)
+	for _, fact := range otherFacts {
 		if _, putError := stateStore.Put(ctx, fact.Key, []byte(fact.Value)); putError != nil {
 			return fmt.Errorf("writing %s: %w", fact.Key, putError)
 		}
@@ -1878,7 +1879,7 @@ func WriteCompiledFacts(ctx context.Context, stateStore store.StateStore, file *
 			return fmt.Errorf("deleting %s: %w", removedFact.Key, deleteError)
 		}
 	}
-	return nil
+	return storeServiceActivations(ctx, stateStore, activations)
 }
 
 // writeInlineGateKeys sends each inline gate key (sorted by gate) to the

@@ -254,6 +254,18 @@ cca watch observed/instance/<id>/exit-reason
 
 ---
 
+### Stateful instance has a random ID
+
+An instance of a `stateful` service named like `redis-87f8c99db7` instead of `redis-0` was created by the first apply of
+an earlier version. Applying the configuration again keeps it. To replace it with the ordinal instance, restart it:
+
+```bash
+cca restart redis-87f8c99db7
+```
+
+The new instance takes the lowest free ordinal (`redis-0` for a single instance) and mounts the service's volumes. The
+restart stops the old instance first, so a single-instance service is unavailable meanwhile. Restart one at a time.
+
 ## Low-level inspection
 
 When `cca` commands aren't enough, inspect the container runtime and etcd directly. Run these commands on the node where the instance is placed.

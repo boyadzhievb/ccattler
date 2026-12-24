@@ -95,6 +95,8 @@ TenantRegistry.scanServiceOwners(ctx)                          tenant/service_ow
 
 lang.WriteCompiledFacts → collectRemovedDeclaredFacts → collectStaleOwnerFacts: a service declared without owner
 has its stored desired/service/{name}/owner deleted (both apply paths; removal authorized like a pruned gate fact)
+lang.WriteCompiledFacts order (M313, Flow 44): other facts → removals → per service one transaction of its
+declaration, instance counts and kind (storeServiceActivations, lang/service_activation.go)
 
 ServiceOwnerMemo (tenant/owner_memo.go)                        one per request or stream; not shared
     the API server builds every memo on Server.serviceOwnerStore (raw store, SetServiceOwnerStore at wiring;

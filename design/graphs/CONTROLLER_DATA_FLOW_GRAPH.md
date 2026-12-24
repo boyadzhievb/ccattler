@@ -122,9 +122,12 @@ IntentResolverController.Reconcile(ctx, facts)               :53
 ├── extractEffectivePlacementModes(facts)                    :374
 ├── countAliveNodesFromFacts(facts)                          :388
 │
-├── resolvePerNodePlacementChanges(...)                      :403
+├── resolvePerNodePlacementChanges(...)                      :374
 │   └── FOR EACH per-node service:
+│       ├── PUT effective/service/{svc}/instances
 │       └── PUT effective/service/{svc}/placement_mode
+│       (the count and placement_mode of one service form the change group per-node/{svc},
+│        so neither is committed without the other; M313, Flow 44)
 │
 ├── collectDeclaredServiceKeys(facts)                        :92   (M217)
 │   └── reads desired/service/{svc} markers (exact key)

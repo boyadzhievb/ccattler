@@ -219,6 +219,11 @@ Transaction:
     ELSE FAIL (re-read and retry)
 ```
 
+An apply stores what makes a service start in one transaction, after every other fact it stores
+([Flow 44](runtime-invariant-flows.md#flow-44-a-new-service-starts-only-when-completely-stored-m313)):
+`desired/service/{svc}`, the `desired/`, `intent/user/` and `effective/` instance counts, both `stateful` keys and
+`placement/mode`. The intent resolver commits a per-node service's effective count and `placement_mode` together.
+
 This prevents two schedulers from double-placing an instance:
 
 ```

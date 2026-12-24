@@ -45,9 +45,11 @@ func TestStatefulServiceThreeInstancesOrderedStartup(t *testing.T) {
 
 	// Deploy a stateful service with 3 instances.
 	factStore.Put(ctx, types.KeyDesiredService("postgres"), []byte(""))
-	factStore.Put(ctx, types.KeyEffectiveServiceInstances("postgres"), []byte("3"))
 	factStore.Put(ctx, types.KeyEffectiveServiceStateful("postgres"), []byte("true"))
 	factStore.Put(ctx, types.KeyDesiredServiceInstances("postgres"), []byte("3"))
+	// The count is stored last, as apply does (Flow 44): stored before the flag,
+	// a cycle in between creates instances with random IDs (M293).
+	factStore.Put(ctx, types.KeyEffectiveServiceInstances("postgres"), []byte("3"))
 
 	// Set up a volume for per-ordinal volume tests.
 	factStore.Put(ctx, types.KeyDesiredVolume("pgdata"), []byte(""))

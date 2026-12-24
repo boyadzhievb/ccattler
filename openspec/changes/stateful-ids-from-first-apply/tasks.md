@@ -15,18 +15,34 @@ session groups 0, 3 and 4.
   same delay it passes 20 of 20. The logs of CI runs 49366563811 and 46867919549 could not be retrieved, so their random IDs are not confirmed.
 
 ## 1. Tests first
-- [ ] 1.1 Flow 44 in design/runtime-invariant-flows.md.
-- [ ] 1.2 The spec's tests, recorded failing on the base commit. `TestReapplyKeepsExistingStatefulInstance` should pass there already.
-- [ ] 1.3 If 0.3 proved it: M293's failure as a deterministic regression test, failing on the base commit.
+- [x] 1.1 Flow 44 in design/runtime-invariant-flows.md.
+  Result: added, with the apply order, the per-node group and the restart remedy.
+- [x] 1.2 The spec's tests, recorded failing on the base commit. `TestReapplyKeepsExistingStatefulInstance` should pass there already.
+  Result (c77a1099 + the test files): 5 spec tests FAIL, `TestReapplyKeeps...` and `TestStatefulUpdate...` PASS (guards). Output:
+  `FirstApply` "created for redis: [4c832bb276], want [redis-0]"; `ReapplyAfterDeletion` "[3e9588b57d], want [redis-0]";
+  `CountNeverVisible` "count is visible without the stateful flag", "svc29 has a count without its placement mode";
+  `FailedApply` "[f701a99de5], want []"; `ApplyStoresServiceStartFactsLast` "web: 1 of 4 activation facts visible".
+- [x] 1.3 If 0.3 proved it: M293's failure as a deterministic regression test, failing on the base commit.
+  Result: `TestStatefulThreeInstancesFirstApplyStartsWithOrdinalZero`; base: "created for redis: [three random IDs], want [redis-0]".
 
 ## 2. Implementation
-- [ ] 2.1 D1 in `WriteCompiledFacts` and D3 in the intent resolver, after checking every reader of the declaration fact and every
+- [x] 2.1 D1 in `WriteCompiledFacts` and D3 in the intent resolver, after checking every reader of the declaration fact and every
   controller path that creates or re-creates an instance.
-- [ ] 2.2 If 0.3 proved it: the M293 test stores the count last. Its waits stay as they are.
-- [ ] 2.3 Graphs and etcd-schema.md; the remedy for an existing random ID in the operations documentation. gofmt, lint, full tests.
+  Result: no reader needs the declaration earlier. Creators: instance, failure (ignores the kind, not changed), job (no services).
+- [x] 2.2 If 0.3 proved it: the M293 test stores the count last. Its waits stay as they are.
+  Result: only the Put order changed; `-count=20` passes.
+- [x] 2.3 Graphs and etcd-schema.md; the remedy for an existing random ID in the operations documentation. gofmt, lint, full tests.
+  Result: gofmt, lint (also etcd tag) clean; `go test ./...`, `-race`, etcd tier: only M336's two, plus one Airflow selftest timing
+  failure in one `-race` run (59 s vs 60 s; passed in the etcd-tier run, no code change). website/operations/troubleshooting.md.
 
 ## 3. Verification and reviews (main session)
-- [ ] 3.1 Code read against each requirement, tests rerun, a broken version of D1 fails its tests.
+- [x] 3.1 Code read against each requirement, tests rerun, a broken version of D1 fails its tests.
+  Result (main session, 2026-12-24): the whole diff read. `-race` on lang, controllers, api and tenant passes, as do the related integration
+  tests; lint 0 issues; the new tests pass 20 of 20. D1 broken (single writes): 6 tests fail. D3 broken (no group): its case fails.
+  - Finding A, **outside this change, decision open:** the failure controller replaces a stateful instance with a random-ID one
+    (controllers/failure.go, `stopAndReplace`), after a crash and after a node loss. Reproduced for both (node loss 3 of 3). It predates M313.
+  - Test bug, not from this change: the DAG-load selftest expects `3@60` and once got `3@59` in a race run (M341's script).
+  - design.md D1 writes `desired/.../placement_mode`; the stored key is `desired/service/{svc}/placement/mode`, as the code has it.
 - [ ] 3.2 cca-iso: 20 first applies of a small stateful service, each with an ordinal ID; the random IDs of running services unchanged.
 - [ ] 3.3 `code-reviewer`: correctness, then patterns. At most 2 rounds, stopping for the user after each.
 
