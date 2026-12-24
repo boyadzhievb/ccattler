@@ -331,6 +331,21 @@ Rules:
   closes.
 - [ ] 3.7 Choose the Airflow worker CPU requests from 2.5's measurements, after the user reviews the evidence. Then
   rerun the capacity guard (steady and every rollout surge) with the 1000m webserver.
+  - Options prepared (main session, 2026-12-24), nothing changed, user decision open. Guard run on a copy with the real
+    scheduler; scripts and output in `~/ccattler-handoff/m336/cpu-options/`. All options below: metadata-db 250m, Redis 100m,
+    scheduler memory 1024Mi, workers updated one at a time (`max_extra 0`). Budgets 1400 / 1800 / 1800m.
+
+    | Option | Webserver | Each worker | Scheduler | Steady ctrl / worker-1 / worker-2 | Every update fits |
+    |---|---|---|---|---|---|
+    | A | 500m | 1000m | 500m | 1050 / 1300 / 1700m | yes |
+    | B | 750m | 750m | 750m | 1300 / 1050 / 1700m | yes |
+    | C | 1000m | 500m | 750m | 1300 / 800 / 1700m | yes |
+
+    1000m webserver with 750m workers does not fit: worker-2 gets 1950m in the steady state.
+  - Read on cca-iso (idle, about 11 h since the last start): the **scheduler uses 501m of 500m and was throttled in 94 % of its
+    periods** (370,555 of 394,693); memory peak 816 of 1536 MiB. metadata-db 48m, Redis 6m, neither throttled. Usage of these
+    three under DAG load is not measured.
+  - Workers under the 45-minute load (M341 4.4): 867m and 900m on average, 72 % and 88 % of periods throttled.
 
 ## 4. Main-session verification
 
