@@ -146,6 +146,20 @@ How (main session, same day; checked with nerdctl 1.7.7, 2.1.6 and 2.4.5 on a cc
 - *An unreadable container* counts as mounting every path for claim and release, and is never written into a stored conflict as a user.
 - *Bound of the grace period:* 24 h. The compiler refuses more; a stored longer one is cut to it, with one warning.
 
+2026-12-25, after the limited extra review: **findings R3-1 to R3-4 and the unused constant approved**, then one reviewer for these changes only, then stop. M358 stays open until the ownership invariant is shown on
+both runtimes. The containerd owner check becomes its own milestone (M362), M361 stays separate. The user's conditions:
+- *A container's name never establishes that it owns an instance's volume*, on both runtimes; only authoritative evidence does.
+- *nerdctl 2.4.0 is required for the whole nerdctl runtime*, checked when the runtime is selected, with a clear message. This replaces "recovery needs nerdctl 2.4.0" above.
+- *A failed look-up waits*; it never triggers a removal or a replacement. Recovery stays as it is where ownership and state are established.
+- *One stable lock directory per user*, with its own permissions, without collisions between users.
+
+How (main session, same day):
+- *Evidence.* The mount report names an instance only for a container the runtime has established as its main container. nerdctl: the full container ID from its own start or a verified recovery. containerd: instance label, service label
+  and the containerd ID that belongs to both; that ID is unique in the namespace, so no second container can carry it. Every other container is a foreign user, also with a copied label or an equal name.
+- *Users of a volume are counted per container*, never merged by name; a foreign one is written as `container/NAME`, a form no instance ID can have.
+- *Unreadable own container:* the list reports its instance with an unknown state, so nothing is started, set up, removed or recorded for it. A look-up that fails inside a start leaves the instance `pending`, without a removal owed.
+- *Lock directory:* `/run/ccattler` for root, else `.ccattler/locks` in the home directory of the password database, not of the environment; it must belong to the user and be closed to others.
+
 ## Failure cases
 
 | Case | What the system does |
