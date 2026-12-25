@@ -230,7 +230,8 @@ The record assertion runs before and after the restart; on a build without M326 
 says `available` or names a replaced instance), which is the bug the check now sees.
 
 **Exclusive volumes and clean database shutdown (M358, Steps 3.7 and 5.20, `exclusive_volume_checks.sh`)** run under the same
-condition, so in every full run, and no form option skips them. Before anything is watched, every running agent and the server must
+condition; no form option skips them. **Not yet validated there:** the steps are in the script, but no Deploy Testbed run has executed
+them; so far their functions ran on cca-iso only. Before anything is watched, every running agent and the server must
 be the program this run built (sha256 of the process's own file).
 - `deploy-run:exclusive-volume-no-overlap`: `exclusive_volume_watch.py` records from containerd's events and task lists, in every
   namespace of every node, which containers ran with which host paths mounted, from before the first workload to the end. No two

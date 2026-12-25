@@ -2936,7 +2936,7 @@ Related: M355 (why this step hung), M358 (a graceful stop holds up the loop for 
 
 ### M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID
 
-**Tier:** 0S · **Status:** proposal written 2026-12-25, waits for the user's review; implementation not approved; goes before M356 (user decision 2026-12-25) · **Change:** [container-network-release](openspec/changes/container-network-release/)
+**Tier:** 0S · **Status:** proposal accepted and implementation approved 2026-12-25 (user), in progress, local commits only; goes before M356 · **Change:** [container-network-release](openspec/changes/container-network-release/)
 
 #### Phase 360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID (M360, product bug)
 

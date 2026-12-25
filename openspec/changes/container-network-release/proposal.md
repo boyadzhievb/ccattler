@@ -43,7 +43,7 @@ So the plugin's exit code is no evidence in either direction.
 - When it cannot be proven that the leftovers belong to CCattler and that their container is gone, nothing is touched. The start **waits with its
   reason**; the instance is not marked failed, so it is not replaced and keeps its ID and name.
 - After its start the agent releases leftovers of earlier agent processes and versions under the same proof, a few per cycle.
-- A failed release is logged and tried again, never ignored.
+- A failed release is shown, logged and tried again, never ignored. NAT rules that the plugins leave are removed exactly, for recorded IDs only.
 
 ## Capabilities
 
@@ -58,7 +58,7 @@ None. `instance-restart` already requires the same ID after an exit; this change
 ## Impact
 
 - Code: `runtime/` (containerd start, stop, network release, machine-wide container reading of M358), `agent/` (the waiting start of M358, one
-  call per cycle), `test/e2e/`. No store key, no command, no configuration.
+  call per cycle), `test/e2e/`. One new fact, `observed/node/{node}/network_leftovers`, shown by `cca describe node`; no new command, no configuration.
 - New files on each machine: `/var/lib/ccattler/network/{instance ID}.json`, and a lock in `/run/ccattler`.
 - **Upgrade:** running containers keep address and traffic; the agent changes nothing about a container that exists. **Rollback:** the old
   version ignores the records, and has the bug again.
@@ -76,7 +76,7 @@ attachment not on a list of live ones. That infers "stale" from "not listed", wh
 - The missing back-off when starts keep failing: M361. Two CCattler processes that remove each other's containers: M362.
 - Keeping the same IP address across a restart. It can change today, and still can.
 - Names already lost on a running cluster are not given back.
-- NAT rules whose namespace was removed by someone else (design.md, Risks).
+- A command by which an administrator confirms that an unproven resource may go (user, 2026-12-25: later, separately).
 
 ## Proven done by
 

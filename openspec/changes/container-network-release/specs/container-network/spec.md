@@ -60,6 +60,18 @@ The release counts as done only when the machine shows that nothing is left, not
 - **THEN** the first counts as not released and is tried again; the second counts as released
 - Test: `TestReleaseIsJudgedByWhatIsLeft`
 
+#### Scenario: NAT rules survive the plugin's delete
+- **GIVEN** a recorded ID whose interface is already gone, so that the plugin reports success and leaves its NAT rules, beside rules of other containers and of other networks
+- **WHEN** its network is released
+- **THEN** exactly the rules and the chain of this ID are removed, all others are unchanged, and the ID starts again
+- Test: `TestReleaseRemovesSurvivingNATRules`
+
+#### Scenario: The delete stops halfway
+- **GIVEN** a leftover of an earlier version whose release fails after the plugin removed the stored attachment
+- **WHEN** the next cycle or the next agent process continues
+- **THEN** ownership is still proven and the rest is released
+- Test: `TestPartialReleaseKeepsItsProof`
+
 #### Scenario: A failed release does not hold the container's removal
 - **GIVEN** a removed container with an exclusive volume, whose network release fails
 - **WHEN** the agent reconciles
@@ -143,6 +155,31 @@ least 60 s apart show without a container, and at most 5 in one reconcile cycle.
 - **WHEN** the second reading is complete
 - **THEN** nothing is released
 - Test: `TestSweepKeepsNetworkOfExistingContainers/appears_late`
+
+### Requirement: A release never overlaps a start
+A release SHALL exclude every creation of network resources on the machine while it runs, also by another CCattler process. Record, container absence and process absence SHALL be checked again within that exclusion, right before the removal. (M360.)
+
+#### Scenario: Start against cleanup
+- **GIVEN** a leftover that both readings show as stale
+- **WHEN** a start under its ID and the cleanup run at the same time, in every order of their steps
+- **THEN** the started container keeps its namespace, address and rules, and the leftover is released exactly once
+- Test: `TestSweepDuringConcurrentStart/same_id`
+
+### Requirement: Cleanup is bounded and its failures are visible
+One resource that cannot be released SHALL NOT hold up the others or the reconciliation of unrelated instances beyond a fixed limit per cycle, and SHALL be retried with growing pauses. What was not released, and what is preserved without proof, SHALL be in
+`observed/node/{node}/network_leftovers` with its reason. (M360.)
+
+#### Scenario: One release hangs
+- **GIVEN** 6 leftovers of which the first never finishes, and an instance waiting to start
+- **WHEN** the agent reconciles
+- **THEN** the other 5 are released, the instance starts, and the fact and `cca describe node` name the first with its reason
+- Test: `TestSweepIsBounded`
+
+#### Scenario: Nothing is left
+- **GIVEN** a fact from a failed release
+- **WHEN** the retry succeeds
+- **THEN** the fact is deleted
+- Test: `TestSweepIsBounded/recovers`
 
 ### Requirement: Failures do not use up the machine's network
 After any number of failed starts, container crashes and agent crashes, the machine SHALL hold namespaces, interfaces and addresses only for its existing containers,
