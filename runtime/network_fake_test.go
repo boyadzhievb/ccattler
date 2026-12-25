@@ -11,13 +11,18 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/pkg/cio"
@@ -48,19 +53,26 @@ type fakeMachine struct {
 	root      string          // root holds the machine's directories.
 	store     *fakeContainerd // store is the machine's containerd.
 	mutex     sync.Mutex
-	rules     [][]string        // rules are the nat rules, as iptables arguments.
-	chains    map[string]bool   // chains are the nat table's own chains.
-	addresses map[string]string // addresses maps a namespace path to the address on its interface.
-	processes map[string]bool   // processes marks namespaces with a process of no container.
-	plugin    map[string]string // plugin is how delete misbehaves, by instance ID.
-	dies      string            // dies names the step at which the agent process is killed once.
-	refuses   map[string]bool   // refuses names the start steps that fail.
-	procError error             // procError makes the list of processes unreadable.
-	natError  error             // natError makes iptables fail.
-	clock     time.Time         // clock is the time the runtimes see.
-	log       []string          // log records the plugin's calls and rule changes.
-	onStep    func(step string) // onStep runs at every step of a start and a release.
-	next      int               // next numbers the addresses.
+	rules     [][]string              // rules are the nat rules, as iptables arguments.
+	chains    map[string]bool         // chains are the nat table's own chains.
+	addresses map[string]string       // addresses maps a namespace path to the address on its interface.
+	processes map[string]bool         // processes marks namespaces with a process of no container.
+	plugin    map[string]string       // plugin is how delete misbehaves, by instance ID.
+	dies      string                  // dies names the step at which the agent process is killed once.
+	refuses   map[string]bool         // refuses names the start steps that fail.
+	procError error                   // procError makes the list of processes unreadable.
+	natError  error                   // natError makes iptables fail.
+	installed map[firewallTool]bool   // installed are the firewall tools the machine has.
+	broken    map[firewallTool]string // broken makes a tool fail ("fails") or answer nonsense ("garbage").
+	nftRules  map[int]string          // nftRules are the comments of the plugins' nftables rules, by handle.
+	handle    int                     // handle numbers them.
+	prefix    string                  // prefix starts every address the allocator gives.
+	setupHang map[string]bool         // setupHang makes the ADD of an ID never return.
+	setups    map[string]int          // setups counts the plugin's ADD calls by ID.
+	clock     time.Time               // clock is the time the runtimes see.
+	log       []string                // log records the plugin's calls and rule changes.
+	onStep    func(step string)       // onStep runs at every step of a start and a release.
+	next      int                     // next numbers the addresses.
 }
 
 // newFakeMachine returns an empty machine.
@@ -69,7 +81,8 @@ func newFakeMachine(t testing.TB) *fakeMachine {
 	fake, _ := newFakeContainerd()
 	machine := &fakeMachine{t: t, root: t.TempDir(), store: fake, chains: map[string]bool{}, addresses: map[string]string{},
 		processes: map[string]bool{}, plugin: map[string]string{}, refuses: map[string]bool{}, next: 1,
-		clock: time.Unix(1_800_000_000, 0)}
+		clock: time.Unix(1_800_000_000, 0), installed: map[firewallTool]bool{iptablesTool: true, nftablesTool: true},
+		broken: map[firewallTool]string{}, nftRules: map[int]string{}, prefix: "10.100.1.", setupHang: map[string]bool{}, setups: map[string]int{}}
 	for _, directory := range []string{"netns", "networks/" + fakeNetworkName, "results", "logs"} {
 		if makeError := os.MkdirAll(filepath.Join(machine.root, directory), 0o700); makeError != nil {
 			t.Fatal(makeError)
@@ -83,6 +96,7 @@ func (machine *fakeMachine) newRuntime() *ContainerdRuntime {
 	return &ContainerdRuntime{containerStore: machine.store, creator: machine, cniNetwork: machine,
 		host: machine.host(), networkName: fakeNetworkName, networkCIDR: fakeSubnet,
 		killWaitTimeout: 20 * time.Millisecond, callTimeout: time.Second, releaseTimeout: 500 * time.Millisecond, releaseBudget: 500 * time.Millisecond,
+		allocationTimeout: time.Second, namespaceTimeout: 500 * time.Millisecond,
 		logDirectory:      filepath.Join(machine.root, "logs"),
 		trackedContainers: map[string]string{}, instanceHostPorts: map[string]map[int]int{},
 		containerAddresses: map[string]string{}}
@@ -99,7 +113,7 @@ func (machine *fakeMachine) host() networkHost {
 		createNamespace:      machine.createNamespace,
 		removeNamespace:      machine.removeNamespace,
 		namespaceHasProcess:  machine.namespaceHasProcess,
-		runNAT:               machine.runNAT,
+		runFirewall:          machine.runFirewall,
 		now:                  machine.now,
 	}
 }
@@ -134,6 +148,9 @@ func (machine *fakeMachine) step(name string) {
 	}
 }
 
+// beforeContainer is the step before a container is created.
+const beforeContainer = "before-container"
+
 // agentKilled is the panic that stands for the death of the agent process.
 const agentKilled = "the agent process is killed"
 
@@ -154,6 +171,16 @@ func (machine *fakeMachine) namespace(instanceID string) string {
 
 // createNamespace creates the namespace file; a mounted one cannot be created again.
 func (machine *fakeMachine) createNamespace(path string) error {
+	// The creation runs on its own goroutine: the death at this step is carried to the caller's next one.
+	machine.mutex.Lock()
+	dies := machine.dies == "namespace"
+	if dies {
+		machine.dies = beforeContainer
+	}
+	machine.mutex.Unlock()
+	if dies {
+		return nil
+	}
 	machine.step("namespace")
 	if refusal := machine.refused("namespace"); refusal != nil {
 		return refusal
@@ -167,6 +194,13 @@ func (machine *fakeMachine) createNamespace(path string) error {
 // removeNamespace removes the namespace file and with it the interface.
 func (machine *fakeMachine) removeNamespace(path string) error {
 	machine.step("remove-namespace")
+	// A release that a broken plugin makes fail leaves the namespace, which the agent cannot remove either.
+	machine.mutex.Lock()
+	mode := machine.plugin[strings.TrimPrefix(filepath.Base(path), "cca-")]
+	machine.mutex.Unlock()
+	if mode == pluginHangs || mode == pluginFails {
+		return errors.New("unmount: device or resource busy")
+	}
 	machine.mutex.Lock()
 	delete(machine.addresses, path)
 	machine.mutex.Unlock()
@@ -194,16 +228,33 @@ func (machine *fakeMachine) namespaceHasProcess(path string) (bool, error) {
 	return stray, nil
 }
 
-// Setup is the plugins' ADD: it reserves an address, adds the masquerade rule and stores the attachment.
-func (machine *fakeMachine) Setup(_ context.Context, instanceID string, path string, _ ...gocni.NamespaceOpts) (*gocni.Result, error) {
+// Setup is the plugins' ADD: it reserves an address, the requested one or the next free, adds the masquerade
+// rule with the machine's backend and stores the attachment.
+func (machine *fakeMachine) Setup(ctx context.Context, instanceID string, path string, options ...gocni.NamespaceOpts) (*gocni.Result, error) {
 	machine.step("setup")
+	machine.mutex.Lock()
+	machine.setups[instanceID]++
+	hangs := machine.setupHang[instanceID]
+	machine.mutex.Unlock()
+	if hangs {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if _, statError := os.Stat(path); statError != nil {
 		return nil, fmt.Errorf("plugin type=\"bridge\" failed (add): %w", statError)
 	}
-	if len(machine.reservations(instanceID)) > 0 {
+	arguments := pluginArguments(options)
+	requested := arguments["IP"]
+	if requested != "" && arguments["IgnoreUnknown"] != "1" {
+		return nil, errors.New("plugin type=\"bridge\" failed (add): ARGS: unknown args")
+	}
+	if requested == "" && len(machine.reservations(instanceID)) > 0 {
 		return nil, fmt.Errorf("duplicate allocation is not allowed: %s", instanceID)
 	}
-	address := machine.reserve(fakeNetworkName, instanceID+"\r\neth0")
+	address, reserveError := machine.reserve(fakeNetworkName, instanceID+"\r\neth0", requested)
+	if reserveError != nil {
+		return nil, reserveError
+	}
 	machine.addRule(address, instanceID)
 	machine.mutex.Lock()
 	machine.addresses[path] = address
@@ -213,22 +264,47 @@ func (machine *fakeMachine) Setup(_ context.Context, instanceID string, path str
 		return nil, refusal
 	}
 	machine.writeAttachment(fakeNetworkName, instanceID, path, address)
-	return &gocni.Result{}, nil
+	return &gocni.Result{Interfaces: map[string]*gocni.Config{"eth0": {IPConfigs: []*gocni.IPConfig{{IP: net.ParseIP(address)}}}}}, nil
 }
 
-// reserve writes a reservation file of the next free address with the content.
-func (machine *fakeMachine) reserve(network string, content string) string {
-	machine.mutex.Lock()
-	machine.next++
-	address := fmt.Sprintf("10.100.1.%d", machine.next)
-	machine.mutex.Unlock()
+// pluginArguments returns the CNI_ARGS the options set. The library keeps them in a private field.
+func pluginArguments(options []gocni.NamespaceOpts) map[string]string {
+	namespace := &gocni.Namespace{}
+	field := reflect.ValueOf(namespace).Elem().FieldByName("args")
+	arguments := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem() // #nosec G103 — test only
+	arguments.Set(reflect.MakeMap(field.Type()))
+	for _, option := range options {
+		_ = option(namespace)
+	}
+	return arguments.Interface().(map[string]string)
+}
+
+// reserve writes the reservation file of the requested address, or of the next free one, with the content.
+func (machine *fakeMachine) reserve(network string, content string, requested string) (string, error) {
 	directory := filepath.Join(machine.root, "networks", network)
 	_ = os.MkdirAll(directory, 0o700)
-	_ = os.WriteFile(filepath.Join(directory, "last_reserved_ip.0"), []byte(address), 0o600)
-	if writeError := os.WriteFile(filepath.Join(directory, address), []byte(content), 0o600); writeError != nil {
-		machine.t.Error(writeError)
+	for {
+		address := requested
+		if address == "" {
+			machine.mutex.Lock()
+			machine.next = machine.next%250 + 1
+			address = machine.prefix + strconv.Itoa(machine.next+1)
+			machine.mutex.Unlock()
+		}
+		file, createError := os.OpenFile(filepath.Join(directory, address), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- test directory
+		if errors.Is(createError, fs.ErrExist) && requested == "" {
+			continue
+		}
+		if createError != nil {
+			return "", fmt.Errorf("requested IP address %s is not available in range set", address)
+		}
+		_, writeError := file.WriteString(content)
+		if joined := errors.Join(writeError, file.Close()); joined != nil {
+			machine.t.Error(joined)
+		}
+		_ = os.WriteFile(filepath.Join(directory, "last_reserved_ip.0"), []byte(address), 0o600)
+		return address, nil
 	}
-	return address
 }
 
 // writeAttachment stores the attachment as the CNI library does.
@@ -251,16 +327,49 @@ func chainOf(instanceID string) string {
 	return fmt.Sprintf("CNI-%x", digest)[:28]
 }
 
-// addRule adds the masquerade rule of an address and its chain.
+// nftComment is the fake's copy of the comment on the plugin's nftables rule.
+func fakeNftComment(network string, instanceID string) string {
+	hashOf := func(text string) string {
+		digest := sha512.Sum512([]byte(text))
+		return fmt.Sprintf("%x", digest)[:16]
+	}
+	comment := fmt.Sprintf("%s-%s, net: %s, if: eth0, id: %s", hashOf(network), hashOf("eth0:"+instanceID), network, instanceID)
+	return comment[:min(len(comment), 128)]
+}
+
+// addRule adds the masquerade rule of an address with the backend the plugin picks: iptables with its chain,
+// or nftables, which first drops the ID's stale rules.
 func (machine *fakeMachine) addRule(address string, instanceID string) {
 	machine.mutex.Lock()
 	defer machine.mutex.Unlock()
-	chain := chainOf(instanceID)
+	if !machine.installed[iptablesTool] {
+		machine.removeNftRules(fakeNftComment(fakeNetworkName, instanceID))
+		machine.addNftRule(fakeNftComment(fakeNetworkName, instanceID))
+		return
+	}
+	machine.addChainRules(address, fakeNetworkName, instanceID)
+}
+
+// addChainRules adds the iptables rule and chain. The caller holds the mutex.
+func (machine *fakeMachine) addChainRules(address string, network string, instanceID string) {
+	digest := sha512.Sum512([]byte(network + instanceID))
+	chain := fmt.Sprintf("CNI-%x", digest)[:28]
 	machine.chains[chain] = true
 	machine.rules = append(machine.rules,
 		[]string{chain, "-d", "10.100.1.0/24", "-j", "ACCEPT"},
 		[]string{"POSTROUTING", "-s", address + "/32", "-m", "comment", "--comment",
-			fmt.Sprintf("name: %q id: %q", fakeNetworkName, instanceID), "-j", chain})
+			fmt.Sprintf("name: %q id: %q", network, instanceID), "-j", chain})
+}
+
+// addNftRule adds a rule of the plugins' nftables chain. The caller holds the mutex.
+func (machine *fakeMachine) addNftRule(comment string) {
+	machine.handle++
+	machine.nftRules[machine.handle] = comment
+}
+
+// removeNftRules removes the rules with the comment. The caller holds the mutex.
+func (machine *fakeMachine) removeNftRules(comment string) {
+	maps.DeleteFunc(machine.nftRules, func(_ int, kept string) bool { return kept == comment })
 }
 
 // Remove is the plugins' DEL, with the answers of the real ones: it releases by ID, removes rules only for
@@ -298,11 +407,18 @@ func (machine *fakeMachine) Remove(ctx context.Context, instanceID string, path 
 	return nil
 }
 
-// removeRules removes the rule of the interface's address and the chain; false when another rule still uses it.
+// removeRules removes what the plugins remove for the interface: the iptables rule of its address and the
+// chain, and every nftables rule of the ID; false when another iptables rule still uses the chain.
 func (machine *fakeMachine) removeRules(address string, instanceID string, path string) bool {
 	machine.mutex.Lock()
 	defer machine.mutex.Unlock()
 	delete(machine.addresses, path)
+	if machine.installed[nftablesTool] {
+		machine.removeNftRules(fakeNftComment(fakeNetworkName, instanceID))
+	}
+	if !machine.installed[iptablesTool] {
+		return true
+	}
 	chain := chainOf(instanceID)
 	machine.rules = slices.DeleteFunc(machine.rules, func(rule []string) bool {
 		return rule[0] == "POSTROUTING" && rule[2] == address+"/32"
@@ -315,6 +431,52 @@ func (machine *fakeMachine) removeRules(address string, instanceID string, path 
 	return true
 }
 
+// runFirewall answers as the two tools do, or as a machine without one, or with one that is broken.
+func (machine *fakeMachine) runFirewall(_ context.Context, tool firewallTool, args ...string) (string, error) {
+	machine.mutex.Lock()
+	defer machine.mutex.Unlock()
+	switch {
+	case !machine.installed[tool]:
+		return "", &exec.Error{Name: string(tool), Err: exec.ErrNotFound}
+	case machine.broken[tool] == "fails":
+		return "", fmt.Errorf("%s: exit status 1", tool)
+	case machine.broken[tool] == "garbage":
+		return "nonsense {", nil
+	case tool == nftablesTool:
+		return machine.runNft(args)
+	}
+	return machine.runNAT(args)
+}
+
+// runNft answers the nft commands a release uses. The caller holds the mutex.
+func (machine *fakeMachine) runNft(args []string) (string, error) {
+	switch command := strings.Join(args, " "); {
+	case command == "-j list tables":
+		tables := `{"metainfo":{"version":"1.1.3"}}`
+		if machine.handle > 0 {
+			tables += `,{"table":{"family":"inet","name":"cni_plugins_masquerade","handle":1}}`
+		}
+		return `{"nftables":[` + tables + `]}`, nil
+	case command == "-j list table inet cni_plugins_masquerade":
+		entries := []any{map[string]any{"metainfo": map[string]any{}}}
+		for _, handle := range slices.Sorted(maps.Keys(machine.nftRules)) {
+			entries = append(entries, map[string]any{"rule": map[string]any{"family": "inet", "table": "cni_plugins_masquerade",
+				"chain": "masq_checks", "handle": handle, "comment": machine.nftRules[handle]}})
+		}
+		output, encodeError := json.Marshal(map[string]any{"nftables": entries})
+		return string(output), encodeError
+	case strings.HasPrefix(command, "delete rule inet cni_plugins_masquerade masq_checks handle "):
+		handle, parseError := strconv.Atoi(args[len(args)-1])
+		if parseError != nil || machine.nftRules[handle] == "" {
+			return "", errors.New("nft: No such file or directory")
+		}
+		delete(machine.nftRules, handle)
+		machine.log = append(machine.log, "nft "+command)
+		return "", nil
+	}
+	return "", fmt.Errorf("unexpected nft arguments %v", args)
+}
+
 // quoteRuleArgument renders an argument as "iptables -S" does.
 func quoteRuleArgument(argument string) string {
 	if !strings.ContainsAny(argument, " \"") {
@@ -323,10 +485,8 @@ func quoteRuleArgument(argument string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(argument) + `"`
 }
 
-// runNAT answers the iptables commands a release and the plugins use.
-func (machine *fakeMachine) runNAT(_ context.Context, args ...string) (string, error) {
-	machine.mutex.Lock()
-	defer machine.mutex.Unlock()
+// runNAT answers the iptables commands a release and the plugins use. The caller holds the mutex.
+func (machine *fakeMachine) runNAT(args []string) (string, error) {
 	if machine.natError != nil {
 		return "", machine.natError
 	}
@@ -396,6 +556,11 @@ func (machine *fakeMachine) rulesOf(instanceID string) int {
 	if machine.chains[chainOf(instanceID)] {
 		count++
 	}
+	for _, comment := range machine.nftRules {
+		if comment == fakeNftComment(fakeNetworkName, instanceID) {
+			count++
+		}
+	}
 	return count
 }
 
@@ -442,6 +607,7 @@ func (machine *fakeMachine) powerOff() {
 	}
 	machine.mutex.Lock()
 	machine.rules, machine.chains, machine.addresses = nil, map[string]bool{}, map[string]string{}
+	machine.nftRules, machine.handle = map[int]string{}, 0
 	machine.mutex.Unlock()
 	machine.store.mutex.Lock()
 	defer machine.store.mutex.Unlock()
@@ -469,6 +635,7 @@ func (machine *fakeMachine) findImage(context.Context, string) (containerd.Image
 // createContainer adds the instance's container to the fake containerd.
 func (machine *fakeMachine) createContainer(_ context.Context, spec Spec, _ containerd.Image, netnsPath string,
 	_ string) (containerd.Container, error) {
+	machine.step(beforeContainer)
 	machine.step("container")
 	if refusal := machine.refused("container"); refusal != nil {
 		return nil, refusal

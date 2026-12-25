@@ -943,15 +943,6 @@ Fix: renamed to `"cca-vip0"`. CNI bridge stays `"cca0"`.
 ### VXLANReconciler.Reconcile → called every 1s from dataPlaneLoop
 ```
 VXLANReconciler.Reconcile
-├── EnsureSubnetPublished (if not yet)
-│   ├── allocateNextFreeSubnet
-│   │   ├── store.Scan(observed/node/*/subnet)
-│   │   ├── parseClusterCIDRBaseOctets
-│   │   ├── collectOccupiedThirdOctets
-│   │   └── findNextFreeThirdOctetForNode
-│   │       └── hashNodeIDToOctetOffset        [consistent hashing]
-│   └── store.Put(observed/node/{nodeID}/subnet)
-│
 ├── ensureVXLANInterfaceExists                [one-shot, guarded by `initialized` flag]
 │   ├── interfaceAlreadyExists("cca-vxlan0")  [exists → ensureInterfaceUpWithMTU, not trusted as complete]
 │   ├── detectPhysicalInterfaceForAddress
@@ -986,13 +977,12 @@ VXLANReconciler.Reconcile
     └── bridge fdb del
 ```
 
-### VXLANReconciler.EnsureSubnetPublished → called once at agent startup
+### VXLANReconciler.EnsureSubnetPublished → agent startup (AwaitSubnet, then Agent.Run)
 ```
 EnsureSubnetPublished
-├── AllocatedSubnet                           [check if already assigned]
-├── allocateNextFreeSubnet                    [if not yet]
-│   └── (see above)
-└── store.Put(observed/node/{nodeID}/subnet)
+└── allocateNextFreeSubnet
+    ├── publishedSubnet                       [only a missing or empty key allocates]
+    └── (scan, pick, CAS transaction)
 ```
 
 ## DNS Side (network/dns.go, network/dns_forwarder.go)

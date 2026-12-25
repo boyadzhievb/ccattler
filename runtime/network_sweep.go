@@ -1,8 +1,8 @@
 // Copyright (C) 2026 CCattler Contributors
 // SPDX-License-Identifier: GPL-3.0-only
 
-// network_sweep.go releases, after an agent start, what earlier agent processes and versions left, and retries
-// failed releases (M360 D8, D11).
+// network_sweep.go releases what earlier agent processes and versions left, the addresses of instances that are
+// not placed here any more, and retries failed releases (M360 D8, D11, D12, D15).
 package runtime
 
 import (
@@ -16,13 +16,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/boyadzhievb/ccattler/backoff"
 	"github.com/boyadzhievb/ccattler/logging"
 	"github.com/boyadzhievb/ccattler/types"
 )
 
 const (
-	// networkSweepReadingGap is the least time between the two readings that both must show a leftover.
+	// networkSweepReadingGap is the time between readings; two in a row must show a leftover.
 	networkSweepReadingGap = time.Minute
 
 	// networkSweepReleaseLimit is how many releases one cycle runs at most.
@@ -40,40 +39,40 @@ const (
 
 	// networkRetryMaxDelay is the longest pause between two attempts.
 	networkRetryMaxDelay = 5 * time.Minute
+
+	// unrecordedRulesReason marks reported NAT rules of which nothing else is left.
+	unrecordedRulesReason = "NAT rules without a record"
 )
 
 // NetworkSweeper is implemented by runtimes that hold network resources beyond their containers. The agent
 // calls it once per cycle (M360).
 type NetworkSweeper interface {
 	// SweepNetworkLeftovers releases a few proven leftovers and returns what is left; false while unknown.
-	SweepNetworkLeftovers(ctx context.Context) (types.NetworkLeftovers, bool)
+	// placedInstances are the IDs placed on this node, from a complete reading; nil means unknown.
+	SweepNetworkLeftovers(ctx context.Context, placedInstances map[string]bool) (types.NetworkLeftovers, bool)
 }
+
+// NodeNamed is implemented by runtimes that name their node in what they report.
+type NodeNamed interface {
+	// SetNodeName names the node the runtime works for.
+	SetNodeName(nodeName string)
+}
+
+// ContainerdRuntime names its node; a signature drift must fail to compile.
+var _ NodeNamed = (*ContainerdRuntime)(nil)
 
 // ContainerdRuntime holds network resources of its own; a signature drift must fail to compile.
 var _ NetworkSweeper = (*ContainerdRuntime)(nil)
 
-// pendingRelease is a leftover that waits to be released.
-type pendingRelease struct {
-	attempts  int       // attempts counts the failed releases.
-	notBefore time.Time // notBefore is when the next attempt is due.
-	reason    string    // reason is why the last one failed.
-	removal   bool      // removal is set when it was the removal that failed, not the proof: starts wait out the pause.
-}
-
-// networkSweeper is the sweep's state in one agent process.
+// networkSweeper is the sweep's state in one agent process, with the schedule of all attempts.
 type networkSweeper struct {
-	mutex        sync.Mutex                       // mutex guards the fields below.
-	firstReading map[string]bool                  // firstReading are the stale IDs of the first reading, nil before it.
-	firstAt      time.Time                        // firstAt is when it was made.
-	finished     bool                             // finished is set after the second reading.
-	pending      map[string]*pendingRelease       // pending holds the leftovers to release, by instance ID.
-	preserved    map[string]types.NetworkLeftover // preserved holds what is kept without proof, by path or name.
-	failingTime  time.Duration                    // failingTime is what failed releases took since the last refill.
-	failingSince time.Time                        // failingSince is when the first of them failed.
+	networkSchedule
+	mutex       sync.Mutex                       // mutex guards the fields below.
+	lastReading map[string]bool                  // lastReading are the stale IDs of the last reading, nil before it.
+	readAt      time.Time                        // readAt is when it was made.
+	finished    bool                             // finished is set after the second reading.
+	preserved   map[string]types.NetworkLeftover // preserved holds what is kept without proof, by path or name.
 }
-
-// errNetworkBudgetSpent means no release is tried now: failing ones have used the cycle's time.
-var errNetworkBudgetSpent = errors.New("failing network releases have used the time of this cycle; it is released later")
 
 // failedRemovalError is a release whose proofs held and whose removal left something.
 type failedRemovalError struct {
@@ -86,73 +85,31 @@ func (failed *failedRemovalError) Error() string { return failed.cause.Error() }
 // Unwrap returns the cause.
 func (failed *failedRemovalError) Unwrap() error { return failed.cause }
 
-// deferral says why the ID is not to be released now, nil when it is: its removal failed and the pause is not
-// over, or the time for failing releases is used up, and then it is queued for the sweep.
-func (sweeper *networkSweeper) deferral(instanceID string, now time.Time, budget time.Duration) error {
-	sweeper.mutex.Lock()
-	defer sweeper.mutex.Unlock()
-	if entry := sweeper.pending[instanceID]; entry != nil && entry.removal && now.Before(entry.notBefore) {
-		return errors.New(entry.reason)
-	}
-	if now.Sub(sweeper.failingSince) >= networkBudgetRefill {
-		sweeper.failingTime = 0
-	}
-	if sweeper.failingTime >= budget {
-		sweeper.queue(instanceID)
-		return errNetworkBudgetSpent
-	}
-	return nil
-}
-
-// charge counts the time a failed release took against the cycle's budget.
-func (sweeper *networkSweeper) charge(taken time.Duration, now time.Time) {
-	sweeper.mutex.Lock()
-	defer sweeper.mutex.Unlock()
-	if sweeper.failingTime == 0 {
-		sweeper.failingSince = now
-	}
-	sweeper.failingTime += taken
-}
-
-// endCycle gives the next cycle its whole time for failing releases.
-func (sweeper *networkSweeper) endCycle() {
-	sweeper.mutex.Lock()
-	defer sweeper.mutex.Unlock()
-	sweeper.failingTime = 0
-}
-
 // note remembers the outcome of a release: done, kept without proof, or to be tried again.
 func (sweeper *networkSweeper) note(instanceID string, releaseError error, now time.Time) {
-	sweeper.mutex.Lock()
-	defer sweeper.mutex.Unlock()
 	var unproven *unprovenNetworkError
 	var failedRemoval *failedRemovalError
+	var damaged *damagedRecordError
+	var kept []types.NetworkLeftover
 	switch {
 	case releaseError == nil || errors.Is(releaseError, errContainerExists):
-		delete(sweeper.pending, instanceID)
+		sweeper.forgetRelease(instanceID)
+		sweeper.mutex.Lock()
+		defer sweeper.mutex.Unlock()
+		maps.DeleteFunc(sweeper.preserved, func(_ string, kept types.NetworkLeftover) bool { return kept.Name == instanceID })
+		return
+	case errors.As(releaseError, &damaged):
+		kept = []types.NetworkLeftover{damaged.leftover(instanceID)}
 	case errors.As(releaseError, &unproven):
-		delete(sweeper.pending, instanceID)
-		sweeper.preserve(unproven.leftovers)
+		kept = unproven.leftovers
 	default:
-		entry := sweeper.queue(instanceID)
-		if removal := errors.As(releaseError, &failedRemoval); removal != entry.removal {
-			entry.removal, entry.attempts = removal, 0 // the other kind of failure starts its own pauses
-		}
-		entry.attempts++
-		entry.notBefore = now.Add(backoff.Delay(networkRetryBaseDelay, networkRetryMaxDelay, entry.attempts))
-		entry.reason = releaseError.Error()
+		sweeper.noteFailedRelease(instanceID, releaseError.Error(), errors.As(releaseError, &failedRemoval), now)
+		return
 	}
-}
-
-// queue returns the ID's pending release, made if needed. The caller holds the mutex.
-func (sweeper *networkSweeper) queue(instanceID string) *pendingRelease {
-	if sweeper.pending == nil {
-		sweeper.pending = make(map[string]*pendingRelease)
-	}
-	if sweeper.pending[instanceID] == nil {
-		sweeper.pending[instanceID] = &pendingRelease{}
-	}
-	return sweeper.pending[instanceID]
+	sweeper.forgetRelease(instanceID)
+	sweeper.mutex.Lock()
+	defer sweeper.mutex.Unlock()
+	sweeper.preserve(kept)
 }
 
 // preserve keeps the leftovers for the report. The caller holds the mutex.
@@ -169,42 +126,30 @@ func (sweeper *networkSweeper) preserve(leftovers []types.NetworkLeftover) {
 	}
 }
 
-// SweepNetworkLeftovers takes the sweep one cycle further and returns what was not released or is kept.
-func (containerdRuntime *ContainerdRuntime) SweepNetworkLeftovers(ctx context.Context) (types.NetworkLeftovers, bool) {
+// SweepNetworkLeftovers takes the sweep one cycle further and returns what was not released or is kept. An ID
+// that is not placed here any more also loses its address; nil placedInstances releases no address.
+func (containerdRuntime *ContainerdRuntime) SweepNetworkLeftovers(ctx context.Context,
+	placedInstances map[string]bool) (types.NetworkLeftovers, bool) {
 	if containerdRuntime.networkName == "" {
 		return types.NetworkLeftovers{}, false
 	}
-	containerdRuntime.advanceSweepReadings(ctx)
+	containerdRuntime.sweeper.forgetUnplaced(placedInstances)
+	containerdRuntime.advanceSweepReadings(ctx, placedInstances)
 	started := time.Now()
 	for _, instanceID := range containerdRuntime.sweeper.due(containerdRuntime.host.now()) {
 		if ctx.Err() != nil || time.Since(started) > networkSweepCycleBudget {
 			break
 		}
-		if releaseError := containerdRuntime.releaseNetwork(ctx, instanceID); releaseError != nil {
+		extent := releaseNetworkOnly
+		if placedInstances != nil && !placedInstances[instanceID] {
+			extent = releaseEverything
+		}
+		if releaseError := containerdRuntime.releaseExtentOf(ctx, instanceID, extent); releaseError != nil {
 			logging.Default().Warn("a leftover network is not released", "instance", instanceID, "error", releaseError.Error())
 		}
 	}
 	containerdRuntime.sweeper.endCycle() // the sweep is the last step of a cycle
 	return containerdRuntime.sweeper.report()
-}
-
-// due returns the IDs to release now: at most the limit, those that failed least often first.
-func (sweeper *networkSweeper) due(now time.Time) []string {
-	sweeper.mutex.Lock()
-	defer sweeper.mutex.Unlock()
-	var due []string
-	for instanceID, entry := range sweeper.pending {
-		if !now.Before(entry.notBefore) {
-			due = append(due, instanceID)
-		}
-	}
-	slices.SortFunc(due, func(left, right string) int {
-		if difference := sweeper.pending[left].attempts - sweeper.pending[right].attempts; difference != 0 {
-			return difference
-		}
-		return strings.Compare(left, right)
-	})
-	return due[:min(len(due), networkSweepReleaseLimit)]
 }
 
 // report summarises what is left; false until the sweep has seen the machine or a release has failed.
@@ -216,12 +161,8 @@ func (sweeper *networkSweeper) report() (types.NetworkLeftovers, bool) {
 		return kept.Path != "" && errors.Is(statError, os.ErrNotExist)
 	})
 	var leftovers types.NetworkLeftovers
-	for _, instanceID := range slices.Sorted(maps.Keys(sweeper.pending)) {
-		if entry := sweeper.pending[instanceID]; entry.attempts > 0 {
-			leftovers.Failed++
-			leftovers.Entries = append(leftovers.Entries, types.NetworkLeftover{Name: instanceID, Reason: entry.reason})
-		}
-	}
+	leftovers.Entries = sweeper.failedReleases()
+	leftovers.Failed = len(leftovers.Entries)
 	for _, key := range slices.Sorted(maps.Keys(sweeper.preserved)) {
 		leftovers.Preserved++
 		leftovers.Entries = append(leftovers.Entries, sweeper.preserved[key])
@@ -230,39 +171,44 @@ func (sweeper *networkSweeper) report() (types.NetworkLeftovers, bool) {
 	return leftovers, sweeper.finished || leftovers.Failed > 0
 }
 
-// advanceSweepReadings makes the first reading, and at least a minute later the second, whose stale IDs that the
-// first showed too are queued for release. An incomplete reading releases nothing and is repeated.
-func (containerdRuntime *ContainerdRuntime) advanceSweepReadings(ctx context.Context) {
+// advanceSweepReadings reads the machine once per reading gap. What two readings in a row show as releasable is
+// queued; what is kept for lack of proof is what the last reading shows. An incomplete reading changes nothing.
+func (containerdRuntime *ContainerdRuntime) advanceSweepReadings(ctx context.Context, placedInstances map[string]bool) {
 	sweeper := &containerdRuntime.sweeper
 	now := containerdRuntime.host.now()
 	sweeper.mutex.Lock()
-	notDue := sweeper.finished || (sweeper.firstReading != nil && now.Sub(sweeper.firstAt) < networkSweepReadingGap)
+	notDue := sweeper.lastReading != nil && now.Sub(sweeper.readAt) < networkSweepReadingGap
 	sweeper.mutex.Unlock()
 	if notDue {
 		return
 	}
-	stale, preserved, readError := containerdRuntime.readStaleNetworks(ctx)
+	stale, preserved, readError := containerdRuntime.readStaleNetworks(ctx, placedInstances)
 	if readError != nil {
 		logging.Default().Warn("cannot look for leftover networks, nothing is released", "error", readError.Error())
 		return
 	}
 	sweeper.mutex.Lock()
 	defer sweeper.mutex.Unlock()
-	if sweeper.firstReading == nil {
-		sweeper.firstReading, sweeper.firstAt = stale, now
+	previous := sweeper.lastReading
+	sweeper.lastReading, sweeper.readAt = stale, now
+	if previous == nil {
 		return
 	}
 	for instanceID := range stale {
-		if sweeper.firstReading[instanceID] {
-			sweeper.queue(instanceID)
+		if previous[instanceID] {
+			sweeper.queueRelease(instanceID)
 		}
 	}
 	sweeper.finished = true
+	earlier := sweeper.preserved
+	sweeper.preserved = nil
 	sweeper.preserve(preserved)
-	logPreserved(preserved)
+	if !slices.Equal(slices.Sorted(maps.Keys(earlier)), slices.Sorted(maps.Keys(sweeper.preserved))) {
+		logPreserved(preserved)
+	}
 }
 
-// logPreserved logs once what stays for lack of proof, with its number and paths.
+// logPreserved logs what stays for lack of proof, with its number and paths.
 func logPreserved(preserved []types.NetworkLeftover) {
 	if len(preserved) == 0 {
 		return
@@ -275,16 +221,57 @@ func logPreserved(preserved []types.NetworkLeftover) {
 		"count", strconv.Itoa(len(preserved)), "resources", strings.Join(described, ", "))
 }
 
-// readStaleNetworks reads the machine once: the recorded IDs without a container, and what without one is kept
-// for lack of proof.
-func (containerdRuntime *ContainerdRuntime) readStaleNetworks(ctx context.Context) (map[string]bool, []types.NetworkLeftover, error) {
+// readStaleNetworks reads the machine once: the recorded IDs without a container that have something to release,
+// and what without one is kept for lack of proof.
+func (containerdRuntime *ContainerdRuntime) readStaleNetworks(ctx context.Context,
+	placedInstances map[string]bool) (map[string]bool, []types.NetworkLeftover, error) {
 	inventory, readError := containerdRuntime.readNetworkResources()
 	if readError != nil {
 		return nil, nil, readError
 	}
-	reports, containerError := containerdRuntime.readEveryContainer(ctx)
+	existing, containerError := containerdRuntime.readExistingHolders(ctx)
 	if containerError != nil {
 		return nil, nil, containerError
+	}
+	others, otherError := containerdRuntime.readOtherNetworks()
+	if otherError != nil {
+		return nil, nil, otherError
+	}
+	holders, natError := containerdRuntime.natRuleHolders(ctx)
+	if natError != nil {
+		logging.Default().Warn("cannot read the NAT rules", "error", natError.Error())
+	}
+	stale := make(map[string]bool)
+	var preserved []types.NetworkLeftover
+	for instanceID, resources := range inventory.byID {
+		placed := placedInstances == nil || placedInstances[instanceID]
+		switch {
+		case existing[instanceID] || existing[runtimePath(containerdRuntime.namespacePath(instanceID))]:
+		case resources.damagedRecord != "":
+			preserved = append(preserved, (&damagedRecordError{path: resources.damagedRecord}).leftover(instanceID))
+		case !resources.owned():
+			preserved = append(preserved, unprovenLeftovers(instanceID, resources)...)
+		case !placed || !containerdRuntime.keptOnly(resources) || slices.Contains(holders, instanceID):
+			stale[instanceID] = true
+		}
+	}
+	for _, unattributed := range append(others, inventory.unattributed...) {
+		if unattributed.Name == "" || !existing[unattributed.Name] {
+			preserved = append(preserved, unattributed)
+		}
+	}
+	preserved = append(preserved, unrecordedRules(inventory, existing, holders)...)
+	if natError != nil {
+		preserved = append(preserved, containerdRuntime.sweeper.keptRules()...) // unread is not gone
+	}
+	return stale, preserved, nil
+}
+
+// readExistingHolders returns the names and namespace paths that existing containers hold.
+func (containerdRuntime *ContainerdRuntime) readExistingHolders(ctx context.Context) (map[string]bool, error) {
+	reports, readError := containerdRuntime.readEveryContainer(ctx)
+	if readError != nil {
+		return nil, readError
 	}
 	existing := make(map[string]bool)
 	for _, report := range reports {
@@ -293,41 +280,28 @@ func (containerdRuntime *ContainerdRuntime) readStaleNetworks(ctx context.Contex
 		}
 		existing[runtimePath(report.NetworkNamespacePath)] = true
 	}
-	others, otherError := containerdRuntime.readOtherNetworks()
-	if otherError != nil {
-		return nil, nil, otherError
-	}
-	stale := make(map[string]bool)
-	var preserved []types.NetworkLeftover
-	for instanceID, resources := range inventory.byID {
-		switch {
-		case existing[instanceID] || existing[runtimePath(containerdRuntime.namespacePath(instanceID))]:
-		case resources.owned():
-			stale[instanceID] = true
-		default:
-			preserved = append(preserved, unprovenLeftovers(instanceID, resources)...)
-		}
-	}
-	for _, unattributed := range append(others, inventory.unattributed...) {
-		if unattributed.Name == "" || !existing[unattributed.Name] {
-			preserved = append(preserved, unattributed)
-		}
-	}
-	return stale, append(preserved, containerdRuntime.unrecordedRules(ctx, inventory, existing)...), nil
+	return existing, nil
 }
 
-// unrecordedRules names the NAT rules of IDs of which nothing else is left; rules that cannot be read name none.
-func (containerdRuntime *ContainerdRuntime) unrecordedRules(ctx context.Context, inventory *networkInventory,
-	existing map[string]bool) []types.NetworkLeftover {
-	holders, readError := containerdRuntime.natRuleHolders(ctx)
-	if readError != nil {
-		logging.Default().Warn("cannot read the NAT rules", "error", readError.Error())
-		return nil
+// keptRules returns the reported NAT rules without a record.
+func (sweeper *networkSweeper) keptRules() []types.NetworkLeftover {
+	sweeper.mutex.Lock()
+	defer sweeper.mutex.Unlock()
+	var kept []types.NetworkLeftover
+	for _, key := range slices.Sorted(maps.Keys(sweeper.preserved)) {
+		if leftover := sweeper.preserved[key]; leftover.Reason == unrecordedRulesReason {
+			kept = append(kept, leftover)
+		}
 	}
+	return kept
+}
+
+// unrecordedRules names the NAT rules of IDs of which nothing else is left.
+func unrecordedRules(inventory *networkInventory, existing map[string]bool, holders []string) []types.NetworkLeftover {
 	var leftovers []types.NetworkLeftover
 	for _, instanceID := range holders {
 		if inventory.byID[instanceID] == nil && !existing[instanceID] {
-			leftovers = append(leftovers, types.NetworkLeftover{Name: instanceID, Reason: "NAT rules without a record"})
+			leftovers = append(leftovers, types.NetworkLeftover{Name: instanceID, Reason: unrecordedRulesReason})
 		}
 	}
 	return leftovers

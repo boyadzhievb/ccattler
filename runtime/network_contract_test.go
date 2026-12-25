@@ -15,6 +15,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	gocni "github.com/containerd/go-cni"
 )
 
 const (
@@ -26,6 +28,8 @@ const (
 // pluginUnderTest is one machine with a plugin, seen through the runtime that reads it.
 type pluginUnderTest struct {
 	runtime *ContainerdRuntime // runtime has the machine's host and plugin.
+	nftOnly bool               // nftOnly is a machine without iptables, where the plugins write nftables rules.
+	machine *fakeMachine       // machine is the fake one, nil with the real plugins.
 }
 
 // realPluginUnderTest returns the real plugins in a network of their own, or skips.
@@ -57,7 +61,8 @@ func realPluginUnderTest(t *testing.T) pluginUnderTest {
 	directory := t.TempDir()
 	host.recordDirectory, host.lockDirectory = directory+"/records", directory+"/lock"
 	return pluginUnderTest{runtime: &ContainerdRuntime{networkName: contractNetwork, networkCIDR: contractSubnet,
-		cniNetwork: plugin, host: host, releaseTimeout: time.Minute, releaseBudget: time.Minute}}
+		cniNetwork: plugin, host: host, releaseTimeout: time.Minute, releaseBudget: time.Minute,
+		allocationTimeout: time.Minute, namespaceTimeout: time.Minute}}
 }
 
 // removeNetworkDirectory removes what the address plugin leaves of the throwaway network: its two own files,
@@ -73,7 +78,7 @@ func removeNetworkDirectory(t *testing.T, directory string) {
 // fakePluginUnderTest returns the fake plugin on a fake machine.
 func fakePluginUnderTest(t *testing.T) pluginUnderTest {
 	machine := newFakeMachine(t)
-	return pluginUnderTest{runtime: machine.newRuntime()}
+	return pluginUnderTest{runtime: machine.newRuntime(), machine: machine}
 }
 
 // contractID is an instance ID that no earlier run used.
@@ -114,17 +119,32 @@ func (plugin pluginUnderTest) state(t *testing.T, instanceID string) (reservatio
 	if resources := inventory.byID[instanceID]; resources != nil {
 		reservations, attachment = len(resources.reservations), resources.attached
 	}
-	return reservations, len(own.rules), own.chain != "", attachment
+	return reservations, own.count(), own.chain != "", attachment
 }
 
 // expect fails unless the machine shows exactly this of the ID.
 func (plugin pluginUnderTest) expect(t *testing.T, instanceID string, reservations int, rules int, chain bool, attachment bool) {
 	t.Helper()
 	gotReservations, gotRules, gotChain, gotAttachment := plugin.state(t, instanceID)
+	chain = chain && !plugin.nftOnly // nftables has no chain per instance
 	if gotReservations != reservations || gotRules != rules || gotChain != chain || gotAttachment != attachment {
 		t.Errorf("reservations %d rules %d chain %v attachment %v, want %d %d %v %v",
 			gotReservations, gotRules, gotChain, gotAttachment, reservations, rules, chain, attachment)
 	}
+}
+
+// withoutIPTables hides every program but nft and ip from the plugins and the runtime.
+func withoutIPTables(t *testing.T) {
+	t.Helper()
+	directory := t.TempDir()
+	for _, program := range []string{"nft", "ip"} {
+		path, lookError := exec.LookPath(program)
+		if lookError != nil {
+			t.Skip(program + " is not installed")
+		}
+		mustSucceed(t, os.Symlink(path, filepath.Join(directory, program)))
+	}
+	t.Setenv("PATH", directory)
 }
 
 // cleanUp releases what a case left.
@@ -169,12 +189,31 @@ func TestNetworkPluginContract(t *testing.T) {
 			mustSucceed(t, plugin.runtime.host.removeNamespace(path))
 			mustSucceed(t, plugin.del(instanceID, path))
 			mustSucceed(t, plugin.add(t, instanceID))
+			if plugin.nftOnly { // the nftables add replaces the instance's old rule
+				mustSucceed(t, plugin.del(instanceID, path))
+				plugin.expect(t, instanceID, 0, 0, false, false)
+				return
+			}
 			if delError := plugin.del(instanceID, path); delError == nil {
 				t.Error("the delete reports success although the chain is still used")
 			}
 			if reservations, rules, _, _ := plugin.state(t, instanceID); reservations != 0 || rules != 1 {
 				t.Errorf("reservations %d rules %d, want the address released and the old rule left", reservations, rules)
 			}
+		},
+		"the requested address": func(t *testing.T, plugin pluginUnderTest, instanceID string) {
+			path := plugin.runtime.namespacePath(instanceID)
+			mustSucceed(t, plugin.runtime.host.createNamespace(path))
+			first, addError := plugin.runtime.cniNetwork.Setup(context.Background(), instanceID, path)
+			mustSucceed(t, addError)
+			mustSucceed(t, plugin.del(instanceID, path))
+			again, addError := plugin.runtime.cniNetwork.Setup(context.Background(), instanceID, path,
+				gocni.WithArgs("IgnoreUnknown", "1"), gocni.WithArgs("IP", extractIPFromCNIResult(first)))
+			mustSucceed(t, addError)
+			if extractIPFromCNIResult(first) == "" || extractIPFromCNIResult(again) != extractIPFromCNIResult(first) {
+				t.Errorf("address %q, asked for %q", extractIPFromCNIResult(again), extractIPFromCNIResult(first))
+			}
+			plugin.expect(t, instanceID, 1, 1, true, true)
 		},
 		"empty reservation": func(t *testing.T, plugin pluginUnderTest, instanceID string) {
 			mustSucceed(t, plugin.add(t, instanceID))
@@ -188,16 +227,29 @@ func TestNetworkPluginContract(t *testing.T) {
 		},
 	}
 	for name, subject := range map[string]func(t *testing.T) pluginUnderTest{"fake": fakePluginUnderTest, "real": realPluginUnderTest} {
-		t.Run(name, func(t *testing.T) {
-			plugin := subject(t)
-			for caseName, run := range cases {
-				t.Run(caseName, func(t *testing.T) {
-					instanceID := contractID(t)
-					defer plugin.cleanUp(instanceID)
-					run(t, plugin, instanceID)
-				})
+		for _, nftOnly := range []bool{false, true} {
+			variant := name
+			if nftOnly {
+				variant += "-without-iptables"
 			}
-		})
+			t.Run(variant, func(t *testing.T) {
+				if nftOnly && name == "real" {
+					withoutIPTables(t)
+				}
+				plugin := subject(t)
+				plugin.nftOnly = nftOnly
+				if nftOnly && plugin.machine != nil {
+					plugin.machine.installed[iptablesTool] = false
+				}
+				for caseName, run := range cases {
+					t.Run(caseName, func(t *testing.T) {
+						instanceID := contractID(t)
+						defer plugin.cleanUp(instanceID)
+						run(t, plugin, instanceID)
+					})
+				}
+			})
+		}
 	}
 }
 

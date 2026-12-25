@@ -7,9 +7,11 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/pkg/cio"
@@ -45,12 +47,13 @@ func (containerdRuntime *ContainerdRuntime) Start(ctx context.Context, spec Spec
 	if getImageError != nil {
 		return &StartError{ID: spec.ID, Reason: fmt.Sprintf("image not found: %s", spec.Image)}
 	}
+	// Before the run log: a start that waits keeps the previous run's log.
+	if networkError := containerdRuntime.prepareNetwork(ctx, spec.ID); networkError != nil {
+		return networkError
+	}
 	logFilePath, logError := containerdRuntime.prepareRunLog(spec.ID)
 	if logError != nil {
 		return &StartError{ID: spec.ID, Reason: fmt.Sprintf("create log dir: %v", logError)}
-	}
-	if networkError := containerdRuntime.prepareNetwork(ctx, spec.ID); networkError != nil {
-		return networkError
 	}
 
 	newContainer, netnsPath, createError := containerdRuntime.createWithNamespace(namespacedCtx, spec, image, logFilePath)
@@ -58,11 +61,19 @@ func (containerdRuntime *ContainerdRuntime) Start(ctx context.Context, spec Spec
 		containerdRuntime.releaseNetworkOrLog(ctx, spec.ID)
 		return createError
 	}
-	assignedIP, runError := containerdRuntime.connectAndRun(ctx, spec, newContainer, netnsPath, logFilePath)
+	started := time.Now()
+	assignedIP, runError := containerdRuntime.attachNetwork(ctx, spec, netnsPath)
+	allocationFailed := runError != nil
+	if !allocationFailed {
+		runError = containerdRuntime.runTask(ctx, spec.ID, newContainer, logFilePath)
+	}
 	if runError != nil {
 		// The container goes first: a network is never released while its container exists.
 		_ = newContainer.Delete(namespacedCtx, containerd.WithSnapshotCleanup)
 		containerdRuntime.releaseNetworkOrLog(ctx, spec.ID)
+		if allocationFailed { // after the cleanup, which is not to be held up by the time just used
+			containerdRuntime.sweeper.charge(time.Since(started), containerdRuntime.host.now())
+		}
 		return runError
 	}
 	containerdRuntime.trackStarted(spec, assignedIP)
@@ -95,6 +106,9 @@ func (containerdRuntime *ContainerdRuntime) prepareNetwork(ctx context.Context, 
 	if releaseError := containerdRuntime.releaseNetwork(ctx, instanceID); releaseError != nil {
 		return networkWaitError(instanceID, releaseError)
 	}
+	if blocked := containerdRuntime.allocationBlocked(instanceID); blocked != nil {
+		return networkWaitError(instanceID, blocked)
+	}
 	return nil
 }
 
@@ -123,11 +137,18 @@ func (containerdRuntime *ContainerdRuntime) createWithNamespace(namespacedCtx co
 			return nil, "", networkWaitError(spec.ID, lockError)
 		}
 		defer unlock()
-		if recordError := containerdRuntime.writeNetworkRecord(spec.ID); recordError != nil {
+		if _, _, readError := containerdRuntime.readRecord(spec.ID); readError != nil {
+			return nil, "", networkWaitError(spec.ID, readError)
+		}
+		if recordError := containerdRuntime.writeNetworkRecord(spec.ID, recordedAddress{}); recordError != nil {
 			return nil, "", &StartError{ID: spec.ID, Reason: recordError.Error()}
 		}
 		netnsPath = containerdRuntime.namespacePath(spec.ID)
-		if netnsError := containerdRuntime.host.createNamespace(netnsPath); netnsError != nil {
+		netnsError := containerdRuntime.createNamespaceWithin(namespacedCtx, spec.ID, netnsPath)
+		if errors.Is(netnsError, errNamespaceCreationPending) {
+			return nil, "", networkWaitError(spec.ID, netnsError)
+		}
+		if netnsError != nil {
 			return nil, "", &StartError{ID: spec.ID, Reason: fmt.Sprintf("create netns: %v", netnsError)}
 		}
 	}
@@ -138,30 +159,32 @@ func (containerdRuntime *ContainerdRuntime) createWithNamespace(namespacedCtx co
 	return newContainer, netnsPath, nil
 }
 
-// connectAndRun sets up the container's network and starts its task, returning the address. After an error no
-// task is left.
-func (containerdRuntime *ContainerdRuntime) connectAndRun(ctx context.Context, spec Spec, newContainer containerd.Container,
-	netnsPath string, logFilePath string) (string, error) {
-	namespacedCtx := containerdRuntime.containerdContext(ctx)
-	assignedIP := ""
-	if netnsPath != "" {
-		cniResult, setupError := containerdRuntime.cniNetwork.Setup(ctx, spec.ID, netnsPath)
-		if setupError != nil {
-			return "", &StartError{ID: spec.ID, Reason: fmt.Sprintf("CNI setup: %v", setupError)}
-		}
-		assignedIP = extractIPFromCNIResult(cniResult)
-		containerdRuntime.writeAssignedHosts(spec, assignedIP)
+// attachNetwork gives the container's namespace its network and returns the address, "" without a network.
+func (containerdRuntime *ContainerdRuntime) attachNetwork(ctx context.Context, spec Spec, netnsPath string) (string, error) {
+	if netnsPath == "" {
+		return "", nil
 	}
+	address, setupError := containerdRuntime.setUpNetwork(ctx, spec.ID, netnsPath)
+	if setupError != nil {
+		return "", setupError
+	}
+	containerdRuntime.writeAssignedHosts(spec, address)
+	return address, nil
+}
 
+// runTask creates and starts the container's task. After an error no task is left.
+func (containerdRuntime *ContainerdRuntime) runTask(ctx context.Context, instanceID string, newContainer containerd.Container,
+	logFilePath string) error {
+	namespacedCtx := containerdRuntime.containerdContext(ctx)
 	task, taskError := newContainer.NewTask(namespacedCtx, cio.LogFile(logFilePath))
 	if taskError != nil {
-		return "", newContainerdTaskStartError(spec.ID, containerdTaskPhaseCreate, taskError)
+		return newContainerdTaskStartError(instanceID, containerdTaskPhaseCreate, taskError)
 	}
 	if startError := task.Start(namespacedCtx); startError != nil {
 		_, _ = task.Delete(namespacedCtx)
-		return "", newContainerdTaskStartError(spec.ID, containerdTaskPhaseStart, startError)
+		return newContainerdTaskStartError(instanceID, containerdTaskPhaseStart, startError)
 	}
-	return assignedIP, nil
+	return nil
 }
 
 // writeAssignedHosts rewrites the container's hosts file when CNI gave another address than the spec names.

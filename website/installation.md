@@ -111,6 +111,11 @@ on the control-plane host only, etcd. The commands below need the CPU architectu
 ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')   # amd64 or arm64
 ```
 
+**Firewall tools, on every distribution below.** A node that runs containers needs the `nft` tool (package `nftables`,
+installed by the commands below); that is enough. `iptables` is optional: the CNI bridge plugin writes its masquerade
+rules with `iptables` where it is installed and in nftables otherwise, and CCattler reads and removes both. A tool that is
+installed but fails keeps a container's network from being released until it works again.
+
 Debian and Ubuntu:
 
 ```bash

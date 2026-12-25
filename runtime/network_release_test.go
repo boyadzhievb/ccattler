@@ -60,10 +60,14 @@ func (machine *fakeMachine) orphan(t *testing.T, instanceID string) {
 }
 
 // sweep runs the sweep of one agent process until a second reading and every release has had its turn.
-func (machine *fakeMachine) sweep(containerdRuntime *ContainerdRuntime) types.NetworkLeftovers {
+func (machine *fakeMachine) sweep(containerdRuntime *ContainerdRuntime, placed ...string) types.NetworkLeftovers {
+	placedInstances := map[string]bool{}
+	for _, instanceID := range placed {
+		placedInstances[instanceID] = true
+	}
 	var leftovers types.NetworkLeftovers
 	for range 12 {
-		leftovers, _ = containerdRuntime.SweepNetworkLeftovers(context.Background())
+		leftovers, _ = containerdRuntime.SweepNetworkLeftovers(context.Background(), placedInstances)
 		machine.advance(time.Minute + time.Second)
 	}
 	return leftovers
@@ -131,7 +135,7 @@ func mustWrite(t *testing.T, path string, content string) {
 	if makeError := os.MkdirAll(filepath.Dir(path), 0o700); makeError != nil {
 		t.Fatal(makeError)
 	}
-	if writeError := os.WriteFile(path, []byte(content), 0o600); writeError != nil {
+	if writeError := os.WriteFile(path, []byte(content), 0o600); writeError != nil { //nolint:gosec // test path
 		t.Fatal(writeError)
 	}
 }
@@ -147,6 +151,9 @@ func killedStart(t *testing.T, machine *fakeMachine, instanceID string) {
 	_ = machine.newRuntime().Start(context.Background(), networkTestSpec(instanceID))
 }
 
+// keptAddress is what a released instance holds while it stays placed on the node (D12).
+var keptAddress = []string{"reservation", "record"}
+
 // TestStopReleasesNetworkOfEarlierAgent: the removal of a container releases its network, whichever agent
 // process started it, also without the record an earlier version did not write.
 func TestStopReleasesNetworkOfEarlierAgent(t *testing.T) {
@@ -161,8 +168,10 @@ func TestStopReleasesNetworkOfEarlierAgent(t *testing.T) {
 			if stopError := machine.newRuntime().Stop(context.Background(), "web-a"); stopError != nil {
 				t.Fatal(stopError)
 			}
-			assertHolds(t, machine, "web-a")
+			assertHolds(t, machine, "web-a", keptAddress...)
 			assertHolds(t, machine, "web-b", runningHoldings...)
+			machine.sweep(machine.newRuntime(), "web-b")
+			assertHolds(t, machine, "web-a")
 		})
 	}
 }
@@ -181,9 +190,9 @@ func TestReleaseIsJudgedByWhatIsLeft(t *testing.T) {
 			t.Fatalf("a failed release is not a failed stop: %v", stopError)
 		}
 	}
-	assertHolds(t, machine, "web-errors")
-	assertHolds(t, machine, "web-keeps", "reservation", "record")
-	leftovers := machine.sweep(containerdRuntime)
+	assertHolds(t, machine, "web-errors", keptAddress...)
+	assertHolds(t, machine, "web-keeps", keptAddress...)
+	leftovers := machine.sweep(containerdRuntime) // neither ID is placed here any more
 	if leftovers.Failed != 1 || len(leftovers.Entries) != 1 || leftovers.Entries[0].Name != "web-keeps" {
 		t.Errorf("leftovers %+v, want the one failed release", leftovers)
 	}
@@ -263,7 +272,7 @@ func TestSweepKeepsResourcesWithoutRecord(t *testing.T) {
 	t.Run("resources of others", func(t *testing.T) {
 		machine := newFakeMachine(t)
 		mustWrite(t, machine.namespace("foo"), "")
-		machine.reserve("podman", "foo\r\neth0")
+		_, _ = machine.reserve("podman", "foo\r\neth0", "")
 		machine.writeAttachment(fakeNetworkName, "web-x", "/var/run/netns/other", "10.100.1.9")
 		leftovers := machine.sweep(machine.newRuntime())
 		if leftovers.Preserved != 3 || leftovers.Failed != 0 || len(leftovers.Entries) != 3 {
@@ -364,9 +373,9 @@ func sweepInCycles(t *testing.T, machine *fakeMachine, leftoverCount int) int {
 		}
 		return count
 	}
-	containerdRuntime.SweepNetworkLeftovers(context.Background())
+	containerdRuntime.SweepNetworkLeftovers(context.Background(), map[string]bool{})
 	machine.advance(59 * time.Second)
-	containerdRuntime.SweepNetworkLeftovers(context.Background())
+	containerdRuntime.SweepNetworkLeftovers(context.Background(), map[string]bool{})
 	if released() != 0 {
 		t.Errorf("%d released before the second reading", released())
 	}
@@ -374,7 +383,7 @@ func sweepInCycles(t *testing.T, machine *fakeMachine, leftoverCount int) int {
 	cycles := 0
 	for range 20 {
 		before := released()
-		containerdRuntime.SweepNetworkLeftovers(context.Background())
+		containerdRuntime.SweepNetworkLeftovers(context.Background(), map[string]bool{})
 		if step := released() - before; step > 5 {
 			t.Errorf("%d released in one cycle", step)
 		} else if step > 0 {
@@ -412,7 +421,7 @@ func TestSweepKeepsNetworkOfExistingContainers(t *testing.T) {
 		machine := newFakeMachine(t)
 		machine.leftover("web-a")
 		containerdRuntime := machine.newRuntime()
-		containerdRuntime.SweepNetworkLeftovers(context.Background())
+		containerdRuntime.SweepNetworkLeftovers(context.Background(), map[string]bool{})
 		machine.store.Put("web-web-a", map[string]string{containerLabelInstanceID: "web-a"})
 		machine.sweep(containerdRuntime)
 		assertHolds(t, machine, "web-a", "namespace", "reservation", "rules", "attachment")
@@ -508,10 +517,10 @@ func startAgainstSweep(t *testing.T, step string) {
 	machine := newFakeMachine(t)
 	machine.orphan(t, "web-a")
 	sweeper, starter := machine.newRuntime(), machine.newRuntime()
-	sweeper.SweepNetworkLeftovers(context.Background())
+	sweeper.SweepNetworkLeftovers(context.Background(), map[string]bool{})
 	machine.advance(2 * time.Minute)
 	start := func() { _ = starter.Start(context.Background(), networkTestSpec("web-a")) }
-	sweep := func() { sweeper.SweepNetworkLeftovers(context.Background()) }
+	sweep := func() { sweeper.SweepNetworkLeftovers(context.Background(), map[string]bool{}) }
 	switch step {
 	case "delete", "remove-namespace": // the cleanup is first, the start comes at its step
 		other := atStep(machine, step, start)
@@ -557,6 +566,11 @@ func TestFailedStartsLeaveNoNetwork(t *testing.T) {
 					t.Fatal("the start did not fail")
 				}
 			}
+			// The address of a start that got one is kept while the instance stays placed here (D12).
+			if step == "setup" || step == "task" || step == "task-start" {
+				assertHolds(t, machine, "web-a", keptAddress...)
+				machine.sweep(containerdRuntime)
+			}
 			assertHolds(t, machine, "web-a")
 			if len(machine.chains) != 0 || len(machine.addresses) != 0 {
 				t.Errorf("chains %v, interfaces %v", machine.chains, machine.addresses)
@@ -590,6 +604,8 @@ func TestAgentDeathDuringStartLeavesNoNetwork(t *testing.T) {
 			if stopError := containerdRuntime.Stop(context.Background(), "web-a"); stopError != nil {
 				t.Fatal(stopError)
 			}
+			assertHolds(t, machine, "web-a", keptAddress...)
+			machine.sweep(containerdRuntime) // not placed any more
 			assertHolds(t, machine, "web-a")
 		})
 	}

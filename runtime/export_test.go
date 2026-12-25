@@ -104,6 +104,19 @@ func (machine *fakeMachine) Address(instanceID string) []string {
 	return machine.reservations(instanceID)
 }
 
+// Adds counts the plugin's add calls for the ID.
+func (machine *fakeMachine) Adds(instanceID string) int {
+	machine.mutex.Lock()
+	defer machine.mutex.Unlock()
+	count := 0
+	for _, entry := range machine.log {
+		if entry == "add "+instanceID {
+			count++
+		}
+	}
+	return count
+}
+
 // Exit ends the process of the instance's container.
 func (machine *fakeMachine) Exit(instanceID string) { machine.exit(instanceID) }
 

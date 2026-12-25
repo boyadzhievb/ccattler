@@ -205,6 +205,9 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 		nodeReporter:             NewNodeReporter(nodeID, stateStore, runtimeAdapter, ""),
 		dataPlaneReconciler:      NewDataPlaneReconciler(nodeID, stateStore, nil, ""),
 	}
+	if named, ok := runtimeAdapter.(runtime.NodeNamed); ok {
+		named.SetNodeName(nodeID)
+	}
 	return nodeAgent
 }
 
@@ -356,7 +359,10 @@ func (nodeAgent *Agent) Run(ctx context.Context) error {
 	nodeAgent.publishSecretDeliveryCapability(ctx)
 
 	if nodeAgent.vxlanReconciler != nil {
-		nodeAgent.vxlanReconciler.EnsureSubnetPublished(ctx)
+		if _, subnetError := nodeAgent.vxlanReconciler.EnsureSubnetPublished(ctx); subnetError != nil {
+			logging.Default().Warn("vxlan: this node's subnet is not published",
+				"agent", nodeAgent.nodeID, "error", subnetError.Error())
+		}
 	}
 
 	nodeAgent.initializeDataPlaneIfSupported(ctx)
@@ -678,7 +684,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 		}
 	}
 	nodeAgent.finishPendingVolumeReleases(ctx, cycleVolumeView)
-	nodeAgent.sweepNetworkLeftovers(ctx) // after the starts: it delays none of them (M360)
+	nodeAgent.sweepNetworkLeftovers(ctx, incarnations) // after the starts: it delays none of them (M360)
 
 	nodeAgent.sweepSecretMaterial(ctx, desiredByID, running)
 

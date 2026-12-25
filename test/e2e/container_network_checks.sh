@@ -3,8 +3,9 @@
 # airflow workload is deployed; uses its log, fail, ssh_vm and fetch_cluster_status, and exclusive_check_container.
 #
 #   deploy-run:same-id-after-agent-crash  the agent of one node is killed, then the process of a stateless and of a
-#       stateful container: both run again under their ID, and the node's network namespaces and addresses are exactly
-#       those of its containers. The namespaces cluster_test.sh deletes between runs are not deleted within one.
+#       stateful container: both run again under their ID and with their IP address, the node's network namespaces are
+#       exactly those of its containers, and every address is a container's or an instance's that is placed there. The
+#       namespaces cluster_test.sh deletes between runs are not deleted within one.
 
 NETWORK_CRASH_CHECK_ID="deploy-run:same-id-after-agent-crash"
 NETWORK_CRASH_STATEFUL_SERVICES="metadata-db redis"                      # stateful services to choose from
@@ -22,16 +23,19 @@ network_crash_targets() {
            | "\($one.node) \($one.service) \($one.id) \(.service) \(.id)"] | first // empty'
 }
 
-# network_inventory_verdict reads "namespace <id>", "address <id>" and "container <id>" lines (stdin) and fails, naming the
-# difference, unless every container has exactly one namespace and one address and there is nothing else. A reservation
-# whose content a power cut destroyed ("address unreadable <IP>") has no provable owner and is kept by design: it is named,
-# not failed.
+# network_inventory_verdict reads "namespace <id>", "address <id> <IP>", "container <id>" and "placed <id>" lines (stdin)
+# and fails, naming the difference, unless every container has exactly one namespace and one address, and the only other
+# address is at most one of each placed instance without a container. A reservation whose content a power cut destroyed
+# ("address unreadable <IP>") has no provable owner and is kept by design: it is named, not failed.
 network_inventory_verdict() {
     local lines containers kind difference status=0
     lines=$(cat)
     containers=$(awk '$1 == "container" { print $2 }' <<< "$lines" | sort)
     grep '^address unreadable' <<< "$lines" >&2
     lines=$(grep -v '^address unreadable' <<< "$lines")
+    lines=$(awk 'NR == FNR { if ($1 == "container") running[$2] = 1; if ($1 == "placed") placed[$2] = 1; next }
+        $1 == "address" && placed[$2] && !running[$2] && !waiting[$2]++ { next } { print }' \
+        <(echo "$lines") <(echo "$lines"))
     [[ -n "$containers" ]] || { echo "no container with a network was read"; return 1; }
     for kind in namespace address; do
         difference=$(diff <(echo "$containers") <(awk -v kind="$kind" '$1 == kind { print $2 }' <<< "$lines" | sort))
@@ -43,19 +47,27 @@ network_inventory_verdict() {
     return $status
 }
 
-# network_crash_inventory prints the node's network namespaces, address holders and containers, one per line.
+# network_crash_address prints the addresses the inventory (stdin) shows for the instance, sorted, in one line.
+network_crash_address() {
+    awk -v id="$1" '$1 == "address" && $2 == id { print $3 }' | sort | paste -sd ' ' -
+}
+
+# network_crash_inventory prints the node's network namespaces, address holders, containers and placed instances.
 network_crash_inventory() {
-    local node_name="$1" held containers
+    local node_name="$1" held containers placed
     # shellcheck disable=SC2016 # expanded on the node
     held=$(ssh_vm "$node_name" 'sudo sh -c '\''
         for file in /var/run/netns/cca-*; do [ -e "$file" ] && echo "namespace ${file##*/cca-}"; done
         for file in /var/lib/cni/networks/cca-net/[0-9]*; do [ -e "$file" ] || continue
-            holder=$(head -n 1 "$file" | tr -d "\\000\\r"); echo "address ${holder:-unreadable ${file##*/}}"; done
+            holder=$(head -n 1 "$file" | tr -d "\\000\\r"); echo "address ${holder:-unreadable} ${file##*/}"; done
         true'\''' | tr -d '\r') || return 1
     # shellcheck disable=SC2016 # expanded on the node
     containers=$(ssh_vm "$node_name" 'for name in $(sudo ctr -n ccattler containers ls -q); do
         sudo ctr -n ccattler containers info "$name"; done') || return 1
+    placed=$(fetch_cluster_status | jq -r --arg node "$node_name" '.instances[]? | select(.node == $node) | "placed \(.id)"') \
+        || return 1
     echo "$held"
+    echo "$placed"
     jq -r '.Spec.linux.namespaces[]? | select(.type == "network") | .path // empty' <<< "$containers" \
         | sed -n 's|^.*/cca-|container |p'
 }
@@ -85,6 +97,12 @@ run_same_id_after_agent_crash_check() {
     stateful_ids=$(network_crash_ids "$stateful"); stateless_ids=$(network_crash_ids "$stateless")
     stateful_old=$(exclusive_check_container "$stateful" "$stateful_id" "$node_name")
     stateless_old=$(exclusive_check_container "$stateless" "$stateless_id" "$node_name")
+    local inventory stateful_address stateless_address
+    inventory=$(network_crash_inventory "$node_name") || fail "$NETWORK_CRASH_CHECK_ID: cannot read the networks of $node_name"
+    stateful_address=$(network_crash_address "$stateful_id" <<< "$inventory")
+    stateless_address=$(network_crash_address "$stateless_id" <<< "$inventory")
+    [[ -n "$stateful_address" && -n "$stateless_address" ]] \
+        || fail "$NETWORK_CRASH_CHECK_ID: $node_name shows no address of $stateful_id or $stateless_id"
 
     ssh_vm "$node_name" "sudo systemctl kill -s SIGKILL cca-agent && sudo systemctl stop cca-agent" \
         || fail "$NETWORK_CRASH_CHECK_ID: cannot kill the agent on $node_name"
@@ -99,10 +117,14 @@ run_same_id_after_agent_crash_check() {
         sleep "$NETWORK_CRASH_POLL"
         network_crash_replaced "$stateful" "$stateful_id" "$node_name" "$stateful_old" || continue
         network_crash_replaced "$stateless" "$stateless_id" "$node_name" "$stateless_old" || continue
-        verdict=$(network_crash_inventory "$node_name" | network_inventory_verdict) || continue
+        inventory=$(network_crash_inventory "$node_name") || continue
+        verdict=$(network_inventory_verdict <<< "$inventory") || continue
         [[ "$(network_crash_ids "$stateful")" == "$stateful_ids" && "$(network_crash_ids "$stateless")" == "$stateless_ids" ]] \
             || fail "$NETWORK_CRASH_CHECK_ID FAILED: the instance IDs of $stateful or $stateless changed"
-        log "PASS ($NETWORK_CRASH_CHECK_ID): both run again under their ID; $node_name has only its containers' networks"
+        [[ "$(network_crash_address "$stateful_id" <<< "$inventory")" == "$stateful_address" \
+            && "$(network_crash_address "$stateless_id" <<< "$inventory")" == "$stateless_address" ]] \
+            || fail "$NETWORK_CRASH_CHECK_ID FAILED: the address of $stateful_id or $stateless_id changed"
+        log "PASS ($NETWORK_CRASH_CHECK_ID): both run again under their ID and address; $node_name has only the networks of its containers and instances"
         return 0
     done
     ssh_vm "$CTRL_NODE" "sudo /usr/local/bin/cca describe node $node_name" >&2 || true

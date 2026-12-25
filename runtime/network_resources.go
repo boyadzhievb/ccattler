@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/boyadzhievb/ccattler/types"
@@ -33,6 +34,8 @@ type networkResources struct {
 	attached       bool     // attached is true when that attachment is CCattler's for this ID.
 	namespacePath  string   // namespacePath is its network namespace, "" without one.
 	reservations   []string // reservations are the address reservation files it holds, sorted.
+	address        string   // address is the one its record keeps, "" without.
+	damagedRecord  string   // damagedRecord is its record file that cannot be understood, "" without.
 }
 
 // owned reports whether a record of CCattler names these resources: its own, or the library's for it (D3).
@@ -75,15 +78,41 @@ func (containerdRuntime *ContainerdRuntime) readNetworkResources() (*networkInve
 		}
 	}
 	for instanceID, resources := range inventory.byID {
-		if !resources.recorded && len(resources.paths()) == 0 {
-			delete(inventory.byID, instanceID) // only a damaged record: no network resource
+		if !resources.recorded && resources.damagedRecord == "" && len(resources.paths()) == 0 {
+			delete(inventory.byID, instanceID)
 		}
+	}
+	if readError := containerdRuntime.attributeDestroyed(inventory); readError != nil {
+		return nil, fmt.Errorf("read the network resources: %w", readError)
 	}
 	return inventory, nil
 }
 
-// listFiles returns the names of a directory's files; a missing directory has none.
-func listFiles(directory string) ([]string, error) {
+// attributeDestroyed gives a reservation whose content was destroyed to the one record that names its address.
+func (containerdRuntime *ContainerdRuntime) attributeDestroyed(inventory *networkInventory) error {
+	claims := inventory.addressClaims()
+	for _, resources := range inventory.byID {
+		if !resources.recorded || claims[resources.address] != 1 {
+			continue
+		}
+		path := containerdRuntime.reservationPath(resources.address)
+		holder, exists, readError := reservationHolder(path)
+		if readError != nil {
+			return readError
+		}
+		if exists && holder == "" {
+			resources.reservations = append(resources.reservations, path)
+			inventory.unattributed = slices.DeleteFunc(inventory.unattributed, func(leftover types.NetworkLeftover) bool {
+				return leftover.Path == path
+			})
+		}
+	}
+	return nil
+}
+
+// listNames returns the names in a directory; a missing directory has none. A directory in a file's place is
+// named too: reading it fails, and it does not pass for absent.
+func listNames(directory string) ([]string, error) {
 	entries, listError := os.ReadDir(directory)
 	if errors.Is(listError, fs.ErrNotExist) {
 		return nil, nil
@@ -91,11 +120,9 @@ func listFiles(directory string) ([]string, error) {
 	if listError != nil {
 		return nil, listError
 	}
-	var names []string
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			names = append(names, entry.Name())
-		}
+	names := make([]string, len(entries))
+	for index, entry := range entries {
+		names[index] = entry.Name()
 	}
 	return names, nil
 }
@@ -103,7 +130,7 @@ func listFiles(directory string) ([]string, error) {
 // readNamespaces adds the namespaces named as CCattler names them.
 func (containerdRuntime *ContainerdRuntime) readNamespaces(inventory *networkInventory) error {
 	directory := containerdRuntime.host.namespaceDirectory
-	names, listError := listFiles(directory)
+	names, listError := listNames(directory)
 	for _, name := range names {
 		instanceID, isNamed := strings.CutPrefix(name, namespaceNamePrefix)
 		if isNamed && InstanceIDPattern.MatchString(instanceID) {
@@ -119,24 +146,25 @@ func (containerdRuntime *ContainerdRuntime) readRecords(inventory *networkInvent
 	if directoryError := prepareLockDirectory(directory); directoryError != nil {
 		return directoryError // a directory that others can write proves nothing
 	}
-	names, listError := listFiles(directory)
+	names, listError := listNames(directory)
 	for _, name := range names {
 		instanceID, isRecord := strings.CutSuffix(name, networkRecordSuffix)
 		if !isRecord || !InstanceIDPattern.MatchString(instanceID) {
 			continue
 		}
-		resources := inventory.of(instanceID)
-		var record networkRecord
-		resources.recorded = readJSONFile(filepath.Join(directory, name), &record) && record.InstanceID == instanceID &&
-			record.Network == containerdRuntime.networkName && containerdRuntime.isNamespaceOf(record.NamespacePath, instanceID)
+		record, recorded, readError := containerdRuntime.readRecord(instanceID)
+		var damaged *damagedRecordError
+		switch {
+		case errors.As(readError, &damaged):
+			inventory.of(instanceID).damagedRecord = damaged.path
+		case readError != nil:
+			return readError
+		case recorded:
+			resources := inventory.of(instanceID)
+			resources.recorded, resources.address = true, record.Address
+		}
 	}
 	return listError
-}
-
-// readJSONFile decodes the file into target; false for one that cannot be read or is damaged.
-func readJSONFile(path string, target any) bool {
-	content, readError := os.ReadFile(path) // #nosec G304 — a directory of the network host and a listed name
-	return readError == nil && json.Unmarshal(content, target) == nil
 }
 
 // runtimePath names a path below /var/run as the same one below /run.
@@ -155,25 +183,40 @@ func (containerdRuntime *ContainerdRuntime) isNamespaceOf(path string, instanceI
 // readAttachments adds the CNI library's stored attachments of CCattler's network.
 func (containerdRuntime *ContainerdRuntime) readAttachments(inventory *networkInventory) error {
 	directory := containerdRuntime.host.attachmentDirectory
-	names, listError := listFiles(directory)
+	names, listError := listNames(directory)
 	for _, name := range names {
 		rest, ofNetwork := strings.CutPrefix(name, containerdRuntime.networkName+"-")
 		instanceID, ofInterface := strings.CutSuffix(rest, "-"+cniInterfaceName)
 		if !ofNetwork || !ofInterface || !InstanceIDPattern.MatchString(instanceID) {
 			continue
 		}
-		resources := inventory.of(instanceID)
-		resources.attachmentPath = filepath.Join(directory, name)
-		var attachment struct {
-			NetworkName string `json:"networkName"` // NetworkName is the CNI network.
-			ContainerID string `json:"containerId"` // ContainerID is the CNI container ID.
-			Namespace   string `json:"netns"`       // Namespace is the namespace's path.
+		if attachError := containerdRuntime.readAttachment(inventory, instanceID, filepath.Join(directory, name)); attachError != nil {
+			return attachError
 		}
-		resources.attached = readJSONFile(resources.attachmentPath, &attachment) &&
-			attachment.NetworkName == containerdRuntime.networkName && attachment.ContainerID == instanceID &&
-			containerdRuntime.isNamespaceOf(attachment.Namespace, instanceID)
 	}
 	return listError
+}
+
+// readAttachment adds one stored attachment. One that cannot be read is an error, not "not ours".
+func (containerdRuntime *ContainerdRuntime) readAttachment(inventory *networkInventory, instanceID string, path string) error {
+	content, readError := os.ReadFile(path) // #nosec G304 — the attachment directory and a listed name
+	if errors.Is(readError, fs.ErrNotExist) {
+		return nil
+	}
+	if readError != nil {
+		return readError
+	}
+	var attachment struct {
+		NetworkName string `json:"networkName"` // NetworkName is the CNI network.
+		ContainerID string `json:"containerId"` // ContainerID is the CNI container ID.
+		Namespace   string `json:"netns"`       // Namespace is the namespace's path.
+	}
+	resources := inventory.of(instanceID)
+	resources.attachmentPath = path
+	resources.attached = json.Unmarshal(content, &attachment) == nil &&
+		attachment.NetworkName == containerdRuntime.networkName && attachment.ContainerID == instanceID &&
+		containerdRuntime.isNamespaceOf(attachment.Namespace, instanceID)
+	return nil
 }
 
 // readReservations adds the address reservations of CCattler's network by the holder their content names.
@@ -190,10 +233,10 @@ func (containerdRuntime *ContainerdRuntime) readReservations(inventory *networkI
 }
 
 // eachReservation calls visit for every address reservation of a network, in address file order, with its
-// holder; "" for one that cannot be read or is empty. One removed meanwhile is left out.
+// holder; "" for content that names none. One removed meanwhile is left out, one that cannot be read is an error.
 func (containerdRuntime *ContainerdRuntime) eachReservation(network string, visit func(path string, holder string)) error {
 	directory := filepath.Join(containerdRuntime.host.reservationDirectory, network)
-	names, listError := listFiles(directory)
+	names, listError := listNames(directory)
 	for _, name := range names {
 		if net.ParseIP(name) == nil {
 			continue // the plugin's lock and last-reserved files
@@ -202,6 +245,9 @@ func (containerdRuntime *ContainerdRuntime) eachReservation(network string, visi
 		content, readError := os.ReadFile(path) // #nosec G304 — an address file of the plugin's directory
 		if errors.Is(readError, fs.ErrNotExist) {
 			continue
+		}
+		if readError != nil {
+			return readError
 		}
 		holder, _, _ := strings.Cut(strings.TrimSpace(string(content)), reservationLineBreak)
 		visit(path, holder)

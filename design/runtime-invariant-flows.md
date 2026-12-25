@@ -2602,37 +2602,54 @@ intent resolver, per-node service: effective instances and placement_mode in one
 **Invariant**: An instance keeps its ID and can always get its network again, and nothing is removed without proof that CCattler made it and that nothing uses it. Unknown is never absent.
 
 ```
+agent start (VXLAN): read the node's subnet; missing or empty → allocate (CAS); any other error or an
+    unparsable value → wait and retry, nothing is started, stopped or readdressed
+
 start (containerd runtime), with a network
-    release(id)                          nothing of the ID → nothing is read from containerd
+    network release(id)                  nothing of the ID, or only record and reservation → nothing
       failed or not proven → instance pending "the network is not released: ..."; never failed
+    record or reservation unreadable or damaged, address taken, allocation paused or out of time
+                                         → pending, before anything is made
     shared lock /run/ccattler/container-network.lock
-      write /var/lib/ccattler/network/{id}.json   (durable, before the resources)
-      create namespace cca-{id}
+      write /var/lib/ccattler/network/{id}.json   (durable; keeps the address)
+      create namespace cca-{id}          off the main thread, time limit; unfinished → this ID waits
       create container
     unlock
-    CNI ADD, create task, start task     any failure → delete task and container → release(id)
+    exclusive lock /run/ccattler/container-address.lock
+      restore every missing reservation of a recorded address
+      recorded address in the node's range  → remove own reservation, CNI ADD with IP=address
+                                              not possible → pending with address, holder, reason
+      recorded address outside it           → CNI ADD; record new, range, previous, reason; warn
+      no recorded address                   → CNI ADD
+      write the address to the record, sync the reservation
+    unlock
+    a reclaim that fails or does not end → pause 5 s, doubling to 5 min; time charged to the cycle
+    turns (releases and allocations): unfailed first; a failed one only when no unfailed one was turned
+    away in this or the previous cycle; then fewest attempts, longest waiting
+    create task, start task              any failure → delete task and container → network release(id)
 
-release(id)  — from start, stop, failed start and the sweep
-    nothing named after the ID on the machine → done
-    removal of this ID failed and its pause is not over → the stored reason, no attempt (a failed proof: no pause)
+release(id, extent)  — network extent: start, stop, failed start, StopAll; full extent: the sweep
+    nothing named after the ID → done
+    removal of this ID failed and its pause is not over → the stored reason, no attempt
     failing releases have used 10 s of this cycle → queued for the sweep, no attempt
-    exclusive lock
+    exclusive network lock, then the address lock
+    absence:   complete containerd reading: no container of the ID (established instance, else names),
+               none joins the path, and no process in the namespace
     ownership: record of the ID, or stored attachment of network cca-net with this ID and namespace path
-    absence:   complete containerd reading, all namespaces: no container of the ID, none joins the path
-               and no process in the namespace
-    write the record if there was none   (the plugins' delete removes the attachment)
+    write the record; an earlier version's one address is taken over into it
     CNI DEL while the namespace exists → unmount and remove the namespace
-    remove the instance's own POSTROUTING rules and chain
-    read again: namespace, reservation, rule or chain left → failed, record kept
-    remove attachment, then record
+    remove the instance's own rules: iptables rules and chain, nftables rules with its comment
+    network extent: restore the reservation
+    read again: namespace, other reservation or rule left → failed, record kept
+    remove attachment; full extent: record too
 
-sweep (once per agent cycle, after the starts)
-    reading 1, then reading 2 at least 1 minute later: owned, without a container in both → release
+sweep (once per agent cycle, after the starts, given the IDs placed here)
+    a reading every minute; releasable in two readings in a row → release
+    not placed → full extent, else network extent
     at most 5 releases per cycle; a failed one is retried after 5 s, doubling, at most 5 min
-    end of the sweep = end of the cycle: the 10 s for failing releases are whole again (also after 1 min)
-    without proof → kept, logged once
+    without proof → the report is what the last reading found
     PUT or DELETE observed/node/{node}/network_leftovers when it changes
 ```
 
 - A removal of a container that is confirmed is a successful stop, also when the network release fails: volumes are freed and the sweep retries.
-- The sweep ends when both readings are done and nothing releasable is left; later failures of stop or start are retried by the same pauses.
+- A kept address is freed 1 to 2 minutes after the instance is no longer placed here; at 5 releases per cycle this does not limit churn.

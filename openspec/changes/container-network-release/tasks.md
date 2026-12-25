@@ -90,9 +90,30 @@ Milestone M360. Requirements: `specs/`. Decisions: design.md D1 to D11. Implemen
   - R3 Medium (security review): `web-0`'s container is named `web-web-0`, the instance ID of service `web-web`: that instance cannot start beside it.
   - R4 Medium (patterns review): entries of `network_leftovers` kept without proof are not removed when the cause is gone, until the agent restarts.
   Rejected: Codex's finding that a failed container delete makes the start wait forever; the next cycle lists the container and removes it.
-- [ ] 4.4a Rework after round 1 (design D10, D12 to D15). Tests first, each recorded failing on 1ab2a0cf. Verify: the tests the spec names.
-- [ ] 4.4b Installation documents: which firewall tools a node needs. Verify: `TestDocCrossCheck`.
-- [ ] 4.4c Main-session check of the rework; findings recorded here.
-- [ ] 4.4d cca-iso on the final build: agent crash, power loss, upgrade with real leftovers, a node without `iptables`, repeated agent starts, same ID **and same IP**, reports that disappear. IDs, counts and times recorded here.
+- [x] 4.4a Rework after round 1 (design D10, D12 to D15). Tests first, each recorded failing on 1ab2a0cf. Verify: the tests the spec names. Result 2026-12-26: implemented, address-range decision included; runtime, agent, api, types pass with -race; real bridge and host-local contract passes with and without iptables (user namespace); each fix shown to fail its test in a copy with that fix broken (not run on 1ab2a0cf itself).
+- [x] 4.4b Installation documents: which firewall tools a node needs. Verify: `TestDocCrossCheck`. Result: website/installation.md; TestDocCrossCheck passes.
+- [x] 4.4c Main-session check of the rework; findings recorded here.
+  2026-12-26, before the rework was committed: `-race` on runtime and agent clean, lint 0. Three findings, back to the implementer:
+  - V2: a failed or hanging address allocation is retried every cycle without pause or shared limit, and creates and deletes a container each time.
+  - V3: a record that cannot be read counts as no record, so that the start would silently take a new address.
+  - V4: a reservation that cannot be read counts as destroyed and could be overwritten although it names another holder.
+  - V5 (seen on cca-iso-ctrl): with 3 hanging and 4 healthy dead instances the hanging ones used the shared time in every cycle; the healthy
+    ones did not start in 69 s. The same with a hanging delete.
+  All fixed (network_schedule.go: unfailed first, then fewest attempts, then longest waiting). Final tree: `-race` runtime and agent, all other packages,
+  lint 0, darwin build. One earlier full run failed only in the install.sh tests: they had linked the session's guard around `rm`; passed twice since.
+  Known, not changed: `cca run-container` beside an agent on one containerd frees the other's address of an instance without a container; the two
+  already remove each other's containers (M362).
+- [x] 4.4d cca-iso on the final build: agent crash, power loss, upgrade with real leftovers, a node without `iptables`, repeated agent starts, same ID **and same IP**, reports that disappear. IDs, counts and times recorded here.
+  Result, 2026-12-26. Build 1bf56575aa50 (before V5):
+  - Upgrade from M358 (83b215b18a61) with 19 leftovers it had made: all released within 78 s; every ID and IP kept on 3 nodes; one connection answered 80 of 80 requests.
+  - Node without `iptables` (cca-iso-worker-2): power cut, then agent and process kills: same IDs and IPs; nft rules equal the containers; a rule with a foreign comment and a foreign
+    table stayed. After `iptables` came back: same IPs, no nft rule left. Contract as root on real plugins 1.9.1 with and without `iptables`, and the main-thread test: pass.
+  - Reservation destroyed, and missing: own IP again. Taken by another holder: waits, reason names IP and holder, nothing created, runs once it is free. Planned agent stop: same IPs.
+  - Store unreachable for 9 s at the agent's start: nothing started, then the same IPs. Range changed to 10.71.187.0/24 and back: new IPs, warning with the five facts, kept at the next restart.
+  - containerd dead for 64 s across the due reading: nothing removed; same IDs and IPs 12 s after its return.
+  - Reports cleared without an agent restart after their causes were removed: a namespace, NAT rules, a destroyed reservation.
+  Final build dfa021f11445: agents replaced by a kill on 3 nodes, same IPs; 20 agent starts with all containers killed (10 on two nodes), 0 with another ID or IP, 0 with the main thread in a
+  container's namespace (1bf56575aa50: 32 more, 0 and 0); power cut: 8 instances with the same IDs and IPs; `deploy-run:same-id-after-agent-crash` with IPs: pass.
+  Plugin hanging for 3 instances: with ADD the 7 healthy ones ran after 65 s, with DEL the 5 healthy ones after 42 s, all with their IPs (1bf56575aa50: not in 68 s).
 - [ ] 4.4e Review round 2 (last), limited to R1 to R4, D12 and their interaction with ownership and cleanup. Then stop and report.
 - [ ] 4.5 The closing full Deploy Testbed run, started by the user. Verify: run ID and `full run` in its summary.

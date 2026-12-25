@@ -29,6 +29,9 @@ import (
 	"github.com/boyadzhievb/ccattler/types"
 )
 
+// subnetRetryFirstPause is the first pause before the node's subnet is read again.
+const subnetRetryFirstPause = 2 * time.Second
+
 // agentCommandConfig holds parsed flags for the "agent" command, which runs
 // the node agent against a shared state store.
 type agentCommandConfig struct {
@@ -205,12 +208,13 @@ func executeAgentCommand(parsedConfig agentCommandConfig) {
 			overlayNetworkCIDR = parsedConfig.clusterCIDR
 		}
 		vxlanReconciler = agent.NewVXLANReconciler(parsedConfig.nodeID, factStore, parsedConfig.advertiseAddress, overlayNetworkCIDR)
-		vxlanReconciler.EnsureSubnetPublished(ctx)
-		nodeSubnet := vxlanReconciler.AllocatedSubnet(ctx)
-		if nodeSubnet != "" {
-			containerNetworkCIDR = nodeSubnet
-			fmt.Printf("Agent %s: container bridge using node subnet %s\n", parsedConfig.nodeID, nodeSubnet)
+		// Never a guess: containers get this node's subnet or the agent waits (M360 D12).
+		nodeSubnet, subnetError := vxlanReconciler.AwaitSubnet(ctx, subnetRetryFirstPause)
+		if subnetError != nil {
+			return // stopped while waiting
 		}
+		containerNetworkCIDR = nodeSubnet
+		fmt.Printf("Agent %s: container bridge using node subnet %s\n", parsedConfig.nodeID, nodeSubnet)
 		fmt.Printf("Agent %s: VXLAN overlay networking enabled (CIDR: %s)\n", parsedConfig.nodeID, overlayNetworkCIDR)
 	}
 

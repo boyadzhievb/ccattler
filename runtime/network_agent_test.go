@@ -320,9 +320,13 @@ func TestStatefulNameSurvivesAgentCrash(t *testing.T) {
 	cluster.steps(t)
 	firstAddress, otherAddress := cluster.machine.Address("db-0"), cluster.machine.Address("db-1")
 	cluster.put(t, types.KeyObservedInstanceState("db-0"), string(types.InstanceStopped)) // what cca restart writes
-	cluster.until(t, "db-0 runs again", func() bool {
-		return cluster.running("db-0") && !slices.Equal(cluster.machine.Address("db-0"), firstAddress)
+	adds := cluster.machine.Adds("db-0")
+	cluster.until(t, "db-0 runs again in a new container", func() bool {
+		return cluster.machine.Adds("db-0") > adds && cluster.running("db-0")
 	})
+	if !slices.Equal(cluster.machine.Address("db-0"), firstAddress) {
+		t.Errorf("db-0 has %v, was %v", cluster.machine.Address("db-0"), firstAddress)
+	}
 	cluster.steps(t)
 	cluster.assertSameInstances(t, "db-0", "db-1")
 	if !slices.Equal(cluster.machine.Address("db-1"), otherAddress) {
@@ -433,7 +437,8 @@ func TestFailedReleaseIsRetriedAndDoesNotHoldTheStop(t *testing.T) {
 	cluster.machine.FailPlugin(instanceID, false)
 	cluster.until(t, "the network is released", func() bool {
 		cluster.machine.Advance(time.Minute)
-		return len(cluster.machine.Holds(instanceID)) == 0 && cluster.value(networkLeftoversKey) == ""
+		held := cluster.machine.Holds(instanceID)
+		return slices.Equal(held, []string{"reservation", "record"}) && cluster.value(networkLeftoversKey) == ""
 	})
 }
 

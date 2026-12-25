@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/boyadzhievb/ccattler/types"
 )
 
 // networkRecordSuffix ends a record's file name, after the instance ID.
@@ -24,6 +26,15 @@ type networkRecord struct {
 	Network       string    `json:"network"`        // Network is the CNI network's name.
 	NamespacePath string    `json:"namespace_path"` // NamespacePath is where its network namespace is.
 	Written       time.Time `json:"written"`        // Written is when the record was made.
+	recordedAddress
+}
+
+// recordedAddress is the address part of a record (D12).
+type recordedAddress struct {
+	Address         string `json:"address,omitempty"`          // Address is the instance's, kept while it is placed here.
+	AddressRange    string `json:"address_range,omitempty"`    // AddressRange is the node's range it came from.
+	PreviousAddress string `json:"previous_address,omitempty"` // PreviousAddress is the one a changed range ended.
+	ReaddressReason string `json:"readdress_reason,omitempty"` // ReaddressReason says why it ended.
 }
 
 // recordPath is the record file of the instance.
@@ -31,15 +42,56 @@ func (containerdRuntime *ContainerdRuntime) recordPath(instanceID string) string
 	return filepath.Join(containerdRuntime.host.recordDirectory, instanceID+networkRecordSuffix)
 }
 
-// writeNetworkRecord writes the instance's record durably: a synced file, renamed into place, in a directory
-// that only this user can write, itself synced.
-func (containerdRuntime *ContainerdRuntime) writeNetworkRecord(instanceID string) error {
+// damagedRecordError is a record that exists and cannot be understood: it is kept, never replaced.
+type damagedRecordError struct {
+	path string // path is the record's file.
+}
+
+// Error names the file.
+func (damaged *damagedRecordError) Error() string {
+	return "the network record " + damaged.path + " cannot be understood; it is kept"
+}
+
+// leftover describes the record for the report.
+func (damaged *damagedRecordError) leftover(instanceID string) types.NetworkLeftover {
+	return types.NetworkLeftover{Name: instanceID, Path: damaged.path, Reason: "the network record cannot be understood"}
+}
+
+// readRecord returns the instance's record; false only when there is no file. A file that cannot be read is an
+// error, one that is damaged or names something else a damagedRecordError.
+func (containerdRuntime *ContainerdRuntime) readRecord(instanceID string) (networkRecord, bool, error) {
+	var record networkRecord
+	path := containerdRuntime.recordPath(instanceID)
+	content, readError := os.ReadFile(path) // #nosec G304 — the record directory and a validated ID
+	if errors.Is(readError, fs.ErrNotExist) {
+		return record, false, nil
+	}
+	if readError != nil {
+		return record, false, fmt.Errorf("read the network record: %w", readError)
+	}
+	if json.Unmarshal(content, &record) != nil || record.InstanceID != instanceID ||
+		record.Network != containerdRuntime.networkName || !containerdRuntime.isNamespaceOf(record.NamespacePath, instanceID) {
+		return networkRecord{}, false, &damagedRecordError{path: path}
+	}
+	return record, true, nil
+}
+
+// writeNetworkRecord writes the instance's record durably, in a directory that only this user can write, itself
+// synced. Without an address it keeps what the record has.
+func (containerdRuntime *ContainerdRuntime) writeNetworkRecord(instanceID string, addressing recordedAddress) error {
 	directory := containerdRuntime.host.recordDirectory
 	if directoryError := prepareLockDirectory(directory); directoryError != nil {
 		return fmt.Errorf("network record: %w", directoryError)
 	}
+	earlier, valid, readError := containerdRuntime.readRecord(instanceID)
+	if readError != nil {
+		return readError
+	}
+	if valid && addressing.Address == "" {
+		addressing = earlier.recordedAddress
+	}
 	content, encodeError := json.Marshal(networkRecord{InstanceID: instanceID, Network: containerdRuntime.networkName,
-		NamespacePath: containerdRuntime.namespacePath(instanceID), Written: containerdRuntime.host.now().UTC()})
+		NamespacePath: containerdRuntime.namespacePath(instanceID), Written: containerdRuntime.host.now().UTC(), recordedAddress: addressing})
 	if encodeError != nil {
 		return fmt.Errorf("network record of %s: %w", instanceID, encodeError)
 	}
@@ -66,12 +118,28 @@ func writeFileDurably(path string, content []byte) error {
 		return renameError
 	}
 	// The parent too: the directory itself may be new.
-	return errors.Join(syncDirectory(filepath.Dir(path)), syncDirectory(filepath.Dir(filepath.Dir(path))))
+	return errors.Join(syncPath(filepath.Dir(path)), syncPath(filepath.Dir(filepath.Dir(path))))
 }
 
-// syncDirectory makes the directory's entries reach the disk.
-func syncDirectory(directory string) error {
-	handle, openError := os.Open(directory) // #nosec G304 — the record directory and its parent
+// createFileDurably creates the file with the content unless it exists, so that it has reached the disk.
+func createFileDurably(path string, content []byte) error {
+	if directoryError := os.MkdirAll(filepath.Dir(path), 0o750); directoryError != nil {
+		return directoryError
+	}
+	file, createError := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 — an address file
+	if errors.Is(createError, fs.ErrExist) {
+		return nil
+	}
+	if createError != nil {
+		return createError
+	}
+	_, writeError := file.Write(content)
+	return errors.Join(writeError, file.Sync(), file.Close(), syncPath(filepath.Dir(path)))
+}
+
+// syncPath makes a file, or a directory's entries, reach the disk.
+func syncPath(path string) error {
+	handle, openError := os.Open(path) // #nosec G304 — the record and reservation directories and files
 	if openError != nil {
 		return openError
 	}

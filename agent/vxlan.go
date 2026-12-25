@@ -5,13 +5,16 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"net"
 	"os/exec"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/boyadzhievb/ccattler/backoff"
 	"github.com/boyadzhievb/ccattler/logging"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
@@ -33,6 +36,9 @@ const vxlanBridgeMTU = 1450
 // maxSubnetAllocationAttempts limits the number of CAS retries when allocating
 // a new subnet to avoid infinite loops under high contention.
 const maxSubnetAllocationAttempts = 10
+
+// subnetRetryMaxDelay is the longest pause between two attempts to learn this node's subnet.
+const subnetRetryMaxDelay = 30 * time.Second
 
 // subnetAllocationRangeStart is the first third-octet value available for
 // per-node subnet allocation within the cluster CIDR.
@@ -114,17 +120,6 @@ func (vxlanReconciler *VXLANReconciler) Reconcile(ctx context.Context) {
 	vxlanReconciler.removeStaleRoutes(ctx, peerNodes)
 }
 
-// AllocatedSubnet returns this node's /24 subnet CIDR from the fact store.
-// Returns an empty string if no subnet has been allocated yet.
-func (vxlanReconciler *VXLANReconciler) AllocatedSubnet(ctx context.Context) string {
-	subnetKey := types.KeyNetworkNodeSubnet(vxlanReconciler.nodeID)
-	subnetFact, getError := vxlanReconciler.factStore.Get(ctx, subnetKey)
-	if getError != nil || len(subnetFact.Value) == 0 {
-		return ""
-	}
-	return string(subnetFact.Value)
-}
-
 // Cleanup removes the VXLAN interface from the host. Called during agent
 // shutdown to clean up network resources.
 func (vxlanReconciler *VXLANReconciler) Cleanup(ctx context.Context) {
@@ -138,27 +133,53 @@ func (vxlanReconciler *VXLANReconciler) Cleanup(ctx context.Context) {
 	vxlanReconciler.initialized = false
 }
 
-// EnsureSubnetPublished allocates a /24 subnet for this node within the cluster
-// CIDR and writes it to the fact store. Uses a CAS transaction to avoid races
-// when multiple agents start simultaneously.
-func (vxlanReconciler *VXLANReconciler) EnsureSubnetPublished(ctx context.Context) {
-	subnetKey := types.KeyNetworkNodeSubnet(vxlanReconciler.nodeID)
-	existingSubnet, getError := vxlanReconciler.factStore.Get(ctx, subnetKey)
-	if getError == nil && len(existingSubnet.Value) > 0 {
-		logging.Default().Info("vxlan: subnet already published",
-			"node", vxlanReconciler.nodeID, "subnet", string(existingSubnet.Value))
-		return
+// EnsureSubnetPublished returns this node's subnet, allocating and publishing one only when the store says that
+// there is none. An error means the range is unknown: nothing may be decided from it (M360 D12).
+func (vxlanReconciler *VXLANReconciler) EnsureSubnetPublished(ctx context.Context) (string, error) {
+	subnet, readError := vxlanReconciler.allocateNextFreeSubnet(ctx)
+	if readError != nil {
+		return "", readError
 	}
-
-	allocatedSubnet, allocateError := vxlanReconciler.allocateNextFreeSubnet(ctx)
-	if allocateError != nil {
-		logging.Default().Error("vxlan: failed to allocate subnet",
-			"node", vxlanReconciler.nodeID, "error", allocateError.Error())
-		return
-	}
-
 	logging.Default().Info("vxlan: subnet published",
-		"node", vxlanReconciler.nodeID, "subnet", allocatedSubnet)
+		"node", vxlanReconciler.nodeID, "subnet", subnet)
+	return subnet, nil
+}
+
+// AwaitSubnet tries until this node's subnet is known, with growing pauses; only the context ends the wait.
+func (vxlanReconciler *VXLANReconciler) AwaitSubnet(ctx context.Context, firstPause time.Duration) (string, error) {
+	for attempt := 1; ; attempt++ {
+		subnet, readError := vxlanReconciler.EnsureSubnetPublished(ctx)
+		if readError == nil {
+			return subnet, nil
+		}
+		pause := backoff.Delay(firstPause, subnetRetryMaxDelay, attempt)
+		logging.Default().Warn("vxlan: waiting until this node's subnet is known; no container is started or stopped",
+			"node", vxlanReconciler.nodeID, "error", readError.Error(), "retry_in", pause.String())
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(pause):
+		}
+	}
+}
+
+// publishedSubnet reads this node's subnet: "" with the revision to replace when there is none. Every other
+// failure to read it, and a value that is no subnet, is an error.
+func (vxlanReconciler *VXLANReconciler) publishedSubnet(ctx context.Context) (string, int64, error) {
+	subnetFact, getError := vxlanReconciler.factStore.Get(ctx, types.KeyNetworkNodeSubnet(vxlanReconciler.nodeID))
+	if errors.Is(getError, store.ErrKeyNotFound) {
+		return "", 0, nil
+	}
+	if getError != nil {
+		return "", 0, fmt.Errorf("read this node's subnet: %w", getError)
+	}
+	if len(subnetFact.Value) == 0 {
+		return "", subnetFact.Revision, nil
+	}
+	if _, _, parseError := net.ParseCIDR(string(subnetFact.Value)); parseError != nil {
+		return "", 0, fmt.Errorf("this node's subnet cannot be read: %w", parseError)
+	}
+	return string(subnetFact.Value), subnetFact.Revision, nil
 }
 
 // peerNodeInfo holds the address and subnet of a remote node for VXLAN routing.
@@ -437,16 +458,18 @@ func (vxlanReconciler *VXLANReconciler) removeStaleRoutes(ctx context.Context, a
 	}
 }
 
-// allocateNextFreeSubnet scans existing subnet allocations and claims the next
-// available third octet using a CAS transaction to prevent races between
-// concurrent agents.
+// allocateNextFreeSubnet returns the published subnet of this node, or claims the next free third octet with a
+// CAS transaction. A lost race never replaces a range this node has: it is read again.
 func (vxlanReconciler *VXLANReconciler) allocateNextFreeSubnet(ctx context.Context) (string, error) {
-	clusterBaseFirst, clusterBaseSecond, parseError := parseClusterCIDRBaseOctets(vxlanReconciler.clusterCIDR)
-	if parseError != nil {
-		return "", parseError
-	}
-
 	for attempt := 0; attempt < maxSubnetAllocationAttempts; attempt++ {
+		published, revision, readError := vxlanReconciler.publishedSubnet(ctx)
+		if readError != nil || published != "" {
+			return published, readError
+		}
+		clusterBaseFirst, clusterBaseSecond, parseError := parseClusterCIDRBaseOctets(vxlanReconciler.clusterCIDR)
+		if parseError != nil {
+			return "", parseError
+		}
 		scanResult, scanError := vxlanReconciler.factStore.ScanWithRevision(ctx, types.ScanNetworkNodeSubnets)
 		if scanError != nil {
 			return "", fmt.Errorf("scanning existing subnets: %w", scanError)
@@ -462,7 +485,7 @@ func (vxlanReconciler *VXLANReconciler) allocateNextFreeSubnet(ctx context.Conte
 		subnetKey := types.KeyNetworkNodeSubnet(vxlanReconciler.nodeID)
 
 		committed, txnError := vxlanReconciler.factStore.Transaction(ctx,
-			[]store.Compare{{Key: subnetKey, Revision: 0}},
+			[]store.Compare{{Key: subnetKey, Revision: revision}},
 			[]store.Op{{Type: store.OpPut, Key: subnetKey, Value: []byte(subnetCIDR)}},
 			nil,
 		)
@@ -471,13 +494,6 @@ func (vxlanReconciler *VXLANReconciler) allocateNextFreeSubnet(ctx context.Conte
 		}
 		if committed {
 			return subnetCIDR, nil
-		}
-
-		// Another agent claimed this node's key first — re-read to see if
-		// our own key was written (concurrent agent for the same nodeID).
-		existingFact, getError := vxlanReconciler.factStore.Get(ctx, subnetKey)
-		if getError == nil && len(existingFact.Value) > 0 {
-			return string(existingFact.Value), nil
 		}
 	}
 

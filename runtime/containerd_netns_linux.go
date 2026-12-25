@@ -35,23 +35,7 @@ func createNetworkNamespace(netnsPath string) error {
 	_ = netnsFile.Close()
 
 	errChan := make(chan error, 1)
-	go func() {
-		// LockOSThread without UnlockOSThread — the thread has been moved into
-		// a new network namespace and must be terminated, not returned to the pool.
-		goruntime.LockOSThread()
-
-		if unshareError := unix.Unshare(unix.CLONE_NEWNET); unshareError != nil {
-			errChan <- fmt.Errorf("unshare CLONE_NEWNET: %w", unshareError)
-			return
-		}
-
-		threadNetnsPath := fmt.Sprintf("/proc/%d/task/%d/ns/net", os.Getpid(), unix.Gettid())
-		if mountError := unix.Mount(threadNetnsPath, netnsPath, "", unix.MS_BIND, ""); mountError != nil {
-			errChan <- fmt.Errorf("bind mount netns: %w", mountError)
-			return
-		}
-		errChan <- nil
-	}()
+	go createOnLockedThread(netnsPath, errChan)
 
 	if bindError := <-errChan; bindError != nil {
 		_ = os.Remove(netnsPath)
@@ -60,11 +44,41 @@ func createNetworkNamespace(netnsPath string) error {
 	return nil
 }
 
+// createOnLockedThread creates the namespace on the thread it locks, never on the main thread: that thread
+// cannot end, and /proc shows its namespace as the agent's. On it, the work goes to another goroutine (D13).
+func createOnLockedThread(netnsPath string, result chan<- error) {
+	goruntime.LockOSThread()
+	if unix.Gettid() == os.Getpid() {
+		started := make(chan struct{})
+		go func() {
+			close(started)
+			createOnLockedThread(netnsPath, result)
+		}()
+		<-started // the other goroutine runs on another thread: this one is held here
+		goruntime.UnlockOSThread()
+		return
+	}
+	result <- unshareAndMount(netnsPath)
+}
+
+// unshareAndMount moves the calling goroutine's thread into a new namespace and mounts it at netnsPath. The
+// caller's goroutine has locked it and must end: the thread is never reused and ends with it.
+func unshareAndMount(netnsPath string) error {
+	if unshareError := unix.Unshare(unix.CLONE_NEWNET); unshareError != nil {
+		return fmt.Errorf("unshare CLONE_NEWNET: %w", unshareError)
+	}
+	threadNetnsPath := fmt.Sprintf("/proc/%d/task/%d/ns/net", os.Getpid(), unix.Gettid())
+	if mountError := unix.Mount(threadNetnsPath, netnsPath, "", unix.MS_BIND, ""); mountError != nil {
+		return fmt.Errorf("bind mount netns: %w", mountError)
+	}
+	return nil
+}
+
 // deleteNetworkNamespace unmounts and removes a named network namespace. One that is not mounted or does not
 // exist is no error.
 func deleteNetworkNamespace(netnsPath string) error {
 	unmountError := unix.Unmount(netnsPath, unix.MNT_DETACH)
-	if removeError := os.Remove(netnsPath); removeError != nil && !errors.Is(removeError, fs.ErrNotExist) {
+	if removeError := os.Remove(netnsPath); removeError != nil && !errors.Is(removeError, fs.ErrNotExist) { //nolint:gosec // built from a validated ID
 		return fmt.Errorf("remove netns %s: %w (unmount: %v)", netnsPath, removeError, unmountError)
 	}
 	return nil
@@ -73,7 +87,7 @@ func deleteNetworkNamespace(netnsPath string) error {
 // namespaceHasProcess reports whether a process lives in the network namespace at netnsPath. A process that
 // cannot be read, other than one that has ended, is an error: the answer is unknown (M360 D4).
 func namespaceHasProcess(netnsPath string) (bool, error) {
-	wanted, wantedError := os.Stat(netnsPath)
+	wanted, wantedError := os.Stat(netnsPath) //nolint:gosec // built from a validated ID
 	if wantedError != nil {
 		return false, fmt.Errorf("read namespace %s: %w", netnsPath, wantedError)
 	}

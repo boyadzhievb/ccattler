@@ -8,7 +8,11 @@ package runtime
 import (
 	"context"
 	"crypto/sha512"
+	"errors"
 	"fmt"
+	"maps"
+	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -75,31 +79,54 @@ func argumentAfter(arguments []string, option string) string {
 	return ""
 }
 
-// readNATTable returns the nat table as rule arguments.
+// readNATTable returns the nat table as rule arguments; an answer that is none is an error.
 func (containerdRuntime *ContainerdRuntime) readNATTable(ctx context.Context) ([][]string, error) {
-	output, listError := containerdRuntime.host.runNAT(ctx, "-S")
+	output, listError := containerdRuntime.host.runFirewall(ctx, iptablesTool, "-S")
 	if listError != nil {
 		return nil, fmt.Errorf("read the NAT rules: %w", listError)
 	}
 	var lines [][]string
 	for _, line := range strings.Split(output, "\n") {
-		if arguments := splitRuleArguments(line); len(arguments) > 1 {
-			lines = append(lines, arguments)
+		arguments := splitRuleArguments(line)
+		if len(arguments) == 0 {
+			continue
 		}
+		if len(arguments) < 2 || (arguments[0] != "-P" && arguments[0] != "-N" && arguments[0] != "-A") {
+			return nil, fmt.Errorf("read the NAT rules: unreadable line %q", line)
+		}
+		lines = append(lines, arguments)
 	}
 	return lines, nil
 }
 
-// natEntries are the instance's own entries of the nat table.
-type natEntries struct {
-	rules [][]string // rules are its POSTROUTING rules, without "-A".
-	chain string     // chain is its chain, "" when there is none.
+// readFirewalls reads the rules of both tools. A tool that is not installed has no rules; when neither is, or
+// one cannot be read, what the machine holds is unknown.
+func (containerdRuntime *ContainerdRuntime) readFirewalls(ctx context.Context) ([][]string, []nftRule, error) {
+	lines, tableError := containerdRuntime.readNATTable(ctx)
+	if tableError != nil && !errors.Is(tableError, exec.ErrNotFound) {
+		return nil, nil, tableError
+	}
+	rules, chainError := containerdRuntime.readNftRules(ctx)
+	if chainError != nil && (!errors.Is(chainError, exec.ErrNotFound) || tableError != nil) {
+		return nil, nil, errors.Join(tableError, chainError)
+	}
+	return lines, rules, nil
 }
 
-// readOwnNATEntries returns the rules whose comment names the network and ID and that jump to the chain
-// computed from both, and that chain.
+// natEntries are the instance's own firewall entries.
+type natEntries struct {
+	rules   [][]string // rules are its POSTROUTING rules, without "-A".
+	chain   string     // chain is its chain, "" when there is none.
+	handles []int      // handles are its nftables rules.
+}
+
+// count is how many rules there are.
+func (own natEntries) count() int { return len(own.rules) + len(own.handles) }
+
+// readOwnNATEntries returns the iptables rules whose comment names the network and ID and that jump to the chain
+// computed from both, that chain, and the nftables rules with the plugin's whole comment.
 func (containerdRuntime *ContainerdRuntime) readOwnNATEntries(ctx context.Context, instanceID string) (natEntries, error) {
-	lines, readError := containerdRuntime.readNATTable(ctx)
+	lines, nftRules, readError := containerdRuntime.readFirewalls(ctx)
 	if readError != nil {
 		return natEntries{}, readError
 	}
@@ -113,6 +140,11 @@ func (containerdRuntime *ContainerdRuntime) readOwnNATEntries(ctx context.Contex
 		case line[0] == "-A" && line[1] == natSourceChain && argumentAfter(line, "--comment") == comment &&
 			argumentAfter(line, "-j") == chain:
 			own.rules = append(own.rules, line[1:])
+		}
+	}
+	for _, rule := range nftRules {
+		if rule.comment == nftComment(containerdRuntime.networkName, instanceID) {
+			own.handles = append(own.handles, rule.handle)
 		}
 	}
 	return own, nil
@@ -132,26 +164,38 @@ func (containerdRuntime *ContainerdRuntime) removeSurvivingNATRules(ctx context.
 		commands = append(commands, []string{"-F", own.chain}, []string{"-X", own.chain})
 	}
 	for _, command := range commands {
-		if _, runError := containerdRuntime.host.runNAT(ctx, command...); runError != nil {
+		if _, runError := containerdRuntime.host.runFirewall(ctx, iptablesTool, command...); runError != nil {
+			return runError
+		}
+	}
+	for _, handle := range own.handles {
+		if runError := containerdRuntime.deleteNftRule(ctx, handle); runError != nil {
 			return runError
 		}
 	}
 	return nil
 }
 
-// natRuleHolders returns the IDs that POSTROUTING rules of CCattler's network name, in table order.
+// natRuleHolders returns the IDs that masquerade rules of CCattler's network name, in either tool.
 func (containerdRuntime *ContainerdRuntime) natRuleHolders(ctx context.Context) ([]string, error) {
-	lines, readError := containerdRuntime.readNATTable(ctx)
+	lines, nftRules, readError := containerdRuntime.readFirewalls(ctx)
 	if readError != nil {
 		return nil, readError
 	}
 	commentStart := fmt.Sprintf("name: %q id: ", containerdRuntime.networkName)
-	var holders []string
+	holders := make(map[string]bool)
 	for _, line := range lines {
 		quotedID, ofNetwork := strings.CutPrefix(argumentAfter(line, "--comment"), commentStart)
-		if instanceID, unquoteError := strconv.Unquote(quotedID); ofNetwork && unquoteError == nil && line[1] == natSourceChain {
-			holders = append(holders, instanceID)
+		if instanceID, unquoteError := strconv.Unquote(quotedID); ofNetwork && unquoteError == nil && line[1] == natSourceChain &&
+			argumentAfter(line, "-j") == natChainName(containerdRuntime.networkName, instanceID) {
+			holders[instanceID] = true
 		}
 	}
-	return holders, nil
+	for _, rule := range nftRules {
+		_, instanceID, named := strings.Cut(rule.comment, ", id: ")
+		if named && rule.comment == nftComment(containerdRuntime.networkName, instanceID) {
+			holders[instanceID] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(holders)), nil
 }

@@ -27,6 +27,15 @@ const (
 	cniAttachmentDirectory = "/var/lib/cni/results"
 )
 
+// firewallTool is a program that holds the masquerade rules.
+type firewallTool string
+
+// The two tools the CNI plugins write rules with (D10).
+const (
+	iptablesTool firewallTool = "iptables" // iptablesTool holds rules in the nat table.
+	nftablesTool firewallTool = "nft"      // nftablesTool holds them in the plugins' own table.
+)
+
 // networkHost is the machine a container's network lives on.
 type networkHost struct {
 	recordDirectory      string // recordDirectory holds CCattler's network records.
@@ -35,11 +44,12 @@ type networkHost struct {
 	attachmentDirectory  string // attachmentDirectory holds the CNI library's stored attachments.
 	namespaceDirectory   string // namespaceDirectory holds the named network namespaces.
 
-	createNamespace     func(path string) error                                   // createNamespace creates a namespace at path.
-	removeNamespace     func(path string) error                                   // removeNamespace unmounts and removes it.
-	namespaceHasProcess func(path string) (bool, error)                           // namespaceHasProcess asks the kernel who lives in it.
-	runNAT              func(ctx context.Context, args ...string) (string, error) // runNAT runs iptables on the nat table.
-	now                 func() time.Time                                          // now is the clock.
+	createNamespace     func(path string) error         // createNamespace creates a namespace at path.
+	removeNamespace     func(path string) error         // removeNamespace unmounts and removes it.
+	namespaceHasProcess func(path string) (bool, error) // namespaceHasProcess asks the kernel who lives in it.
+	// runFirewall runs a firewall tool, iptables on the nat table. A tool that is not installed is exec.ErrNotFound.
+	runFirewall func(ctx context.Context, tool firewallTool, args ...string) (string, error)
+	now         func() time.Time // now is the clock.
 }
 
 // newMachineNetworkHost returns the machine this process runs on.
@@ -53,19 +63,22 @@ func newMachineNetworkHost() networkHost {
 		createNamespace:      createNetworkNamespace,
 		removeNamespace:      deleteNetworkNamespace,
 		namespaceHasProcess:  namespaceHasProcess,
-		runNAT:               runNATCommand,
+		runFirewall:          runFirewallTool,
 		now:                  time.Now,
 	}
 }
 
-// runNATCommand runs "iptables -w -t nat" with the arguments, as the CNI plugins do.
-func runNATCommand(ctx context.Context, args ...string) (string, error) {
-	command := exec.CommandContext(ctx, "iptables", append([]string{"-w", "-t", "nat"}, args...)...) //nolint:gosec // fixed table; rule fields come from validated IDs
+// runFirewallTool runs the tool with the arguments, iptables as "iptables -w -t nat" as the CNI plugins do.
+func runFirewallTool(ctx context.Context, tool firewallTool, args ...string) (string, error) {
+	if tool == iptablesTool {
+		args = append([]string{"-w", "-t", "nat"}, args...)
+	}
+	command := exec.CommandContext(ctx, string(tool), args...) //nolint:gosec // two fixed programs; rule fields come from validated IDs
 	var errorOutput strings.Builder
 	command.Stderr = &errorOutput
 	output, runError := command.Output()
 	if runError != nil {
-		return "", fmt.Errorf("iptables %s: %w: %s", strings.Join(args, " "), runError, strings.TrimSpace(errorOutput.String()))
+		return "", fmt.Errorf("%s %s: %w: %s", tool, strings.Join(args, " "), runError, strings.TrimSpace(errorOutput.String()))
 	}
 	return string(output), nil
 }

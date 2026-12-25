@@ -156,7 +156,7 @@ cca watch derived/scheduler/unplaced/
 
 ### `pending`: "the network is not released"
 
-A network namespace, address reservation or NAT rules of an earlier container still exist under the instance's ID, for example after the agent or the machine crashed. CCattler releases them before it starts the container. It keeps them, and the instance waits, when it cannot do that safely. The reason says which case it is:
+A network namespace, interface or NAT rules of an earlier container still exist under the instance's ID, for example after the agent or the machine crashed, or the instance's address cannot be given to it again. CCattler releases what is left before it starts the container. It keeps it, and the instance waits, when it cannot do that safely. The reason says which case it is:
 
 | Reason contains | Meaning | What to do |
 |---|---|---|
@@ -165,9 +165,22 @@ A network namespace, address reservation or NAT rules of an earlier container st
 | `a process still lives in` | a process is in the network namespace | find it with `sudo ip netns pids cca-<id>` and end it |
 | `no record shows that CCattler created` | nothing proves that CCattler made the resource; it is never removed automatically | check the named path; if it is junk, remove it yourself |
 | `network not released: left` | the network plugin's delete left something behind | read the agent's log; the release is retried with growing pauses, at most 5 minutes |
-| `failing network releases have used the time of this cycle` | other releases are failing and took this cycle's time for them | nothing for this instance; look at the other entries under "Network leftovers" |
+| `the instance's address ... cannot be reclaimed` | another ID holds the address, several addresses claim to be the instance's, or the allocator refuses it | the reason names address and holder; free the address (remove the holder's instance or its stale file in `/var/lib/cni/networks/cca-net/`); no other address is given |
+| `no new address can be reserved` | the node's address range changed and the new one gives no address | make room in the new range; the start is retried by itself |
+| `the node's address range is unknown` | the agent's range cannot be read | check `--cluster-cidr` and the node's published subnet |
+| `an earlier creation of its network namespace has not ended` | creating the namespace hangs; only this instance waits | check the agent's log and the kernel log; restarting the agent ends the operation |
+| `it is tried again after others` | this instance failed before, and instances that have not failed come first | the reason before it says what failed |
+| `failing network releases and allocations have used the time of this cycle` | others are failing and took this cycle's time | nothing for this instance; look at the other waiting instances and "Network leftovers" |
+| `cannot be understood; it is kept` | the instance's network record is damaged; it is never overwritten | check the named file; remove it only if the instance may get a new address |
+| `read the network record` or `read the address reservation` | a file cannot be read, so nothing is decided | fix the disk or the file's permissions; the start is retried |
 
-`cca describe node <node>` lists under "Network leftovers" what the node could not release and what it keeps without proof of ownership (at most 10 entries, with the two totals). The agent looks for leftovers of earlier agent processes once after it starts, with two readings at least one minute apart, and removes at most five per cycle.
+`cca describe node <node>` lists under "Network leftovers" what the node could not release and what it keeps without proof of ownership (at most 10 entries, with the two totals). The agent looks for leftovers once a minute; what two readings in a row show is removed, at most five per cycle.
+
+### Instance addresses
+
+An instance keeps its IP address while it is placed on a node: across container restarts, agent restarts and reboots. Its address is released when it is no longer placed there. It changes only when the node's address range changes (for example a redeploy with another `--cluster-cidr`): the agent then logs `the instance has a new address` with the instance, node, previous and new address and the reason.
+
+While an agent in VXLAN mode cannot read its node's subnet it logs `waiting until this node's subnet is known` and starts and stops no container. It retries by itself.
 
 ### Stuck in `pulling`
 

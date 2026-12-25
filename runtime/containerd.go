@@ -92,8 +92,13 @@ type ContainerdRuntime struct {
 	creator            containerCreator         // creator creates containers; the runtime itself in production.
 	releaseTimeout     time.Duration            // releaseTimeout bounds the release of one container's network.
 	logDirectory       string                   // logDirectory holds the instances' logs and config files.
+	nodeName           string                   // nodeName names the node in warnings, "" without one.
 	releaseBudget      time.Duration            // releaseBudget is the time failing releases may take per cycle (M360).
-	sweeper            networkSweeper           // sweeper releases leftover networks and retries failures (M360).
+	allocationTimeout  time.Duration            // allocationTimeout bounds one address allocation and its lock (M360).
+	namespaceTimeout   time.Duration            // namespaceTimeout bounds the wait for a network namespace (M360).
+	// creations are the namespace creations that have not ended, by instance ID; guarded by mutex.
+	creations map[string]*namespaceCreation
+	sweeper   networkSweeper // sweeper releases leftover networks and retries failures (M360).
 }
 
 // NewContainerdRuntime creates a ContainerdRuntime connected to the containerd
@@ -112,6 +117,8 @@ func NewContainerdRuntime(socketPath string) (*ContainerdRuntime, error) {
 		host:               newMachineNetworkHost(),
 		releaseTimeout:     networkReleaseTimeout,
 		releaseBudget:      networkSweepCycleBudget,
+		allocationTimeout:  networkAllocationTimeout,
+		namespaceTimeout:   networkNamespaceTimeout,
 		logDirectory:       ContainerdLogBaseDir,
 		client:             containerdClient,
 		containerStore:     containerdClient,
@@ -129,6 +136,11 @@ func NewContainerdRuntime(socketPath string) (*ContainerdRuntime, error) {
 // containerdContext returns a context with the CCattler namespace set.
 func (containerdRuntime *ContainerdRuntime) containerdContext(parent context.Context) context.Context {
 	return namespaces.WithNamespace(parent, containerdNamespace)
+}
+
+// SetNodeName names the node the runtime works for.
+func (containerdRuntime *ContainerdRuntime) SetNodeName(nodeName string) {
+	containerdRuntime.nodeName = nodeName
 }
 
 // SetNetwork configures the CNI network name and subnet for container IP

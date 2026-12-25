@@ -17,12 +17,17 @@ import (
 )
 
 // sweepNetworkLeftovers releases a few leftover networks and publishes what is left.
-func (nodeAgent *Agent) sweepNetworkLeftovers(ctx context.Context) {
+func (nodeAgent *Agent) sweepNetworkLeftovers(ctx context.Context, incarnations map[string]instanceIncarnation) {
 	sweeper, sweeps := nodeAgent.runtime.(runtime.NetworkSweeper)
 	if !sweeps {
 		return
 	}
-	leftovers, known := sweeper.SweepNetworkLeftovers(ctx)
+	// The incarnations were read for every placement of this node, so they name all placed instances.
+	placedInstances := make(map[string]bool, len(incarnations))
+	for instanceID := range incarnations {
+		placedInstances[instanceID] = true
+	}
+	leftovers, known := sweeper.SweepNetworkLeftovers(ctx, placedInstances)
 	if known {
 		nodeAgent.publishNetworkLeftovers(ctx, leftovers)
 	}

@@ -380,27 +380,24 @@ VXLANReconciler.Reconcile(ctx)                                 [called every 1s 
         └── executeIPNeighDelete(ctx, subnetBaseAddress)       :601
 ```
 
-### VXLANReconciler.EnsureSubnetPublished :131
+### VXLANReconciler.EnsureSubnetPublished (agent/vxlan.go)
 ```
-VXLANReconciler.EnsureSubnetPublished(ctx)
-├── factStore.Get(ctx, KeyNetworkNodeSubnet(nodeID))
-│   └── IF exists: done
-└── allocateNextFreeSubnet(ctx)                                :367
-    ├── parseClusterCIDRBaseOctets(clusterCIDR)                :414
+executeAgentCommand → AwaitSubnet(ctx, pause)                 retries until known; only ctx ends it
+Agent.Run           → EnsureSubnetPublished(ctx)              error → logged
+EnsureSubnetPublished → allocateNextFreeSubnet(ctx)
     └── RETRY up to 10 times:
+        ├── publishedSubnet → Get(KeyNetworkNodeSubnet)       value → done; other error or unparsable → error
+        ├── parseClusterCIDRBaseOctets(clusterCIDR)
         ├── factStore.ScanWithRevision(ctx, ScanNetworkNodeSubnets)
-        ├── collectOccupiedThirdOctets(facts)                  :432
-        ├── findNextFreeThirdOctetForNode(occupied, nodeID)    :452
-        │   └── hashNodeIDToOctetOffset(nodeID, range)         :467
-        │       └── FNV32a(nodeID) mod range → deterministic start
-        └── factStore.Transaction(CAS: revision=0)
+        ├── collectOccupiedThirdOctets, findNextFreeThirdOctetForNode
+        └── factStore.Transaction(CAS: revision 0, or of the empty value)
             └── PUT network/node/{nodeID}/subnet = "{cidr}"
 ```
 
 ### Container bridge cca0 (runtime/containerd.go, runtime/cni_bridge.go, M222)
 ```
 ContainerdRuntime.ensureCNIInitialized()                       [once, before the first container start]
-├── ensureBridgeAddressMatchesSubnet("cca0", networkCIDR)      [networkCIDR = node subnet from AllocatedSubnet]
+├── ensureBridgeAddressMatchesSubnet("cca0", networkCIDR)      [networkCIDR = node subnet from AwaitSubnet]
 │   ├── net.InterfaceByName("cca0")                            [missing → nothing to do, CNI creates it]
 │   ├── staleBridgeAddresses(addresses, networkCIDR)           [every IPv4 address except firstHostAddress/prefix]
 │   └── FOR EACH stale: deleteBridgeAddress → ip addr del {addr} dev cca0
@@ -414,40 +411,54 @@ cca0 holds only the gateway of the node subnet; VIPs are on `cca-vip0`. A redepl
 ContainerdRuntime.Start(spec)                                  containerd_start.go
 ├── [tracked] removeExitedContainer → Stop
 ├── creator.findImage, prepareRunLog
-├── prepareNetwork → ensureCNIInitialized, releaseNetwork      error → StartError{PreviousNetworkNotReleased}
+├── prepareNetwork → ensureCNIInitialized, releaseNetwork,     error → StartError{PreviousNetworkNotReleased}
+│       allocationBlocked → readRecord, addressConflict, sweeper.admitAllocation (network_schedule.go)
 ├── createWithNamespace   [lockNetwork shared]
 │   ├── writeNetworkRecord → writeFileDurably                  network_record.go
-│   ├── host.createNamespace(namespacePath(id))
+│   ├── createNamespaceWithin → runNamespaceCreation → host.createNamespace     network_namespace.go
+│   │       (createNetworkNamespace → createOnLockedThread → unshareAndMount)
 │   └── creator.createContainer                                failure → releaseNetworkOrLog
-├── connectAndRun → cniNetwork.Setup, NewTask, task.Start      failure → container.Delete, releaseNetworkOrLog
+├── attachNetwork → setUpNetwork, then runTask                 failure → container.Delete, releaseNetworkOrLog,
+│                                                              sweeper.charge
 └── trackStarted
 
-releaseNetwork(id)                                             network_release.go
-├── readNetworkResources                                       network_resources.go: namespaces, records,
-│                                                              attachments, reservations; nothing of id → done
-├── sweeper.deferral(id)                                       failed removal in its pause → stored reason;
-│                                                              budget used up → queued, errNetworkBudgetSpent
-├── releaseUnderLock   [lockNetwork exclusive, network_lock.go]
-│   ├── readNetworkResources, owned()                          else unprovenNetworkError
-│   ├── proveAbsence → readEveryContainer → ContainerMounts; host.namespaceHasProcess
-│   ├── writeNetworkRecord (when only the attachment proves it)
-│   └── removeResources → deleteThroughPlugin → cniNetwork.Remove, host.removeNamespace,
-│       removeSurvivingNATRules (network_nat.go), confirmReleased → removes attachment, record
+setUpNetwork(id, netns) → sweeper.noteAllocation               network_address.go
+allocateAddress   [lockAddresses]
+├── restoreReservations → createFileDurably / writeFileDurably
+├── readRecord
+├── address in range  → reclaimAddress → cniNetwork.Setup(IgnoreUnknown, IP)
+├── address outside   → readdress → cniNetwork.Setup, warning
+├── no address        → cniNetwork.Setup
+└── rememberAddress → writeNetworkRecord, syncPath
+
+releaseNetwork(id) → releaseExtentOf(id, releaseNetworkOnly)   network_release.go
+├── creationPending
+├── readNetworkResources → attributeDestroyed                  network_resources.go; nothing of id → done
+├── [network extent] settled → keptOnly, readOwnNATEntries     nothing to do
+├── sweeper.admitRelease(id), network_schedule.go
+├── releaseUnderLock   [lockNetwork exclusive, lockAddresses]
+│   ├── proveAbsence → readEveryContainer → ContainerMounts, holderNames; host.namespaceHasProcess
+│   ├── owned()                                                else unprovenNetworkError
+│   ├── keepProof → writeNetworkRecord (takes over an earlier version's address)
+│   └── removeResources → deleteThroughPlugin, host.removeNamespace, removeSurvivingNATRules
+│       (network_nat.go: readFirewalls → readNATTable, readNftRules; deleteNftRule, network_nft.go),
+│       restoreReservations (network extent), confirmReleased
 ├── sweeper.charge(time of a failed release)
-└── sweeper.note(id, outcome)                                  network_sweep.go; failedRemovalError marks a removal
+└── sweeper.note(id, outcome)                                  network_sweep.go
 
 Stop → stopInstance → releaseNetworkOrLog                      after the removal is confirmed
 
 agent.executeReconciliationCycle
-└── sweepNetworkLeftovers                                      agent/network_leftovers.go
-    ├── NetworkSweeper.SweepNetworkLeftovers                   network_sweep.go
-    │   ├── advanceSweepReadings → readStaleNetworks           two readings >= 1 min apart
-    │   │   └── readNetworkResources, readEveryContainer, readOtherNetworks, unrecordedRules
-    │   └── due (max 5) → releaseNetwork; endCycle (budget refilled); report
+└── sweepNetworkLeftovers(incarnations)                        agent/network_leftovers.go
+    ├── NetworkSweeper.SweepNetworkLeftovers(placed)           network_sweep.go
+    │   ├── advanceSweepReadings → readStaleNetworks           every minute; two in a row release
+    │   │   └── readNetworkResources, readExistingHolders, readOtherNetworks, natRuleHolders, unrecordedRules
+    │   └── due (max 5) → releaseExtentOf (full when not placed); endCycle; report
     └── publishNetworkLeftovers                                PUT / DELETE observed/node/{node}/network_leftovers
+agent.New → NodeNamed.SetNodeName
 api buildNodeDescribe → readNodeNetworkLeftovers → cca describe node (printNodeNetworkLeftovers)
 ```
-Files: record `/var/lib/ccattler/network/{id}.json`, lock `/run/ccattler/container-network.lock`, read only: `/var/lib/cni/networks/{network}/{IP}`, `/var/lib/cni/results/cca-net-{id}-eth0`, `/var/run/netns/cca-{id}`.
+Files: record `/var/lib/ccattler/network/{id}.json`, locks `/run/ccattler/container-network.lock` and `container-address.lock`, reservations `/var/lib/cni/networks/{network}/{IP}`, `/var/lib/cni/results/cca-net-{id}-eth0`, `/var/run/netns/cca-{id}`.
 
 ### Store keys (VXLAN)
 
@@ -902,7 +913,7 @@ it connected to. The `bpf_skb_ct_lookup` direction check enforces this.
 | `answersDNSQuery` | `readDNSPacket` |
 | `StoreBackedResolver.ResolveEndpoints` | `SimulatorProxy.RouteRequest`, `UserSpaceProxy` |
 | `VXLANReconciler.Reconcile` | `Agent.dataPlaneLoop` (1s ticker) |
-| `VXLANReconciler.EnsureSubnetPublished` | `Agent.Run` (startup) |
+| `VXLANReconciler.EnsureSubnetPublished` | `Agent.Run` (startup), `AwaitSubnet` (`executeAgentCommand`) |
 | `NftablesDataPlane.ReconcileVIPDataPlane` | `Agent.dataPlaneLoop` via `DataPlaneProvider` |
 | `IptablesDataPlane.ReconcileVIPDataPlane` | `Agent.dataPlaneLoop` via `DataPlaneProvider` |
 | `ShadowDataPlane.ReconcileVIPDataPlane` | `Agent.dataPlaneLoop` via `DataPlaneProvider` |

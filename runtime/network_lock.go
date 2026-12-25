@@ -26,10 +26,15 @@ const (
 // lockNetwork takes the machine's network lock, shared for a start and exclusive for a release, waiting until
 // the context ends at the latest. The returned function releases it.
 func lockNetwork(ctx context.Context, directory string, exclusive bool) (func(), error) {
+	return lockMachineFile(ctx, directory, networkLockFile, exclusive)
+}
+
+// lockMachineFile takes a lock file of the directory, waiting until the context ends at the latest.
+func lockMachineFile(ctx context.Context, directory string, name string, exclusive bool) (func(), error) {
 	if directoryError := prepareLockDirectory(directory); directoryError != nil {
 		return nil, fmt.Errorf("network lock: %w", directoryError)
 	}
-	lockPath := filepath.Join(directory, networkLockFile)
+	lockPath := filepath.Join(directory, name)
 	lockFile, openError := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // fixed name
 	if openError != nil {
 		return nil, fmt.Errorf("network lock: %w", openError)

@@ -9,11 +9,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/boyadzhievb/ccattler/logging"
 	"github.com/boyadzhievb/ccattler/types"
+)
+
+// releaseExtent says how much of an instance's network a release takes (D12).
+type releaseExtent int
+
+// The two extents.
+const (
+	releaseNetworkOnly releaseExtent = iota // releaseNetworkOnly keeps the record and the address reservation.
+	releaseEverything                       // releaseEverything is for an instance that is not placed here any more.
 )
 
 // errContainerExists means a container of the ID, or one using its namespace, exists: nothing is a leftover.
@@ -43,24 +54,33 @@ func unprovenLeftovers(instanceID string, resources *networkResources) []types.N
 	return leftovers
 }
 
-// releaseNetwork ensures that nothing of the instance is left in the network, whichever agent process created
-// it. It does nothing when the machine has nothing of the ID, and tries nothing while the sweeper defers it. The
-// outcome is remembered for the sweep.
+// releaseNetwork ensures that no namespace, interface, NAT rule or attachment of the instance is left,
+// whichever agent process created it. Its address stays reserved.
 func (containerdRuntime *ContainerdRuntime) releaseNetwork(ctx context.Context, instanceID string) error {
+	return containerdRuntime.releaseExtentOf(ctx, instanceID, releaseNetworkOnly)
+}
+
+// releaseExtentOf releases to the extent. It does nothing when the machine has nothing to release, and tries
+// nothing while the sweeper defers it. The outcome is remembered for the sweep.
+func (containerdRuntime *ContainerdRuntime) releaseExtentOf(ctx context.Context, instanceID string, extent releaseExtent) error {
 	if containerdRuntime.networkName == "" || !InstanceIDPattern.MatchString(instanceID) {
 		return nil
+	}
+	if containerdRuntime.creationPending(instanceID) {
+		return errNamespaceCreationPending
 	}
 	started := time.Now() // before the time limit starts: a release that hangs is charged at least all of it
 	releaseContext, cancelRelease := context.WithTimeout(ctx, containerdRuntime.releaseTimeout)
 	defer cancelRelease()
 	// A first look without the lock and without asking containerd: most IDs have nothing.
 	inventory, releaseError := containerdRuntime.readNetworkResources()
-	if releaseError == nil && inventory.byID[instanceID] != nil {
+	if releaseError == nil && inventory.byID[instanceID] != nil &&
+		(extent == releaseEverything || !containerdRuntime.settled(releaseContext, instanceID, inventory.byID[instanceID])) {
 		sweeper := &containerdRuntime.sweeper
-		if deferred := sweeper.deferral(instanceID, containerdRuntime.host.now(), containerdRuntime.releaseBudget); deferred != nil {
+		if deferred := sweeper.admitRelease(instanceID, containerdRuntime.host.now(), containerdRuntime.releaseBudget); deferred != nil {
 			return deferred
 		}
-		if releaseError = containerdRuntime.releaseUnderLock(releaseContext, instanceID); releaseError != nil {
+		if releaseError = containerdRuntime.releaseUnderLock(releaseContext, instanceID, extent); releaseError != nil {
 			sweeper.charge(time.Since(started), containerdRuntime.host.now())
 		}
 	}
@@ -68,13 +88,36 @@ func (containerdRuntime *ContainerdRuntime) releaseNetwork(ctx context.Context, 
 	return releaseError
 }
 
-// releaseUnderLock proves and releases while no start creates network resources (D7).
-func (containerdRuntime *ContainerdRuntime) releaseUnderLock(ctx context.Context, instanceID string) error {
+// keptOnly reports whether nothing but the record and the reservation of its address is left.
+func (containerdRuntime *ContainerdRuntime) keptOnly(resources *networkResources) bool {
+	if !resources.recorded || resources.address == "" || resources.namespacePath != "" || resources.attachmentPath != "" {
+		return false
+	}
+	kept := containerdRuntime.reservationPath(resources.address)
+	return !slices.ContainsFunc(resources.reservations, func(path string) bool { return path != kept })
+}
+
+// settled reports whether a network release has nothing to do: only the address is kept and no NAT rule is left.
+func (containerdRuntime *ContainerdRuntime) settled(ctx context.Context, instanceID string, resources *networkResources) bool {
+	if !containerdRuntime.keptOnly(resources) {
+		return false
+	}
+	own, natError := containerdRuntime.readOwnNATEntries(ctx, instanceID)
+	return natError == nil && own.count() == 0 && own.chain == ""
+}
+
+// releaseUnderLock proves and releases while no start creates network resources or takes an address (D7, D12).
+func (containerdRuntime *ContainerdRuntime) releaseUnderLock(ctx context.Context, instanceID string, extent releaseExtent) error {
 	unlock, lockError := lockNetwork(ctx, containerdRuntime.host.lockDirectory, true)
 	if lockError != nil {
 		return lockError
 	}
 	defer unlock()
+	unlockAddresses, lockError := containerdRuntime.lockAddresses(ctx)
+	if lockError != nil {
+		return lockError
+	}
+	defer unlockAddresses()
 	inventory, readError := containerdRuntime.readNetworkResources()
 	if readError != nil {
 		return readError
@@ -83,22 +126,40 @@ func (containerdRuntime *ContainerdRuntime) releaseUnderLock(ctx context.Context
 	if resources == nil {
 		return nil
 	}
-	if !resources.owned() {
+	if resources.damagedRecord != "" {
+		return &damagedRecordError{path: resources.damagedRecord} // nothing of the ID is touched
+	}
+	absenceError := containerdRuntime.proveAbsence(ctx, instanceID, resources)
+	if !resources.owned() && !errors.Is(absenceError, errContainerExists) {
 		return &unprovenNetworkError{leftovers: unprovenLeftovers(instanceID, resources)}
 	}
-	if absenceError := containerdRuntime.proveAbsence(ctx, instanceID, resources); absenceError != nil {
+	if absenceError != nil {
 		return absenceError
 	}
-	// The plugin's delete also removes the stored attachment: the proof must survive a release that stops halfway.
-	if !resources.recorded {
-		if recordError := containerdRuntime.writeNetworkRecord(instanceID); recordError != nil {
-			return recordError
-		}
+	if recordError := containerdRuntime.keepProof(instanceID, resources, extent); recordError != nil {
+		return recordError
 	}
-	if removalError := containerdRuntime.removeResources(ctx, instanceID, resources); removalError != nil {
+	if removalError := containerdRuntime.removeResources(ctx, instanceID, resources, extent); removalError != nil {
 		return &failedRemovalError{cause: removalError}
 	}
 	return nil
+}
+
+// keepProof records the instance before anything is removed: the plugin's delete also removes the stored
+// attachment and the reservation. An earlier version's one address is taken over into the record.
+func (containerdRuntime *ContainerdRuntime) keepProof(instanceID string, resources *networkResources, extent releaseExtent) error {
+	takeOver := ""
+	if resources.address == "" && len(resources.reservations) == 1 {
+		takeOver = filepath.Base(resources.reservations[0])
+		resources.address = takeOver
+	}
+	if resources.address == "" && len(resources.reservations) > 1 && extent == releaseNetworkOnly {
+		return &addressError{reason: "more than one address claims to be its own: " + strings.Join(resources.reservations, " ")}
+	}
+	if resources.recorded && takeOver == "" {
+		return nil
+	}
+	return containerdRuntime.writeNetworkRecord(instanceID, recordedAddress{Address: takeOver})
 }
 
 // proveAbsence succeeds only when a complete reading of containerd shows no container of the ID and none using
@@ -141,26 +202,20 @@ func (containerdRuntime *ContainerdRuntime) readEveryContainer(ctx context.Conte
 	return reports, nil
 }
 
-// holderNames are the names under which a container can hold network resources: its ID, its label's, and the
-// forms CCattler (cca-{id}) and nerdctl ({namespace}-{name}) give them.
+// holderNames are the names under which a container can hold network resources. One whose instance is
+// established is only that instance's (D14); else its label, name and the forms of cca-{id} and nerdctl count.
 func holderNames(report ContainerMounts) []string {
-	return []string{report.InstanceID, report.LabelledInstanceID, report.ContainerName,
+	if report.InstanceID != "" {
+		return []string{report.InstanceID}
+	}
+	return []string{report.LabelledInstanceID, report.ContainerName,
 		strings.TrimPrefix(report.ContainerName, namespaceNamePrefix), report.Namespace + "-" + report.ContainerName}
 }
 
-// isContainerOf reports whether the container may be the instance's.
-func isContainerOf(report ContainerMounts, instanceID string) bool {
-	for _, name := range holderNames(report) {
-		if name == instanceID {
-			return true
-		}
-	}
-	return false
-}
-
 // removeResources runs the plugins' delete while the namespace exists, removes the namespace and the NAT rules
-// left, and judges by what remains, never by the plugins' answer.
-func (containerdRuntime *ContainerdRuntime) removeResources(ctx context.Context, instanceID string, resources *networkResources) error {
+// left, puts a kept address's reservation back, and judges by what remains, never by the plugins' answer.
+func (containerdRuntime *ContainerdRuntime) removeResources(ctx context.Context, instanceID string,
+	resources *networkResources, extent releaseExtent) error {
 	var pluginError error
 	if len(resources.paths()) > 0 {
 		pluginError = containerdRuntime.deleteThroughPlugin(ctx, instanceID)
@@ -173,7 +228,20 @@ func (containerdRuntime *ContainerdRuntime) removeResources(ctx context.Context,
 	if pluginError != nil {
 		logging.Default().Warn("the network plugin's delete reported an error", "instance", instanceID, "error", pluginError.Error())
 	}
-	if verifyError := containerdRuntime.confirmReleased(ctx, instanceID); verifyError != nil {
+	var reservationError error
+	if extent == releaseNetworkOnly {
+		reservationError = containerdRuntime.restoreReservations()
+	} else if resources.address != "" {
+		// The plugin cannot find a destroyed reservation by its holder.
+		path := containerdRuntime.reservationPath(resources.address)
+		holder, exists, readError := reservationHolder(path)
+		reservationError = readError
+		if exists && holder == "" && slices.Contains(resources.reservations, path) {
+			reservationError = removeFile(path)
+		}
+	}
+	verifyError := errors.Join(reservationError, containerdRuntime.confirmReleased(ctx, instanceID, extent))
+	if verifyError != nil {
 		return fmt.Errorf("network not released: %w (%w)", verifyError, errors.Join(pluginError, namespaceError, natError))
 	}
 	return nil
@@ -187,28 +255,40 @@ func (containerdRuntime *ContainerdRuntime) deleteThroughPlugin(ctx context.Cont
 	return containerdRuntime.cniNetwork.Remove(ctx, instanceID, containerdRuntime.namespacePath(instanceID))
 }
 
-// confirmReleased reads again: no namespace, reservation, NAT rule or chain may be left. Then the stored
-// attachment and last the record are removed.
-func (containerdRuntime *ContainerdRuntime) confirmReleased(ctx context.Context, instanceID string) error {
+// confirmReleased reads again: no namespace, NAT rule or chain may be left, and no reservation but the kept one.
+// Then the stored attachment is removed, and the record when no address is kept.
+func (containerdRuntime *ContainerdRuntime) confirmReleased(ctx context.Context, instanceID string, extent releaseExtent) error {
 	inventory, readError := containerdRuntime.readNetworkResources()
 	if readError != nil {
 		return readError
 	}
-	resources := inventory.byID[instanceID]
-	if resources != nil && (resources.namespacePath != "" || len(resources.reservations) > 0) {
-		return fmt.Errorf("left: %s %s", resources.namespacePath, strings.Join(resources.reservations, " "))
+	resources := inventory.of(instanceID)
+	keep := extent == releaseNetworkOnly && resources.address != ""
+	left := slices.DeleteFunc(slices.Clone(resources.reservations), func(path string) bool {
+		return keep && path == containerdRuntime.reservationPath(resources.address)
+	})
+	if resources.namespacePath != "" || len(left) > 0 {
+		return fmt.Errorf("left: %s %s", resources.namespacePath, strings.Join(left, " "))
 	}
 	own, natError := containerdRuntime.readOwnNATEntries(ctx, instanceID)
 	if natError != nil {
 		return natError
 	}
-	if len(own.rules) > 0 || own.chain != "" {
-		return fmt.Errorf("left: %d NAT rules and chain %q", len(own.rules), own.chain)
+	if own.count() > 0 || own.chain != "" {
+		return fmt.Errorf("left: %d NAT rules and chain %q", own.count(), own.chain)
 	}
-	if resources != nil && resources.attachmentPath != "" {
+	if resources.attachmentPath != "" {
 		if removeError := removeFile(resources.attachmentPath); removeError != nil {
 			return removeError
 		}
 	}
+	if keep {
+		return nil
+	}
 	return removeFile(containerdRuntime.recordPath(instanceID))
+}
+
+// isContainerOf reports whether the container may be the instance's.
+func isContainerOf(report ContainerMounts, instanceID string) bool {
+	return slices.Contains(holderNames(report), instanceID)
 }
