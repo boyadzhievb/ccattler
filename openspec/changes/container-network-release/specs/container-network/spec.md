@@ -68,6 +68,28 @@ instance. It is released when the instance is no longer placed there. A new inst
 - **THEN** it keeps its address
 - Test: `TestInstanceKeepsAddress/earlier_version`
 
+### Requirement: Only a changed address range changes an address
+When a node's address range, read successfully, no longer contains an instance's recorded address, the instance SHALL get a new address from the new range, with a warning that names instance, node, previous address, new address and reason. Record and reservation SHALL be durable before the
+container starts. A failed or incomplete read of the range SHALL NOT change any address. (M360.)
+
+#### Scenario: The range has changed
+- **GIVEN** instances with recorded addresses, and a node whose range was changed to one without them
+- **WHEN** they start
+- **THEN** each runs with an address of the new range, the record holds the old and the new one, the warning names all five facts, and later restarts keep the new address
+- Test: `TestChangedRangeReaddresses`
+
+#### Scenario: The range is unknown
+- **GIVEN** a store that fails, answers something unparsable, or refuses the allocation when the agent reads its range
+- **WHEN** the agent starts
+- **THEN** no range is allocated or guessed, no container is started or readdressed, and once the range is read every instance has its earlier address
+- Test: `TestUnknownRangeChangesNothing`
+
+#### Scenario: No address can be reserved in the new range
+- **GIVEN** a changed range whose allocation fails
+- **WHEN** an instance starts
+- **THEN** it waits as `pending` with the reason, no container runs, and it starts once an address is reserved
+- Test: `TestChangedRangeReaddresses/allocation_fails`
+
 ### Requirement: Stateful instances keep their name
 A stateful instance SHALL keep its instance ID, and with it its ordinal and DNS name, through every case of "An instance starts again under its own
 ID". (M360.)
