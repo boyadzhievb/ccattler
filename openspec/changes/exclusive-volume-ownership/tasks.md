@@ -234,5 +234,16 @@ to 4, the main session groups 0 and 5.
   Known limits: an own container with a broken specification still fails the node's list; with an old nerdctl an instance waits until its leftover container is removed by hand; containerd reports a frozen shim's
   task as "unknown", which is shown as an exit (older behaviour, no overlap). Timing-dependent, not touched: `TestDistributedSpreadAcrossNodes` failed once under load, then 5 of 5;
   `TestCLIServerDependentCommands/get_nodes` failed again under parallel -race.
+  cca-iso, containerd, build of 05ac7e7a's code (sha256 85fcf9d8), 0 overlaps in each: waiting for a foreign container; ended container keeps the claim; stop signal 999 (killed after 10 s, next one 1.7 s later); shutdown of 46 s
+  (node `alive`, none replaced, same ID after 3.1 s). A first run of the last one replaced 3 instances: M360, after a killed agent; after the frozen disk 68 s without a container: M359.
+  Limited extra review (2026-12-25, on 05ac7e7a, by the user's decision): `code-reviewer` REQUEST CHANGES, `security-audit` NOT CLEAN, Codex approve. No way found to stop or delete another owner's container with nerdctl.
+  R2-1, R2-2 and R2-5 closed, R2-4 closed on the cluster, R2-3 partly. Four findings, each confirmed by the main session, none fixed, waiting for the user:
+  R3-1 (reviewer Medium, main session High, older than the diff, both runtimes): a foreign container whose name equals the ID of a stateful instance counts as that instance's own in containersUsing
+  (volume_ownership.go): two running containers had the volume, on nerdctl 2.1.6 and 2.4.5 and on containerd (pgs-0); with another name the instance waits. This breaks the invariant.
+  R3-2 Medium (nerdctl before 2.4.0): an own container that nerdctl cannot list still fails the node's list; confirmed on 2.1.6, not on 2.4.5. Worse than the limit recorded above.
+  R3-3 Medium (nerdctl, from the fix of R2-4): an own container that could not be looked up is treated as one that must be removed (agent.go, waitForPreviousContainer): a healthy one can be restarted.
+  R3-4 Low (nerdctl, agents without root): the lock directory depends on XDG_RUNTIME_DIR, so two processes of one owner can miss each other.
+  Patterns: constant pullIfNotPresent unused (must go, no dead code); optional: grace period of volume-less stops beside an unreadable container, repeated policy in planAgentStop, a second fake script.
+  Outside this change, code-read only: with containerd two CCattler processes on one machine share a namespace without an owner check (e.g. `cca run-container --runtime containerd` beside an agent).
 - [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the
   container times and M357's recovery delays, not only with `ready`. Verify: run ID and `full run` in its summary.
