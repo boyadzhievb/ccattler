@@ -171,7 +171,7 @@ network {
 - **Scheduler** — pure function: `schedule(requirements, nodes) -> placement`, zone-aware spreading and bin packing
 - **Node agents** — observe, reconcile, and report on each machine; run containers through containerd/nerdctl
 - **Networking** — VXLAN overlay (`--cluster-cidr`, one /24 per node), service VIPs (`--vip-cidr`) with nftables, iptables, or eBPF data planes, built-in DNS, and the gate proxy for external HTTP/HTTPS
-- **Storage** — persistent volumes (local path and NFS, including shared read-write volumes), with volume migration on node failure
+- **Storage** — persistent volumes (local path and NFS, including shared read-write volumes), with one running container per exclusive volume
 - **Security** — mTLS between all components, internal CA, token-based node enrollment, users via local tokens, JWT, or OIDC, capability-based API authorization plus store-layer prefix RBAC, and a persistent audit log
 - **Secrets** — envelope-encrypted in etcd; only the control plane holds the key and delivers plaintext to the node running an instance (tmpfs, never on disk). Gate TLS private keys are sealed the same way
 - **Multi-tenancy** — tenant ownership, resource quotas, fair scheduling, identity-based network isolation
