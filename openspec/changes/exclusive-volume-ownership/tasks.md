@@ -204,6 +204,12 @@ to 4, the main session groups 0 and 5.
   the data plane cleanup and the runtime's close. Setup containers mount no service volume, so one left behind holds no claim. `TestAvailableVolumeIsClaimedOnce` also run on a real
   etcd 3.5.16: one claim in every order. nerdctl 2.4.5 with its containerd 2.2.2 on a cca-iso VM: earlier containers listed (one exited), foreign ones with a copied label or a similar name untouched,
   stops confirmed. Full `go test ./...` and lint clean. A second timing-dependent test, not touched: `TestCLIServerDependentCommands/get_nodes` failed once under parallel -race, then 5 of 5.
+  cca-iso after the fixes (2026-12-25, build of 58b94a69, sha256 014501c2, against the build of f533524e, same script; PostgreSQL on a local volume):
+  shutdown of 46 s with a client connected, `termination_grace_period 45s`: before, node `unreachable` after 32 s and all 7 instances replaced; after, node `alive` throughout, none replaced, same ID again after 2.8 s.
+  Image with stop signal 999: before, 4 attempts over 45 s, never stopped; after, SIGTERM, 10 s grace period, killed, replacement 2.1 s later.
+  Waiting instance recorded running while a foreign container has the volume: before, `running 1/1` with its endpoint; after, `pending 0/1` with the reason, no endpoint.
+  Ended foreign container still there, service scaled to 0: before, `available`; after, `detaching` with the container named in the log, `available` once it was removed. 0 overlaps in all cases.
+  Two disturbances of these runs are not M358: M359 (the waiting instance started only after another one's setup steps) and M360 (new, filed: replaced instances after a killed agent).
   The patterns review follows the fixes. One failure in the reviewer's loaded run, `TestE2EAirflowDagLoadJudgementReadsTheEvidence` (off by one second), passed 5 of 5
   alone; not touched by this change, recorded as a timing-dependent test.
 - [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the

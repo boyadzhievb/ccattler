@@ -255,6 +255,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M357 — Connecting to a Service With No Running Instance Hangs | 357 | Product bug (found 2026-12-24): a program that connected to a service in the moment it had no running instance, for example during a restart of its only one, waited for the operating system's connection timeout (over two minutes), although the new instance was up within seconds. Such an attempt now fails promptly, and a retry reaches the new instance. | 0S | open, no OpenSpec change yet, priority not set |
 | M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. **BREAKING:** several instances of one service, or several services, on one exclusive volume no longer run together on one machine: the second one waits (WordPress with 2 instances on a local volume). A rollout of a service with an exclusive volume stops the old instance before it starts the new one, so it has an interruption; with `max_unavailable 0` it does not proceed. An unreachable machine now keeps its exclusive volumes with every storage backend; a command to confirm that a machine is lost does not exist yet. See Upgrading. | 0S | in implementation; blocks the closing Deploy Testbed run |
 | M359 — A Setup Step Holds Up All Work on Its Machine | 359 | Product bug (found 2026-12-25): while a setup (`init`) step of one instance ran, the agent of that machine started, stopped and observed no other instance, in one case for 5 minutes. Other instances are now handled while a setup step runs. | 0S | open, no OpenSpec change yet, priority not set |
+| M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID | 360 | Product bug (found 2026-12-25): an agent that took over containers of a killed agent did not remove their network namespaces when it stopped them; the next start under the same ID failed with `create netns file: operation not permitted`, and the instance was replaced. The namespace and its address are now released for containers of an earlier agent too. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -2923,10 +2924,29 @@ Filed on 2026-12-25, found during M358's checks on cca-iso. Not caused by M358: 
   same machine meanwhile, started 0.1 s after the step ended and showed no reason while it waited.
 - **From the code:** the agent waits for `ExecInit` inside its reconcile loop; the limit is the step's own `timeout`, so a longer one holds the machine up longer. Heartbeats, probes
   and the network rules run separately. An image download in the same loop is limited too, but blocks in the same way.
+- **Seen again (2026-12-25, 08:12 to 08:13 UTC, cca-iso-ctrl):** two setup steps of a webserver, 64 s together without any hang, held up the start of a waiting PostgreSQL.
 - [ ] A regression test first: while a setup step of one instance runs, another instance on the machine is started, a third is stopped, and the waiting ones show a reason.
 - [ ] Decide where long steps run. M358's rule stays: a waiting instance runs no setup step, and ownership is asked again right before the start.
 
 Related: M355 (why this step hung), M358 (a graceful stop holds up the loop for its grace period, up to 30 s by default).
+
+### M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID (M360, product bug)
+
+Filed on 2026-12-25, found during M358's checks on cca-iso. Not caused by M358: the code is the same at `7c5c027e`.
+- **Seen, twice on purpose (cca-iso-ctrl):** agent killed, new agent takes over the running containers, then `systemctl restart cca-agent`: `whoami` and `metadata-db` failed with
+  `create netns: create netns file: open /var/run/netns/cca-<id>: operation not permitted` and were replaced under new IDs. Without the kill before, the same restart replaced nothing.
+- **From the code:** `cleanupCNIState` (runtime/containerd.go) knows a container's namespace only from `containerCNIStates`, which is filled at the start and kept in memory. For a container of
+  an earlier agent it returns without doing anything: the mounted namespace file stays, and creating it again fails. The CNI address reservation is not released either (not measured).
+  21 namespaces were left on that VM for 5 containers.
+- **Not checked:** what a `stateful` instance does, whose replacement keeps its ID (`pgs-0`): it may fail at every attempt until the machine restarts. Check this first; it touches M356.
+- [ ] A regression test first: a second runtime stops a container the first one started; namespace and address are gone and the same ID starts again.
+- [ ] Decide how namespaces already left behind are removed on upgrade, without touching one in use.
+
+Related: M356 (an instance keeps its ID), M358 (its cluster checks kill the agent).
 
 ## Unscheduled work
 
