@@ -92,7 +92,7 @@ the disclosure sequence is agreed.
 M313 first, then run the closing Deploy Testbed for the relevant milestones"): a stateful service with random instance IDs can fail
 the Redis restart check by chance. This replaces its earlier place after M249 and M250. **Order: M336's option G trial on cca-iso, M313,
 then the closing run.** M351 (confirmed), M352, M353, M354, M355 and M356 were filed on 2026-12-24, M357 and M358 on 2026-12-25; except for M358 and M356's naming part,
-their priorities are not set yet. **The closing run is blocked until M358 and M356's naming part are implemented and verified** (user decision
+their priorities are not set yet. **M360 goes before M356 (user decision 2026-12-25):** a kept ID is useless while the agent cannot create its network again. **The closing run is blocked until M358 and M356's naming part are implemented and verified** (user decision
 2026-12-25). M356's scale-down part does not block it.
 
 **Bug bundles (user decision 2026-12-09, "do bundles"):** the 24 open bugs ship as 11 OpenSpec changes, grouped by
@@ -2936,7 +2936,7 @@ Related: M355 (why this step hung), M358 (a graceful stop holds up the loop for 
 
 ### M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID
 
-**Tier:** 0S · **Status:** investigated 2026-12-25 (user approval for the investigation only); no OpenSpec change yet, implementation not approved
+**Tier:** 0S · **Status:** proposal written 2026-12-25, waits for the user's review; implementation not approved; goes before M356 (user decision 2026-12-25) · **Change:** [container-network-release](openspec/changes/container-network-release/)
 
 #### Phase 360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID (M360, product bug)
 
@@ -2967,15 +2967,14 @@ Filed on 2026-12-25, found during M358's checks on cca-iso. Not caused by M358: 
 - Why no testbed run showed it: they stop the agent in an orderly way, and `test/e2e/cluster_test.sh` deletes the namespaces between runs.
 - From the code only: an agent killed between creating the namespace and the container leaves the same namespace behind.
 
-**Acceptance criteria (proposed):**
-- [ ] Regression tests first, red on today's code: a second runtime instance stops or restarts a container the first one started, for each leftover alone and both together; the same ID starts again.
-- [ ] A confirmed removal releases namespace, interface and address, whichever agent process started the container. A failed release is reported and tried again, never ignored.
-- [ ] A start under an ID that has leftovers but no container succeeds at the first attempt. The leftovers of a container that exists, or whose state is unknown, are never touched (M358's rule: unknown is not gone).
-- [ ] Leftovers of earlier versions are removed after the upgrade, only for IDs without a container; running containers keep their address and their traffic.
-- [ ] On cca-iso: the five cases above keep every ID, the stateful name included; the number of namespaces and addresses equals the number of containers afterwards.
+**Consequence recorded separately (user, 2026-12-25): the six replacements after the power loss are a loss of identity, not a successful recovery.** The six
+instances of cca-iso-worker-2 run under new IDs; their previous identities are gone, and that all six run does not restore them. A stateful
+instance on that machine would have lost its name the same way.
 
-**To decide:** (1) the order against M356; (2) whether old leftovers are removed once at the agent's start or only when their ID is used again (then the leaked addresses stay); (3) M362: with two CCattler processes on one
-machine a sweep must not take the other's namespaces.
+**Also found on 2026-12-25:** NAT rules are a third leftover when the namespace goes first; the plugin's exit code proves neither success nor failure
+(proposal). `m360-s-78b446d686`, which lost its name, keeps running although its service is scaled to 0: M356's bug 2 on a real cluster.
+
+Acceptance criteria and decisions: the change's spec, tasks.md and design.md "To decide".
 
 Related: M356 (an instance keeps its ID), M358 (its cluster checks kill the agent), M361 (what follows the failed start), M362. Evidence: `~/ccattler-handoff/m360/`.
 
