@@ -238,3 +238,70 @@ func TestUnreadableContainerWithoutStateIsPending(t *testing.T) {
 		t.Errorf("state %q, reason %q", node.state("web-aaaa"), reason)
 	}
 }
+
+// TestContainerIDThatIsAPrefixOfAnother: an inspection of an ID answers about every container whose ID starts
+// with it; the one with the exact ID is read, whatever the order, and nothing is unreadable (M358).
+func TestContainerIDThatIsAPrefixOfAnother(t *testing.T) {
+	for _, reversed := range []bool{false, true} {
+		node := newNerdctlNode(t)
+		for containerID, source := range map[string]string{"etcd": "/srv/etcd", "etcd-backup": "/srv/backup"} {
+			directory := filepath.Join(node.fake.state, "c", containerID)
+			node.fake.must(t, os.Mkdir(directory, 0o700))
+			for file, content := range map[string]string{"name": "", "labels": "", "mounts": source + "\n",
+				"running": "true\n", "status": "running\n", "namespace": "tools\n"} {
+				node.fake.must(t, os.WriteFile(filepath.Join(directory, file), []byte(content), 0o600))
+			}
+		}
+		if reversed {
+			node.fake.must(t, os.WriteFile(filepath.Join(node.fake.state, "reverse_matches"), nil, 0o600))
+		}
+		node.place(t, "db-aaaa", exclusiveService)
+		node.cycles(t)
+		if node.state("db-aaaa") != types.InstanceRunning {
+			t.Errorf("reversed=%t: db-aaaa %q: %q", reversed, node.state("db-aaaa"),
+				node.cluster.value(types.KeyObservedInstanceStatusReason("db-aaaa")))
+		}
+	}
+}
+
+// TestActingOnAnIDNeverReachesALongerOne: with a container whose ID starts with the own one, the own is read
+// exactly, nerdctl refuses to act while both exist, and once the own is gone nothing acts on the longer (M358).
+func TestActingOnAnIDNeverReachesALongerOne(t *testing.T) {
+	for _, reversed := range []bool{false, true} {
+		node, containerID := restartedOverContainer(t, plainService, "web-aaaa")
+		node.cycles(t) // the new process recovers its container
+		longer := containerID + "-backup"
+		directory := filepath.Join(node.fake.state, "c", longer)
+		node.fake.must(t, os.CopyFS(directory, os.DirFS(filepath.Join(node.fake.state, "c", containerID))))
+		node.fake.must(t, os.WriteFile(filepath.Join(directory, "name"), []byte("other"), 0o600))
+		node.fake.must(t, os.WriteFile(filepath.Join(directory, "labels"), nil, 0o600))
+		if reversed {
+			node.fake.must(t, os.WriteFile(filepath.Join(node.fake.state, "reverse_matches"), nil, 0o600))
+		}
+		status, statusError := node.runtime.Status(context.Background(), "web-aaaa")
+		if statusError != nil || !status.Running || status.StateUnknown {
+			t.Errorf("reversed=%t: own status %+v, %v", reversed, status, statusError)
+		}
+		if stopError := node.runtime.Stop(context.Background(), "web-aaaa"); stopError == nil {
+			t.Error("nerdctl cannot act on a prefix of two: the stop must fail")
+		}
+		node.fake.remove(t, containerID)
+		execError := node.runtime.Exec(context.Background(), "web-aaaa", runtime.ExecSpec{Command: "true"})
+		_, captureError := node.runtime.ExecCapture(context.Background(), "web-aaaa",
+			runtime.ExecSpec{Command: "true"}, runtime.ExecCapturePolicy{})
+		if execError == nil || captureError == nil {
+			t.Errorf("exec without the own container: %v, %v", execError, captureError)
+		}
+		if stopError := node.runtime.Stop(context.Background(), "web-aaaa"); stopError != nil {
+			t.Errorf("the own container is gone, the stop succeeds: %v", stopError)
+		}
+		for _, event := range node.fake.log() {
+			if strings.HasSuffix(event, " other") {
+				t.Errorf("the longer container was acted on: %v", node.fake.log())
+			}
+		}
+		if !node.fake.exists(longer) {
+			t.Error("the longer container is gone")
+		}
+	}
+}

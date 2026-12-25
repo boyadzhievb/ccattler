@@ -402,11 +402,25 @@ func (containerRuntime *ContainerRuntime) HostPortsForInstance(instanceID string
 	return containerRuntime.instanceHostPorts[instanceID]
 }
 
+// existingContainerID is the tracked container for a command that acts in it: exactly that ID must exist,
+// because nerdctl would otherwise act on a container whose ID only starts with it.
+func (containerRuntime *ContainerRuntime) existingContainerID(ctx context.Context, instanceID string) (string, error) {
+	containerID := containerRuntime.trackedContainer(instanceID)
+	if containerID == "" {
+		return "", ErrNotFound
+	}
+	exists, listError := containerRuntime.containerExists(ctx, "", containerID)
+	if listError == nil && !exists {
+		listError = ErrNotFound
+	}
+	return containerID, listError
+}
+
 // Exec runs a command inside a running nerdctl container via `nerdctl exec`.
 func (containerRuntime *ContainerRuntime) Exec(ctx context.Context, id string, execSpec ExecSpec) error {
-	containerID := containerRuntime.trackedContainer(id)
-	if containerID == "" {
-		return ErrNotFound
+	containerID, lookupError := containerRuntime.existingContainerID(ctx, id)
+	if lookupError != nil {
+		return lookupError
 	}
 
 	args := append([]string{"exec", containerID}, execProcessArgs(execSpec)...)
@@ -427,9 +441,9 @@ func (containerRuntime *ContainerRuntime) ExecCapture(ctx context.Context, insta
 	if policyError != nil {
 		return ExecCaptureResult{}, policyError
 	}
-	containerID := containerRuntime.trackedContainer(instanceID)
-	if containerID == "" {
-		return ExecCaptureResult{}, ErrNotFound
+	containerID, lookupError := containerRuntime.existingContainerID(ctx, instanceID)
+	if lookupError != nil {
+		return ExecCaptureResult{}, lookupError
 	}
 	execMarker, markerError := newExecMarker()
 	if markerError != nil {

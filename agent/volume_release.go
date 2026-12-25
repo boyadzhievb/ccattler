@@ -113,7 +113,7 @@ func (nodeAgent *Agent) selectSuccession(ctx context.Context, view cycleView, le
 	if mountError != nil {
 		return successionKept, volumeConsumer{}, fmt.Errorf("reading the container mounts: %w", mountError)
 	}
-	if unreadable := unreadableContainers(reports); len(unreadable) > 0 {
+	if unreadable := append(unreadableContainers(reports), unansweredContainers(reports)...); len(unreadable) > 0 {
 		logging.Default().Warn("cannot read a container that may have the volume mounted, it stays claimed and attached",
 			"agent", nodeAgent.nodeID, "volume", volumeName, "containers", strings.Join(unreadable, ","))
 		return successionKept, volumeConsumer{}, nil

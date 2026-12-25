@@ -6,6 +6,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -126,5 +128,111 @@ func TestForeignUnreadableContainerKeepsGracePeriods(t *testing.T) {
 		if used := node.agent.usesExclusiveVolume(context.Background(), "web-aaaa", plainService, readings); used == otherNamespace {
 			t.Errorf("other namespace %t: uses an exclusive volume = %t", otherNamespace, used)
 		}
+	}
+}
+
+// unanswered makes the fake answer as nerdctl 2.4.0 does when containerd 2.3 or newer does not answer for the
+// task: not running, exit code 0 and an empty status, no error; `ps` shows "Unknown".
+func (node *nerdctlNode) unanswered(t *testing.T, containerID string) {
+	t.Helper()
+	directory := filepath.Join(node.fake.state, "c", containerID)
+	node.fake.must(t, os.WriteFile(filepath.Join(directory, "running"), []byte("false\n"), 0o600))
+	node.fake.must(t, os.Remove(filepath.Join(directory, "status")))
+}
+
+// answers makes the container of unanswered answer again.
+func (node *nerdctlNode) answers(t *testing.T, containerID string) {
+	t.Helper()
+	directory := filepath.Join(node.fake.state, "c", containerID)
+	node.fake.must(t, os.WriteFile(filepath.Join(directory, "running"), []byte("true\n"), 0o600))
+	node.fake.must(t, os.WriteFile(filepath.Join(directory, "status"), []byte("running\n"), 0o600))
+}
+
+// TestEmptyStatusIsNotAnExit: a task that does not answer is no exit: the instance keeps its state and
+// endpoint, nothing is counted, backed off or removed, also after an agent restart (M358).
+func TestEmptyStatusIsNotAnExit(t *testing.T) {
+	for service, instanceID := range map[string]string{plainService: "web-aaaa", exclusiveService: "db-aaaa"} {
+		for _, restarted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s restarted=%t", service, restarted), func(t *testing.T) {
+				node := newNerdctlNode(t)
+				node.place(t, instanceID, service)
+				node.cycles(t)
+				containerID := node.fake.idOf(service + "-" + instanceID)
+				if restarted {
+					node.newProcess(t)
+				}
+				before := node.instanceFacts(t, instanceID)
+				node.unanswered(t, containerID)
+				node.cycles(t)
+				after := node.instanceFacts(t, instanceID)
+				delete(before, types.KeyObservedInstanceStatusReason(instanceID))
+				delete(after, types.KeyObservedInstanceStatusReason(instanceID))
+				if !maps.Equal(before, after) || node.state(instanceID) != types.InstanceRunning {
+					t.Errorf("facts changed: %v -> %v", before, after)
+				}
+				node.assertUntouched(t, []string{containerID}, service+"-"+instanceID)
+				node.answers(t, containerID)
+				node.cycles(t)
+				node.assertUntouched(t, []string{containerID}, service+"-"+instanceID)
+				reason := node.cluster.value(types.KeyObservedInstanceStatusReason(instanceID))
+				if node.state(instanceID) != types.InstanceRunning || reason != "running" {
+					t.Errorf("answered again: state %q, reason %q", node.state(instanceID), reason)
+				}
+			})
+		}
+	}
+}
+
+// TestOwnContainerWithoutTaskMakesProgress: a container that has no task (created only, or lost at a reboot)
+// has an empty status too; `ps` shows "Created", so it is replaced (M358).
+func TestOwnContainerWithoutTaskMakesProgress(t *testing.T) {
+	for service, instanceID := range map[string]string{plainService: "web-aaaa", exclusiveService: "db-aaaa"} {
+		node, containerID := restartedOverContainer(t, service, instanceID)
+		node.agent.crashLoopBaseDelay, node.agent.crashLoopMaxDelay = time.Nanosecond, time.Nanosecond
+		node.unanswered(t, containerID)
+		node.fake.must(t, os.WriteFile(filepath.Join(node.fake.state, "c", containerID, "no_task"), nil, 0o600))
+		node.cycles(t)
+		if node.fake.exists(containerID) || node.runs(service+"-"+instanceID) != 2 || node.state(instanceID) != types.InstanceRunning {
+			t.Errorf("%s: no progress: state %q, log %v", service, node.state(instanceID), node.fake.log())
+		}
+	}
+}
+
+// unknownStatus is the nerdctl runtime whose Status answers that the state is unknown while List works.
+type unknownStatus struct {
+	*runtime.ContainerRuntime
+	unknown bool // unknown makes Status answer so.
+}
+
+// Status reports the state as unknown while asked to.
+func (answering *unknownStatus) Status(ctx context.Context, instanceID string) (runtime.Status, error) {
+	status, statusError := answering.ContainerRuntime.Status(ctx, instanceID)
+	if answering.unknown {
+		status.Running, status.StateUnknown, status.Error = false, true, "the process status is unknown"
+	}
+	return status, statusError
+}
+
+// TestUnknownObservationKeepsTheServingState: an unknown answer between List and Status changes neither state
+// nor endpoint; an instance never published is "starting" until the first known answer (M358).
+func TestUnknownObservationKeepsTheServingState(t *testing.T) {
+	node := newNerdctlNode(t)
+	answering := &unknownStatus{ContainerRuntime: node.runtime, unknown: true}
+	node.agent.runtime = answering
+	node.place(t, "web-aaaa", plainService)
+	node.cycles(t)
+	if node.state("web-aaaa") != types.InstanceStarting {
+		t.Fatalf("after the start: %q, want starting", node.state("web-aaaa"))
+	}
+	answering.unknown = false
+	node.cycles(t)
+	before := node.instanceFacts(t, "web-aaaa")
+	if node.state("web-aaaa") != types.InstanceRunning {
+		t.Fatalf("once known: %q", node.state("web-aaaa"))
+	}
+	answering.unknown = true
+	node.cycles(t)
+	if after := node.instanceFacts(t, "web-aaaa"); !maps.Equal(before, after) {
+		t.Errorf("an unknown answer changed the facts: %v -> %v", before, after)
 	}
 }

@@ -189,7 +189,7 @@ A volume is exclusive unless it is on shared storage (NFS). An exclusive volume 
   (`/`, `/var/lib`, as monitoring agents often do) keeps the volume closed, and the status reason names it. Containers
   outside this containerd (another containerd or socket, rootless containers, podman) and processes on the host are
   not seen. A symlink or a second bind mount that leads to the directory or its parent counts too; a mounted path
-  that does not answer keeps the volume closed.
+  that does not answer keeps the volume closed; if its container has exited, only the release waits.
 - A rollout of a service with 2 instances on one local volume stalls with the old container still running, so set
   `instances 1` before you update it.
 

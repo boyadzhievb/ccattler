@@ -90,8 +90,7 @@ inspect)
   status=$(cat "$state/$4")
   running=false; [ "$status" = running ] && running=true
   case "$3" in
-  "{{.State.Running}}") echo "$running" ;;
-  *) echo "$running|10.0.0.2|0" ;;
+  "{{.ID}}|"*) echo "$4|$running|10.0.0.2|0|$status" ;;
   esac ;;
 stop) [ -e "$(dirname "$0")/refuse" ] && { echo "refused" >&2; exit 1; }; echo exited > "$state/$4" ;;
 rm) [ -e "$(dirname "$0")/refuse" ] && { echo "refused" >&2; exit 1; }; rm -f "$state/$3" ;;

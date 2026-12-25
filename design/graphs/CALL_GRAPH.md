@@ -469,6 +469,10 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `restoreExitReason` → `hasUnreadableContainerReason`, `describeCrashLoopWait` (also `beginCrashLoopWait`) | `isExitedInstanceDueForRestart` (back-off not over) |
 | `readVolumeMounts` → `readContainerMounts`, `pathResolver.matchDirectory` (→ `resolve` → `ask` → `lookupPathIdentity`; `matchMounts` → `sharesDirectory`) | `volumeHolderReason`, `isStillMounted`, `selectSuccession`, `unconfirmedStopReason`, `reconcileVolumeConflicts`; `usesExclusiveVolume` calls `matchDirectory` → `mayMount` |
 | `isSharedPathMounted` (text only) | `isLastAttachmentInUse` |
+| `ContainerRuntime.containerStatus` → `inspectContainer` (exact ID line), `isListedAsCreated` (empty status only), `outOfMemoryReason` | `Status`, `List`, `removeExitedContainer` |
+| `removeContainerConfirmed` → `containerExists` before stop and before rm (`notAttempted`), `confirmRemoval` | stops and removals (nerdctl) |
+| `existingContainerID` → `containerExists` | nerdctl `Exec`, `ExecCapture` |
+| `unansweredContainers` | `selectSuccession` |
 | `ContainerRuntime.removeExitedContainer` → `containerStatus`; `ContainerdRuntime.removeExitedContainer` → `Status` → `statusOf` | `Start` (both); a state unknown (also an unknown process status) removes nothing |
 | `decideImagePull`, `isImagePullDeferred`, `pullInstanceImage` | `ensureImageAvailable`, `isReplacementImageReady` |
 | `publishRefusalReason` | `refuseVolumeStart`, `reportVolumeWait` (waiting: running/starting → pending) |

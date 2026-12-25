@@ -856,3 +856,29 @@ func TestOwnContainerStaysInTheReport(t *testing.T) {
 		t.Errorf("reported %v, want the own container too", names)
 	}
 }
+
+// TestMountReportCallsNerdctlOncePerQuestion: a report asks for the own list, the namespaces, one list per
+// namespace and one inspection per container, and nothing more: a long scan must not get longer (M358).
+func TestMountReportCallsNerdctlOncePerQuestion(t *testing.T) {
+	fixture := newNerdctlFixture(t)
+	fixture.put(t, "", "own", nil, "/a")
+	fixture.put(t, "k8s.io", "first", nil, "/b")
+	fixture.put(t, "k8s.io", "second", nil, "/c")
+	containerRuntime := fixture.adapter()
+	binary, absoluteError := filepath.Abs("testdata/nerdctl")
+	mustForeign(t, absoluteError)
+	wrapper := t.TempDir()
+	calls := filepath.Join(wrapper, "calls")
+	script := "#!/bin/sh\necho \"$*\" | head -n 1 >> " + calls + "\nexec " + binary + " \"$@\"\n"
+	mustForeign(t, os.WriteFile(filepath.Join(wrapper, "nerdctl"), []byte(script), 0o700)) //nolint:gosec // the test's own script
+	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_, reportError := containerRuntime.ContainerMounts(context.Background())
+	mustForeign(t, reportError)
+	logged, readError := os.ReadFile(calls) //nolint:gosec // the test's own file
+	mustForeign(t, readError)
+	const ownList, namespaceList, namespaces, containers = 1, 1, 2, 3
+	want := ownList + namespaceList + namespaces + containers
+	if made := strings.Count(string(logged), "\n"); made != want {
+		t.Errorf("%d calls, want %d:\n%s", made, want, logged)
+	}
+}

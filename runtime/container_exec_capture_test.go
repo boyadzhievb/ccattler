@@ -24,6 +24,9 @@ import (
 // stop it ends the test instead of filling the machine. The process IDs of
 // the command and of its background child go to $FAKE_NERDCTL_DIR.
 const fakeNerdctlScript = `#!/bin/sh
+case "$*" in *"ps -a "*) # the question whether the tracked container exists
+  printf '%s\t""\t""\n' "$(printf 'e%.0s' $(seq 64))"; exit 0 ;;
+esac
 for argument in "$@"; do mode="$argument"; done
 echo "$@" >> "$FAKE_NERDCTL_DIR/calls.log"
 case "$mode" in

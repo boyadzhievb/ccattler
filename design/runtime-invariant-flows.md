@@ -2387,6 +2387,14 @@ The whole containerd (both container runtimes, M358): the mount report lists the
 A failed query waits (M358): a Status or look-up that fails, or a state unknown, never leads to a stop, removal or
   replacement; reclaiming a volume record waits, and a serving instance keeps its recorded state. A process status
   the runtime reports as unknown is state unknown, not an exit (both runtimes; a start over it removes nothing).
+  nerdctl: a container that does not run is so only with status exited, restarting, created, paused or pausing; an
+  empty status (containerd 2.3+ answering DeadlineExceeded) is asked once more with `ps`: "Created" (no task) is
+  created, anything else unknown. An unknown observation keeps the recorded state, IP and endpoint (never published:
+  "starting" until the first known answer).
+  nerdctl matches an ID as a prefix: inspect answers are picked by exact ID; stop, rm and exec follow a check that
+  exactly that ID exists.
+  A container without a process with a mounted path that does not answer keeps release, detach and hand-over waiting,
+  not a start; unreadable metadata keeps both.
 
 Exit reason (M358): an exited container in its back-off wait that is readable again shows "<exit>; restarting in <left>"
   again; being unreadable counts as no exit and neither starts nor ends a back-off.

@@ -219,7 +219,8 @@ the environment, keeps a second process with the same owner ID from running. Mou
 specification, of every namespace of the machine's containerd (read only; namespace names are validated before
 they become arguments); an incomplete view keeps exclusive volumes closed. Containers outside this containerd and host
 processes are not seen. A mounted path is compared with a volume's directory also by device and inode (symlinks,
-second bind mounts); a path that does not answer closes the volume. A name or a copied label makes no container an instance's own: on containerd it needs the ID that belongs
+second bind mounts); a path that does not answer closes the volume (for a container without a process: its release,
+not a start). Because nerdctl matches IDs as prefixes, the runtime reads and acts only after the exact ID matched. A name or a copied label makes no container an instance's own: on containerd it needs the ID that belongs
 to its instance and service labels, so a container made by hand with exactly that ID and both labels is not told apart
 (an owner check for containerd is a separate milestone). The owner ID is not a secret against root on the host.
 

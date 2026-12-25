@@ -59,16 +59,28 @@ func (containerRuntime *ContainerRuntime) containerExists(ctx context.Context, n
 	return slices.ContainsFunc(containers, func(listed listedNerdctlContainer) bool { return listed.id == containerID }), nil
 }
 
-// nerdctlUnknownStatus is the inspect status of a container whose process nerdctl cannot tell about.
-const nerdctlUnknownStatus = "unknown"
+// nerdctlCreatedStatus is the status of a container that never had, or no longer has, a process.
+const nerdctlCreatedStatus = "created"
 
-// inspectContainer returns the inspect output of one container, or ErrNotFound when nerdctl lists none.
+// nerdctlNotRunningStatuses are the inspect statuses that prove a container does not run, as nerdctl gives
+// them. Any other, and an empty one (a task that does not answer), proves nothing.
+var nerdctlNotRunningStatuses = map[string]bool{
+	"exited": true, "restarting": true, nerdctlCreatedStatus: true, "paused": true, "pausing": true,
+}
+
+// inspectContainer returns the inspect output of the container with exactly this ID, or ErrNotFound when
+// nerdctl lists none. nerdctl answers about every container whose ID starts with it.
 func (containerRuntime *ContainerRuntime) inspectContainer(ctx context.Context, containerID string, format string) (string, error) {
 	inspectContext, cancelInspect := context.WithTimeout(ctx, nerdctlCommandTimeout)
 	defer cancelInspect()
-	output, inspectError := containerRuntime.runNerdctl(inspectContext, "inspect", "--format", format, containerID)
+	output, inspectError := containerRuntime.runNerdctl(inspectContext, "inspect", "--format", "{{.ID}}|"+format, containerID)
 	if inspectError == nil {
-		return strings.TrimSpace(output), nil
+		for _, line := range strings.Split(output, "\n") {
+			if answer, own := strings.CutPrefix(line, containerID+"|"); own {
+				return strings.TrimSpace(answer), nil
+			}
+		}
+		inspectError = fmt.Errorf("inspect of %s answers about another container", containerID)
 	}
 	exists, listError := containerRuntime.containerExists(ctx, "", containerID)
 	if listError != nil {
@@ -81,14 +93,38 @@ func (containerRuntime *ContainerRuntime) inspectContainer(ctx context.Context, 
 }
 
 // removeContainerConfirmed stops and removes a container and then asks whether it is gone: only that answer
-// makes it a success. The errors of stop and rm are reported when it is still there.
+// makes it a success. Each command follows the question whether exactly this ID exists: without it, nerdctl
+// would act on a container whose ID only starts with it.
 func (containerRuntime *ContainerRuntime) removeContainerConfirmed(ctx context.Context, containerID string,
 	stopTimeout time.Duration) error {
+	if exists, listError := containerRuntime.containerExists(ctx, "", containerID); listError != nil || !exists {
+		return notAttempted(containerID, listError)
+	}
 	stopError := containerRuntime.runRemovalStep(ctx, stopTimeout, "stop", "-t", strconv.Itoa(int(math.Ceil(stopTimeout.Seconds()))), containerID)
+	exists, listError := containerRuntime.containerExists(ctx, "", containerID)
+	if listError != nil {
+		return fmt.Errorf("remove %s: %w", containerID, errors.Join(listError, stopError))
+	}
+	if !exists {
+		return nil
+	}
 	removeError := containerRuntime.runRemovalStep(ctx, stopTimeout, "rm", "-f", containerID)
 	failure := containerRuntime.confirmRemoval(ctx, containerID, stopError, removeError)
 	// nerdctl's errors do not say whether a signal was sent: only commands that never ran are no attempt.
 	if errors.Is(stopError, errNerdctlNotRun) && errors.Is(removeError, errNerdctlNotRun) {
+		return MarkStopNotAttempted(failure)
+	}
+	return failure
+}
+
+// notAttempted is the outcome of a removal that sent no command: success for a container that is gone, else
+// the failed question about it. As for stop and rm, only a nerdctl that never ran counts as no attempt.
+func notAttempted(containerID string, listError error) error {
+	if listError == nil {
+		return nil
+	}
+	failure := fmt.Errorf("remove %s: %w", containerID, listError)
+	if errors.Is(listError, errNerdctlNotRun) {
 		return MarkStopNotAttempted(failure)
 	}
 	return failure
@@ -210,14 +246,33 @@ func (containerRuntime *ContainerRuntime) containerStatus(ctx context.Context, i
 			status.ExitCode = exitCode
 		}
 	}
-	if len(outputParts) > 3 && outputParts[3] == nerdctlUnknownStatus {
-		status.StateUnknown, status.Error = true, unknownTaskStatusReason
-		return status, nil
+	if !status.Running {
+		state := ""
+		if len(outputParts) > 3 {
+			state = outputParts[3]
+		}
+		if state == "" && containerRuntime.isListedAsCreated(ctx, containerID) {
+			state = nerdctlCreatedStatus
+		}
+		if !nerdctlNotRunningStatuses[state] {
+			status.StateUnknown, status.Error = true, unknownTaskStatusReason
+			return status, nil
+		}
 	}
 	if !status.Running && status.ExitCode != 0 {
 		status.Error = containerRuntime.outOfMemoryReason(ctx, containerID)
 	}
 	return status, nil
+}
+
+// isListedAsCreated reports whether `ps` shows the container as "Created", which it does for one without a
+// task and not for one whose task does not answer ("Unknown"). False when `ps` cannot tell.
+func (containerRuntime *ContainerRuntime) isListedAsCreated(ctx context.Context, containerID string) bool {
+	listContext, cancelList := context.WithTimeout(ctx, nerdctlCommandTimeout)
+	defer cancelList()
+	output, listError := containerRuntime.runNerdctl(listContext, "ps", "-a", "--no-trunc",
+		"--filter", "id="+containerID, "--format", "{{.ID}}\t{{.Status}}")
+	return listError == nil && slices.Contains(strings.Split(strings.TrimSpace(output), "\n"), containerID+"\tCreated")
 }
 
 // outOfMemoryReason returns "OOMKilled" when nerdctl says the container was, else "".

@@ -2185,11 +2185,14 @@ func (nodeAgent *Agent) isInstanceMarkedForSkip(ctx context.Context, instanceID 
 // observeInstanceState queries the runtime for the current state of an instance
 // it has just started or listed as running: running, or starting otherwise. An
 // exited container is never failed here; the next cycle sees it exited and
-// records the exit in place (Flow 33, M238). False when the query failed (M358).
+// records the exit in place (Flow 33, M238). False when there is no answer (M358).
 func (nodeAgent *Agent) observeInstanceState(ctx context.Context, instanceID string) (types.InstanceState, bool) {
 	observedStatus, statusError := nodeAgent.runtime.Status(ctx, instanceID)
 	if statusError == nil && observedStatus.Running {
 		return types.InstanceRunning, true
+	}
+	if statusError == nil && observedStatus.StateUnknown {
+		return types.InstanceStarting, false
 	}
 	return types.InstanceStarting, statusError == nil || errors.Is(statusError, runtime.ErrNotFound)
 }

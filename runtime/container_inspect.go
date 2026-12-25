@@ -153,10 +153,12 @@ func (containerRuntime *ContainerRuntime) inspectNative(ctx context.Context, nam
 	if decodeError := json.Unmarshal([]byte(output), &found); decodeError != nil {
 		return nativeContainer{}, fmt.Errorf("decode inspect of %s: %w", containerID, decodeError)
 	}
-	if len(found) != 1 || found[0].ID != containerID {
+	// nerdctl answers about every container whose ID starts with the asked one; only the exact one is it.
+	own := slices.IndexFunc(found, func(container nativeContainer) bool { return container.ID == containerID })
+	if own < 0 {
 		return nativeContainer{}, fmt.Errorf("inspect of %s answers about another container", containerID)
 	}
-	return found[0], nil
+	return found[own], nil
 }
 
 // forEachBounded runs work for every index, nerdctlParallelInspects at a time, and waits for all.

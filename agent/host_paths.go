@@ -138,8 +138,8 @@ func (resolver *pathResolver) resolve(ctx context.Context, paths []string) map[s
 }
 
 // matchDirectory returns the reports with the volume's directory added to those that mount it under another
-// path, and those with a path that cannot be looked up marked unreadable. An error means the volume's own
-// directory cannot be looked up. The reports passed in are not changed.
+// path; one with a path that cannot be looked up is marked unreadable, or UnansweredMount without a process.
+// An error means the volume's own directory cannot be looked up. The reports passed in are not changed.
 func (resolver *pathResolver) matchDirectory(ctx context.Context, reports []runtime.ContainerMounts,
 	volumeDirectory string) ([]runtime.ContainerMounts, error) {
 	if volumeDirectory == "" {
@@ -177,7 +177,11 @@ func matchMounts(report runtime.ContainerMounts, volumeDirectory string, volume 
 	}
 	for _, mounted := range report.HostPaths {
 		if failure := answers[mounted].failure; failure != nil {
-			report.Unreadable = true
+			if report.ProcessGone {
+				report.UnansweredMount = true
+			} else {
+				report.Unreadable = true
+			}
 			report.ContainerName = fmt.Sprintf("%s (mount %s: %v)", report.ContainerName, mounted, failure)
 			break
 		}

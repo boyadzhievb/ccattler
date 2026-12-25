@@ -5,7 +5,9 @@
 # status (native process status; absent without a process), inspect.json (overrides the native inspect),
 # namespace (absent: "default", the one used without --namespace); a directory "<id>@<namespace>" is a second
 # container with the same ID. Switches: fail_namespaces, fail_ps_<namespace>, extra_namespaces (listed without
-# containers). Writes with --namespace are logged as "foreign-write".
+# containers), no_task in a container (it has no status because it has no process), reverse_matches (an
+# inspection of a prefix answers the longest ID first). Like nerdctl, a reference matches every ID it is a prefix
+# of: stop, rm and exec refuse two matches, inspect answers about all. Writes with --namespace are logged as "foreign-write".
 # broken (every inspect fails), flaky (that many native inspections fail, then none), corrupt (the specification cannot be decoded: a ps whose filter does not
 # exclude it fails, and the native inspect shows no Spec). The log records changes; "-by-name" marks a container addressed by name.
 state="$CCA_FAKE_NERDCTL_STATE"
@@ -30,11 +32,21 @@ escaped() {
 
 # resolve sets directory, id and by from an ID or a name of the selected namespace; like nerdctl it refuses a
 # reference that matches two containers.
+prefixed() { case "$1" in "$2"*) return 0 ;; *) return 1 ;; esac; }
+
+# matching prints the directories of the selected namespace that the reference matches.
+matching() {
+  for candidate in "$state"/c/*; do
+    [ -d "$candidate" ] && [ -n "$1" ] && [ "$(namespace_of "$candidate")" = "$selected" ] || continue
+    { prefixed "$(identifier "$candidate")" "$1" || [ "$(cat "$candidate/name")" = "$1" ]; } && echo "$candidate"
+  done
+}
+
 resolve() {
   found=""; by=""; matches=0
   for candidate in "$state"/c/*; do
     [ -d "$candidate" ] && [ -n "$1" ] && [ "$(namespace_of "$candidate")" = "$selected" ] || continue
-    if [ "$(identifier "$candidate")" = "$1" ]; then found="$candidate"; matches=$((matches + 1))
+    if prefixed "$(identifier "$candidate")" "$1"; then found="$candidate"; matches=$((matches + 1))
     elif [ "$(cat "$candidate/name")" = "$1" ]; then found="$candidate"; by="-by-name"; matches=$((matches + 1)); fi
   done
   [ "$matches" = 1 ] && { directory="$found"; id=$(identifier "$found"); return 0; }
@@ -64,9 +76,15 @@ native() {
   printf '[{"ID":"%s","Labels":%s,"Spec":{"mounts":[%s]}%s}]\n' "$id" "$(labels_json)" "$mounts" "$process"
 }
 
+process_status() { read -r raw 2>/dev/null < "$directory/status" || raw=""; echo "$raw"; }
+
 compat() {
   running=$(cat "$directory/running")
-  case "$1" in
+  shown_status=$(process_status); [ "$shown_status" = stopped ] && shown_status=exited
+  wanted="$1"; lead=""
+  case "$wanted" in "{{.ID}}|"*) lead="$id|"; wanted="${wanted#"{{.ID}}|"}" ;; esac
+  printf '%s' "$lead"
+  case "$wanted" in
   "{{.State.Running}}") echo "$running" ;;
   "{{.State.OOMKilled}}") echo false ;;
   "{{.State.Pid}}") echo 0 ;;
@@ -74,7 +92,7 @@ compat() {
     status=exited; [ "$running" = true ] && status=running
     mounts=$(sed 's/.*/{"Source":"&"}/' "$directory/mounts" | paste -sd, -)
     printf '{"State":{"Status":"%s"},"Config":{"Labels":%s},"Mounts":[%s]}\n' "$status" "$(labels_json)" "$mounts" ;;
-  *) echo "$running||0|$(cat "$directory/status" 2>/dev/null)" ;;
+  *) echo "$running||0|$shown_status" ;;
   esac
 }
 
@@ -110,6 +128,13 @@ ps)
     [ -f "$directory/corrupt" ] && { echo "fatal: cannot decode the specification of $id" >&2; exit 1; }
     if [ -n "$quiet" ]; then echo "$id"; continue; fi
     case "$format" in
+    *.Status*)
+      case "$(cat "$directory/status" 2>/dev/null)" in
+      running) listed=Up ;; stopped|exited) listed="Exited (0) 1 second ago" ;; created) listed=Created ;;
+      "") listed=Unknown; [ -f "$directory/no_task" ] && listed=Created ;;
+      *) listed=Unknown ;;
+      esac
+      printf '%s\t%s\n' "$id" "$listed" ;;
     *'json .Names'*) printf '%s\t"%s"\t"%s"\n' "$id" "$(escaped "$(cat "$directory/name")")" \
       "$(value "$directory" ccattler.instance.id)" ;;
     *.Label*) printf '%s\t%s\t%s\n' "$(cat "$directory/name")" "$(value "$directory" ccattler.instance.id)" \
@@ -124,7 +149,21 @@ inspect)
     case "$1" in --format) format="$2"; shift ;; --mode) mode="$2"; shift ;; esac
     shift
   done
-  resolve "$1" || exit 1
+  found_all=$(matching "$1")
+  [ -n "$found_all" ] || { echo "no such container: $1" >&2; exit 1; }
+  [ -f "$state/reverse_matches" ] && found_all=$(echo "$found_all" | sort -r)
+  if [ "$(echo "$found_all" | wc -l)" -gt 1 ]; then
+    separator="["
+    for directory in $found_all; do
+      id=$(identifier "$directory")
+      if [ "$mode" = native ]; then
+        printf '%s' "$separator"; native | sed 's/^\[//; s/\]$//'; separator=","
+      else compat "$format"; fi
+    done
+    [ "$mode" = native ] && echo "]"
+    exit 0
+  fi
+  directory="$found_all"; id=$(identifier "$directory")
   [ -f "$directory/broken" ] && { echo "$id" >> "$state/brokeninspects"; echo "1 errors: cannot read the container" >&2; exit 1; }
   if [ "$mode" = native ] && [ -f "$directory/flaky" ]; then
     left=$(cat "$directory/flaky")

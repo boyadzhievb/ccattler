@@ -19,6 +19,9 @@ type ContainerMounts struct {
 	ProcessGone   bool     // ProcessGone is true when the runtime confirms the process has exited or there is none.
 	HostPaths     []string // HostPaths lists the mounted host paths, sorted.
 	Unreadable    bool     // Unreadable is true when the container cannot be read: it may mount any path.
+	// UnansweredMount is true for a container without a process with a mounted path that cannot be looked up:
+	// it may have any volume mounted, which keeps a release waiting and no start.
+	UnansweredMount bool
 	// OtherNamespace is true for a container outside the namespace the runtime acts in: it is no instance's own.
 	OtherNamespace bool
 }

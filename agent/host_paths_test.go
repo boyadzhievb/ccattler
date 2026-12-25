@@ -162,3 +162,38 @@ func TestHangingSourceThroughTheAgent(t *testing.T) {
 		t.Errorf("web-aaaa is %q, want running", node.state("web-aaaa"))
 	}
 }
+
+// TestExitedContainerWithDeadMount: an exited container with a mount path that does not answer does not keep
+// a start waiting, but keeps the volume from being released (M358).
+func TestExitedContainerWithDeadMount(t *testing.T) {
+	node := newNerdctlNode(t)
+	containerID := node.fake.add(t, fakeContainer{name: "old-job", mounts: []string{"/mnt/nfs/export"}})
+	node.fake.exit(t, containerID)
+	node.agent.hostPaths.lookup = func(path string) (pathIdentity, error) {
+		if strings.HasPrefix(path, "/mnt/nfs") {
+			return pathIdentity{}, errors.New("stale NFS file handle")
+		}
+		return lookupPathIdentity(path)
+	}
+	node.place(t, "db-aaaa", exclusiveService)
+	node.cycles(t)
+	if node.state("db-aaaa") != types.InstanceRunning {
+		t.Fatalf("db-aaaa %q: %q", node.state("db-aaaa"), node.cluster.value(types.KeyObservedInstanceStatusReason("db-aaaa")))
+	}
+	node.unplace(t, "db-aaaa")
+	node.cycles(t)
+	if state := node.cluster.value(types.KeyObservedVolumeState(attachRepairVolumeName)); state == string(types.VolumeAvailable) {
+		t.Errorf("the volume was released: %q", state)
+	}
+	node.place(t, "db-bbbb", exclusiveService)
+	node.cycles(t)
+	if node.state("db-bbbb") != types.InstanceRunning {
+		t.Errorf("the next instance %q: %q", node.state("db-bbbb"), node.cluster.value(types.KeyObservedInstanceStatusReason("db-bbbb")))
+	}
+	node.unplace(t, "db-bbbb")
+	node.fake.remove(t, containerID)
+	node.cycles(t)
+	if state := node.cluster.value(types.KeyObservedVolumeState(attachRepairVolumeName)); state != string(types.VolumeAvailable) {
+		t.Errorf("once the container is gone the volume is %q", state)
+	}
+}

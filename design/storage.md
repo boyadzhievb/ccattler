@@ -61,7 +61,7 @@ that mounts the volume's directory, a child or a parent of it (`/`, `/var/lib`, 
 runtime the agent uses, and a view that is not known to be complete (a namespace or container list that fails, a
 container that cannot be read). The same directory under another path counts (a symlink, a second bind mount:
 compared by device and inode; a second mount of only a directory inside the volume is not recognised); a mounted
-path that does not answer within 2 s, or fails other than "no such path", keeps the volume closed. Not seen, and not claimed to be: containers outside this containerd (another
+path that does not answer within 2 s, or fails other than "no such path", keeps the volume closed (of a container without a process: only its release). Not seen, and not claimed to be: containers outside this containerd (another
 containerd or socket, rootless containers, podman) and processes on the host.
 
 `detaching` has one

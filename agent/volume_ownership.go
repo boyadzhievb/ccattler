@@ -132,10 +132,23 @@ func unreadableContainers(reports []runtime.ContainerMounts) []string {
 	return containers
 }
 
+// unansweredContainers names the containers without a process that may have any volume mounted because a
+// mounted path does not answer. Sorted.
+func unansweredContainers(reports []runtime.ContainerMounts) []string {
+	var containers []string
+	for _, report := range reports {
+		if report.UnansweredMount {
+			containers = append(containers, report.DisplayName())
+		}
+	}
+	slices.Sort(containers)
+	return containers
+}
+
 // mountsPath reports whether the container has the host path, or a parent or child of it, mounted. One whose
 // mounts cannot be read counts as mounting every path.
 func mountsPath(report runtime.ContainerMounts, hostPath string) bool {
-	if hostPath != "" && report.Unreadable {
+	if hostPath != "" && (report.Unreadable || report.UnansweredMount) {
 		return true
 	}
 	return hostPath != "" && slices.ContainsFunc(report.HostPaths, func(mounted string) bool {
