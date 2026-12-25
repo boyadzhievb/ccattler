@@ -81,4 +81,13 @@ Milestone M360. Requirements: `specs/`. Decisions: design.md D1 to D11. Implemen
     the 4 ran 23 s after the plugin worked again.
   Not run on a node: an unrelated start during the sweep itself (only `TestSweepDuringConcurrentStart`).
 - [ ] 4.4 Independent reviews: correctness, security (files on the machine, removal of network resources), patterns with data structures and algorithms. Each finding recorded as fixed or rejected.
+  Round 1, 2026-12-25, commit b0c130d6. Four findings, all confirmed by the main session; none fixed yet, waiting for the user:
+  - R1 High (correctness review; also seen on cca-iso-ctrl): a namespace created on the agent's main thread keeps that thread, so the
+    process check finds the agent itself and the network is not released until the agent restarts. 13 of 40 agent starts in the reviewer's runs.
+    The creation code is older; M360's check makes it block an instance.
+  - R2 High (correctness review): every release reads the NAT rules with `iptables`; on a node without it (website/installation.md installs
+    only nftables) no release completes and no exited container starts again. The CNI plugin uses nftables rules there. Touches D10: user decision.
+  - R3 Medium (security review): `web-0`'s container is named `web-web-0`, the instance ID of service `web-web`: that instance cannot start beside it.
+  - R4 Medium (patterns review): entries of `network_leftovers` kept without proof are not removed when the cause is gone, until the agent restarts.
+  Rejected: Codex's finding that a failed container delete makes the start wait forever; the next cycle lists the container and removes it.
 - [ ] 4.5 The closing full Deploy Testbed run, started by the user. Verify: run ID and `full run` in its summary.
