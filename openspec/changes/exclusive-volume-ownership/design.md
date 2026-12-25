@@ -160,6 +160,20 @@ How (main session, same day):
 - *Unreadable own container:* the list reports its instance with an unknown state, so nothing is started, set up, removed or recorded for it. A look-up that fails inside a start leaves the instance `pending`, without a removal owed.
 - *Lock directory:* `/run/ccattler` for root, else `.ccattler/locks` in the home directory of the password database, not of the environment; it must belong to the user and be closed to others.
 
+2026-12-25, after the review of 12eb28b8: **findings R4-1 to R4-3 and the version message approved**, then one reviewer for these changes only, then stop. M358 stays open until the check across namespaces passes on cca-iso for
+both runtimes. M362 and the heartbeat bug (M363) stay separate. The user's conditions:
+- *The whole containerd of the machine is looked at, on both runtimes, not only the namespaces CCattler uses.* A running container that mounts the volume keeps every other instance from starting, whatever its namespace, name, labels or
+  runtime. When the view is not known to be complete, the volume stays closed. Containers outside this containerd are not covered, and nothing claims that they are.
+- *Any failed query waits*: no stop, removal or replacement; it goes on once the state is established.
+- *The real exit reason comes back*; a container that cannot be read for a moment is never taken for an exited one.
+- *The version message warns* that existing containers must be removed or dealt with before a switch from nerdctl to containerd.
+
+How (main session, same day):
+- The mount report lists the namespaces of the containerd first, then the containers of each. Own containers are established only as before, in the runtime's own namespace; all others are foreign, written `container/NAMESPACE/NAME`.
+- A failed list of namespaces or of one namespace's containers fails the report, so every exclusive volume waits; one unreadable container is reported as such, with the same effect. Work without exclusive volumes does not ask.
+- Only reading crosses namespaces. List, Status, Stop and recovery stay in the own namespace: the agent never acts on a container of another one.
+- A mount of a parent directory counts as before (D1), so a container of any namespace that mounts `/` or `/var/lib`, also read-only, keeps an exclusive volume below it closed; the reason names it.
+
 ## Failure cases
 
 | Case | What the system does |

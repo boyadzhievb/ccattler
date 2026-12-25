@@ -258,6 +258,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID | 360 | Product bug (found 2026-12-25): an agent that took over containers of a killed agent did not remove their network namespaces when it stopped them; the next start under the same ID failed with `create netns file: operation not permitted`, and the instance was replaced. The namespace and its address are now released for containers of an earlier agent too. | 0S | open, no OpenSpec change yet, priority not set |
 | M361 — A Service That Cannot Start Is Replaced About Once a Second | 361 | Product bug (found 2026-12-25): when a service's instance could not be started, it was replaced again and again without the growing wait and the circuit breaker that should slow this down, up to twice a second. The wait and the breaker now hold until an instance of the service runs. | 0S | open, no OpenSpec change yet, priority not set |
 | M362 — With containerd, Two CCattler Processes on One Machine Remove Each Other's Containers | 362 | Product bug (found 2026-12-25): with the containerd runtime, an agent treated every container with CCattler's instance label as its own and removed those it did not know, for example the ones of `cca run-container --runtime containerd` on the same machine. An agent now acts only on containers proven to be its own. | 0S | open, no OpenSpec change yet, priority not set |
+| M363 — A Node Whose Agent Ends before Its First Heartbeat Stays Alive | 363 | Product bug (found 2026-12-25): when an agent registered its machine and ended before its first heartbeat, the machine was shown as `alive` for good and received instances, which then stayed `pending`, also after `cca drain`. Such a machine is now marked unreachable like any other that stops reporting. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -2983,6 +2984,24 @@ Filed on 2026-12-25 by the user's decision, found by the security review of M358
 - [ ] The removal of a container that is not wanted is logged.
 
 Related: M358 (owner check for nerdctl; a foreign container on an exclusive volume makes an instance wait on both runtimes), M360 (containers of an earlier agent).
+
+### M363 — A Node Whose Agent Ends before Its First Heartbeat Stays Alive
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 363 — A Node Whose Agent Ends before Its First Heartbeat Stays Alive (M363, product bug)
+
+Filed on 2026-12-25 by the user's decision, found by accident during M358's checks on cca-iso. Not caused by M358.
+- **Seen (2026-12-25, cca-iso):** a check of the main session started `cca agent --node-id x` on cca-iso-worker-2 at about 11:32 UTC and ended it after 3 s. Node `x` stayed `alive` for minutes with full capacity,
+  and the running `whoami-4862649b5d` was moved from cca-iso-worker-2 to it: worker-2 removed its container at 11:32:16, and the instance has been `pending` on `x` since. `cca drain x` (11:36:56) logged
+  "evicting instance" and "node drain complete, all instances evicted", but the instance is still placed on `x`, which stays `draining`. `cca rollout restart whoami` replaced only the other instance.
+- **From the code:** `NodeFailureController.Reconcile` (controllers/nodefailure.go) looks only at nodes with a heartbeat fact (`parseNodeLeaseTimestamps`, `identifyUnreachableNodes`); one without is never judged.
+- **Evidence kept:** node `x` and `whoami-4862649b5d` stay on cca-iso until this is investigated; do not remove them.
+- [ ] A regression test first: a node registered without a heartbeat becomes unreachable after the usual time, and its instances are replaced.
+- [ ] Find out why the running instance was moved to the new node, and why the drain reports instances as evicted that are not.
+- [ ] Decide when a node may receive work: after its first heartbeat, or from its registration with a time limit.
+
+Related: M356 (what a lost machine means for an exclusive volume), M358 (its rule keeps the volumes of such a node claimed).
 
 ## Unscheduled work
 
