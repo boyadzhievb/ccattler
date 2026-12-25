@@ -272,5 +272,15 @@ to 4, the main session groups 0 and 5.
   R5-3 Medium, both runtimes, new: an exited container with a mount path that does not answer blocks starts, against the decision that a container without a process blocks none. Confirmed by test and code.
   R5-4 Medium, both runtimes, older: a state "unknown" between the list and the status question publishes a serving instance as `starting`, its endpoint is dropped. Confirmed by test and code.
   Measured by the reviewer: one nerdctl mount report over 203 containers took 4 to 6 s on a loaded machine, repeated in each cycle while an instance waits (the agent's loop is held up, see M359).
+  R5-1 to R5-4 fixed in 9266a077 (2026-12-25), the reviewer's reproductions kept as `TestEmptyStatusIsNotAnExit`, the ID tests in nerdctl_lookup_test.go, `TestExitedContainerWithDeadMount`, `TestUnknownObservationKeepsTheServingState`.
+  R5-1 concerns containerd 2.3.0 to 2.3.7 and 2.4.0 to 2.4.2 only (sources of all tags; 2.3.8 and 2.4.3 answer "unknown" again). Checked with nerdctl 2.4.5 on a temporary containerd 2.4.2 with its own socket and directories on
+  cca-iso-worker-2 (cluster runtime 2.2.2 untouched), a supervisor frozen for about 20 s: d6642dd0 set the healthy instance to pending and tried to remove its container; 9266a077 keeps it running with a reason, also after an agent restart,
+  container kept, an unrelated instance starts meanwhile. On cca-iso (cca sha256 77260fe9): R5-2 `etcd` and `etcd-backup`: starts (before: closed); R5-3 with a mount answering ESTALE on containerd: starts (before: pending), release by tests
+  only; R5-4: its window was not hit in 13 freezes on the build before, tests only. Repeated: foreign containers in `moby`, symlink, one failed query at 8 positions, supervisor frozen on containerd: as before.
+  Tests: full suite, lint, vet, -race on agent and runtime pass.
+  **Slow nerdctl scan, from the namespace fix, open:** 200 more containers in another namespace on a VM with 2 CPUs: one mount report takes about 23 s, repeated while an instance waits; an unrelated instance did not start within 24 s
+  (12eb28b8: 3 s; without the 200 containers: 2 s). 9266a077 does not change it. One nerdctl call for all 200: 6 s. The containerd runtime reads the same 200 in 0.2 to 0.3 s.
+  Limited review of 9266a077 (same reviewer, only the four, no Codex): all four closed, the invariant holds. One new finding, confirmed by the main session with the reviewer's test, not fixed, waiting for the user:
+  R6-1 Medium, nerdctl, from the fix of R5-2: when the new question before `nerdctl stop` fails (container_stop.go, notAttempted), the stop counts as attempted although no signal was sent, and the retry kills without the grace period.
 - [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the
   container times and M357's recovery delays, not only with `ready`. Verify: run ID and `full run` in its summary.
