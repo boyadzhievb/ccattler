@@ -184,6 +184,16 @@ R5-1 is verified against containerd 2.3 or newer, in a temporary installation be
 - *An unknown observation keeps the last recorded serving state*; it never moves a serving instance to `starting`.
 - The limit for a second mount of only a directory inside the volume stays documented and is not claimed to be solved. The time of a nerdctl report over many containers is recorded and must not get worse.
 
+2026-12-25, after the review of 9266a077: **R6-1 and the slow nerdctl scan approved, both in M358**. The user's conditions, and how they are met (main session):
+- *A failed look-up is no stop attempt and no proof that the container is gone.* An attempt is recorded only when the container was found and the stop command ran. A look-up that fails later keeps the progress made: the first
+  attempt sets the deadline (its start plus the grace period), and a retry gets the time left until then, 0 once it has passed. This replaces "a retry kills at once"; the forced kill in the same attempt after a failed graceful one stays.
+- *One nerdctl call reads all containers of a namespace.* IDs come from the list and answers are matched by exact ID. A failed or incomplete call lists the namespace again, drops what is gone and asks once more; then the
+  containers left are read one by one, as before. A container without an answer stays unreadable, never missing.
+- *Adaptive interval.* After a scan that took at least 0.5 s the next one waits 4 times its duration, at most 60 s, also after a failed scan. Until then nothing is decided from an old reading: instances go on waiting with their reason, a release
+  stays pending. A confirmed removal by the agent of a container with an exclusive volume, and its own start of one, allow the next scan at once, so a replacement is not slowed down. A grace period is never decided by the interval.
+- *Measured beforehand* (200 containers, temporary containerd 2.4.2, 2 CPUs): one call 2.7 s, in chunks 1.9 to 3.1 s; one supervisor that does not answer adds 2 s; one missing ID fails the whole call without output.
+- M358 is not closed by these two alone: the nested-directory limit and the evidence gaps (volume release, the short unknown-state window) stay in its final report.
+
 ## Failure cases
 
 | Case | What the system does |
