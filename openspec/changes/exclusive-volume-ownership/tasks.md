@@ -258,5 +258,19 @@ to 4, the main session groups 0 and 5.
   R4-2 Medium, rest of R3-3, older than 12eb28b8: volumeHolderReason (volume_ownership.go) takes any Status error for "not running" and stops a running container; needs a record left `detaching` and one failed look-up.
   R4-3 Medium, new in 12eb28b8: the reason "its container cannot be read" stays for the rest of a crash-loop wait although the container is readable again, and hides the exit.
   Found by the way, not filed yet: a node whose agent ended before its first heartbeat stays `alive`, and instances placed on it stay `pending`, also after `cca drain` (node `x` on cca-iso, made by a check of the main session, left as evidence).
+  R4-1 to R4-3 and the version message fixed in d6642dd0 (2026-12-25), also a mount of the volume's directory through a symlink or a second bind mount, found by the main session on cca-iso (two containers ran; old build).
+  Checked on cca-iso with that code (cca sha256 e0502580): containerd, stateful pgs-0, foreign containers in `default` and `moby`, with the instance's own container name or another, and paths through a symlink, a symlink to the parent and
+  a second bind mount: pgs-0 waits, names `container/NAMESPACE/NAME`, starts after the removal; an unrelated path does not block. nerdctl 2.4.5: the same with foreign containers in `ccattler` and another namespace; web-1 runs meanwhile.
+  List of namespaces fails for 6 s: db-0 waits, web-1 starts, db-0 starts afterwards. One failed query at position 1 to 8 with the record `detaching`: container kept in all; the build of 12eb28b8 replaced it at 4 to 8. Exit reason back
+  with the rest of the wait after 4 s unreadable. Task supervisor frozen for 10 s: reason shown, container kept. containerd frozen for 15 s: nothing replaced.
+  Tests: full suite, lint, vet, -race on agent and runtime pass. In the reviewer's first parallel run under load `agent` failed once, the test's name was not kept; it then passed 5 times. Open, not diagnosed.
+  Review of d6642dd0 (one `code-reviewer`, 2026-12-25): the invariant holds on both runtimes within the machine's containerd (by code and fakes; on cca-iso by the checks above); REQUEST CHANGES for four findings, Codex 2 discarded, no
+  patterns finding. None fixed, waiting for the user:
+  R5-1 High, nerdctl with containerd 2.3 or newer, older than this diff: when a container's supervisor does not answer, nerdctl prints an empty status with exit code 0, and the agent takes it for an exit: a serving instance goes to back-off,
+  after an agent restart its container is removed and started again. Shown by the reviewer with nerdctl 2.4.0 and a proxy; the main session confirmed the code and the test, but on cca-iso (containerd 2.2.2, status "unknown") the agent waits.
+  R5-2 Medium, nerdctl, new: an ID that is the beginning of another (`etcd`, `etcd-backup`) makes the container unreadable, all exclusive volumes of the machine stay closed. Confirmed on cca-iso.
+  R5-3 Medium, both runtimes, new: an exited container with a mount path that does not answer blocks starts, against the decision that a container without a process blocks none. Confirmed by test and code.
+  R5-4 Medium, both runtimes, older: a state "unknown" between the list and the status question publishes a serving instance as `starting`, its endpoint is dropped. Confirmed by test and code.
+  Measured by the reviewer: one nerdctl mount report over 203 containers took 4 to 6 s on a loaded machine, repeated in each cycle while an instance waits (the agent's loop is held up, see M359).
 - [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the
   container times and M357's recovery delays, not only with `ready`. Verify: run ID and `full run` in its summary.
