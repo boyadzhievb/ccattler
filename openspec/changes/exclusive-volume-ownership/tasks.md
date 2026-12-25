@@ -173,9 +173,20 @@ to 4, the main session groups 0 and 5.
 
 ## 5. Verification and closing (main session)
 
-- [ ] 5.1 Every requirement read against the code, tests rerun, broken versions fail their tests. Verify: findings here.
+- [x] 5.1 Every requirement read against the code, tests rerun, broken versions fail their tests. Verify: findings here.
 - [ ] 5.2 cca-iso: replacement under a new ID, same-ID restart, rollout and rollback, a stop that does not finish, a machine lost and back, a
   graceful agent stop, an upgrade with two instances on one volume. Record for each the old container's end, the new one's start, and how long the service was unavailable. Verify: script output.
+  Result (2026-12-25, cca-iso, 3 VMs, containerd's own start and exit events; test PostgreSQL on a local volume; UTC as on the VMs). Old version: restart with a new
+  ID: two containers for 0.6 s; rollout: two PostgreSQL servers on one data directory for 36.2 s, the new one accepted connections meanwhile. New version (builds of
+  b226f41e's code, then f533524e), 0 overlaps in every case, time without a container: restart 1.3 s; rollout 1.9 s; image that exits, with rollback: 85 s until the old image ran again;
+  orderly agent stop 1.6 s; every planned replacement found "database system was shut down", not "interrupted".
+  Existing overlap, old agent killed: both containers kept, conflict shown, third instance waits with the reason, conflict survives a second agent kill, ends after the
+  scale to 1 (which stopped the two running ones and started the waiting one: selection is M356).
+  Stop that cannot finish (frozen containerd-shim): first the agent hung for 88 s without a word (defect, fixed in f533524e); repeated: reason shown, retries after 5, 10, 20 s,
+  the new container started 9.0 s after the confirmed end.
+  worker-1 cut off for 4 minutes with Redis running: volume kept, replacement pending, started 2.6 s after the old one ended on the machine's return, no overlap on any node.
+  Still open for M356: the new name (`redis-0` became `a5db3cfdb9`), and the pending instance showed no reason in `cca get instances` while the machine was away.
+  Not run here: same-ID restart of a stateful instance; the documented upgrade with two instances and an orderly stop (tests only).
 - [ ] 5.3 `code-reviewer` (correctness, then patterns with data structures and algorithms) and `security-audit`: at most two rounds, stopping after
   each for the user. Verify: each finding fixed or rejected here.
 - [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the
