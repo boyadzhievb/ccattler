@@ -576,29 +576,11 @@ func markInstancesStillStarting(instances map[string]*schedulerInstanceInfo, ser
 	}
 }
 
-// serviceVolumeKeySegment is the path segment of desired/service/{name}/volume/{volume}.
-const serviceVolumeKeySegment = "volume"
-
-// splitServiceVolumeKey returns the service and volume of a
-// desired/service/{name}/volume/{volume} key; false for any other key.
-func splitServiceVolumeKey(factKey string) (serviceName string, volumeName string, mountsVolume bool) {
-	serviceName, fieldPath, _ := splitDesiredServiceFieldKey(factKey)
-	fieldRoot, volumeName, hasVolumeName := strings.Cut(fieldPath, "/")
-	if fieldRoot != serviceVolumeKeySegment || !hasVolumeName || volumeName == "" || strings.Contains(volumeName, "/") {
-		return "", "", false
-	}
-	return serviceName, volumeName, true
-}
-
-// volumeAccessKeySegment is the path segment of observed/volume/{name}/access.
-const volumeAccessKeySegment = "access"
-
 // extractRebalancePinnedServices returns the services the rebalancer must not
 // move: stateful services, services with an unreadable resource request (their
 // size is unknown, M243 D5) and services that mount any volume not observed as
 // shared. A volume without a recorded access mode counts as exclusive.
 func extractRebalancePinnedServices(facts []store.Fact, statefulServices map[string]bool, invalidResourceRequests map[string]string) map[string]bool {
-	sharedVolumeNames := extractSharedVolumeNames(facts)
 	pinnedServices := make(map[string]bool, len(statefulServices)+len(invalidResourceRequests))
 	for serviceName := range statefulServices {
 		pinnedServices[serviceName] = true
@@ -606,30 +588,10 @@ func extractRebalancePinnedServices(facts []store.Fact, statefulServices map[str
 	for serviceName := range invalidResourceRequests {
 		pinnedServices[serviceName] = true
 	}
-	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, volumeName, mountsVolume := splitServiceVolumeKey(fact.Key)
-		if mountsVolume && !sharedVolumeNames[volumeName] {
-			pinnedServices[serviceName] = true
-		}
+	for serviceName := range types.ExclusiveVolumesByService(facts) {
+		pinnedServices[serviceName] = true
 	}
 	return pinnedServices
-}
-
-// extractSharedVolumeNames reads observed/volume/{name}/access facts and
-// returns the set of volume names whose access mode is shared.
-func extractSharedVolumeNames(facts []store.Fact) map[string]bool {
-	sharedVolumeNames := make(map[string]bool)
-	for _, fact := range store.FactsWithPrefix(facts, types.ScanObservedVolumes) {
-		relativePath := strings.TrimPrefix(fact.Key, types.ScanObservedVolumes)
-		parts := strings.SplitN(relativePath, "/", 2)
-		if len(parts) != 2 || parts[1] != volumeAccessKeySegment {
-			continue
-		}
-		if types.VolumeAccessMode(fact.Value) == types.VolumeAccessShared {
-			sharedVolumeNames[parts[0]] = true
-		}
-	}
-	return sharedVolumeNames
 }
 
 // rebalanceInputs carries the facts one rebalance pass reads. The pass changes
@@ -2065,7 +2027,7 @@ func applyVolumeHomeNodeConstraints(constraints map[string]*servicePlacementCons
 		return
 	}
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDesiredServices) {
-		serviceName, volumeName, mountsVolume := splitServiceVolumeKey(fact.Key)
+		serviceName, volumeName, mountsVolume := types.SplitServiceVolumeKey(fact.Key)
 		if !mountsVolume || volumes[volumeName] == nil {
 			continue
 		}

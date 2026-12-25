@@ -239,6 +239,9 @@ func buildRolloutReason(serviceInput rolloutServiceInput, classification rollout
 		}
 		return "waiting for " + describeWaitingInstance(instanceInfo, serviceInput.unplacedInstances[instanceInfo.id])
 	}
+	if stopPlan.budgetUsedUp && stopPlan.maxUnavailable == 0 && serviceInput.exclusiveVolume != "" {
+		return fmt.Sprintf("exclusive volume %s cannot be replaced without an interruption: max_unavailable is 0", serviceInput.exclusiveVolume)
+	}
 	if stopPlan.budgetUsedUp && len(classification.newInstances) == 0 {
 		return fmt.Sprintf("waiting for the first new-image instance (max_unavailable %d, max_extra %d)",
 			stopPlan.maxUnavailable, serviceInput.maxExtra)

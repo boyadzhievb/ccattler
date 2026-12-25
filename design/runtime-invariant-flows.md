@@ -1987,6 +1987,7 @@ RolloutController pass, per service (sorted), instances sorted by ID     [D3–D
         explicit max_extra ignored (apply warns) [D14]; both 0 → max_unavailable 1;
         capped by the disruption budget (min_available against the expected = effective
         count, also for per-node services, 2g.2); rollback / stalled: max_unavailable ≥ 1   [D14]
+  exclusive volume (M358): max_extra 0 and max_unavailable 1 (0 stays 0), whatever update {} says
   surge: InstanceController adds min(rollout/surge_allowance, old-image instances left)
         to the count, only for a stateless service, so new instances never outnumber
         the expected count and none is scaled down at the end; the pass that stops the
@@ -2299,9 +2300,8 @@ running branch, no backend: one Warn per running instance whose service declares
 ## Flow 41: Exclusive volume ownership (M326, M358)
 
 **Invariant (M358):** at most one running container has an exclusive volume mounted, regardless of instance name,
-incarnation, node failure or replacement path. **Design approved, implementation in progress:** the runtime and
-agent parts are built (check before the start, confirmed stop, conflict fact, graceful agent stop); the in-place
-rollout and the node rule below are M358's later tasks.
+incarnation, node failure or replacement path. **Implemented, review pending.** The administrator's confirmation of
+a lost node is M356 and does not exist yet: until then an unreachable node keeps its exclusive volumes.
 
 **Chain:** `executeReconciliationCycle` → start path (check, then `ensureVolumeAttached`), running branch
 (`repairRunningInstanceVolumeFacts`), stale teardown (`teardownStaleInstance`), sweep at the end of the cycle.
@@ -2312,7 +2312,7 @@ The record is the lock between nodes. The runtime's mounts are the lock between 
 States: available (no owner; node, mount_path, home_node kept after a release) · attached (node N,
 instance I) · detaching (node N, instance I, being released) · migrating (storage controller).
 
-Start of instance I on N, after the image is fetched (D2):
+Start of instance I on N, after the image is fetched and before any init step (D2; asked again before the claim):
   ask the runtime for every container's mounted host paths (never records or names)
     query fails                                   → wait ("cannot read the mounts")
     another container, not exited, mounts V       → wait (names V and that container)
@@ -2355,28 +2355,39 @@ Teardown of stale instance X on N:
   1 moved check
   2 read observed/volume/ at one revision (error → stop, retry next cycle)
     per exclusive V on N naming X, attached|detaching, in name order:
-      consumer T on N (placed, has a container, declares V; lowest ID; only containers an earlier
-      version left) → TXN(record + placement/node/N/T + desired/service/{svc}/volume/V): attached, T
+      who follows (M358; a consumer is placed on N, has a container and declares V; never chosen among several):
+        one other container has V mounted and is a consumer T, or no container has it and one consumer T
+          → TXN(record + placement/node/N/T + desired/service/{svc}/volume/V): attached, T
           (from detaching: provider AttachVolume first; a refused hand-over undoes only an attach it made itself,
           an IsAttached error counts as held)
+        several containers, or several consumers with none mounted → no hand-over, no release, no detach:
+          volume_conflict/V with unknown_owner (never dropped), pending
+        one other container that cannot be named while another consumer exists → kept, pending
       no consumer, attached   → TXN(record): detaching
       no consumer, detaching  → nothing
       refused or error        → stop the teardown, container kept; next cycle decides again
   3 remove the container (confirmed, or reports its error)
-  4 per released V: container gone? → reread (detaching, N, X)? → provider DetachVolume
+  4 per released V: container gone? → reread (detaching, N, X)? → read the mounts anew: a container uses V, or
+      the report is unreadable → stays detaching, pending (M358; the same before every provider detach, the
+      shared one and the undo of a refused attach included) → provider DetachVolume
       → TXN(record): available, DEL instance; any failure, a refused finalize included → stays detaching, pending
         (dated by the cycle, not repeated in it); the sweep rereads the whole record and builds a new TXN, or ends the
         release with no provider call and no write when the record names another owner or state
     shared: DEL attachment/N/X; provider detach when N has none left
   5 rest of the teardown
 
-Sweep (first cycle of a process; every cycle while pending), per record detaching on N naming Y:
+Sweep (first cycle of a process; every cycle while pending), per record on N naming Y that is detaching, or
+attached with Y not placed on N and (kept by this process, or a network volume):
   Y has a container → skip · consumer T → hand-over · else → step 4
   attachment/N/Y, Y neither placed on N nor with a container → delete (+ provider detach if none left)
 
 Between nodes (D8): a node that is only unreachable keeps its exclusive volumes, whatever the
-provider. The storage controller writes migrating only after a confirmed loss (M356), in a write
-that fails when the node has reported again.
+provider. The storage controller writes migrating only when StorageController.isLossConfirmed says so;
+only the storage demo, which stops the node itself, sets a confirmation. M356 adds the stored one, in a
+write that fails when the node has reported again.
+
+Rollout (D4): a service mounting a volume not recorded as shared gets no extra instance and one stop at a
+time (RolloutPacing.ReplacedInPlace); explicit max_unavailable 0 keeps it from moving, with that reason.
 ```
 
 - **Invariants:**

@@ -141,6 +141,7 @@ type rolloutServiceInput struct {
 	healthRule            rolloutHealthRule               // healthRule decides when a running instance counts as healthy (D10).
 	unplacedInstances     map[string]*unplacedDemandEntry // unplacedInstances holds the scheduler's unplaced reasons by instance ID.
 	now                   time.Time                       // now is the controller clock for this pass.
+	exclusiveVolume       string                          // exclusiveVolume is the first exclusive volume the service mounts, "" for none: it is replaced in place (M358).
 }
 
 // rolloutClusterFacts holds the facts of all services the rollout controller reads.
@@ -156,6 +157,7 @@ type rolloutClusterFacts struct {
 	readinessProbed    map[string]bool                    // readinessProbed holds services that declare a readiness probe.
 	workloadKinds      map[string]types.WorkloadKind      // workloadKinds maps service to stateless, stateful or per-node (D14).
 	unplacedInstances  map[string]*unplacedDemandEntry    // unplacedInstances maps instance ID to the scheduler's unplaced reason.
+	exclusiveVolumes   map[string][]string                // exclusiveVolumes maps service to the volumes it mounts that are not shared.
 }
 
 // extractRolloutClusterFacts parses every fact the rollout controller reads.
@@ -172,6 +174,7 @@ func extractRolloutClusterFacts(facts []store.Fact) rolloutClusterFacts {
 		readinessProbed:    extractReadinessProbedServices(facts),
 		workloadKinds:      extractWorkloadKinds(facts),
 		unplacedInstances:  extractWaitingUnplacedDemand(facts),
+		exclusiveVolumes:   types.ExclusiveVolumesByService(facts),
 	}
 }
 
@@ -190,6 +193,11 @@ func (clusterFacts rolloutClusterFacts) buildServiceInput(serviceName string, no
 	disruptionBudget := clusterFacts.disruptionBudgets[serviceName]
 	pacing := types.ResolveRolloutPacing(clusterFacts.workloadKinds[serviceName], expectedCount, updatePolicy.explicitMaxUnavailable, updatePolicy.explicitMaxExtra).
 		CappedByDisruptionBudget(disruptionBudget.minAvailable, disruptionBudget.maxUnavailable, expectedCount)
+	var exclusiveVolume string
+	if volumeNames := clusterFacts.exclusiveVolumes[serviceName]; len(volumeNames) > 0 {
+		exclusiveVolume = volumeNames[0]
+		pacing = pacing.ReplacedInPlace(updatePolicy.explicitMaxUnavailable)
+	}
 	healthRule := rolloutHealthRule{
 		minHealthyTime:   updatePolicy.minHealthyTime,
 		requireReadiness: clusterFacts.readinessProbed[serviceName],
@@ -213,6 +221,7 @@ func (clusterFacts rolloutClusterFacts) buildServiceInput(serviceName string, no
 		healthRule:            healthRule,
 		unplacedInstances:     clusterFacts.unplacedInstances,
 		now:                   now,
+		exclusiveVolume:       exclusiveVolume,
 	}
 }
 

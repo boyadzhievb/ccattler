@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/boyadzhievb/ccattler/logging"
 	"github.com/boyadzhievb/ccattler/runtime"
 	"github.com/boyadzhievb/ccattler/storage"
 	"github.com/boyadzhievb/ccattler/types"
@@ -35,6 +36,26 @@ func (nodeAgent *Agent) readContainerMounts(ctx context.Context) ([]runtime.Cont
 // invalidateContainerMounts drops the reading: a container was started or stopped, or a cycle begins.
 func (nodeAgent *Agent) invalidateContainerMounts() {
 	nodeAgent.mountReading, nodeAgent.mountReadingValid = nil, false
+}
+
+// mayBeInUse reads the mounts anew and reports whether a live container may use one of the host paths: the
+// last question before a provider detach or a release. An unreadable report counts as in use (M358).
+func (nodeAgent *Agent) mayBeInUse(ctx context.Context, volumeName string, hostPaths ...string) bool {
+	nodeAgent.invalidateContainerMounts()
+	reports, readError := nodeAgent.readContainerMounts(ctx)
+	if readError != nil {
+		logging.Default().Warn("cannot read the container mounts, the volume stays claimed and attached",
+			"agent", nodeAgent.nodeID, "volume", volumeName, "error", readError.Error())
+		return true
+	}
+	for _, hostPath := range hostPaths {
+		if users := containersUsing(reports, hostPath); len(users) > 0 {
+			logging.Default().Info("the volume is still mounted, it stays claimed and attached",
+				"agent", nodeAgent.nodeID, "volume", volumeName, "containers", strings.Join(users, ","))
+			return true
+		}
+	}
+	return false
 }
 
 // pathsOverlap reports whether one host path is the other, or lies inside it: a container that mounts a
@@ -210,7 +231,10 @@ func (nodeAgent *Agent) checkVolumesFree(ctx context.Context, instanceInfo place
 		if providerError != nil {
 			return "", providerError
 		}
-		if record.State() == "" || volumeProvider.SupportsSharedAttach() {
+		if record.State() == "" {
+			return fmt.Sprintf("volume %s has no recorded state", volumeName), nil
+		}
+		if volumeProvider.SupportsSharedAttach() {
 			continue
 		}
 		decision, waitReason := decideExclusiveAttach(record, nodeAgent.nodeID, instanceInfo.id, volumeProvider.NodeLocal())

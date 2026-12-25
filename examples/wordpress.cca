@@ -29,8 +29,8 @@
 #
 # Storage: two wordpress instances share the uploads volume, which needs a
 # storage backend that can attach one volume to several nodes (NFS,
-# `cca agent --storage-backend nfs`). With local storage, set wordpress to
-# `instances 1`.
+# `cca agent --storage-backend nfs`). With local storage the second instance
+# waits, so set wordpress to `instances 1`.
 
 # ---------------------------------------------------------------------------
 # Backend tier: MariaDB

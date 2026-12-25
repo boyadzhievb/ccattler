@@ -156,6 +156,7 @@ type DescribeUpdateStrategy struct {
 	MaxUnavailableForced    bool   `json:"max_unavailable_forced,omitempty"`  // MaxUnavailableForced is true when max_unavailable was raised to 1 so a rollout can move (D14).
 	WorkloadKind            string `json:"workload_kind"`                     // WorkloadKind is stateless, stateful or per-node, which decides the defaults (D14).
 	MaxExtraIgnored         bool   `json:"max_extra_ignored,omitempty"`       // MaxExtraIgnored is true when an explicit max_extra is ignored: stateful and per-node services never surge (D14).
+	ExclusiveVolume         string `json:"exclusive_volume,omitempty"`        // ExclusiveVolume is a mounted volume that is not shared: the rollout replaces in place (M358).
 }
 
 // DescribeRollout shows the current rollout state for a service.
@@ -520,7 +521,12 @@ func buildServiceUpdateStrategy(ctx context.Context, factStore store.StateStore,
 		readOptionalIntegerFact(ctx, factStore, types.KeyDesiredServiceUpdateMaxUnavailable(serviceName)),
 		readOptionalIntegerFact(ctx, factStore, types.KeyDesiredServiceUpdateMaxExtra(serviceName)),
 	).CappedByDisruptionBudget(budgetMinAvailable, budgetMaxUnavailable, expectedCount)
+	exclusiveVolume := readFirstExclusiveVolume(ctx, factStore, serviceName)
+	if exclusiveVolume != "" {
+		pacing = pacing.ReplacedInPlace(readOptionalIntegerFact(ctx, factStore, types.KeyDesiredServiceUpdateMaxUnavailable(serviceName)))
+	}
 	return &DescribeUpdateStrategy{
+		ExclusiveVolume:         exclusiveVolume,
 		MaxUnavailable:          strconv.Itoa(pacing.MaxUnavailable),
 		MaxExtra:                strconv.Itoa(pacing.MaxExtra),
 		MaxUnavailableIsDefault: pacing.MaxUnavailableIsDefault,
@@ -529,6 +535,21 @@ func buildServiceUpdateStrategy(ctx context.Context, factStore store.StateStore,
 		WorkloadKind:            string(workloadKind),
 		MaxExtraIgnored:         pacing.MaxExtraIgnored,
 	}
+}
+
+// readFirstExclusiveVolume returns the first volume the service mounts that is not observed as shared, "" for
+// none. An unreadable store shows none, like the other describe fields.
+func readFirstExclusiveVolume(ctx context.Context, factStore store.StateStore, serviceName string) string {
+	declarations, declarationError := factStore.Scan(ctx, types.ScanDesiredServices+serviceName+"/")
+	observedVolumes, volumeError := factStore.Scan(ctx, types.ScanObservedVolumes)
+	if declarationError != nil || volumeError != nil {
+		return ""
+	}
+	volumeNames := types.ExclusiveVolumesByService(append(declarations, observedVolumes...))[serviceName]
+	if len(volumeNames) == 0 {
+		return ""
+	}
+	return volumeNames[0]
 }
 
 // readServiceWorkloadKind returns the service's kind from its effective

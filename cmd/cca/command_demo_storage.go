@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"time"
 
 	"github.com/boyadzhievb/ccattler/controllers"
@@ -222,10 +223,14 @@ func runStorageDemoScenario(ctx context.Context, timings storageDemoTimings, out
 	registerStorageDemoNodes(ctx, factStore, nodeIDs, timings)
 	writeStorageDemoOutput(output, "Registered 3 simulated nodes: node-1, node-2, node-3\n")
 
+	// The demo stops the node's agent itself, so it can say which machine is off, as an administrator would.
+	var stoppedNodeID atomic.Value
+	storageVolumeController := controllers.NewStorageController(factStore)
+	storageVolumeController.SetNodeLossConfirmation(func(nodeID string) bool { return stoppedNodeID.Load() == nodeID })
 	controllerList := append(coreControllers(),
 		controllers.NewNodeFailureController(),
 		controllers.NewDrainController(),
-		controllers.NewStorageController(factStore))
+		storageVolumeController)
 	applyStorageDemoControllerTimings(controllerList, timings)
 	eventLog := startControllerRunnerWithResync(ctx, factStore, controllerList, timings.runnerResyncInterval)
 
@@ -243,13 +248,13 @@ func runStorageDemoScenario(ctx context.Context, timings storageDemoTimings, out
 		return storageDemoOutcome{}, fmt.Errorf("apply error: %w", applyError)
 	}
 
-	return watchStorageDemoFailover(ctx, simulatorStorageProvider, nodeAgentContexts, timings, output)
+	return watchStorageDemoFailover(ctx, simulatorStorageProvider, nodeAgentContexts, &stoppedNodeID, timings, output)
 }
 
 // watchStorageDemoFailover waits for postgres to run, kills its node, waits
 // for the failover and prints the completion line. It returns a step error
 // when a step was not observed before its deadline.
-func watchStorageDemoFailover(ctx context.Context, storageProvider *storage.SimulatorStorageProvider, nodeAgentContexts map[string]context.CancelFunc, timings storageDemoTimings, output io.Writer) (storageDemoOutcome, error) {
+func watchStorageDemoFailover(ctx context.Context, storageProvider *storage.SimulatorStorageProvider, nodeAgentContexts map[string]context.CancelFunc, stoppedNodeID *atomic.Value, timings storageDemoTimings, output io.Writer) (storageDemoOutcome, error) {
 	factStore := timings.factStore
 	var firstInstance storageDemoPostgresInstance
 	discoveryError := pollStorageDemoUntil(ctx, timings.pollInterval, timings.discoveryDeadline, storageDemoStepPostgresNotRunning,
@@ -272,6 +277,8 @@ func watchStorageDemoFailover(ctx context.Context, storageProvider *storage.Simu
 	if killError := killStorageDemoNode(ctx, storageProvider, nodeAgentContexts, failedNodeID, timings.killDelay, output); killError != nil {
 		return storageDemoOutcome{}, killError
 	}
+	stoppedNodeID.Store(failedNodeID)
+	writeStorageDemoOutputf(output, "Confirmed lost: %s is off (the demo stopped it), so its volume may move\n\n", failedNodeID)
 
 	var replacement storageDemoPostgresInstance
 	failoverError := pollStorageDemoUntil(ctx, timings.pollInterval, timings.failoverDeadline, storageDemoStepNodeNotUnreachable,

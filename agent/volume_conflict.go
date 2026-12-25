@@ -45,6 +45,7 @@ func (nodeAgent *Agent) recordVolumeConflict(ctx context.Context, volumeName str
 		return
 	}
 	stored, exists := conflicts[volumeName]
+	conflict.UnknownOwner = conflict.UnknownOwner || stored.UnknownOwner // an unknown owner is never dropped
 	if exists && string(stored.Encode()) == string(conflict.Encode()) {
 		return
 	}

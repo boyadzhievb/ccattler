@@ -119,6 +119,11 @@ func (record *ExclusiveVolumeRecord) Instance() string {
 	return record.value(KeyObservedVolumeInstance(record.VolumeName))
 }
 
+// Locality returns the recorded locality, empty when none is recorded.
+func (record *ExclusiveVolumeRecord) Locality() VolumeLocality {
+	return VolumeLocality(record.value(KeyObservedVolumeLocality(record.VolumeName)))
+}
+
 // homeNode returns the node recorded as holding a node-local volume's data.
 func (record *ExclusiveVolumeRecord) homeNode() string {
 	return record.value(KeyObservedVolumeHomeNode(record.VolumeName))

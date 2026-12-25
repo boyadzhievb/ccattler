@@ -5,6 +5,10 @@
 # Deploy to dev:   cca apply --values airflow/values-dev.ccv airflow.cca
 # Deploy to prod:  cca apply --values airflow/values-prod.ccv airflow.cca
 # Preview render:  cca render --values airflow/values-prod.ccv airflow.cca
+#
+# Storage: the dags and logs volumes are mounted by several instances, so they
+# need shared storage (`cca agent --storage-backend nfs`). With local storage
+# only one of those instances runs at a time.
 
 volume metadata-db-data {
     size {{ .db.volumeSize }}

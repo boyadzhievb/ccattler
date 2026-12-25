@@ -103,6 +103,16 @@ func WorkloadKindOf(isStateful bool, placementMode PlacementMode) WorkloadKind {
 	}
 }
 
+// ReplacedInPlace returns the pace of a service with an exclusive volume: no extra instance and one at a time,
+// because the new instance cannot start before the old one stops. An explicit max_unavailable 0 stays 0 (M358).
+func (pacing RolloutPacing) ReplacedInPlace(explicitMaxUnavailable *int) RolloutPacing {
+	pacing.MaxUnavailable, pacing.MaxExtra, pacing.MaxUnavailableForced = replaceInPlaceMaxUnavailable, 0, false
+	if explicitMaxUnavailable != nil && *explicitMaxUnavailable <= 0 {
+		pacing.MaxUnavailable = 0
+	}
+	return pacing
+}
+
 // CappedByDisruptionBudget lowers max_unavailable to the service's disruption
 // budget: its max_unavailable, and expectedCount − min_available (at least 1),
 // expectedCount being the effective count (a per-node service has no desired

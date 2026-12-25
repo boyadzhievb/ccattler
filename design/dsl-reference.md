@@ -74,6 +74,9 @@ volume database {
     type local
 }
 
+# A volume is exclusive unless it is on shared storage (NFS). An exclusive volume has one running container at a
+# time: other instances wait, a rollout replaces in place (no extra instance), and an unreachable node keeps it.
+
 group frontend {
     process proxy
     process web

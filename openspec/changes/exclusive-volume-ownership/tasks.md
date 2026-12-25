@@ -21,7 +21,7 @@ to 4, the main session groups 0 and 5.
   and db-0 [2, 3)"). `failed_start` passes (guard: no earlier container on that path). `AcrossNodeLoss/containers_kept` fails
   ("[1, still running) and [2, still running)"); `/containers_stopped` passes and fails only when both the skip of stopped instances
   and the record's node check are broken (either alone passes).
-- [ ] 1.3 The other Go tests of the specs. Verify: recorded per test as failing on the base commit, or as a guard with a broken version.
+- [x] 1.3 The other Go tests of the specs. Verify: recorded per test as failing on the base commit, or as a guard with a broken version.
   Result so far (2026-12-25, agent code as in 312b4bd3; the task stays open for the tests listed as not written).
   Fail, red until group 3: `TestAgentSecondInstanceWaitsForExclusiveVolume`, `TestAgentReplacementClaimsAttachmentAfterOldStops`,
   `TestAgentWaitsForVolumeUntilOldContainerIsGone` (`stop_fails`, `false_success`, `no_store_facts`, `other_service`,
@@ -46,7 +46,11 @@ to 4, the main session groups 0 and 5.
   conflict), `TestVolumeConflictResolvedExplicitly`, `TestVolumeListNamesContendedExclusiveVolumes`, `.../no_owner`,
   `TestAgentStopIsGracefulForExclusiveVolumes`. Guards, broken versions run: shared treated as exclusive fails
   `TestSharedVolumeKeepsSeveralRunningContainers` and `.../nfs`; stopping one of an overlap fails `TestExistingOverlapIsReportedAndKept`.
-- [ ] 1.4 Tests that required the old behaviour, each with its reason: `TestAgentReplacementClaimsAttachmentBeforeOldStops`,
+  Stage 3b (2026-12-25): every `Test:` of the change's specs exists except the removed two, the `deploy-run:` checks (1.5) and the
+  subcases that need M356's confirmation. `TestRolloutWithSharedVolumeStillSurges` fails when shared is treated as exclusive (strengthened: it did not before).
+  Added: `TestAgentNeverReleasesVolumeInUse`, `TestAgentKeepsClaimWhenMountsUnreadableAfterRemoval`, and today's behaviour in
+  `TestTwoInstancesOnLocalVolumeCannotRollOut`, `TestScaleToOneThenUpdateCompletes`, `TestScaleDownStoppingTheRunningOneWaitsForItsEnd`.
+- [x] 1.4 Tests that required the old behaviour, each with its reason: `TestAgentReplacementClaimsAttachmentBeforeOldStops`,
   `TestAgentTwoInstancesOnOneNodeMountExclusiveVolume`, `TestStorageControllerForceDetachOnUnreachableNode`, `TestVolumeForceDetachOnUnreachableNode`,
   `TestVolumeReattachAfterForceDetach`, `TestStorageControllerMigratesDetachingLikeAttached`. Verify: no other test is changed for this.
   Not rewritten yet. What the new requirement changes:
@@ -65,6 +69,19 @@ to 4, the main session groups 0 and 5.
   and `TestAgentStoppedInstanceCannotReleaseOthersAttachment/other_instance` plant the second container in the runtime,
   all assertions kept; `TestAgentClaimRetriesAfterConflict` releases the volume before the second instance exists, all
   assertions kept. Open: the controller tests (group 4).
+  Stage 3 (2026-12-25), assertions unchanged, a confirmation added: `helperCollectStorageControllerChanges` (so every test using
+  it runs with a confirmed loss), `TestStorageControllerSnapshotBeforeMigration` and `...SimultaneousResizeAndMigration`,
+  `TestVolumeForceDetachOnUnreachableNode`, `TestVolumeReattachAfterForceDetach` and `TestVolumeSurvivesNodeFailure` (the last
+  one and the two controller ones beyond the list above). New: `TestStorageControllerKeepsVolumeUntilLossConfirmed`.
+  Full list of tests changed for the new requirement (stage 3b): the six in the task line; `startedWithSecondConsumer` and
+  `TestAgentStoppedInstanceCannotReleaseOthersAttachment/other_instance`; `TestAgentClaimRetriesAfterConflict`;
+  `helperCollectStorageControllerChanges`, `TestStorageControllerSnapshotBeforeMigration`,
+  `TestStorageControllerSimultaneousResizeAndMigration`, `TestVolumeSurvivesNodeFailure`,
+  `TestExclusiveVolumeAcrossNodeLoss` (stage 2's own test).
+  Result (2026-12-25, design.md "No release under a running container"): `TestAgentHandOverRefusedWhenTargetChanged/declaration_removed`
+  and `TestAgentRefusedHandOverUndoesOnlyItsOwnAttach/not_held_before` now assert that the claim and the provider attach stay while
+  the target's container has the volume mounted, then their original release and detach once it is gone. Reason: M326 released or
+  detached under a running container, so another machine could claim a network volume.
 - [ ] 1.5 `deploy-run:exclusive-volume-no-overlap` and `deploy-run:database-clean-shutdown` in the volume checks of `test/e2e/`, reading end and start
   times from containerd. Verify: on cca-iso with the old program the first fails.
 
@@ -93,13 +110,16 @@ to 4, the main session groups 0 and 5.
 
 ## 3. Agent
 
-- [ ] 3.1 D1 and D2: the check before the claim, the reason, and the image fetched before the stop. Verify: the `persistent-volumes` and
+- [x] 3.1 D1 and D2: the check before the claim, the reason, and the image fetched before the stop. Verify: the `persistent-volumes` and
   `volume-attachment` tests.
   Built (2026-12-25), `agent/volume_ownership.go`; the waiting, replacement and upgrade tests pass with `-race -count=10`; removing
   the mount check fails them. Open: `TestExclusiveVolumeNeverHasTwoRunningContainers` (rollout; rollback fails 13 of 20 runs,
   it depends on the random instance IDs until group 4), `TestRolloutWithExclusiveVolumeReplacesInPlace`, node-loss cases (group 4).
   Unresolved: with several remaining containers the hand-over still names the lowest ID, as the `volume-attachment` spec requires;
   D1 says a half-created container counts, a container without a task counts as not using the volume (coordinator, 2026-12-25).
+  Stage 3 (2026-12-25): hand-over only with exactly one other container (`TestAgentHandOverNeverChoosesAmongSeveral`,
+  `TestUnknownOwnerStaysUnknown`), no init step while waiting (`TestAgentWaitingInstanceRunsNoInitSteps`); both failed before.
+  The `persistent-volumes` and `volume-attachment` tests that exist pass.
 - [x] 3.2 D5: the agent's own stop. Verify: `TestAgentStopIsGracefulForExclusiveVolumes`.
   Result (2026-12-25): passes; parallel stops, periods above 70 s cut and logged, plan reads bounded to 5 s. Real containerd not run.
 - [x] 3.3 D7: the conflict fact, its display in `cca get volumes` and on the instances, and the server's list of contended volumes. Verify:
@@ -123,14 +143,29 @@ to 4, the main session groups 0 and 5.
 
 ## 4. Controllers and docs
 
-- [ ] 4.1 D4: rollouts in place by access mode. Verify: the `service-rollout` tests, and M241's tests unchanged for other services.
-- [ ] 4.2 D8: no move from an unreachable node. `cca demo-storage` shows the confirmation once M356 has it. Verify: `TestUnreachableNodeKeepsExclusiveVolume`
+- [x] 4.1 D4: rollouts in place by access mode. Verify: the `service-rollout` tests, and M241's tests unchanged for other services.
+  Result (2026-12-25): `TestRolloutWithExclusiveVolumeReplacesInPlace` and `TestRolloutWithSharedVolumeStillSurges` pass; M241's
+  tests unchanged and passing; describe shows the same pace (`TestDescribeExclusiveVolumeShowsInPlacePacing`). `NeverHasTwo`
+  30 of 30 runs pass. Cause of the earlier 13 of 20 `rollback` failures: with a surge, the waiting instance (state `pulling`)
+  and the running one were both surplus after the rollback, and scale-down picks among all that are not `pending` by ID; when it
+  picked the waiting one, no new container ran. Product behaviour, not a test bug; the selection itself stays with M356.
+- [x] 4.2 D8: no move from an unreachable node. `cca demo-storage` shows the confirmation once M356 has it. Verify: `TestUnreachableNodeKeepsExclusiveVolume`
   and the demo's tests.
-- [ ] 4.3 The compatibility change in the changelog row of milestones.md and in `website/operations/upgrading.md`: who is affected, how to see it before the upgrade.
+  Result (2026-12-25): the storage controller asks `isLossConfirmed` (M356's fact belongs there); both pass. Without a command,
+  `cca demo-storage` confirms the node it stopped itself (`SetNodeLossConfirmation`) and prints that: to be confirmed. A network
+  volume's attached record naming an instance not placed here is now released by the returning agent's first sweep.
+  `AcrossNodeLoss/containers_stopped` now restarts that agent (its containers were stopped by the agent's stop).
+- [x] 4.3 The compatibility change in the changelog row of milestones.md and in `website/operations/upgrading.md`: who is affected, how to see it before the upgrade.
   Verify: both texts.
-- [ ] 4.4 Docs: volume meaning in the DSL reference, `examples/` that share a local volume or promise automatic failover, etcd-schema.md, the call graphs.
+  Result (2026-12-25): both written; upgrading.md no longer says containers keep running during an agent restart.
+- [x] 4.4 Docs: volume meaning in the DSL reference, `examples/` that share a local volume or promise automatic failover, etcd-schema.md, the call graphs.
   Verify: `TestDocCrossCheck*`, and each example applied in a test.
-- [ ] 4.5 gofmt, `golangci-lint run ./...`, `go test ./...`. Verify: output here.
+  Result (2026-12-25): DSL references, README, website, disaster recovery, storage.md, Flow 41, call graphs, examples
+  (comments only). etcd-schema.md already had the conflict key. `TestDocCrossCheck*` and the examples test pass;
+  `examples/templates/airflow.cca` has no test, rendered with `cca render` (exit 0).
+- [x] 4.5 gofmt, `golangci-lint run ./...`, `go test ./...`. Verify: output here.
+  Result (2026-12-25): gofmt clean, lint 0 issues, `go vet` clean, darwin build ok, `go test ./...` all packages ok,
+  `-race` on runtime, agent, controllers, types, api ok, `openspec validate --strict` valid.
 
 ## 5. Verification and closing (main session)
 

@@ -1,13 +1,14 @@
 # Persistent storage: volumes survive node moves.
 #
 # Demonstrates: volume declaration, service-to-volume binding, exclusive attach
-#               (ReadWriteOnce), volume migration on node failure.
+#               (ReadWriteOnce), volume migration after a confirmed node loss.
 # Run with:  cca demo-storage   (built-in with node kill + volume migration)
 #
 # Expected: postgres gets 1 instance with volume pgdata attached at /var/lib/postgresql/data.
 #           web runs 3 instances with no volume (unaffected by storage).
-#           If the node running postgres dies, the volume detaches and reattaches
-#           to the replacement instance on a surviving node.
+#           An unreachable node keeps its volume: it may still be writing. The demo stops
+#           the node itself, confirms that it is off, and the volume moves with the
+#           replacement instance to a surviving node.
 
 volume pgdata {
     size 50Gi

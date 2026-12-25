@@ -115,10 +115,10 @@ stateful_dns.go, rollout.go, failure.go (scan-prefix lists).
 | extractServicePriorities (scheduler.go) | 241 | desired | splitDesiredServiceFieldKey | priority | Scheduler.Reconcile |
 | extractStatefulServices (scheduler.go) | 477 | desired | splitDesiredServiceFieldKey | stateful | Scheduler.Reconcile |
 | extractServicesWithStartupProbe (scheduler.go) | 498 | desired | splitDesiredServiceFieldKey | probe/startup/method | Scheduler.Reconcile |
-| splitServiceVolumeKey (scheduler.go) | 523 | desired | splitDesiredServiceFieldKey | volume/{volume} | extractRebalancePinnedServices, applyVolumeHomeNodeConstraints |
-| extractRebalancePinnedServices (scheduler.go) | 539 | desired | splitServiceVolumeKey | volume/{volume} | Scheduler.Reconcile |
+| types.SplitServiceVolumeKey (types/volume_declarations.go) | 22 | desired | types.SplitServiceFactKey | volume/{volume} | types.ExclusiveVolumesByService, applyVolumeHomeNodeConstraints |
+| extractRebalancePinnedServices (scheduler.go) | 539 | desired | types.SplitServiceVolumeKey | volume/{volume} | Scheduler.Reconcile |
 | extractPlacementConstraints (scheduler.go) | 1809 | desired | splitDesiredServiceFieldKey | placement/* | Scheduler.Reconcile |
-| applyVolumeHomeNodeConstraints (scheduler.go) | 1936 | desired | splitServiceVolumeKey | volume/{volume} | Scheduler.Reconcile |
+| applyVolumeHomeNodeConstraints (scheduler.go) | 1936 | desired | types.SplitServiceVolumeKey | volume/{volume} | Scheduler.Reconcile |
 | collectRolledBackImageWarnings (api/apply_rollback_warning.go) | 21 | desired (compiled) | SplitServiceFactKey | image | inspect (apply) |
 | buildServiceDescribe (api/describe.go) | 205 | endpoint | SplitServiceEndpointKey | — | handleDescribe |
 | parseGCEffectiveServiceCounts (api/handler_gc.go) | 175 | effective | SplitServiceFactKey | instances | executeInstanceGarbageCollection |

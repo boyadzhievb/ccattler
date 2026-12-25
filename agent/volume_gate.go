@@ -78,6 +78,18 @@ func (nodeAgent *Agent) publishRefusalReason(ctx context.Context, instanceInfo p
 // reason ("waiting for volumes: ...") naming what the start waits for.
 func (nodeAgent *Agent) ensureVolumesReadyForStart(ctx context.Context, instanceInfo placedInstanceInfo, declaredVolumes map[string]string) bool {
 	notReadyReason, attachError := nodeAgent.ensureVolumesAttachedForInstance(ctx, instanceInfo, declaredVolumes)
+	return nodeAgent.reportVolumeWait(ctx, instanceInfo, notReadyReason, attachError)
+}
+
+// areVolumesFreeBeforeSetup asks, before any setup step runs, whether the instance may have its volumes: a
+// waiting instance runs none, such as a database migration (M358). The start asks again before the claim.
+func (nodeAgent *Agent) areVolumesFreeBeforeSetup(ctx context.Context, instanceInfo placedInstanceInfo, declaredVolumes map[string]string) bool {
+	notReadyReason, checkError := nodeAgent.checkVolumesFree(ctx, instanceInfo, declaredVolumes)
+	return nodeAgent.reportVolumeWait(ctx, instanceInfo, notReadyReason, checkError)
+}
+
+// reportVolumeWait returns true when there is nothing to wait for, else publishes the reason.
+func (nodeAgent *Agent) reportVolumeWait(ctx context.Context, instanceInfo placedInstanceInfo, notReadyReason string, attachError error) bool {
 	if attachError != nil {
 		logging.Default().Error("volume error", "agent", nodeAgent.nodeID, "instance", instanceInfo.id, "error", attachError.Error())
 		notReadyReason = attachError.Error()

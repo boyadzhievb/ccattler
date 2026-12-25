@@ -30,8 +30,8 @@ connection app-db {
 # ---------------------------------------------------------------------------
 # volume — persistent storage that survives node failure and rescheduling
 # ---------------------------------------------------------------------------
-# Volumes attach to a single instance at a time (ReadWriteOnce).
-# If the node dies, the volume detaches and reattaches on the replacement node.
+# An exclusive volume has one running container at a time (ReadWriteOnce); other instances wait.
+# An unreachable node keeps its volume, because it may still be writing.
 
 volume app-data {
     size 50Gi          # requested capacity (suffixes: Mi, Gi, Ti)

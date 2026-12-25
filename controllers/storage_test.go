@@ -16,11 +16,16 @@ import (
 	"github.com/boyadzhievb/ccattler/types/volumetest"
 )
 
+// confirmEveryLoss stands in for the administrator's confirmation that an unreachable node is off.
+func confirmEveryLoss(string) bool { return true }
+
 // helperCollectStorageControllerChanges writes facts to a store, scans all
-// watched prefixes, and runs Reconcile. Returns the proposed changes.
+// watched prefixes, and runs Reconcile with every node loss confirmed (M358), so that
+// a kept volume is kept for another reason. Returns the proposed changes.
 func helperCollectStorageControllerChanges(t *testing.T, stateStore store.StateStore) []Change {
 	t.Helper()
 	storageController := NewStorageController(stateStore)
+	storageController.SetNodeLossConfirmation(confirmEveryLoss)
 	ctx := context.Background()
 
 	var allFacts []store.Fact
@@ -337,6 +342,7 @@ func TestStorageControllerSnapshotBeforeMigration(t *testing.T) {
 	simulatorStorageProvider.CreateVolume(ctx, "pgdata", 100)
 
 	storageController := NewStorageController(stateStore)
+	storageController.SetNodeLossConfirmation(confirmEveryLoss) // M358: only a confirmed loss moves a volume
 	storageController.SetStorageProvider(simulatorStorageProvider)
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
@@ -788,6 +794,7 @@ func TestStorageControllerSimultaneousResizeAndMigration(t *testing.T) {
 	simulatorStorageProvider.CreateVolume(ctx, "pgdata", 100*1024*1024*1024)
 
 	storageController := NewStorageController(stateStore)
+	storageController.SetNodeLossConfirmation(confirmEveryLoss) // M358: only a confirmed loss moves a volume
 	storageController.SetStorageProvider(simulatorStorageProvider)
 
 	types.WriteDesiredVolume(ctx, stateStore, "pgdata", "200Gi", true)
@@ -1062,5 +1069,35 @@ func TestStorageControllerKeepsVolumeWithoutHomeNodeOnUnreachableNode(t *testing
 				}
 			}
 		})
+	}
+}
+
+// TestStorageControllerKeepsVolumeUntilLossConfirmed: an unreachable node may still write, so neither its state
+// nor a missing node record moves its exclusive volume (M358 D8).
+func TestStorageControllerKeepsVolumeUntilLossConfirmed(t *testing.T) {
+	for _, registered := range []bool{true, false} {
+		stateStore := store.NewMemoryStore()
+		ctx := context.Background()
+		types.WriteDesiredVolume(ctx, stateStore, "pgdata", "100Gi", true)
+		volumetest.WriteObservedVolume(ctx, stateStore, types.Volume{
+			Name: "pgdata", Size: "100Gi", State: types.VolumeAttached,
+			Node: "node-1", Instance: "aaa", MountPath: "/mnt/volumes/pgdata",
+		})
+		seedNetworkLocality(t, stateStore, "pgdata")
+		if registered {
+			writeUnreachableNode(t, stateStore, "node-1")
+		}
+		facts, scanError := stateStore.Scan(ctx, "")
+		if scanError != nil {
+			t.Fatal(scanError)
+		}
+		changes, reconcileError := NewStorageController(stateStore).Reconcile(ctx, facts)
+		if reconcileError != nil {
+			t.Fatal(reconcileError)
+		}
+		if _, moved := changesByKey(changes)[types.KeyObservedVolumeState("pgdata")]; moved {
+			t.Errorf("registered=%v: the volume is moved without a confirmed loss", registered)
+		}
+		_ = stateStore.Close()
 	}
 }

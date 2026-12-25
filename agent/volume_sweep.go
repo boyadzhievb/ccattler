@@ -72,19 +72,17 @@ func (nodeAgent *Agent) sweepVolumeRecord(ctx context.Context, record *types.Exc
 		nodeAgent.deleteSharedAttachment(ctx, volumeName, instanceID)
 	}
 	claimant := record.Instance()
-	if record.State() != types.VolumeDetaching || record.Node() != nodeAgent.nodeID || claimant == "" {
+	if record.Node() != nodeAgent.nodeID || claimant == "" || !nodeAgent.isLeftForSweep(record, view) {
 		return open
 	}
 	if view.hasContainer(claimant) || nodeAgent.releasedThisCycle(volumeName) {
 		return true // the claimant's own teardown owns the release, or this cycle's step B just tried it
 	}
-	consumer, found, selectError := nodeAgent.selectVolumeConsumer(ctx, view, claimant, volumeName)
+	holdsRelease, proceed := nodeAgent.releaseOrHandOverVolume(ctx, record, claimant, view)
 	switch {
-	case selectError != nil:
+	case !proceed:
 		nodeAgent.markReleasePending(volumeName)
-	case found:
-		nodeAgent.handOverVolume(ctx, record, consumer)
-	default:
+	case holdsRelease:
 		nodeAgent.finishExclusiveRelease(ctx, volumeName, claimant)
 	}
 	return true
@@ -95,4 +93,16 @@ func (nodeAgent *Agent) sweepVolumeRecord(ctx context.Context, record *types.Exc
 func (nodeAgent *Agent) releasedThisCycle(volumeName string) bool {
 	pendingSince, pending := nodeAgent.pendingVolumeReleases[volumeName]
 	return pending && pendingSince == nodeAgent.reconcileCycleCount
+}
+
+// isLeftForSweep reports whether the record waits for a release no teardown will make: a detaching one, or an
+// attached one naming an instance no longer placed here, if this process kept it for that instance, or if it is a
+// network volume, as after the agent stopped its containers and the machine came back (M358 D8).
+func (nodeAgent *Agent) isLeftForSweep(record *types.ExclusiveVolumeRecord, view cycleView) bool {
+	if record.State() == types.VolumeDetaching {
+		return true
+	}
+	kept := nodeAgent.keptVolumeClaimants[record.VolumeName] == record.Instance()
+	return record.State() == types.VolumeAttached && !view.isPlaced(record.Instance()) &&
+		(kept || types.IsNetworkLocality(record.Locality()))
 }

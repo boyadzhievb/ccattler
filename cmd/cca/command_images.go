@@ -176,7 +176,7 @@ func discoverNodesWithDebugAPI(filterNodeID string) []string {
 func extractNodeIDFromDebugKey(factKey string) string {
 	trimmed := strings.TrimPrefix(factKey, "observed/node/")
 	nodeID := strings.TrimSuffix(trimmed, "/debug_address")
-	if nodeID == trimmed || nodeID == "" {
+	if nodeID == trimmed || strings.Contains(nodeID, "/") { // a volume conflict key may end in the same word
 		return ""
 	}
 	return nodeID

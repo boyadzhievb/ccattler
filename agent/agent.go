@@ -120,6 +120,7 @@ type Agent struct {
 	volumeWarningsChecked    map[string]bool                      // volumeWarningsChecked marks running instances already checked for volumes without a storage backend (M316 D4).
 	volumeRepairsChecked     map[string]bool                      // volumeRepairsChecked marks running instances whose volume records need no home node or locality repair (M320 decision 7).
 	pendingVolumeReleases    map[string]uint64                    // pendingVolumeReleases maps a volume whose release did not finish to the cycle it went pending in (M326 decision 8).
+	keptVolumeClaimants      map[string]string                    // keptVolumeClaimants maps a volume to the leaving instance its record still names, nobody to follow (M358).
 	volumeSweepDone          bool                                 // volumeSweepDone is set once the first sweep of the volume records ran in this agent process (M326 decision 8).
 	reconcileCycleCount      uint64                               // reconcileCycleCount counts the reconciliation cycles of this agent process; it dates pending releases.
 	legacyKeyFilePath        string                               // legacyKeyFilePath is the old master key file whose presence is reported.
@@ -182,6 +183,7 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 		volumeWarningsChecked:    make(map[string]bool),
 		volumeRepairsChecked:     make(map[string]bool),
 		pendingVolumeReleases:    make(map[string]uint64),
+		keptVolumeClaimants:      make(map[string]string),
 		unconfirmedRemovals:      make(map[string]bool),
 		legacyKeyFilePath:        LegacySecretMasterKeyPath,
 		probeScheduler:           NewProbeScheduler(nodeID, stateStore, runtimeAdapter, defaultAgentReconcileInterval),
@@ -351,6 +353,9 @@ func (nodeAgent *Agent) Run(ctx context.Context) error {
 		}()
 	}
 
+	// Heartbeats start before the first cycle: a stop there can take as long as the node's lease (M358).
+	go nodeAgent.heartbeatLoop(ctx)
+
 	// Initial reconcile.
 	if err := nodeAgent.executeReconciliationCycle(ctx); err != nil {
 		logging.Default().Error("initial reconcile error", "agent", nodeAgent.nodeID, "error", err.Error())
@@ -358,10 +363,6 @@ func (nodeAgent *Agent) Run(ctx context.Context) error {
 
 	// Start the independent probe scheduler goroutine.
 	go nodeAgent.probeScheduler.Run(ctx, nodeAgent.findInstancesPlacedOnThisNode)
-
-	// Start the independent heartbeat goroutine so that long reconciliation
-	// cycles cannot delay heartbeats and cause false node-failure detection.
-	go nodeAgent.heartbeatLoop(ctx)
 
 	// Start the independent data plane goroutine so that slow etcd calls in
 	// the main reconciliation loop cannot stall VIP rule updates and
@@ -839,6 +840,10 @@ func (nodeAgent *Agent) reconcileDesiredInstance(ctx context.Context, instanceIn
 	credentials := nodeAgent.resolveImagePullCredentials(ctx, instanceInfo.service, secretValues)
 
 	if !nodeAgent.ensureImageAvailable(ctx, instanceInfo, image, credentials) {
+		return false
+	}
+
+	if len(declaredVolumes) > 0 && !nodeAgent.areVolumesFreeBeforeSetup(ctx, instanceInfo, declaredVolumes) {
 		return false
 	}
 

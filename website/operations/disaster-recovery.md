@@ -130,7 +130,9 @@ cca apply network.cca
 
 1. The agent's etcd lease expires (default 30 seconds without heartbeat).
 2. The control plane marks the node as `unreachable`.
-3. After the unreachable grace period, the failure controller creates replacement instances on reachable nodes.
+3. After the unreachable grace period, the failure controller creates replacement instances on reachable nodes. A
+   replacement that needs an exclusive volume of the partitioned node waits: the node may still be writing. There is no
+   command yet to confirm that a node is lost, so the replacement waits until the node returns.
 4. The partitioned agent continues running existing workloads from cached desired state. It does not stop containers because it cannot confirm whether the control plane has rescheduled them.
 
 ### What this means for traffic

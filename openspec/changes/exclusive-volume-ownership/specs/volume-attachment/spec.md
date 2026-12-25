@@ -91,9 +91,10 @@ SHALL NOT be detached.
 - **GIVEN** an agent that read C's placement on N and its service's declaration of V
 - **WHEN** before the hand-over commits, in turn, C is placed on another node, and the declaration of V is deleted
 - **THEN** the hand-over is refused, the record keeps its values, and A's container is not removed in that cycle
-- **AND** the next cycle decides on fresh facts: with no instance left to take the volume, it releases it
-- **AND** a refused hand-over from `detaching` undoes only a provider attach it made itself: a volume the provider
-  already held on N stays held, and when the provider cannot say whether it held the volume, nothing is detached
+- **AND** the next cycle decides on fresh facts: with no instance left to take the volume, it releases it, but only after the runtime shows no
+  container with the volume mounted; while C's container has it, the record stays `detaching` and nothing is detached
+- **AND** a refused hand-over from `detaching` undoes only a provider attach it made itself, and only while no container has the volume
+  mounted: a volume the provider already held on N stays held, and when the provider cannot say whether it held it, nothing is detached
 - Test: `TestAgentHandOverRefusedWhenTargetChanged/placement_moved`,
   `TestAgentHandOverRefusedWhenTargetChanged/declaration_removed`,
   `TestAgentRefusedHandOverUndoesOnlyItsOwnAttach`

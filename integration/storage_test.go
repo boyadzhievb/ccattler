@@ -5,6 +5,7 @@ package integration
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ type storageCluster struct {
 	factStore       store.StateStore
 	storageProvider *storage.SimulatorStorageProvider
 	killNode        map[string]context.CancelFunc
+	confirmLoss     func(nodeID string) // confirmLoss confirms that a killed node is off (M358 D8).
 }
 
 // helperSetupStorageCluster creates a 3-node simulated cluster with a
@@ -53,6 +55,11 @@ func helperSetupStorageCluster(t *testing.T) *storageCluster {
 	nodeFailureController := controllers.NewNodeFailureController()
 	nodeFailureController.LeaseTimeout = scaleDuration(300 * time.Millisecond)
 	storageController := controllers.NewStorageController(factStore)
+	confirmedLost := &sync.Map{} // confirmedLost holds the nodes the test, as the administrator, says are off.
+	storageController.SetNodeLossConfirmation(func(nodeID string) bool {
+		_, confirmed := confirmedLost.Load(nodeID)
+		return confirmed
+	})
 
 	controllerRunner := controllers.NewRunner(factStore, instanceController, schedulerController,
 		endpointController, failureController, nodeFailureController, storageController)
@@ -84,6 +91,7 @@ func helperSetupStorageCluster(t *testing.T) *storageCluster {
 		factStore:       factStore,
 		storageProvider: simulatorStorageProvider,
 		killNode:        killFunctions,
+		confirmLoss:     func(nodeID string) { confirmedLost.Store(nodeID, true) },
 	}
 }
 
@@ -198,6 +206,7 @@ func TestVolumeSurvivesNodeFailure(t *testing.T) {
 
 	// Kill the node running postgres.
 	cluster.killNode[originalNodeID]()
+	cluster.confirmLoss(originalNodeID)
 	cluster.storageProvider.ForceDetach(ctx, "pgdata")
 
 	// Wait for the volume to reattach on a different node with mount path.
@@ -249,6 +258,7 @@ func TestVolumeForceDetachOnUnreachableNode(t *testing.T) {
 
 	// Kill the node — it stops heartbeating, lease expires, node marked unreachable.
 	cluster.killNode[attachedNodeID]()
+	cluster.confirmLoss(attachedNodeID)
 
 	// Wait for StorageController to force-detach — volume transitions to migrating.
 	waitFor(t, 5*time.Second, "volume force-detached to migrating with source", func() bool {
@@ -417,6 +427,7 @@ func TestVolumeReattachAfterForceDetach(t *testing.T) {
 
 	// Kill the node and force-detach in the provider.
 	cluster.killNode[originalNodeID]()
+	cluster.confirmLoss(originalNodeID)
 	cluster.storageProvider.ForceDetach(ctx, "pgdata")
 
 	// Wait for the volume to enter migrating state after force-detach by the StorageController.

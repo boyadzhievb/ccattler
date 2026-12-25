@@ -148,9 +148,13 @@ func TestRolloutWithSharedVolumeStillSurges(t *testing.T) {
 	cluster := newExclusiveCluster(t, false, volumeGateNodeID)
 	cluster.nodes[volumeGateNodeID].nodeAgent.SetStorageProvider(newSharedProvider())
 	cluster.put(t, types.KeyDesiredVolumeType(attachRepairVolumeName), "nfs")
-	cluster.startFirstInstance(t)
+	oldID, _ := cluster.startFirstInstance(t)
 	cluster.put(t, types.KeyDesiredServiceImage(exclusiveService), exclusiveNewImage)
 	cluster.outpaceAgents(t)
+	// The overlap alone proves nothing: an agent starts before it tears down. A surge keeps the old one wanted.
+	if state := cluster.value(types.KeyObservedInstanceState(oldID)); state != string(types.InstanceRunning) {
+		t.Errorf("the old instance is %q before the new one ran, want it kept running", state)
+	}
 	cluster.settle(t)
 
 	intervals := cluster.recorder.snapshot()

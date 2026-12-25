@@ -60,11 +60,27 @@ type volumeConsumer struct {
 	declarationRevision int64  // declarationRevision is that key's revision at the read.
 }
 
-// selectVolumeConsumer returns the lowest-ID instance of the cycle, other than excludedInstanceID, that has a
-// container and whose service declares the volume. An instance without a container is never chosen: it could
-// be stopped without ever being torn down, leaving a claim nobody releases (it claims through its own start).
-// A failed declaration read is an error: the teardown stops.
-func (nodeAgent *Agent) selectVolumeConsumer(ctx context.Context, view cycleView, excludedInstanceID string, volumeName string) (volumeConsumer, bool, error) {
+// volumeSuccession is what may happen to an exclusive record whose instance leaves this node.
+type volumeSuccession string
+
+// The successions.
+const (
+	// successionRelease means no other container uses the volume: it is released.
+	successionRelease volumeSuccession = "release"
+
+	// successionHandOver means exactly one other container has it: the record names that instance.
+	successionHandOver volumeSuccession = "hand_over"
+
+	// successionKept means nobody is named and nothing is detached: several containers or instances could be
+	// the owner, or the one user cannot be named.
+	successionKept volumeSuccession = "kept"
+)
+
+// consumersOf returns the instances of the cycle, other than excludedInstanceID, that have a container and
+// declare the volume. An instance without a container is never one: it could be stopped without ever being
+// torn down, leaving a claim nobody releases. A failed declaration read is an error: the teardown stops.
+func (nodeAgent *Agent) consumersOf(ctx context.Context, view cycleView, excludedInstanceID string, volumeName string) ([]volumeConsumer, error) {
+	var consumers []volumeConsumer
 	for _, instanceInfo := range view.placed {
 		if instanceInfo.id == excludedInstanceID || !view.hasContainer(instanceInfo.id) || instanceInfo.placementRevision <= 0 {
 			continue
@@ -75,12 +91,70 @@ func (nodeAgent *Agent) selectVolumeConsumer(ctx context.Context, view cycleView
 			continue
 		}
 		if readError != nil {
-			return volumeConsumer{}, false, fmt.Errorf("reading the volume declaration of %s: %w", instanceInfo.service, readError)
+			return nil, fmt.Errorf("reading the volume declaration of %s: %w", instanceInfo.service, readError)
 		}
-		return volumeConsumer{instanceID: instanceInfo.id, placementRevision: instanceInfo.placementRevision,
-			declarationKey: declarationKey, declarationRevision: declarationFact.Revision}, true, nil
+		consumers = append(consumers, volumeConsumer{instanceID: instanceInfo.id, placementRevision: instanceInfo.placementRevision,
+			declarationKey: declarationKey, declarationRevision: declarationFact.Revision})
 	}
-	return volumeConsumer{}, false, nil
+	return consumers, nil
+}
+
+// selectSuccession decides who follows leavingInstanceID on the volume. It never chooses among several: that
+// is recorded as a conflict with an unknown owner (M358).
+func (nodeAgent *Agent) selectSuccession(ctx context.Context, view cycleView, leavingInstanceID string,
+	record *types.ExclusiveVolumeRecord) (volumeSuccession, volumeConsumer, error) {
+	volumeName := record.VolumeName
+	consumers, consumerError := nodeAgent.consumersOf(ctx, view, leavingInstanceID, volumeName)
+	if consumerError != nil {
+		return successionKept, volumeConsumer{}, consumerError
+	}
+	reports, mountError := nodeAgent.readContainerMounts(ctx)
+	if mountError != nil {
+		return successionKept, volumeConsumer{}, fmt.Errorf("reading the container mounts: %w", mountError)
+	}
+	users := slices.DeleteFunc(containersUsing(reports, record.MountPath()), func(user string) bool { return user == leavingInstanceID })
+	contenders := users
+	if len(users) == 1 {
+		index := slices.IndexFunc(consumers, func(consumer volumeConsumer) bool { return consumer.instanceID == users[0] })
+		switch {
+		case index >= 0:
+			return successionHandOver, consumers[index], nil
+		case len(consumers) > 0:
+			return successionKept, volumeConsumer{}, nil // the one user cannot be named
+		}
+		return successionRelease, volumeConsumer{}, nil // no instance is left to take the volume (M326)
+	}
+	if len(users) == 0 {
+		for _, consumer := range consumers {
+			contenders = append(contenders, consumer.instanceID)
+		}
+	}
+	if len(contenders) > 1 {
+		slices.Sort(contenders)
+		nodeAgent.recordVolumeConflict(ctx, volumeName,
+			types.VolumeConflict{HostPath: record.MountPath(), Instances: contenders, UnknownOwner: true})
+		return successionKept, volumeConsumer{}, nil
+	}
+	unresolved, unresolvedError := nodeAgent.hasUnresolvedOwner(ctx, volumeName)
+	switch {
+	case unresolvedError != nil || unresolved:
+		return successionKept, volumeConsumer{}, unresolvedError
+	case len(consumers) == 1:
+		return successionHandOver, consumers[0], nil
+	default:
+		return successionRelease, volumeConsumer{}, nil
+	}
+}
+
+// hasUnresolvedOwner reports whether a conflict with an unknown owner still has several instances that want
+// the volume: until then nobody is named and nothing is released.
+func (nodeAgent *Agent) hasUnresolvedOwner(ctx context.Context, volumeName string) (bool, error) {
+	conflicts, conflictError := nodeAgent.loadVolumeConflicts(ctx)
+	if conflictError != nil || !conflicts[volumeName].UnknownOwner {
+		return false, conflictError
+	}
+	candidates, candidateError := nodeAgent.volumeCandidates(ctx, volumeName)
+	return len(candidates) > 1, candidateError
 }
 
 // volumeReleasePlan lists what a stale instance still holds after step A: the exclusive volumes whose
@@ -121,18 +195,23 @@ func (nodeAgent *Agent) planVolumeReleases(ctx context.Context, instanceID strin
 	return plan, true
 }
 
-// releaseOrHandOverVolume decides one exclusive volume of the stale instance: a hand-over to a consumer
-// on this node, else the release transaction (skipped when the record already says detaching). The first result
-// says the volume's release must be finished after the container is gone; the second, that the teardown goes on.
+// releaseOrHandOverVolume decides one exclusive volume of a leaving instance: a hand-over, the release
+// transaction (skipped when the record already says detaching), or nothing, kept and looked at again. The first
+// result says the release must be finished after the container is gone; the second, that the teardown goes on.
 func (nodeAgent *Agent) releaseOrHandOverVolume(ctx context.Context, record *types.ExclusiveVolumeRecord, instanceID string, view cycleView) (bool, bool) {
-	consumer, found, selectError := nodeAgent.selectVolumeConsumer(ctx, view, instanceID, record.VolumeName)
+	succession, consumer, selectError := nodeAgent.selectSuccession(ctx, view, instanceID, record)
 	if selectError != nil {
 		logging.Default().Warn("cannot select a consumer of the volume, leaving the stale instance until the next cycle",
 			"agent", nodeAgent.nodeID, "instance", instanceID, "volume", record.VolumeName, "error", selectError.Error())
 		return false, false
 	}
-	if found {
+	switch succession {
+	case successionHandOver:
 		return false, nodeAgent.handOverVolume(ctx, record, consumer) != handOverRefused
+	case successionKept:
+		nodeAgent.keptVolumeClaimants[record.VolumeName] = instanceID
+		nodeAgent.markReleasePending(record.VolumeName)
+		return false, true
 	}
 	if record.State() == types.VolumeDetaching {
 		return true, true
@@ -185,7 +264,7 @@ func (nodeAgent *Agent) handOverVolume(ctx context.Context, record *types.Exclus
 	}
 	committed, transactionError := nodeAgent.store.Transaction(ctx, compares, operations, nil)
 	if transactionError != nil || !committed {
-		nodeAgent.undoProviderAttach(ctx, volumeProvider, volumeName, providerHeldBefore)
+		nodeAgent.undoProviderAttach(ctx, volumeProvider, volumeName, providerHeldBefore, record.MountPath())
 		logging.Default().Warn("the hand-over of the volume was not saved",
 			"agent", nodeAgent.nodeID, "volume", volumeName, "instance", consumer.instanceID, "committed", strconv.FormatBool(committed), "error", fmt.Sprint(transactionError))
 		return handOverRefused
@@ -215,7 +294,8 @@ func (nodeAgent *Agent) finishVolumeReleases(ctx context.Context, instanceID str
 }
 
 // finishExclusiveRelease runs steps 4 to 6 of a release (M326 decision 6): a fresh read that must still say
-// detaching on this node naming the instance, the provider detach, and the finalize transaction. Any failure,
+// detaching on this node naming the instance, no container using the volume (M358), the provider detach, and
+// the finalize transaction. Any failure,
 // a refused finalize included, leaves the record detaching and the volume pending (dated by the cycle, so it is
 // not repeated in the same cycle); a later sweep rereads the whole record. Another owner or state found by
 // that read ends the release with no provider call and no write.
@@ -227,6 +307,10 @@ func (nodeAgent *Agent) finishExclusiveRelease(ctx context.Context, volumeName s
 	}
 	if record.State() != types.VolumeDetaching || record.Node() != nodeAgent.nodeID || record.Instance() != instanceID {
 		nodeAgent.clearReleasePending(volumeName)
+		return
+	}
+	if nodeAgent.mayBeInUse(ctx, volumeName, record.MountPath()) {
+		nodeAgent.markReleasePending(volumeName)
 		return
 	}
 	volumeProvider := nodeAgent.storageProviderForVolume(ctx, volumeName)
@@ -254,8 +338,13 @@ func (nodeAgent *Agent) finishExclusiveRelease(ctx context.Context, volumeName s
 }
 
 // deleteSharedAttachment deletes this node's attachment of a shared volume for the instance, and detaches the
-// volume from this node when no attachment of the node is left (Flow 14). A failure leaves it pending.
+// volume from this node when no attachment of the node is left (Flow 14). A failure leaves it pending, and so
+// does a container that still has the volume when this is the node's last attachment (M358).
 func (nodeAgent *Agent) deleteSharedAttachment(ctx context.Context, volumeName string, instanceID string) {
+	if nodeAgent.isLastAttachmentInUse(ctx, volumeName, instanceID) {
+		nodeAgent.markReleasePending(volumeName)
+		return
+	}
 	if deleteError := nodeAgent.store.Delete(ctx, types.KeyObservedVolumeAttachment(volumeName, nodeAgent.nodeID, instanceID)); deleteError != nil {
 		logging.Default().Error("failed to delete volume attachment", "volume", volumeName, "instance", instanceID, "error", deleteError.Error())
 		nodeAgent.markReleasePending(volumeName)
@@ -277,6 +366,20 @@ func (nodeAgent *Agent) deleteSharedAttachment(ctx context.Context, volumeName s
 	nodeAgent.clearReleasePending(volumeName)
 }
 
+// isLastAttachmentInUse reports whether the instance holds this node's only attachment of the shared volume
+// while a container still has it, or that cannot be read: then neither the key nor the provider is touched.
+func (nodeAgent *Agent) isLastAttachmentInUse(ctx context.Context, volumeName string, instanceID string) bool {
+	attachments, scanError := nodeAgent.store.Scan(ctx, types.ScanObservedVolumeNodeAttachments(volumeName, nodeAgent.nodeID))
+	if scanError != nil {
+		return true
+	}
+	ownKey := types.KeyObservedVolumeAttachment(volumeName, nodeAgent.nodeID, instanceID)
+	if len(attachments) != 1 || attachments[0].Key != ownKey {
+		return false
+	}
+	return nodeAgent.mayBeInUse(ctx, volumeName, string(attachments[0].Value))
+}
+
 // markReleasePending records that a volume's release did not finish in this cycle; the sweep retries it from
 // the next cycle on.
 func (nodeAgent *Agent) markReleasePending(volumeName string) {
@@ -286,4 +389,5 @@ func (nodeAgent *Agent) markReleasePending(volumeName string) {
 // clearReleasePending forgets a volume whose release finished or ended.
 func (nodeAgent *Agent) clearReleasePending(volumeName string) {
 	delete(nodeAgent.pendingVolumeReleases, volumeName)
+	delete(nodeAgent.keptVolumeClaimants, volumeName)
 }

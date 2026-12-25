@@ -15,9 +15,9 @@ Agent.Run
 ├── vxlanReconciler.EnsureSubnetPublished
 ├── initializeDataPlaneIfSupported
 ├── dnsForwarder.Start                          [goroutine]
+├── heartbeatLoop                               [goroutine, 5s; before the first cycle, which may block in a stop, M358]
 ├── executeReconciliationCycle                  [initial]
 ├── probeScheduler.Run                          [goroutine]
-├── heartbeatLoop                               [goroutine, 5s]
 ├── dataPlaneLoop                               [goroutine, 1s]
 └── runWatchLoop                                [retry loop]
     └── executeReconciliationCycle              [on 1s ticker OR watch event]
@@ -75,8 +75,9 @@ executeReconciliationCycle
 │       │   ├── types.ReadVolumeRecords  [ONE ScanPrefixesAtOneRevision of observed/volume/; error → return, container untouched]
 │       │   ├── per record: shared → plan.sharedVolumes when attachment/{self}/{id} exists (types.AttachmentInstancesOnNode)
 │       │   └── per exclusive record on this node naming id, attached|detaching, name order → releaseOrHandOverVolume
-│       │       ├── selectVolumeConsumer  [lowest ID in cycleView: placed, has a container, GET desired/service/{svc}/volume/{v}
-│       │       │   (revision); read error → return, container untouched]
+│       │       ├── selectSuccession  [M358: consumersOf (cycleView: placed, has a container, GET desired/service/{svc}/volume/{v}
+│       │       │   revision) + readContainerMounts; read error → return, container untouched; several users or consumers →
+│       │       │   recordVolumeConflict(unknown owner), kept: keptVolumeClaimants + markReleasePending; never chooses]
 │       │       ├── consumer found → handOverVolume: types.BuildVolumeHandOverTransaction → ONE Transaction (16 record keys +
 │       │       │   placement/node/{self}/{T} + declaration revision; put state attached, instance T); from detaching the provider
 │       │       │   AttachVolume first (error → markReleasePending); refused/error → undoProviderAttach (only an attach this hand-over acquired; an IsAttached error counts as held, nothing undone), return (container kept)
@@ -87,7 +88,8 @@ executeReconciliationCycle
 │       ├── then remove (token, removeContainer = hook/stop, returns its error)
 │       ├── removalOutcome(id, removeContainer())  [agent/instance_stop.go, M358 D3: only runtime Status ErrNotFound = gone]
 │       ├── volume step B (finishVolumeReleases, after the removal): gone? (else markReleasePending) → exclusive: finishExclusiveRelease = fresh
-│       │   types.ReadExclusiveVolumeRecord (still detaching, this node, id) → provider DetachVolume → types.BuildVolumeReleaseFinalizeTransaction
+│       │   types.ReadExclusiveVolumeRecord (still detaching, this node, id) → mayBeInUse (fresh mount report; also before
+│       │   the detach of deleteSharedAttachment, via isLastAttachmentInUse, and of undoProviderAttach) → provider DetachVolume → types.BuildVolumeReleaseFinalizeTransaction
 │       │   → ONE Transaction (16 record keys; put state available, DEL instance); refused → pending (dated by the cycle, not retried in it; a later sweep rereads the whole record and builds a new
 │       │   transaction, or ends with no write when the owner or state changed); error/other failure → pending; shared → deleteSharedAttachment
 │       │   (DEL attachment/{self}/{id}; provider DetachVolume when none left)
@@ -103,8 +105,8 @@ executeReconciliationCycle
 ├── finishPendingVolumeReleases(cycleView)      [M326 decision 8, agent/volume_sweep.go; only with a storageProvider; due on the first cycle of a
 │   │                                            process and while a release from an earlier cycle is pending (pendingVolumeReleases)]
 │   ├── types.ReadVolumeRecords                  [ONE ScanPrefixesAtOneRevision of observed/volume/; error → retry next cycle]
-│   └── per record: detaching on this node naming Y without a container → consumer (selectVolumeConsumer) → handOverVolume,
-│       else finishExclusiveRelease; shared attachment/{self}/{Y} with Y neither placed nor with a container → deleteSharedAttachment
+│   └── per record: isLeftForSweep (detaching, or attached naming an unplaced Y and kept or network) and Y without a
+│       container → releaseOrHandOverVolume → finishExclusiveRelease; shared attachment/{self}/{Y} with Y neither placed nor with a container → deleteSharedAttachment
 │       pending entry pruned (earlier cycle) unless the sweep deleted or deferred an attachment or a detaching release of this node in this
 │       cycle; an attachment of a placed or running instance is no pending work (M326 9.3 decision 1)
 │
@@ -443,7 +445,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `lookupServiceVolumeMountsFromStore` | `checkVolumeStartGate`, `warnRunningInstanceWithoutStorage`, `repairRunningInstanceVolumeFacts` (returns an error since M316; a read error is no longer "no volumes") |
 | `ensureVolumesAttachedForInstance` | `ensureVolumesReadyForStart` (volume_attach.go; returns reason, error) |
 | `ensureVolumeAttached` | `ensureVolumesAttachedForInstance` |
-| `checkVolumesFree` | `ensureVolumesAttachedForInstance` |
+| `checkVolumesFree` | `areVolumesFreeBeforeSetup`, `ensureVolumesAttachedForInstance` |
 | `exclusiveOwnershipReason` | `checkVolumesFree`, `ensureVolumeAttached` |
 | `volumeHolderReason` | `exclusiveOwnershipReason`, `attachExclusiveVolumeForInstance` (provider's path, before the claim), `repairRunningVolumeFacts` |
 | `readContainerMounts`, `invalidateContainerMounts` | holder, conflict and stop checks; a reading is dropped at each cycle, start and stop |
@@ -464,8 +466,10 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `newCycleView`, `cycleView.isPlaced`, `cycleView.hasContainer` | `executeReconciliationCycle` builds the view (placement result + runtime list of the cycle); the release, sweep and reclaim functions read it |
 | `planVolumeReleases` | `teardownStaleInstance` (volume step A) |
 | `releaseOrHandOverVolume` | `planVolumeReleases` (release Transaction or hand-over) |
-| `selectVolumeConsumer` | `releaseOrHandOverVolume`, `sweepVolumeRecord` |
-| `handOverVolume` | `releaseOrHandOverVolume`, `sweepVolumeRecord` (hand-over Transaction) |
+| `selectSuccession`, `consumersOf`, `hasUnresolvedOwner` | `releaseOrHandOverVolume` |
+| `isLeftForSweep` | `sweepVolumeRecord` |
+| `areVolumesFreeBeforeSetup` | `reconcileDesiredInstance` (before init steps) |
+| `handOverVolume` | `releaseOrHandOverVolume` (hand-over Transaction) |
 | `finishVolumeReleases` | `teardownStaleInstance` (volume step B, after the removal) |
 | `finishExclusiveRelease` | `finishVolumeReleases`, `sweepVolumeRecord` (fresh read, provider detach, finalize Transaction; a refused finalize stays pending) |
 | `deleteSharedAttachment` | `finishVolumeReleases`, `sweepVolumeRecord` |

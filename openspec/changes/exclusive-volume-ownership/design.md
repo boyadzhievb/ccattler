@@ -114,6 +114,10 @@ candidates may claim it, as D6 needs when a waiting instance follows one that ha
 - *A container without a process.* D1 counted a half-created container as using the volume. One for which containerd confirms that there is no process (after a machine reboot) does
   not: otherwise old containers could block every candidate for good. Created, paused, unknown and unreadable states still count.
 
+- *No release under a running container.* Two cases of M326 released or detached a volume that another container still had mounted (its service no longer declares the volume, or a
+  refused hand-over is undone). Another machine could then claim a network volume. The invariant decides: every provider detach and every `available` needs a fresh runtime
+  report without a user; an unreadable report keeps the claim. The scenario "The other instance stops qualifying before the commit" and its two tests change accordingly.
+
 ## Failure cases
 
 | Case | What the system does |

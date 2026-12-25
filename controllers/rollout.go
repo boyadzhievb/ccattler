@@ -73,6 +73,7 @@ func (rolloutController *RolloutController) Watch() []string {
 		types.ScanDerivedServices,
 		types.ScanDerivedSchedulerUnplaced,
 		types.ScanPlacements,
+		types.ScanObservedVolumes, // the access mode: only a shared volume allows an extra instance (M358)
 	}
 }
 
@@ -155,7 +156,7 @@ func advanceRollout(serviceInput rolloutServiceInput, classification rolloutClas
 		}
 		stopPlan = planOldInstanceStops(classification, maxUnavailable, serviceInput.expectedInstanceCount)
 	}
-	if countOldInstancesLeftAfterStops(classification, stopPlan) == 0 {
+	if serviceInput.exclusiveVolume != "" || countOldInstancesLeftAfterStops(classification, stopPlan) == 0 {
 		writer.remove(rolloutFieldSurgeAllowance)
 	}
 	storedRunningNew, _ := strconv.Atoi(writer.value(rolloutFieldRunningNew))

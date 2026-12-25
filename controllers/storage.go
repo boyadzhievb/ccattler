@@ -20,13 +20,27 @@ import (
 
 // StorageController watches desired volume declarations and observed volume
 // state to manage the volume lifecycle. It ensures desired volumes exist in
-// the observed state, and force-detaches volumes from unreachable nodes so
-// they can be reattached elsewhere. Implements PostCommitController to execute
+// the observed state, and moves exclusive volumes off nodes whose loss is
+// confirmed so they can be attached elsewhere. Implements PostCommitController to execute
 // storage provider operations (resize, snapshot) only after the store
 // transaction succeeds.
 type StorageController struct {
 	storageProvider storage.StorageProvider // storageProvider is the backend for resize/snapshot calls.
 	factStore       store.StateStore        // factStore is used by the post-commit executor to read pending operations and write completion markers.
+	// isNodeLossConfirmed says whether the node is known to be off; nil means no loss is ever confirmed.
+	isNodeLossConfirmed func(nodeID string) bool
+}
+
+// SetNodeLossConfirmation sets who says that a node is off. M356's stored confirmation is to be read here;
+// until then only the storage demo, which stops the node itself, sets one.
+func (storageController *StorageController) SetNodeLossConfirmation(isNodeLossConfirmed func(nodeID string) bool) {
+	storageController.isNodeLossConfirmed = isNodeLossConfirmed
+}
+
+// isLossConfirmed reports whether the node's loss is confirmed. A node that is only unreachable may still run
+// its container and write, so nothing but a confirmation frees its exclusive volumes (M358 D8).
+func (storageController *StorageController) isLossConfirmed(nodeID string) bool {
+	return storageController.isNodeLossConfirmed != nil && storageController.isNodeLossConfirmed(nodeID)
 }
 
 // NewStorageController returns a StorageController ready for registration
@@ -315,7 +329,7 @@ func reconcileVolumeReplication(desiredVolumes map[string]desiredVolumeInfo, obs
 
 // reconcileVolumeMigration returns changes that force-detach volumes currently
 // attached, or detaching (M326: its release cannot finish on a lost node), to
-// unreachable nodes. The volume transitions to VolumeMigrating
+// unreachable nodes whose loss is confirmed. The volume transitions to VolumeMigrating
 // state, records the original node as migration source, and clears node,
 // instance, and mount-path bindings. When a storage provider is available, a
 // pending snapshot operation is emitted — the actual snapshot executes
@@ -335,6 +349,9 @@ func (storageController *StorageController) reconcileVolumeMigration(_ context.C
 		}
 		nodeState, nodeExists := nodeStates[observedInfo.node]
 		if nodeExists && nodeState != types.NodeUnreachable {
+			continue
+		}
+		if !storageController.isLossConfirmed(observedInfo.node) {
 			continue
 		}
 

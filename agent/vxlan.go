@@ -328,9 +328,8 @@ func (vxlanReconciler *VXLANReconciler) discoverPeerNodes(ctx context.Context) (
 func buildNodeAddressMap(addressFacts []store.Fact) map[string]string {
 	nodeAddressMap := make(map[string]string)
 	for _, addressFact := range addressFacts {
-		relativePath := strings.TrimPrefix(addressFact.Key, types.ScanObservedNodes)
-		if strings.HasSuffix(relativePath, "/address") {
-			peerNodeID := strings.TrimSuffix(relativePath, "/address")
+		peerNodeID, attribute, _ := strings.Cut(strings.TrimPrefix(addressFact.Key, types.ScanObservedNodes), "/")
+		if attribute == "address" { // exactly: a volume conflict key may end in the same word
 			nodeAddressMap[peerNodeID] = string(addressFact.Value)
 		}
 	}

@@ -13,6 +13,10 @@
 #
 # Run with:  cca run-container examples/airflow.cca
 #
+# Storage: the dags and logs volumes are mounted by several instances, so they
+# need shared storage (`cca agent --storage-backend nfs`). With local storage
+# only one of those instances runs at a time.
+#
 # After startup, access Airflow web UI at http://localhost:8080
 #
 # Components:

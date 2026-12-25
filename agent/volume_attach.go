@@ -134,7 +134,7 @@ func (nodeAgent *Agent) attachExclusiveVolumeForInstance(ctx context.Context, in
 	}
 	// The directory is known only now for a volume never attached here: ask again before the claim.
 	if holderReason := nodeAgent.volumeHolderReason(ctx, instanceInfo, volumeName, mountPath); holderReason != "" {
-		nodeAgent.undoProviderAttach(ctx, volumeProvider, volumeName, providerHeldBefore)
+		nodeAgent.undoProviderAttach(ctx, volumeProvider, volumeName, providerHeldBefore, mountPath)
 		return holderReason, nil
 	}
 	usedBytes, capacityBytes, _ := volumeProvider.VolumeUsage(ctx, volumeName)
@@ -149,7 +149,7 @@ func (nodeAgent *Agent) attachExclusiveVolumeForInstance(ctx context.Context, in
 	if committed {
 		return "", nil
 	}
-	nodeAgent.undoProviderAttach(ctx, volumeProvider, volumeName, providerHeldBefore)
+	nodeAgent.undoProviderAttach(ctx, volumeProvider, volumeName, providerHeldBefore, mountPath)
 	return fmt.Sprintf("volume %s changed while it was being attached, or the instance moved; retrying", volumeName), nil
 }
 
@@ -172,7 +172,7 @@ func (nodeAgent *Agent) attachAtProvider(ctx context.Context, volumeProvider sto
 		return "", "", fmt.Errorf("attaching volume %s: %w", volumeName, attachError)
 	}
 	if recordedPath := record.MountPath(); dataRecordedHere && recordedPath != "" && mountPath != recordedPath {
-		nodeAgent.undoProviderAttach(ctx, volumeProvider, volumeName, providerHeldBefore)
+		nodeAgent.undoProviderAttach(ctx, volumeProvider, volumeName, providerHeldBefore, mountPath, recordedPath)
 		return "", fmt.Sprintf("volume %s is recorded at %s but this node's provider has it at %s", volumeName, recordedPath, mountPath), nil
 	}
 	return mountPath, "", nil
@@ -187,9 +187,10 @@ func (nodeAgent *Agent) providerHoldsVolumeHere(ctx context.Context, volumeProvi
 }
 
 // undoProviderAttach detaches a volume this attempt attached, unless the provider already held it here or
-// could not say (providerHoldsVolumeHere): it never detaches an attachment it did not acquire.
-func (nodeAgent *Agent) undoProviderAttach(ctx context.Context, volumeProvider storage.StorageProvider, volumeName string, providerHeldBefore bool) {
-	if providerHeldBefore {
+// could not say (providerHoldsVolumeHere), or a container has one of its host paths: it never detaches an
+// attachment it did not acquire, nor one under a running container.
+func (nodeAgent *Agent) undoProviderAttach(ctx context.Context, volumeProvider storage.StorageProvider, volumeName string, providerHeldBefore bool, hostPaths ...string) {
+	if providerHeldBefore || nodeAgent.mayBeInUse(ctx, volumeName, hostPaths...) {
 		return
 	}
 	if detachError := volumeProvider.DetachVolume(ctx, volumeName, nodeAgent.nodeID); detachError != nil {

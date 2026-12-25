@@ -275,6 +275,8 @@ RolloutController.Reconcile(ctx, facts)                      :82
     │   │   stateless unset: 25 % down (floor), 25 % up (ceil) (D12); stateful / per-node: 1 / 0,
     │   │   explicit max_extra ignored (D14); both 0 → max_unavailable 1 (forced)
     │   ├── RolloutPacing.CappedByDisruptionBudget           [types/rollout_pacing.go]
+    │   ├── types.ExclusiveVolumesByService → RolloutPacing.ReplacedInPlace  (M358: desired/service/{svc}/volume/*
+    │   │   with observed/volume/{v}/access ≠ shared: no surge, one at a time, explicit 0 stays 0)
     │   └── healthRule = {min_healthy_time, readiness probe declared, now}
     reconcileServiceRollout(input)                           :100
     ├── classifyRolloutInstances(…, rollout/started_at)      [rollout_plan.go:81]  (again after tracking starts)

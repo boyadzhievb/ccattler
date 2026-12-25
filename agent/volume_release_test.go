@@ -487,7 +487,7 @@ func TestAgentHandsOverAttachmentToInstanceOnSameNode(t *testing.T) {
 // before the commit". The other consumer is placed elsewhere, or its declaration is deleted, between the read
 // and the hand-over commit: the hand-over is refused, the record keeps its values and the old container
 // stays in that cycle; the next cycle releases the volume (checked only in the placement_moved and
-// declaration_removed subcases). The mount_path_changed subcase changes only the record's host path: the
+// declaration_removed subcases), in the latter only once the target's container, which mounts it, is gone. The mount_path_changed subcase changes only the record's host path: the
 // hand-over is refused, the record keeps the other writer's values, and neither instance is stopped or restarted.
 func TestAgentHandOverRefusedWhenTargetChanged(t *testing.T) {
 	for _, testCase := range []struct {
@@ -534,6 +534,15 @@ func TestAgentHandOverRefusedWhenTargetChanged(t *testing.T) {
 			}
 
 			ownedNode.runCycles(t, releaseCycleCount)
+			if testCase.name == "declaration_removed" {
+				// The target still has the volume mounted: the claim and the provider attach stay (M358).
+				assertRecordIs(t, fixture.memoryStore, types.VolumeDetaching, volumeGateNodeID, ownershipFirstInstanceID, ownedNode.directory())
+				if detaches := ownedNode.ownedProvider.detachCount(attachRepairVolumeName); detaches != 0 {
+					t.Errorf("provider DetachVolume called %d times while a container has the volume, want 0", detaches)
+				}
+				removePlacementOf(t, fixture.memoryStore, volumeGateNodeID, ownershipOtherConsumerID)
+				ownedNode.runCycles(t, releaseCycleCount)
+			}
 			assertReleasedRecord(t, fixture.memoryStore, ownedNode.directory())
 		})
 	}
@@ -629,7 +638,7 @@ func TestAgentVolumeReadFailureStopsTeardown(t *testing.T) {
 // before the commit". A hand-over from a detaching record plants the persisted state a crash leaves (detaching
 // naming a gone instance) and attaches at the provider first; a refused hand-over detaches again only what it
 // attached itself. If the provider already held the volume on this node, it still holds it; if it did not, the
-// attach is undone; if IsAttached cannot answer, nothing is undone (the volume may support a running consumer).
+// attach is undone, but only once no container has the volume mounted (M358); if IsAttached cannot answer, nothing is undone (the volume may support a running consumer).
 func TestAgentRefusedHandOverUndoesOnlyItsOwnAttach(t *testing.T) {
 	for _, testCase := range []struct {
 		name            string // name of the subcase
@@ -672,6 +681,16 @@ func TestAgentRefusedHandOverUndoesOnlyItsOwnAttach(t *testing.T) {
 				t.Fatal("the sweep never attempted the hand-over")
 			}
 			assertRecordIs(t, fixture.memoryStore, types.VolumeDetaching, volumeGateNodeID, ownershipFirstInstanceID, ownershipSimulatorMountPath)
+			if testCase.name == "not_held_before" {
+				// The target has the volume mounted: the attach stays until its container is gone (M358).
+				if detaches := ownedNode.ownedProvider.detachCount(attachRepairVolumeName); detaches != 0 ||
+					!ownedNode.ownedProvider.isAttachedToNode(attachRepairVolumeName, volumeGateNodeID) {
+					t.Errorf("provider DetachVolume called %d times while the target runs, want 0 and the attach kept", detaches)
+				}
+				removePlacementOf(t, fixture.memoryStore, volumeGateNodeID, ownershipOtherConsumerID)
+				ownedNode.runCycles(t, releaseCycleCount)
+				assertRecordIs(t, fixture.memoryStore, types.VolumeAvailable, volumeGateNodeID, "", ownershipSimulatorMountPath)
+			}
 			if detaches := ownedNode.ownedProvider.detachCount(attachRepairVolumeName); detaches != testCase.wantDetaches {
 				t.Errorf("provider DetachVolume called %d times, want %d", detaches, testCase.wantDetaches)
 			}

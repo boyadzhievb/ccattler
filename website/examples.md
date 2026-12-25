@@ -86,7 +86,8 @@ service database {
 
 ## Persistent storage
 
-Volumes survive node failures and reattach to replacement instances.
+An exclusive volume has one running container at a time. It stays with an unreachable node, because that node may still
+be writing. The demo stops the node itself, so it can confirm that the node is off and show the volume moving.
 
 ```hcl
 volume pgdata {

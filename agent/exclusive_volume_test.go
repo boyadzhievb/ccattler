@@ -4,9 +4,12 @@
 package agent
 
 import (
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
 )
 
@@ -112,7 +115,14 @@ func TestExclusiveVolumeAcrossNodeLoss(t *testing.T) {
 			cluster.settle(t)
 			cluster.recorder.assertNoOverlap(t)
 
+			if containers := len(cluster.recorder.snapshot()); containers != 1 {
+				t.Errorf("%d containers ran while the node was not confirmed lost, want only the first", containers)
+			}
+
 			lostNode.down = false
+			if testCase.stopped {
+				cluster.restartAgent(t, lostNode.runtime.nodeID) // the agent that stopped its containers comes back as a new process
+			}
 			cluster.settle(t)
 
 			cluster.recorder.assertNoOverlap(t)
@@ -134,6 +144,15 @@ func TestUnreachableNodeKeepsExclusiveVolume(t *testing.T) {
 		cluster.settle(t)
 
 		assertVolumeRecordUnchanged(t, recordBefore, snapshotVolumeRecord(t, cluster.store, attachRepairVolumeName))
+		facts, scanError := cluster.store.Scan(t.Context(), types.ScanObservedInstances)
+		if scanError != nil {
+			t.Fatal(scanError)
+		}
+		if !slices.ContainsFunc(facts, func(fact store.Fact) bool {
+			return strings.HasSuffix(fact.Key, "/status-reason") && strings.Contains(string(fact.Value), lostNode.runtime.nodeID)
+		}) {
+			t.Error("no waiting instance's reason names the unreachable node")
+		}
 		lostNode.down = false
 		cluster.step(t)
 		cluster.recorder.assertNoOverlap(t)

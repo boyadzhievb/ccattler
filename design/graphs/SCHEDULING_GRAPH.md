@@ -27,7 +27,7 @@ Scheduler.Reconcile(ctx, facts)                                  :123
 │           no request entry (its placed instances count 0: the stated exception)
 ├── extractPlacementConstraints(facts)                           :131/:1809 → map[svc]*servicePlacementConstraint
 │   (every desired/service/ reader here splits through splitDesiredServiceFieldKey :234 →
-│    types.SplitServiceFactKey; volume keys through splitServiceVolumeKey :523; M230, SERVICE_KEY_GRAPH.md)
+│    types.SplitServiceFactKey; volume keys through types.SplitServiceVolumeKey; M230, SERVICE_KEY_GRAPH.md)
 ├── extractServiceGroupMemberships(facts)                        :133/:2157 → map[svc]groupName
 ├── extractServicePriorities(facts)                              :134/:241 → map[svc]int
 ├── extractStatefulServices(facts)                               :135/:477 → map[svc]bool
@@ -233,9 +233,8 @@ placeGroupedInstances(groupedUnplaced, svcToGroup, state)        :2203
 Reconcile → extractRebalancePinnedServices(facts, stateful, invalid) :180/:539
 ├── stateful services (extractStatefulServices :477)
 ├── services with an unreadable resource request (size unknown, M243 D5)
-├── extractSharedVolumeNames(facts)                              :528/:551
-│   └── observed/volume/{name}/access == "shared"
-└── + services with desired/service/{svc}/volume/{vol} (splitServiceVolumeKey :523) where vol not shared
+└── + types.ExclusiveVolumesByService(facts)  [types/volume_declarations.go: desired/service/{svc}/volume/{vol}
+    where observed/volume/{vol}/access ≠ "shared"; also used by rollout and describe, M358]
     [absent access mode = exclusive → pinned]
 
 Reconcile → extractNodesUnderPressure(facts, nodes)              :181/:632  (M267 D1)
@@ -516,7 +515,7 @@ RemoveNode(nodeID)                                               [cache.go:94]
 | `desired/service/{svc}/stateful` | compiler | `extractStatefulServices` :470 |
 | `desired/service/{svc}/placement/rebalance` | compiler | `extractPlacementConstraints` → `constraint.rebalance` (opt-in for `findMovableInstances`) |
 | `desired/service/{svc}/volume/{vol}` | compiler | `extractRebalancePinnedServices` :527 |
-| `observed/volume/{vol}/access` | node agent | `extractSharedVolumeNames` :551 |
+| `observed/volume/{vol}/access` | node agent | `types.ExclusiveVolumesByService` |
 | `observed/volume/{vol}/home_node` | node agent | `applyVolumeHomeNodeConstraints` (Flow 26: hard placement pin; `filterByConstraints`, `countConstraintMatchingNodes`, `placeOneGroup`) |
 | `observed/volume/{vol}/node`, `/migration_source`, `/locality`, `/access` | node agent, storage controller | `applyVolumeHomeNodeConstraints` via `collectVolumePlacementFacts`, `volumePlacementFacts.pinnedNode` (M320: no home_node, not shared, locality ≠ network → pin to `types.VolumeDataNode`: node, else migration_source; a volume with neither is not pinned) |
 | `desired/service/{svc}/probe/startup/method` | compiler | `extractServicesWithStartupProbe` |

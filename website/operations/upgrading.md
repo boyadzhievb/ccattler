@@ -29,7 +29,34 @@ sudo systemctl stop cca-agent
 sudo systemctl start cca-agent
 ```
 
-The agent re-registers with the control plane and resumes reporting observed state. Workloads continue running during the agent restart.
+The agent re-registers with the control plane and resumes reporting observed state. An orderly agent stop ends the
+node's containers; they start again when the new agent runs.
+
+## Exclusive volumes: one running container
+
+A volume is exclusive unless it is on shared storage (NFS). From this version an exclusive volume has one running
+container at a time.
+
+**Who is affected:** on one local volume, a service with more than one instance, or several services that mount it. An
+example is WordPress with 2 instances and a local uploads volume.
+
+**How to see it before the upgrade:** in your configuration, find each `volume` that is mounted by a service with more
+than one instance, or by more than one service. Then check its ACCESS column in `cca get volumes`. `exclusive` means you
+are affected.
+
+**What happens after the upgrade:**
+
+- Only one of those instances starts. The others wait, and `cca describe instance <id>` says why. If the record does
+  not say which instance owns the data, none of them starts until only one of them is wanted.
+- A rollout or rollback of such a service stops the old instance first, so there is an interruption. With
+  `max_unavailable 0` the rollout does not proceed.
+- An unreachable node keeps its exclusive volumes. The waiting instance starts when the node returns. There is no
+  command yet to confirm that a node is lost.
+
+A service with 2 instances on one local volume cannot be updated: the old container keeps running, but the rollout rolls
+back and stalls, so set `instances 1` before you update it.
+
+To keep several instances, the volume has to be on shared storage. One volume per instance is separate work.
 
 ## Ansible upgrade
 

@@ -109,7 +109,7 @@ StorageController.Reconcile(ctx, facts)              [controllers/storage.go:66]
 ├── reconcileMissingVolumeType                       [PUT observed/volume/{name}/type when desired type set and none recorded (apply race); conflicting type left alone]
 ├── reconcileVolumeResize                 :222       [PUT derived/volume/{name}/pending_resize]
 ├── reconcileVolumeReplication            :262
-├── reconcileVolumeMigration              :291       [exclusive only: state attached or detaching (M326), node unreachable →
+├── reconcileVolumeMigration              :291       [exclusive only: state attached or detaching (M326), node unreachable and loss confirmed (M358) →
 │                                                      state=migrating, pending_snapshot, DEL node/instance/mount_path;
 │                                                      M320 safeguard: node set, no home_node, locality ≠ network → skipped, stays attached]
 ├── reconcileSharedVolumeState            :341       [access=shared only, Flow 14; sole writer of state]

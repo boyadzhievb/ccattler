@@ -179,6 +179,15 @@ A service mounts it with `volume pgdata /var/lib/postgresql/data`. The node agen
 backend (`cca agent --storage-backend local|nfs --storage-dir <path>`, or the same flags on `cca init`). Without one the
 instance does not start: it waits, its status reason names both flags, and instances without volumes are not affected.
 
+A volume is exclusive unless it is on shared storage (NFS). An exclusive volume has one running container at a time:
+
+- With `instances` above 1, or with several services on the same volume, the other instances wait.
+- A rollout stops the old instance before it starts the new one, one at a time. No extra instance is made, whatever
+  `max_extra` says. With `max_unavailable 0` the rollout does not proceed.
+- If the node is unreachable, the volume stays with it until the node returns.
+- A rollout of a service with 2 instances on one local volume stalls with the old container still running, so set
+  `instances 1` before you update it.
+
 ### group
 
 Co-located containers sharing network and volumes.

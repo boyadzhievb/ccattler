@@ -69,9 +69,10 @@ record names another owner.
 A reconciliation controller that watches volume facts and manages lifecycle:
 
 - Creates observed volumes when desired volumes are declared
-- Force-detaches volumes from unreachable nodes so they can be reattached
+- Moves an exclusive volume off a node only after the node's loss is confirmed (M358; the confirmation is M356).
+  An unreachable node keeps it: it may still be writing
 - Executes resize and snapshot operations after store transactions commit
-- Force-detaches exclusive volumes from failed nodes (state `migrating`) so a
+- Force-detaches exclusive volumes from nodes confirmed lost (state `migrating`) so a
   replacement can attach them. This moves no data: it is only correct for
   network volumes (NFS). The `replicas` field only records a sync state; no
   data is copied between nodes.

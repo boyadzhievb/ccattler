@@ -2331,6 +2331,8 @@ func postSecretAdminRequest(apiPath string, requestBody []byte) {
 // kind, or nothing for a value set in update {} (M241 D12, D14).
 func describeMaxUnavailableNote(updateStrategy api.DescribeUpdateStrategy) string {
 	switch {
+	case updateStrategy.ExclusiveVolume != "":
+		return fmt.Sprintf(" (exclusive volume %s: replaced in place, one at a time)", updateStrategy.ExclusiveVolume)
 	case updateStrategy.MaxUnavailableForced:
 		return " (raised to 1: with max_extra 0 the rollout could not move)"
 	case !updateStrategy.MaxUnavailableIsDefault:
@@ -2347,6 +2349,8 @@ func describeMaxUnavailableNote(updateStrategy api.DescribeUpdateStrategy) strin
 // service's kind, or nothing for a value set in update {} (M241 D12, D14).
 func describeMaxExtraNote(updateStrategy api.DescribeUpdateStrategy) string {
 	switch {
+	case updateStrategy.ExclusiveVolume != "":
+		return fmt.Sprintf(" (exclusive volume %s: no extra instance)", updateStrategy.ExclusiveVolume)
 	case updateStrategy.MaxExtraIgnored:
 		return fmt.Sprintf(" (update { max_extra } ignored: %s services never surge)", updateStrategy.WorkloadKind)
 	case !updateStrategy.MaxExtraIsDefault:

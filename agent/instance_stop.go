@@ -22,9 +22,9 @@ const (
 	// exclusiveStopGracePeriod is the grace period of a container with an exclusive volume whose service sets none.
 	exclusiveStopGracePeriod = 30 * time.Second
 
-	// agentStopGraceLimit is the longest grace period at the agent's own stop: the service manager allows 90 s,
-	// of which the loop's end, the planning and the wait after the kill take up to 20 s.
-	agentStopGraceLimit = 70 * time.Second
+	// agentStopGraceLimit is the longest grace period at the agent's own stop. The service manager allows 90 s:
+	// up to 5 s for the loop to end, 5 s for the plan, this limit and 10 s after the kill leave 10 s spare.
+	agentStopGraceLimit = 60 * time.Second
 
 	// agentStopPlanTimeout bounds the reads that decide the grace periods at the agent's own stop.
 	agentStopPlanTimeout = 5 * time.Second
