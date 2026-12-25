@@ -253,9 +253,9 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M355 — Setup Steps Hang on Larger Messages to a Service on Another Machine | 355 | Product bug (found 2026-12-24): a setup (`init`) step that sent a message of about 1,500 bytes to a service whose instance ran on another machine got no answer until its time limit ended it. Such messages now arrive on the first attempt. | 0S | open, no OpenSpec change yet, priority not set |
 | M356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One | 356 | Product bugs (found 2026-12-24): a stateful instance that failed for good or lost its machine was replaced by one with a random ID, and scaling down a service with such an instance stopped a correctly named one, or none. A replacement now keeps the ordinal ID, and scale-down removes the intended instance. | 0S | naming part approved, after M358; it blocks the closing Deploy Testbed run |
 | M357 — Connecting to a Service With No Running Instance Hangs | 357 | Product bug (found 2026-12-24): a program that connected to a service in the moment it had no running instance, for example during a restart of its only one, waited for the operating system's connection timeout (over two minutes), although the new instance was up within seconds. Such an attempt now fails promptly, and a retry reaches the new instance. | 0S | open, no OpenSpec change yet, priority not set |
-| M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. **BREAKING:** several instances of one service, or several services, on one exclusive volume no longer run together on one machine: the second one waits (WordPress with 2 instances on a local volume). A rollout of a service with an exclusive volume stops the old instance before it starts the new one, so it has an interruption; with `max_unavailable 0` it does not proceed. An unreachable machine now keeps its exclusive volumes with every storage backend; a command to confirm that a machine is lost does not exist yet. See Upgrading. | 0S | in implementation; blocks the closing Deploy Testbed run |
+| M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. **BREAKING:** several instances of one service, or several services, on one exclusive volume no longer run together on one machine: the second one waits (WordPress with 2 instances on a local volume). A rollout of a service with an exclusive volume stops the old instance before it starts the new one, so it has an interruption; with `max_unavailable 0` it does not proceed. An unreachable machine now keeps its exclusive volumes with every storage backend; a command to confirm that a machine is lost does not exist yet. See Upgrading. | 0S | implementation complete, waits for the closing Deploy Testbed run |
 | M359 — A Setup Step Holds Up All Work on Its Machine | 359 | Product bug (found 2026-12-25): while a setup (`init`) step of one instance ran, the agent of that machine started, stopped and observed no other instance, in one case for 5 minutes. Other instances are now handled while a setup step runs. | 0S | open, no OpenSpec change yet, priority not set |
-| M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID | 360 | Product bug (found 2026-12-25): an agent that took over containers of a killed agent did not remove their network namespaces when it stopped them; the next start under the same ID failed with `create netns file: operation not permitted`, and the instance was replaced. The namespace and its address are now released for containers of an earlier agent too. | 0S | open, no OpenSpec change yet, priority not set |
+| M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID | 360 | Product bug (found 2026-12-25): an agent that took over containers of a killed agent did not remove their network namespaces when it stopped them; the next start under the same ID failed with `create netns file: operation not permitted`, and the instance was replaced. The namespace and its address are now released for containers of an earlier agent too. | 0S | investigated 2026-12-25, no OpenSpec change yet, implementation not approved |
 | M361 — A Service That Cannot Start Is Replaced About Once a Second | 361 | Product bug (found 2026-12-25): when a service's instance could not be started, it was replaced again and again without the growing wait and the circuit breaker that should slow this down, up to twice a second. The wait and the breaker now hold until an instance of the service runs. | 0S | open, no OpenSpec change yet, priority not set |
 | M362 — With containerd, Two CCattler Processes on One Machine Remove Each Other's Containers | 362 | Product bug (found 2026-12-25): with the containerd runtime, an agent treated every container with CCattler's instance label as its own and removed those it did not know, for example the ones of `cca run-container --runtime containerd` on the same machine. An agent now acts only on containers proven to be its own. | 0S | open, no OpenSpec change yet, priority not set |
 | M363 — A Node Whose Agent Ends before Its First Heartbeat Stays Alive | 363 | Product bug (found 2026-12-25): when an agent registered its machine and ended before its first heartbeat, the machine was shown as `alive` for good and received instances, which then stayed `pending`, also after `cca drain`. Such a machine is now marked unreachable like any other that stops reporting. | 0S | open, no OpenSpec change yet, priority not set |
@@ -2873,7 +2873,7 @@ longer). Evidence: `~/ccattler-handoff/deploy-migration/`. To be proposed as an 
 
 ### M358 — Two Containers Can Use One Exclusive Volume
 
-**Tier:** 0S · **Status:** proposed and design decisions approved 2026-12-25, in implementation, before the closing Deploy Testbed run · **Change:** [exclusive-volume-ownership](openspec/changes/exclusive-volume-ownership/)
+**Tier:** 0S · **Status:** implementation complete 2026-12-25 with five accepted limits ([report](openspec/changes/exclusive-volume-ownership/implementation-report.md)); open until the full Deploy Testbed run, whose two M358 checks (task 1.5) are not written yet · **Change:** [exclusive-volume-ownership](openspec/changes/exclusive-volume-ownership/)
 
 #### Phase 358 — Two Containers Can Use One Exclusive Volume (M358, product bug)
 
@@ -2936,21 +2936,48 @@ Related: M355 (why this step hung), M358 (a graceful stop holds up the loop for 
 
 ### M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID
 
-**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+**Tier:** 0S · **Status:** investigated 2026-12-25 (user approval for the investigation only); no OpenSpec change yet, implementation not approved
 
 #### Phase 360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID (M360, product bug)
 
 Filed on 2026-12-25, found during M358's checks on cca-iso. Not caused by M358: the code is the same at `7c5c027e`.
-- **Seen, twice on purpose (cca-iso-ctrl):** agent killed, new agent takes over the running containers, then `systemctl restart cca-agent`: `whoami` and `metadata-db` failed with
-  `create netns: create netns file: open /var/run/netns/cca-<id>: operation not permitted` and were replaced under new IDs. Without the kill before, the same restart replaced nothing.
-- **From the code:** `cleanupCNIState` (runtime/containerd.go) knows a container's namespace only from `containerCNIStates`, which is filled at the start and kept in memory. For a container of
-  an earlier agent it returns without doing anything: the mounted namespace file stays, and creating it again fails. The CNI address reservation is not released either (not measured).
-  21 namespaces were left on that VM for 5 containers.
-- **Not checked:** what a `stateful` instance does, whose replacement keeps its ID (`pgs-0`): it may fail at every attempt until the machine restarts. Check this first; it touches M356.
-- [ ] A regression test first: a second runtime stops a container the first one started; namespace and address are gone and the same ID starts again.
-- [ ] Decide how namespaces already left behind are removed on upgrade, without touching one in use.
 
-Related: M356 (an instance keeps its ID), M358 (its cluster checks kill the agent).
+**Reproduced on cca-iso (2026-12-25, code of 585e3596, containerd 2.2.2, CNI plugins 1.9.1):**
+
+| Case | Result |
+|---|---|
+| Agent killed and back, then a container's process ends (stateless) | start fails, `create netns file: operation not permitted`; replaced under a new ID instead of restarted |
+| The same, `cca restart` of a stateful instance | the same error; `m360-s-0` **came back as `m360-s-78b446d686`: the name is lost** |
+| The same, but the namespace file removed by hand first | start fails at the next step: `10.71.39.8 has been allocated to 34358a9fd5, duplicate allocation is not allowed` |
+| Machine powered off hard and back | **all 6 instances of the machine failed with `duplicate allocation` and were replaced**, new ones started 0.5 to 20 s after the last failure |
+| Control: process ends, container started by the running agent | restarted in place, same ID |
+
+**Root cause:** what a container holds in the network is known only in the memory of the agent process that started it.
+- `cleanupCNIState` (runtime/containerd.go) reads `containerCNIStates`, filled only by `Start`. For a container of an earlier agent it does nothing and reports nothing, although both names follow from the instance ID.
+- Two things stay behind, and each alone prevents the next start: the mounted namespace file `/var/run/netns/cca-<id>` (`os.Create` on it fails) and the address reservation in `/var/lib/cni/networks/`.
+- `/var/run` is empty after a reboot, `/var/lib/cni` is not: hence the power-off case.
+- A failed CNI setup cleans up, so the address case ends after one failure; but that failure already replaces the instance (`handleInstanceStartError`: `failed`). The namespace case never ends by itself, because
+  the start fails before any cleanup.
+- Also in the way of a simple fix: `teardownCNINetwork` returns early until this agent process has started a container (`cniNetwork` is nil) and ignores errors.
+
+**Affected:** every start under an ID used before on a containerd node with a cluster network: crash restart, probe restart, restart and config change of a stateful instance, all instances after a power loss.
+- **M356:** its aim is that a replacement keeps its ID. With the namespace left behind, that ID would fail at every attempt until the machine restarts (from the code). M360 has to be fixed before or with it.
+- **Leak:** on cca-iso-ctrl 36 namespaces, 36 interfaces on `cca0` and 36 addresses for 7 containers. A machine has 253 addresses; once they are used up no container can start there (from the plugin's code, not run).
+- Not affected, from the code: nerdctl and process runtimes, an orderly agent stop, setup containers (they use the machine's network).
+- Why no testbed run showed it: they stop the agent in an orderly way, and `test/e2e/cluster_test.sh` deletes the namespaces between runs.
+- From the code only: an agent killed between creating the namespace and the container leaves the same namespace behind.
+
+**Acceptance criteria (proposed):**
+- [ ] Regression tests first, red on today's code: a second runtime instance stops or restarts a container the first one started, for each leftover alone and both together; the same ID starts again.
+- [ ] A confirmed removal releases namespace, interface and address, whichever agent process started the container. A failed release is reported and tried again, never ignored.
+- [ ] A start under an ID that has leftovers but no container succeeds at the first attempt. The leftovers of a container that exists, or whose state is unknown, are never touched (M358's rule: unknown is not gone).
+- [ ] Leftovers of earlier versions are removed after the upgrade, only for IDs without a container; running containers keep their address and their traffic.
+- [ ] On cca-iso: the five cases above keep every ID, the stateful name included; the number of namespaces and addresses equals the number of containers afterwards.
+
+**To decide:** (1) the order against M356; (2) whether old leftovers are removed once at the agent's start or only when their ID is used again (then the leaked addresses stay); (3) M362: with two CCattler processes on one
+machine a sweep must not take the other's namespaces.
+
+Related: M356 (an instance keeps its ID), M358 (its cluster checks kill the agent), M361 (what follows the failed start), M362. Evidence: `~/ccattler-handoff/m360/`.
 
 ### M361 — A Service That Cannot Start Is Replaced About Once a Second
 

@@ -194,6 +194,10 @@ R5-1 is verified against containerd 2.3 or newer, in a temporary installation be
 - *Measured beforehand* (200 containers, temporary containerd 2.4.2, 2 CPUs): one call 2.7 s, in chunks 1.9 to 3.1 s; one supervisor that does not answer adds 2 s; one missing ID fails the whole call without output.
 - M358 is not closed by these two alone: the nested-directory limit and the evidence gaps (volume release, the short unknown-state window) stay in its final report.
 
+2026-12-25: **implementation closed with five accepted limits** ([implementation-report.md](implementation-report.md)); the milestone waits for the Deploy Testbed run. The user's
+qualification: the grace period holds while a graceful stop is in progress. When the stop command itself fails, forced termination is permitted and the period is not started again:
+an intentional limitation, not a guarantee of 30 s under every runtime failure.
+
 ## Failure cases
 
 | Case | What the system does |

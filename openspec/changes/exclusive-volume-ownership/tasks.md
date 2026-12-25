@@ -84,6 +84,7 @@ to 4, the main session groups 0 and 5.
   detached under a running container, so another machine could claim a network volume.
 - [ ] 1.5 `deploy-run:exclusive-volume-no-overlap` and `deploy-run:database-clean-shutdown` in the volume checks of `test/e2e/`, reading end and start
   times from containerd. Verify: on cca-iso with the old program the first fails.
+  Not written (found when the report was made, 2026-12-25). Needed before the run of 5.4, which cannot show an overlap without them.
 
 ## 2. Runtime
 
@@ -93,10 +94,11 @@ to 4, the main session groups 0 and 5.
   `TestRuntimeStopAndMountContract` (simulator and every `runtime.Backends()` entry; containerd over a fake client, nerdctl over a fake
   script) pass. Not run against a real containerd (the root tests skip) or nerdctl. Known limits of `process`: it tracks neither
   processes of an earlier agent run nor children of the process it started.
-- [ ] 2.2 D1: the runtime reports each container's mounted host paths, for containers of earlier versions too. Verify: contract test, and on cca-iso
+- [x] 2.2 D1: the runtime reports each container's mounted host paths, for containers of earlier versions too. Verify: contract test, and on cca-iso
   for a container the old program started.
   Built (2026-12-25): `Runtime.ContainerMounts`, first production caller in 3.1; contract and state tests pass. Open: the cca-iso
   check with a container the old program started; the nerdctl inspect format is unverified against a real nerdctl.
+  Closed (2026-12-25): on cca-iso the new agent took over two containers the old one had started and showed their overlap (5.2); the format is checked with nerdctl 2.4.5 (5.3).
 - [x] 2.3 D5: the image's stop signal and the grace period. Verify: `TestGracefulStopWithExclusiveVolume`.
   Built (2026-12-25): containerd sends the image's stop signal (SIGTERM if none, or if it cannot be read, logged), then SIGKILL;
   `TestContainerdGracefulStopUsesImageSignal` passes; nerdctl leaves the signal to `nerdctl stop` (unverified). Open until group 3:
@@ -188,7 +190,7 @@ to 4, the main session groups 0 and 5.
   Still open for M356: the new name (`redis-0` became `a5db3cfdb9`), and the pending instance showed no reason in `cca get instances` while the machine was away.
   Stateful `pgs-0` restarted under its own name: 1.9 s without a container, 0 overlaps. Two instances wanting one volume over an orderly agent stop and start: only the
   recorded owner started again (1.4 s), the other waited with the reason. Found meanwhile, not M358: M359 and one more case of M354.
-- [ ] 5.3 `code-reviewer` (correctness, then patterns with data structures and algorithms) and `security-audit`: at most two rounds, stopping after
+- [x] 5.3 `code-reviewer` (correctness, then patterns with data structures and algorithms) and `security-audit`: at most two rounds, stopping after
   each for the user. Verify: each finding fixed or rejected here.
   Round 1 (2026-12-25, on dcafc7b6): `code-reviewer` REQUEST CHANGES, `security-audit` NOT CLEAN, Codex approve without findings. No path found that starts a second container on
   an exclusive volume. All five findings checked in the code by the main session and real; none fixed yet, waiting for the user's go:
@@ -294,5 +296,6 @@ to 4, the main session groups 0 and 5.
   **Still open for M358's final report:** (1) a second mount of only a directory inside the volume is not detected; (2) evidence: waiting of a release beside an exited container with a dead mount, by tests only; (3) the short window of an unknown state (R5-4)
   was never hit on the cluster, by tests only; (4) decided earlier: when the graceful stop command fails and the next question is answered, the kill follows in the same attempt, so a containerd restart during a shutdown can shorten the grace period;
   (5) nerdctl: every stop of a container scans once for its grace period where exclusive volumes are recorded, and a scan still holds the loop for its duration (M359, M364); an instance can wait up to 60 s plus a scan for a volume freed from outside.
+  Closed by the user on 2026-12-25 with these five limits accepted; summary: [implementation-report.md](implementation-report.md).
 - [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the
   container times and M357's recovery delays, not only with `ready`. Verify: run ID and `full run` in its summary.
