@@ -210,6 +210,14 @@ to 4, the main session groups 0 and 5.
   Waiting instance recorded running while a foreign container has the volume: before, `running 1/1` with its endpoint; after, `pending 0/1` with the reason, no endpoint.
   Ended foreign container still there, service scaled to 0: before, `available`; after, `detaching` with the container named in the log, `available` once it was removed. 0 overlaps in all cases.
   Two disturbances of these runs are not M358: M359 (the waiting instance started only after another one's setup steps) and M360 (new, filed: replaced instances after a killed agent).
+  Round 2, the last (2026-12-25, on 6063ab5a): `code-reviewer` REQUEST CHANGES, `security-audit` NOT CLEAN, Codex approve without findings, patterns REQUEST CHANGES. Again no path to a second container on
+  an exclusive volume; S1 closed, S2 closed for negative values. None fixed yet, waiting for the user:
+  R2-1 High and R2-2 Medium (nerdctl runtime only, both from the C3 fix, confirmed by the main session): the recognition of earlier containers is not strict enough (container_stop.go, trackEarlierContainers); it
+  also takes up containers of another live CCattler process on the same machine. R2-3 Medium (nerdctl before 2.4.0): one unreadable container fails the whole list and mount report.
+  R2-4 Medium (all runtimes, reproduced): an instance waiting for the removal of its own previous container stays `running` with its endpoint (instance_stop.go, retryUnconfirmedRemoval).
+  R2-5 Low: a grace period near the largest duration overflows in the nerdctl stop.
+  Patterns, must-fix: P1 wrong "exclusive" note for an NFS volume never attached (api/status_volume.go); P2 runtime/nerdctltest is a test package in production code; P3 image download logic twice
+  (volume_ownership.go, agent.go). Optional: volume records read once per container at the agent's stop, unconfirmedRemovals beside failedStops, contenders per status call, one inspect per container, function lengths.
   The patterns review follows the fixes. One failure in the reviewer's loaded run, `TestE2EAirflowDagLoadJudgementReadsTheEvidence` (off by one second), passed 5 of 5
   alone; not touched by this change, recorded as a timing-dependent test.
 - [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the
