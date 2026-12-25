@@ -282,5 +282,17 @@ to 4, the main session groups 0 and 5.
   (12eb28b8: 3 s; without the 200 containers: 2 s). 9266a077 does not change it. One nerdctl call for all 200: 6 s. The containerd runtime reads the same 200 in 0.2 to 0.3 s.
   Limited review of 9266a077 (same reviewer, only the four, no Codex): all four closed, the invariant holds. One new finding, confirmed by the main session with the reviewer's test, not fixed, waiting for the user:
   R6-1 Medium, nerdctl, from the fix of R5-2: when the new question before `nerdctl stop` fails (container_stop.go, notAttempted), the stop counts as attempted although no signal was sent, and the retry kills without the grace period.
+  R6-1 and the slow nerdctl scan fixed in 585e3596 (2026-12-25; cca sha256 83b215b1 on cca-iso, nerdctl 2.4.5 on a temporary containerd 2.4.2 on cca-iso-worker-2, the cluster's 2.2.2 untouched). Compared with 30e7da64:
+  Grace period, real postgres on an exclusive volume, 30 s: one failed question before the stop: before killed without a signal, `in production`; now 30 s, `shut down`. Stop command cut off after 3 s and the next question failed: before killed
+  about 11 s after the signal; now the retry got the 21 s left, `shut down`. Healthy stop and pgs-0 on containerd: clean.
+  Scan with 200 more containers, a foreign holder removed after 20 s: 13 to 14 s in 201 inspect calls, back to back -> 3.1 to 3.6 s in 2 calls, about 15 s between them. Unrelated web-1 starting after 27.6 s -> 4.1 s. Freed volume taken after 22 s -> 20 s
+  (6 s in a run before the last correction; it depends on when the next scan is due). A broken specification does not fail the call.
+  Repeated: foreign containers in `default`, `ccattler`, another namespace, symlink: the instance waits, unrelated ones start; one failed query at 8 positions: container kept (at 3 of them the record was repaired only after the run's 4 s; repeated with 14 s: repaired);
+  supervisor frozen under a restarted agent (2.4.2) and under a serving instance (2.2.2): containers and endpoints kept.
+  Tests: full suite, lint, vet, darwin build, integration, -race on agent and runtime pass.
+  Limited review of 585e3596 (same reviewer, only these two, no Codex): APPROVE, both confirmed, the invariant holds, no finding. Added during the work, judged sound by the reviewer: a release that looks free scans once more in the same cycle.
+  **Still open for M358's final report:** (1) a second mount of only a directory inside the volume is not detected; (2) evidence: waiting of a release beside an exited container with a dead mount, by tests only; (3) the short window of an unknown state (R5-4)
+  was never hit on the cluster, by tests only; (4) decided earlier: when the graceful stop command fails and the next question is answered, the kill follows in the same attempt, so a containerd restart during a shutdown can shorten the grace period;
+  (5) nerdctl: every stop of a container scans once for its grace period where exclusive volumes are recorded, and a scan still holds the loop for its duration (M359, M364); an instance can wait up to 60 s plus a scan for a volume freed from outside.
 - [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the
   container times and M357's recovery delays, not only with `ready`. Verify: run ID and `full run` in its summary.
