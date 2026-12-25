@@ -77,7 +77,9 @@ func containerdContract(_ *testing.T) contractSubject {
 const contractNerdctlScript = `#!/bin/sh
 state="$(dirname "$0")/state"
 [ -e "$(dirname "$0")/silent" ] && { echo "cannot connect" >&2; exit 1; }
+[ "$1" = --namespace ] && shift 2
 case "$1" in
+namespace) echo default ;;
 ps) for container in $(ls "$state"); do printf '%s\t"contract"\t""\n' "$container"; done ;;
 container)
   [ -e "$state/$5" ] || { echo "no such container" >&2; exit 1; }

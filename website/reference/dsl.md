@@ -185,6 +185,11 @@ A volume is exclusive unless it is on shared storage (NFS). An exclusive volume 
 - A rollout stops the old instance before it starts the new one, one at a time. No extra instance is made, whatever
   `max_extra` says. With `max_unavailable 0` the rollout does not proceed.
 - If the node is unreachable, the volume stays with it until the node returns.
+- Any container of the machine's containerd, in any namespace, that mounts the volume's directory or a parent of it
+  (`/`, `/var/lib`, as monitoring agents often do) keeps the volume closed, and the status reason names it. Containers
+  outside this containerd (another containerd or socket, rootless containers, podman) and processes on the host are
+  not seen. A symlink or a second bind mount that leads to the directory or its parent counts too; a mounted path
+  that does not answer keeps the volume closed.
 - A rollout of a service with 2 instances on one local volume stalls with the old container still running, so set
   `instances 1` before you update it.
 

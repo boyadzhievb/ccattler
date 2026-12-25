@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/boyadzhievb/ccattler/logging"
+	"github.com/containerd/containerd/v2/pkg/identifiers"
 )
 
 // nerdctlParallelInspects is how many containers are inspected at once, so that one that hangs costs one time
@@ -29,8 +29,9 @@ var errContainerList = errors.New("cannot list the containers")
 
 // listedNerdctlContainer is one container of the list.
 type listedNerdctlContainer struct {
-	id   string // id is the full container ID.
-	name string // name is nerdctl's name of the container, empty without one.
+	namespace string // namespace was named to nerdctl to list it, "" for the runtime's own.
+	id        string // id is the full container ID.
+	name      string // name is nerdctl's name of the container, empty without one.
 	// instanceID is the container's instance label. It only marks a state as unknown, it never leads to an action.
 	instanceID string
 }
@@ -64,21 +65,55 @@ type nativeMount struct {
 	Options []string `json:"options"` // Options of the mount.
 }
 
-// listContainers returns all containers, running or not, narrowed by a `ps --filter` expression when set.
-func (containerRuntime *ContainerRuntime) listContainers(ctx context.Context, filter string) ([]listedNerdctlContainer, error) {
+// namespaceFlag is nerdctl's global flag that selects a containerd namespace. Only reads use it.
+const namespaceFlag = "--namespace"
+
+// inNamespace prefixes a reading command with the namespace; "" leaves the runtime's own.
+func inNamespace(namespace string, args ...string) []string {
+	if namespace == "" {
+		return args
+	}
+	return append([]string{namespaceFlag, namespace}, args...)
+}
+
+// listNamespaces returns the containerd's namespaces. A name containerd itself would refuse fails the list.
+func (containerRuntime *ContainerRuntime) listNamespaces(ctx context.Context) ([]string, error) {
+	listContext, cancelList := context.WithTimeout(ctx, nerdctlCommandTimeout)
+	defer cancelList()
+	output, listError := containerRuntime.runNerdctl(listContext, "namespace", "ls", "-q")
+	if listError != nil {
+		return nil, fmt.Errorf("list namespaces: %w", listError)
+	}
+	names := strings.Fields(output)
+	for _, name := range names {
+		if refused := identifiers.Validate(name); refused != nil {
+			return nil, fmt.Errorf("list namespaces: %w", refused)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
+// listContainers returns all containers of a namespace ("" the own), running or not, narrowed by a
+// `ps --filter` expression when set.
+func (containerRuntime *ContainerRuntime) listContainers(ctx context.Context, namespace string,
+	filter string) ([]listedNerdctlContainer, error) {
 	listContext, cancelList := context.WithTimeout(ctx, nerdctlCommandTimeout)
 	defer cancelList()
 	args := []string{"ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{json .Names}}\t{{json (.Label \"" + containerLabelInstanceID + "\")}}"}
 	if filter != "" {
 		args = append(args, "--filter", filter)
 	}
-	output, listError := containerRuntime.runNerdctl(listContext, args...)
+	output, listError := containerRuntime.runNerdctl(listContext, inNamespace(namespace, args...)...)
 	if listError != nil {
 		return nil, fmt.Errorf("%w: %w", errContainerList, listError)
 	}
 	containers, decodeError := decodeContainerList(output)
 	if decodeError != nil {
 		return nil, fmt.Errorf("%w: %w", errContainerList, decodeError)
+	}
+	for index := range containers {
+		containers[index].namespace = namespace
 	}
 	return containers, nil
 }
@@ -105,10 +140,12 @@ func decodeContainerList(output string) ([]listedNerdctlContainer, error) {
 }
 
 // inspectNative reads one container by ID; the answer must be that container.
-func (containerRuntime *ContainerRuntime) inspectNative(ctx context.Context, containerID string) (nativeContainer, error) {
+func (containerRuntime *ContainerRuntime) inspectNative(ctx context.Context, namespace string,
+	containerID string) (nativeContainer, error) {
 	inspectContext, cancelInspect := context.WithTimeout(ctx, nerdctlCommandTimeout)
 	defer cancelInspect()
-	output, inspectError := containerRuntime.runNerdctl(inspectContext, "container", "inspect", "--mode", "native", containerID)
+	output, inspectError := containerRuntime.runNerdctl(inspectContext,
+		inNamespace(namespace, "container", "inspect", "--mode", "native", containerID)...)
 	if inspectError != nil {
 		return nativeContainer{}, inspectError
 	}
@@ -145,12 +182,12 @@ func (containerRuntime *ContainerRuntime) inspectAll(ctx context.Context, listed
 	inspected := make([]nativeContainer, len(listed))
 	failures := make([]error, len(listed))
 	forEachBounded(len(listed), func(index int) {
-		inspected[index], failures[index] = containerRuntime.inspectNative(ctx, listed[index].id)
+		inspected[index], failures[index] = containerRuntime.inspectNative(ctx, listed[index].namespace, listed[index].id)
 	})
 	kept := 0
 	for index := range listed {
 		if failures[index] != nil {
-			if exists, listError := containerRuntime.containerExists(ctx, listed[index].id); listError == nil && !exists {
+			if exists, listError := containerRuntime.containerExists(ctx, listed[index].namespace, listed[index].id); listError == nil && !exists {
 				continue // removed since the list
 			}
 		}
@@ -160,47 +197,78 @@ func (containerRuntime *ContainerRuntime) inspectAll(ctx context.Context, listed
 	return listed[:kept], inspected[:kept], failures[:kept]
 }
 
-// ContainerMounts reports every container nerdctl lists with the host paths it mounts (M358 D1). One that
-// cannot be read is reported as unreadable; a failed list is an error, never a shorter report.
+// ContainerMounts reports every container of every namespace of the containerd with the host paths it
+// mounts (M358 D1). One that cannot be read is reported as unreadable; a failed list is an error, never a
+// shorter report.
 func (containerRuntime *ContainerRuntime) ContainerMounts(ctx context.Context) ([]ContainerMounts, error) {
-	listed, listError := containerRuntime.listContainers(ctx, "")
+	ownIDs, listed, listError := containerRuntime.listEveryNamespace(ctx)
 	if listError != nil {
 		return nil, listError
 	}
 	listed, inspected, failures := containerRuntime.inspectAll(ctx, listed)
 	instanceByContainer := containerRuntime.trackedByContainer()
+	holders := make(map[string]int, len(listed)) // holders counts the namespaces with a container ID.
+	for _, container := range listed {
+		holders[container.id]++
+	}
 	reports := make([]ContainerMounts, 0, len(listed))
 	unreadable := make(map[string]error)
 	for index, container := range listed {
 		report, readError := mountsOfInspection(inspected[index], failures[index])
-		if readError != nil {
-			unreadable[container.id] = readError
+		report.Namespace, report.ContainerName = container.namespace, container.displayName()
+		report.OtherNamespace = !ownIDs[container.id]
+		// An ID that two namespaces hold makes neither an instance's own: they cannot be told apart.
+		if !report.OtherNamespace && holders[container.id] == 1 {
+			report.InstanceID = instanceByContainer[container.id]
 		}
-		report.ContainerName, report.InstanceID = container.displayName(), instanceByContainer[container.id]
+		if readError != nil {
+			unreadable[report.DisplayName()] = readError
+		}
 		reports = append(reports, report)
 	}
-	containerRuntime.warnUnreadable(listed, unreadable)
+	containerRuntime.unreadableWarnings.update(unreadable)
 	sortContainerMounts(reports)
 	return reports, nil
 }
 
-// warnUnreadable logs a container that cannot be read once, until it has been read again.
-func (containerRuntime *ContainerRuntime) warnUnreadable(listed []listedNerdctlContainer, unreadable map[string]error) {
-	containerRuntime.mutex.Lock()
-	defer containerRuntime.mutex.Unlock()
-	warned := make(map[string]bool, len(unreadable))
-	for _, container := range listed {
-		readError := unreadable[container.id]
-		if readError == nil {
-			continue
-		}
-		if !containerRuntime.unreadableWarned[container.id] {
-			logging.Default().Warn("cannot read a container, it may have any volume mounted",
-				"container", container.displayName(), "error", readError.Error())
-		}
-		warned[container.id] = true
+// listEveryNamespace returns the IDs of the runtime's own namespace and the containers of all namespaces.
+// An empty list of namespaces while the own one holds containers is no complete view.
+func (containerRuntime *ContainerRuntime) listEveryNamespace(ctx context.Context) (map[string]bool,
+	[]listedNerdctlContainer, error) {
+	own, ownError := containerRuntime.listContainers(ctx, "", "")
+	if ownError != nil {
+		return nil, nil, ownError
 	}
-	containerRuntime.unreadableWarned = warned
+	names, namespaceError := containerRuntime.listNamespaces(ctx)
+	if namespaceError != nil {
+		return nil, nil, namespaceError
+	}
+	if len(names) == 0 && len(own) > 0 {
+		return nil, nil, errors.New("list namespaces: the answer is empty although containers exist")
+	}
+	lists := make([][]listedNerdctlContainer, len(names))
+	failures := make([]error, len(names))
+	forEachBounded(len(names), func(index int) {
+		lists[index], failures[index] = containerRuntime.listContainers(ctx, names[index], "")
+	})
+	if failed := errors.Join(failures...); failed != nil {
+		return nil, nil, failed
+	}
+	ownIDs := make(map[string]bool, len(own))
+	for _, container := range own {
+		ownIDs[container.id] = true
+	}
+	all := slices.Concat(lists...)
+	listed := make(map[string]bool, len(all))
+	for _, container := range all {
+		listed[container.id] = true
+	}
+	for _, container := range own {
+		if !listed[container.id] {
+			all = append(all, container) // the own namespace was not among those listed
+		}
+	}
+	return ownIDs, all, nil
 }
 
 // mountsOfInspection reads an inspection's bind mount sources and process state. A failed or incomplete one is

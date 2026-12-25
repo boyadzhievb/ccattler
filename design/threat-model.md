@@ -216,7 +216,10 @@ share a machine.
 requires the node's random owner label, the instance ID and the matching name to agree; the runtime is refused below
 nerdctl 2.4.0, whose images cannot set the name label. A lock file in a directory only the user can write, not chosen by
 the environment, keeps a second process with the same owner ID from running. Mounts are read from the container's
-specification. A name or a copied label makes no container an instance's own: on containerd it needs the ID that belongs
+specification, of every namespace of the machine's containerd (read only; namespace names are validated before
+they become arguments); an incomplete view keeps exclusive volumes closed. Containers outside this containerd and host
+processes are not seen. A mounted path is compared with a volume's directory also by device and inode (symlinks,
+second bind mounts); a path that does not answer closes the volume. A name or a copied label makes no container an instance's own: on containerd it needs the ID that belongs
 to its instance and service labels, so a container made by hand with exactly that ID and both labels is not told apart
 (an owner check for containerd is a separate milestone). The owner ID is not a secret against root on the host.
 

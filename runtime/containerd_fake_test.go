@@ -17,6 +17,7 @@ import (
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/filters"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/errdefs"
 	"github.com/opencontainers/go-digest"
@@ -36,6 +37,7 @@ const (
 	failContainerDelete = "containerDelete"
 	failStatus          = "status"
 	failWait            = "wait"
+	failNamespaceList   = "namespaces"
 )
 
 // fakeContainerd is a containerd holding containers in memory; only what stop, status and mounts use.
@@ -44,6 +46,8 @@ type fakeContainerd struct {
 	containers map[string]*fakeContainer // containers by name
 	failures   map[string]bool           // failures names the steps that return an error
 	hanging    map[string]bool           // hanging names the steps that block until the call's context ends
+	emptied    []string                  // emptied are namespaces listed without containers
+	writes     []string                  // writes records the namespace of every write outside the own one
 }
 
 // newFakeContainerd returns an empty fake and a runtime that talks to it.
@@ -60,7 +64,8 @@ func newFakeContainerd() (*fakeContainerd, *ContainerdRuntime) {
 func (fake *fakeContainerd) add(instanceID string, hostPaths ...string) *fakeContainer {
 	fake.mutex.Lock()
 	defer fake.mutex.Unlock()
-	container := &fakeContainer{owner: fake, name: "cca-" + instanceID, instanceID: instanceID, hostPaths: hostPaths}
+	container := &fakeContainer{owner: fake, name: "cca-" + instanceID, instanceID: instanceID, hostPaths: hostPaths,
+		namespace: containerdNamespace}
 	container.task = &fakeTask{container: container, status: containerd.Running, exit: make(chan containerd.ExitStatus, 1)}
 	fake.containers[container.name] = container
 	return container
@@ -91,6 +96,13 @@ func (fake *fakeContainerd) Containers(ctx context.Context, expressions ...strin
 	if listError := fake.failure(failList); listError != nil {
 		return nil, listError
 	}
+	namespace, named := namespaces.Namespace(ctx)
+	if !named {
+		return nil, errors.New("namespace is required")
+	}
+	if listError := fake.failure(failList + ":" + namespace); listError != nil {
+		return nil, listError
+	}
 	filter, parseError := filters.ParseAll(expressions...)
 	if parseError != nil {
 		return nil, parseError
@@ -110,11 +122,44 @@ func (fake *fakeContainerd) Containers(ctx context.Context, expressions ...strin
 				strings.Join(fieldpath[1:], ".") == containerLabelInstanceID
 			return container.instanceID, isLabel
 		}))
-		if len(expressions) == 0 || matches {
+		if container.namespace == namespace && (len(expressions) == 0 || matches) {
 			containers = append(containers, container)
 		}
 	}
 	return containers, nil
+}
+
+// NamespaceService returns the fake's namespace list.
+func (fake *fakeContainerd) NamespaceService() namespaces.Store { return fakeNamespaces{fake: fake} }
+
+// fakeNamespaces lists the fake's namespaces; no other method is used.
+type fakeNamespaces struct {
+	namespaces.Store
+	fake *fakeContainerd // fake holds the containers
+}
+
+// List returns the namespaces that hold containers, and the emptied ones.
+func (store fakeNamespaces) List(context.Context) ([]string, error) {
+	if listError := store.fake.failure(failNamespaceList); listError != nil {
+		return nil, listError
+	}
+	store.fake.mutex.Lock()
+	defer store.fake.mutex.Unlock()
+	names := slices.Clone(store.fake.emptied)
+	for _, container := range store.fake.containers {
+		names = append(names, container.namespace)
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
+// noteWrite records a write whose context does not carry the own namespace.
+func (fake *fakeContainerd) noteWrite(ctx context.Context) {
+	if namespace, _ := namespaces.Namespace(ctx); namespace != containerdNamespace {
+		fake.mutex.Lock()
+		defer fake.mutex.Unlock()
+		fake.writes = append(fake.writes, namespace)
+	}
 }
 
 // fakeContainer is one container; methods it does not override panic.
@@ -125,6 +170,8 @@ type fakeContainer struct {
 	instanceID string            // instanceID is the CCattler label
 	hostPaths  []string          // hostPaths are the bind mount sources
 	labels     map[string]string // labels replaces the instance label alone when set
+	namespace  string            // namespace is the containerd namespace holding it
+	noSpec     bool              // noSpec makes its specification unreadable
 	task       *fakeTask         // task is nil when the container has none
 	stopSignal string            // stopSignal is the image's stop signal
 	lingers    bool              // lingers makes a delete report success and keep the container
@@ -158,6 +205,7 @@ func (container *fakeContainer) Task(ctx context.Context, _ cio.Attach) (contain
 
 // Delete removes the container.
 func (container *fakeContainer) Delete(ctx context.Context, _ ...containerd.DeleteOpts) error {
+	container.owner.noteWrite(ctx)
 	if hangError := container.owner.hangOn(ctx, failContainerDelete); hangError != nil {
 		return hangError
 	}
@@ -169,12 +217,15 @@ func (container *fakeContainer) Delete(ctx context.Context, _ ...containerd.Dele
 	}
 	container.owner.mutex.Lock()
 	defer container.owner.mutex.Unlock()
-	delete(container.owner.containers, container.name)
+	delete(container.owner.containers, containerKey(container.namespace, container.name))
 	return nil
 }
 
 // Spec returns the specification with the bind mounts.
 func (container *fakeContainer) Spec(context.Context) (*oci.Spec, error) {
+	if container.noSpec {
+		return nil, errFakeContainerd
+	}
 	containerSpec := &oci.Spec{Mounts: []specs.Mount{{Type: "proc", Source: "proc", Destination: "/proc"}}}
 	for _, hostPath := range container.hostPaths {
 		containerSpec.Mounts = append(containerSpec.Mounts,
@@ -250,6 +301,7 @@ func (task *fakeTask) Wait(ctx context.Context) (<-chan containerd.ExitStatus, e
 
 // Kill records the signal and ends the process unless it ignores it.
 func (task *fakeTask) Kill(ctx context.Context, sent syscall.Signal, _ ...containerd.KillOpts) error {
+	task.container.owner.noteWrite(ctx)
 	if task.hangsOn[sent] {
 		<-ctx.Done()
 		return ctx.Err()
@@ -276,6 +328,7 @@ func (task *fakeTask) Kill(ctx context.Context, sent syscall.Signal, _ ...contai
 
 // Delete removes the task of an ended process.
 func (task *fakeTask) Delete(ctx context.Context, _ ...containerd.ProcessDeleteOpts) (*containerd.ExitStatus, error) {
+	task.container.owner.noteWrite(ctx)
 	if hangError := task.container.shimCall(ctx, failTaskDelete); hangError != nil {
 		return nil, hangError
 	}
@@ -315,4 +368,12 @@ func (container *fakeContainer) shimCall(ctx context.Context, step string) error
 		return ctx.Err()
 	}
 	return container.owner.hangOn(ctx, step)
+}
+
+// containerKey is the fake's map key: the name in the own namespace, else namespace and name.
+func containerKey(namespace string, name string) string {
+	if namespace == containerdNamespace {
+		return name
+	}
+	return namespace + "/" + name
 }

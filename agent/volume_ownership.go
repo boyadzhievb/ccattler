@@ -7,6 +7,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -41,13 +42,13 @@ func (nodeAgent *Agent) invalidateContainerMounts() {
 // of the host paths: the last question before a detach or a release. An unreadable report counts as mounted.
 func (nodeAgent *Agent) isStillMounted(ctx context.Context, volumeName string, hostPaths ...string) bool {
 	nodeAgent.invalidateContainerMounts()
-	reports, readError := nodeAgent.readContainerMounts(ctx)
-	if readError != nil {
-		logging.Default().Warn("cannot read the container mounts, the volume stays claimed and attached",
-			"agent", nodeAgent.nodeID, "volume", volumeName, "error", readError.Error())
-		return true
-	}
 	for _, hostPath := range hostPaths {
+		reports, readError := nodeAgent.readVolumeMounts(ctx, hostPath)
+		if readError != nil {
+			logging.Default().Warn("cannot read the container mounts, the volume stays claimed and attached",
+				"agent", nodeAgent.nodeID, "volume", volumeName, "error", readError.Error())
+			return true
+		}
 		if containers := containersMounting(reports, hostPath); len(containers) > 0 {
 			logging.Default().Info("the volume is still mounted, it stays claimed and attached",
 				"agent", nodeAgent.nodeID, "volume", volumeName, "containers", strings.Join(containers, ","))
@@ -55,6 +56,19 @@ func (nodeAgent *Agent) isStillMounted(ctx context.Context, volumeName string, h
 		}
 	}
 	return false
+}
+
+// isSharedPathMounted is isStillMounted for a shared volume: the paths are compared as text, so that no
+// directory of a shared volume is looked up.
+func (nodeAgent *Agent) isSharedPathMounted(ctx context.Context, volumeName string, hostPath string) bool {
+	nodeAgent.invalidateContainerMounts()
+	reports, readError := nodeAgent.readContainerMounts(ctx)
+	if readError != nil {
+		logging.Default().Warn("cannot read the container mounts, the volume stays attached",
+			"agent", nodeAgent.nodeID, "volume", volumeName, "error", readError.Error())
+		return true
+	}
+	return len(containersMounting(reports, hostPath)) > 0
 }
 
 // pathsOverlap reports whether one host path is the other, or lies inside it: a container that mounts a
@@ -67,7 +81,8 @@ func pathsOverlap(leftPath string, rightPath string) bool {
 }
 
 // containersUsing names the containers with a live process that mount the host path: who may start depends on
-// it. One entry per container, never merged: the instance it is established as, else "container/NAME". Sorted.
+// it. One entry per container, never merged: the instance it is established as, else
+// "container/NAMESPACE/NAME" ("container/NAME" without namespaces). Sorted.
 func containersUsing(reports []runtime.ContainerMounts, hostPath string) []string {
 	var users []string
 	for _, report := range reports {
@@ -76,7 +91,7 @@ func containersUsing(reports []runtime.ContainerMounts, hostPath string) []strin
 		}
 		name := report.InstanceID
 		if name == "" {
-			name = types.ForeignContainerPrefix + report.ContainerName
+			name = types.ForeignContainerPrefix + report.DisplayName()
 		}
 		users = append(users, name)
 	}
@@ -98,7 +113,7 @@ func containersMounting(reports []runtime.ContainerMounts, hostPath string) []st
 	var containers []string
 	for _, report := range reports {
 		if mountsPath(report, hostPath) {
-			containers = append(containers, report.ContainerName)
+			containers = append(containers, report.DisplayName())
 		}
 	}
 	slices.Sort(containers)
@@ -110,7 +125,7 @@ func unreadableContainers(reports []runtime.ContainerMounts) []string {
 	var containers []string
 	for _, report := range reports {
 		if report.Unreadable {
-			containers = append(containers, report.ContainerName)
+			containers = append(containers, report.DisplayName())
 		}
 	}
 	slices.Sort(containers)
@@ -199,7 +214,7 @@ func (nodeAgent *Agent) volumeHolderReason(ctx context.Context, instanceInfo pla
 	if hostPath == "" {
 		return ""
 	}
-	reports, readError := nodeAgent.readContainerMounts(ctx)
+	reports, readError := nodeAgent.readVolumeMounts(ctx, hostPath)
 	if readError != nil {
 		return fmt.Sprintf("volume %s: cannot read which containers have it mounted: %v", volumeName, readError)
 	}
@@ -217,7 +232,13 @@ func (nodeAgent *Agent) volumeHolderReason(ctx context.Context, instanceInfo pla
 	if len(users) == 0 {
 		return ""
 	}
-	if ownStatus, statusError := nodeAgent.runtime.Status(ctx, instanceInfo.id); statusError == nil && ownStatus.Running {
+	ownStatus, statusError := nodeAgent.runtime.Status(ctx, instanceInfo.id)
+	switch {
+	case statusError != nil && !errors.Is(statusError, runtime.ErrNotFound):
+		return fmt.Sprintf("volume %s: cannot look up the previous container of %s: %v", volumeName, instanceInfo.id, statusError)
+	case statusError == nil && ownStatus.StateUnknown:
+		return fmt.Sprintf("volume %s: the state of the previous container of %s is unknown: %s", volumeName, instanceInfo.id, ownStatus.Error)
+	case statusError == nil && ownStatus.Running:
 		return "" // already running: the start is a no-op
 	}
 	if stopError := nodeAgent.stopAndConfirm(ctx, instanceInfo.id, instanceInfo.service); stopError != nil {

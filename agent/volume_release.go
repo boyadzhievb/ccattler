@@ -109,7 +109,7 @@ func (nodeAgent *Agent) selectSuccession(ctx context.Context, view cycleView, le
 	if consumerError != nil {
 		return successionKept, volumeConsumer{}, consumerError
 	}
-	reports, mountError := nodeAgent.readContainerMounts(ctx)
+	reports, mountError := nodeAgent.readVolumeMounts(ctx, record.MountPath())
 	if mountError != nil {
 		return successionKept, volumeConsumer{}, fmt.Errorf("reading the container mounts: %w", mountError)
 	}
@@ -383,7 +383,7 @@ func (nodeAgent *Agent) isLastAttachmentInUse(ctx context.Context, volumeName st
 	if len(attachments) != 1 || attachments[0].Key != ownKey {
 		return false
 	}
-	return nodeAgent.isStillMounted(ctx, volumeName, string(attachments[0].Value))
+	return nodeAgent.isSharedPathMounted(ctx, volumeName, string(attachments[0].Value))
 }
 
 // markReleasePending records that a volume's release did not finish in this cycle; the sweep retries it from

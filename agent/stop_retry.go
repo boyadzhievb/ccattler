@@ -80,7 +80,7 @@ func (nodeAgent *Agent) unconfirmedStopReason(ctx context.Context, instanceID st
 		return ""
 	}
 	holders := []string{record.Instance()}
-	if reports, readError := nodeAgent.readContainerMounts(ctx); readError == nil {
+	if reports, readError := nodeAgent.readVolumeMounts(ctx, record.MountPath()); readError == nil {
 		holders = append(containersUsing(reports, record.MountPath()), holders...)
 	}
 	for _, holder := range holders {

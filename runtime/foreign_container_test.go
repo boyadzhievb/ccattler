@@ -5,9 +5,11 @@ package runtime_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,8 +35,19 @@ const (
 type runtimeFixture interface {
 	// adapter is the runtime a new agent gets.
 	adapter() runtime.Runtime
-	// put adds a running container with the name (containerd: ID), labels and mounted host path.
-	put(t *testing.T, name string, labels map[string]string, hostPath string)
+	// put adds a running container with the name (containerd: ID), labels and mounted host path to a
+	// namespace, "" being the runtime's own.
+	put(t *testing.T, namespace string, name string, labels map[string]string, hostPath string)
+	// ownNamespace is the namespace the runtime acts in.
+	ownNamespace() string
+	// vanishIn removes the container with the name from a namespace.
+	vanishIn(t *testing.T, namespace string, name string)
+	// breakContainer makes a container of a namespace unreadable.
+	breakContainer(t *testing.T, namespace string, name string)
+	// foreignWrites lists the writes made outside the own namespace.
+	foreignWrites() []string
+	// breakView makes the view of the machine's containers incomplete in one way, or whole again.
+	breakView(t *testing.T, how string, broken bool)
 	// vanish removes the container with the name.
 	vanish(t *testing.T, name string)
 	// running counts the running containers that mount the host path.
@@ -76,8 +89,31 @@ func (fixture containerdFixture) Stats(context.Context, string) (runtime.Resourc
 
 func (fixture containerdFixture) adapter() runtime.Runtime { return fixture }
 
-func (fixture containerdFixture) put(_ *testing.T, name string, labels map[string]string, hostPath string) {
-	fixture.fake.Put(name, labels, hostPath)
+func (fixture containerdFixture) put(_ *testing.T, namespace string, name string, labels map[string]string, hostPath string) {
+	if namespace == "" {
+		namespace = fixture.ownNamespace()
+	}
+	fixture.fake.PutIn(namespace, name, labels, hostPath)
+}
+
+func (fixture containerdFixture) ownNamespace() string { return "ccattler" }
+
+func (fixture containerdFixture) vanishIn(_ *testing.T, namespace string, name string) {
+	fixture.fake.RemoveIn(namespace, name)
+}
+
+func (fixture containerdFixture) breakContainer(_ *testing.T, namespace string, name string) {
+	fixture.fake.BreakIn(namespace, name)
+}
+
+func (fixture containerdFixture) foreignWrites() []string { return fixture.fake.Writes() }
+
+func (fixture containerdFixture) breakView(_ *testing.T, how string, broken bool) {
+	if how == "the namespace list fails" {
+		fixture.fake.FailNamespaces(broken)
+		return
+	}
+	fixture.fake.FailListOf("k8s.io", broken)
 }
 
 func (fixture containerdFixture) vanish(_ *testing.T, name string) { fixture.fake.Remove(name) }
@@ -112,7 +148,47 @@ func (fixture *nerdctlFixture) adapter() runtime.Runtime {
 	return containerRuntime
 }
 
-func (fixture *nerdctlFixture) put(t *testing.T, name string, labels map[string]string, hostPath string) {
+func (fixture *nerdctlFixture) ownNamespace() string { return "default" }
+
+func (fixture *nerdctlFixture) breakContainer(t *testing.T, _ string, name string) {
+	t.Helper()
+	for _, directory := range fixture.directories("name", name) {
+		mustForeign(t, os.WriteFile(filepath.Join(directory, "broken"), nil, 0o600))
+	}
+}
+
+// foreignWrites returns the writing calls that named a namespace.
+func (fixture *nerdctlFixture) foreignWrites() []string {
+	read, _ := os.ReadFile(filepath.Join(fixture.state, "log")) //nolint:gosec // the fake's own file
+	var writes []string
+	for _, event := range strings.Split(string(read), "\n") {
+		if strings.HasPrefix(event, "foreign-write") {
+			writes = append(writes, event)
+		}
+	}
+	return writes
+}
+
+func (fixture *nerdctlFixture) breakView(t *testing.T, how string, broken bool) {
+	t.Helper()
+	switchFile := filepath.Join(fixture.state, "fail_ps_k8s.io")
+	switch how {
+	case "the namespace list fails":
+		switchFile = filepath.Join(fixture.state, "fail_namespaces")
+	case "a namespace name is refused":
+		switchFile = filepath.Join(fixture.state, "extra_namespaces")
+	}
+	if !broken {
+		mustForeign(t, os.Remove(switchFile))
+		return
+	}
+	mustForeign(t, os.WriteFile(switchFile, []byte("-rf\n"), 0o600))
+	if how != "a namespace name is refused" {
+		fixture.put(t, "k8s.io", "bystander", nil, "/elsewhere")
+	}
+}
+
+func (fixture *nerdctlFixture) put(t *testing.T, namespace string, name string, labels map[string]string, hostPath string) {
 	t.Helper()
 	fixture.added++
 	directory := filepath.Join(fixture.state, "c", fmt.Sprintf("%064x", fixture.added))
@@ -121,8 +197,12 @@ func (fixture *nerdctlFixture) put(t *testing.T, name string, labels map[string]
 	for key, value := range labels {
 		labelLines += key + "=" + value + "\n"
 	}
-	for file, content := range map[string]string{"name": name, "labels": labelLines, "mounts": hostPath + "\n",
-		"running": "true\n", "status": "running\n"} {
+	files := map[string]string{"name": name, "labels": labelLines, "mounts": hostPath + "\n",
+		"running": "true\n", "status": "running\n"}
+	if namespace != "" {
+		files["namespace"] = namespace + "\n"
+	}
+	for file, content := range files {
 		mustForeign(t, os.WriteFile(filepath.Join(directory, file), []byte(content), 0o600))
 	}
 }
@@ -142,8 +222,16 @@ func (fixture *nerdctlFixture) directories(file string, content string) []string
 
 func (fixture *nerdctlFixture) vanish(t *testing.T, name string) {
 	t.Helper()
+	fixture.vanishIn(t, fixture.ownNamespace(), name)
+}
+
+func (fixture *nerdctlFixture) vanishIn(t *testing.T, namespace string, name string) {
+	t.Helper()
 	for _, directory := range fixture.directories("name", name) {
-		mustForeign(t, os.RemoveAll(directory))
+		in, readError := os.ReadFile(filepath.Join(directory, "namespace")) //nolint:gosec // the fake's own file
+		if strings.TrimSpace(string(in)) == namespace || (readError != nil && namespace == fixture.ownNamespace()) {
+			mustForeign(t, os.RemoveAll(directory))
+		}
 	}
 }
 
@@ -353,8 +441,39 @@ func (cluster *foreignCluster) assertWaits(t *testing.T, instanceID string, fore
 
 // foreignCase is one kind of container that only looks like the instance's.
 type foreignCase struct {
-	name   func(instanceID string) string            // name is the container's name (containerd: ID).
-	labels func(instanceID string) map[string]string // labels are its labels.
+	namespace string                                    // namespace holds the container, "" being the runtime's own.
+	name      func(instanceID string) string            // name is the container's name (containerd: ID).
+	labels    func(instanceID string) map[string]string // labels are its labels.
+}
+
+// shownAs is how the container is named in a reason: namespace and name.
+func (variant foreignCase) shownAs(cluster *foreignCluster, instanceID string) string {
+	namespace := variant.namespace
+	if namespace == "" {
+		namespace = cluster.fixture.ownNamespace()
+	}
+	return namespace + "/" + variant.name(instanceID)
+}
+
+// casesIn returns every kind of container in every namespace to try: the runtime's own, the other runtime's and
+// an unknown one. Outside the own namespace even a full copy is foreign.
+func casesIn(otherRuntime string) map[string]foreignCase {
+	cases := make(map[string]foreignCase)
+	for variantName, variant := range foreignCases {
+		cases[variantName] = variant
+		for _, namespace := range []string{otherRuntime, "k8s.io"} {
+			variant.namespace = namespace
+			cases[variantName+" in "+namespace] = variant
+		}
+	}
+	for _, namespace := range []string{otherRuntime, "k8s.io"} {
+		cases["full copy in "+namespace] = foreignCase{namespace: namespace,
+			name: func(instanceID string) string { return foreignService + "-" + instanceID },
+			labels: func(instanceID string) map[string]string {
+				return map[string]string{"ccattler.instance.id": instanceID, "ccattler.service.name": foreignService}
+			}}
+	}
+	return cases
 }
 
 // foreignCases lists what a container can copy of the instance's own.
@@ -385,28 +504,28 @@ func TestForeignContainerIsNeverTheInstancesOwn(t *testing.T) {
 	}
 	stages := map[string]func(t *testing.T, cluster *foreignCluster, variant foreignCase, first string, second string){
 		"before the first start": func(t *testing.T, cluster *foreignCluster, variant foreignCase, first string, _ string) {
-			cluster.fixture.put(t, variant.name(first), variant.labels(first), cluster.hostPath)
+			cluster.fixture.put(t, variant.namespace, variant.name(first), variant.labels(first), cluster.hostPath)
 			cluster.place(t, foreignService, first)
 			cluster.cycles(t)
-			cluster.assertWaits(t, first, variant.name(first))
+			cluster.assertWaits(t, first, variant.shownAs(cluster, first))
 		},
 		"at a start under the same ID": func(t *testing.T, cluster *foreignCluster, variant foreignCase, first string, _ string) {
 			cluster.place(t, foreignService, first)
 			cluster.cycles(t)
 			cluster.stop() // the agent restarts after its container is gone
 			cluster.fixture.vanish(t, foreignService+"-"+first)
-			cluster.fixture.put(t, variant.name(first), variant.labels(first), cluster.hostPath)
+			cluster.fixture.put(t, variant.namespace, variant.name(first), variant.labels(first), cluster.hostPath)
 			cluster.startAgent(t)
 			cluster.cycles(t)
-			cluster.assertWaits(t, first, variant.name(first))
+			cluster.assertWaits(t, first, variant.shownAs(cluster, first))
 		},
 		"at release": func(t *testing.T, cluster *foreignCluster, variant foreignCase, first string, _ string) {
-			if variant.name(first) == foreignService+"-"+first {
+			if variant.namespace == "" && variant.name(first) == foreignService+"-"+first {
 				t.Skip("the name is the running container's own")
 			}
 			cluster.place(t, foreignService, first)
 			cluster.cycles(t)
-			cluster.fixture.put(t, variant.name(first), variant.labels(first), cluster.hostPath)
+			cluster.fixture.put(t, variant.namespace, variant.name(first), variant.labels(first), cluster.hostPath)
 			cluster.unplace(t, first)
 			cluster.cycles(t)
 			if state := cluster.value(types.KeyObservedVolumeState(foreignVolume)); state == string(types.VolumeAvailable) {
@@ -416,24 +535,31 @@ func TestForeignContainerIsNeverTheInstancesOwn(t *testing.T) {
 		"at hand-over": func(t *testing.T, cluster *foreignCluster, variant foreignCase, first string, second string) {
 			cluster.place(t, foreignService, first)
 			cluster.cycles(t)
-			cluster.fixture.put(t, variant.name(second), variant.labels(second), cluster.hostPath)
+			cluster.fixture.put(t, variant.namespace, variant.name(second), variant.labels(second), cluster.hostPath)
 			cluster.unplace(t, first)
 			cluster.place(t, foreignService, second)
 			cluster.cycles(t)
-			cluster.assertWaits(t, second, variant.name(second))
+			cluster.assertWaits(t, second, variant.shownAs(cluster, second))
 		},
 	}
+	otherRuntimes := map[string]string{"containerd": "default", "nerdctl": "ccattler"}
 	identities := map[string][2]string{"stateful": {"db-0", "db-1"}, "random": {"1776feda7b", "4b6abf7586"}}
 	for runtimeName, newFixture := range fixtures {
 		for stageName, stage := range stages {
-			for variantName, variant := range foreignCases {
+			for variantName, variant := range casesIn(otherRuntimes[runtimeName]) {
 				for identityName, identity := range identities {
+					if variant.namespace != "" && identityName != "stateful" {
+						continue // the namespace has nothing to do with the form of the ID
+					}
 					t.Run(runtimeName+"/"+stageName+"/"+variantName+"/"+identityName, func(t *testing.T) {
 						cluster := newForeignCluster(t, newFixture(t))
 						cluster.place(t, foreignPlain, "web-aaaa")
 						stage(t, cluster, variant, identity[0], identity[1])
 						if state := cluster.value(types.KeyObservedInstanceState("web-aaaa")); state != string(types.InstanceRunning) {
 							t.Errorf("the instance without volumes is %q, want running", state)
+						}
+						if writes := cluster.fixture.foreignWrites(); len(writes) > 0 {
+							t.Errorf("written outside the own namespace: %v", writes)
 						}
 					})
 				}
@@ -507,5 +633,226 @@ func TestContainerdFullCopyNeverRunsBesideAnother(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// namespaceFixtures returns a fresh fixture per runtime, with the namespace the other runtime uses.
+func namespaceFixtures() map[string]func(t *testing.T) (runtimeFixture, string) {
+	return map[string]func(t *testing.T) (runtimeFixture, string){
+		"containerd": func(*testing.T) (runtimeFixture, string) {
+			fake, containerdRuntime := runtime.NewFakeContainerd()
+			return containerdFixture{ContainerdRuntime: containerdRuntime, fake: fake}, "default"
+		},
+		"nerdctl": func(t *testing.T) (runtimeFixture, string) { return newNerdctlFixture(t), "ccattler" },
+	}
+}
+
+// TestSwitchedRuntimeKeepsTheVolumeClosed: a container that the other runtime started still runs after the
+// switch; its instance waits until it is removed (M358).
+func TestSwitchedRuntimeKeepsTheVolumeClosed(t *testing.T) {
+	for runtimeName, newFixture := range namespaceFixtures() {
+		t.Run("to "+runtimeName, func(t *testing.T) {
+			fixture, other := newFixture(t)
+			cluster := newForeignCluster(t, fixture)
+			name := foreignService + "-db-0"
+			fixture.put(t, other, name,
+				map[string]string{"ccattler.instance.id": "db-0", "ccattler.service.name": foreignService}, cluster.hostPath)
+			cluster.place(t, foreignService, "db-0")
+			cluster.cycles(t)
+			cluster.assertWaits(t, "db-0", other+"/"+name)
+			fixture.vanishIn(t, other, name)
+			cluster.cycles(t)
+			if state := cluster.value(types.KeyObservedInstanceState("db-0")); state != string(types.InstanceRunning) {
+				t.Errorf("after the old container is gone db-0 is %q (%q), want running", state,
+					cluster.value(types.KeyObservedInstanceStatusReason("db-0")))
+			}
+			if running := fixture.running(t, cluster.hostPath); running != 1 {
+				t.Errorf("%d containers run on the volume, want 1", running)
+			}
+		})
+	}
+}
+
+// TestIncompleteViewKeepsTheVolumeClosed: when not every container of the machine can be listed, the instance
+// with the exclusive volume waits, others run, and it goes on once the view is whole (M358).
+func TestIncompleteViewKeepsTheVolumeClosed(t *testing.T) {
+	ways := []string{"the namespace list fails", "the list of one namespace fails"}
+	for runtimeName, newFixture := range namespaceFixtures() {
+		for _, how := range append(ways, "a namespace name is refused") {
+			if runtimeName == "containerd" && how == "a namespace name is refused" {
+				continue // containerd itself refuses such a name
+			}
+			t.Run(runtimeName+"/"+how, func(t *testing.T) {
+				fixture, _ := newFixture(t)
+				cluster := newForeignCluster(t, fixture)
+				if runtimeName == "containerd" {
+					fixture.put(t, "k8s.io", "bystander", nil, "/elsewhere")
+				}
+				fixture.breakView(t, how, true)
+				cluster.place(t, foreignPlain, "web-aaaa")
+				cluster.place(t, foreignService, "db-0")
+				cluster.cycles(t)
+				state := cluster.value(types.KeyObservedInstanceState("db-0"))
+				if state != string(types.InstancePending) || fixture.running(t, cluster.hostPath) != 0 {
+					t.Errorf("db-0 is %q with %d containers on the volume, want waiting", state, fixture.running(t, cluster.hostPath))
+				}
+				if state := cluster.value(types.KeyObservedInstanceState("web-aaaa")); state != string(types.InstanceRunning) {
+					t.Errorf("the instance without volumes is %q, want running", state)
+				}
+				fixture.breakView(t, how, false)
+				cluster.cycles(t)
+				if state := cluster.value(types.KeyObservedInstanceState("db-0")); state != string(types.InstanceRunning) {
+					t.Errorf("db-0 is %q (%q) once the view is whole", state, cluster.value(types.KeyObservedInstanceStatusReason("db-0")))
+				}
+			})
+		}
+	}
+}
+
+// TestUnreadableForeignContainerIsReportedAlone: one in another namespace does not fail the report; it is
+// reported as unreadable and foreign, and keeps the volume closed until it is gone (M358).
+func TestUnreadableForeignContainerIsReportedAlone(t *testing.T) {
+	for runtimeName, newFixture := range namespaceFixtures() {
+		t.Run(runtimeName, func(t *testing.T) {
+			fixture, _ := newFixture(t)
+			cluster := newForeignCluster(t, fixture)
+			fixture.put(t, "k8s.io", "bystander", nil, "/elsewhere")
+			fixture.breakContainer(t, "k8s.io", "bystander")
+			reports, reportError := fixture.adapter().ContainerMounts(context.Background())
+			if reportError != nil || len(reports) != 1 || !reports[0].Unreadable || !reports[0].OtherNamespace ||
+				reports[0].Namespace != "k8s.io" {
+				t.Fatalf("report %+v, error %v", reports, reportError)
+			}
+			cluster.place(t, foreignPlain, "web-aaaa")
+			cluster.place(t, foreignService, "db-0")
+			cluster.cycles(t)
+			if state := cluster.value(types.KeyObservedInstanceState("db-0")); state != string(types.InstancePending) {
+				t.Errorf("db-0 is %q, want pending", state)
+			}
+			if state := cluster.value(types.KeyObservedInstanceState("web-aaaa")); state != string(types.InstanceRunning) {
+				t.Errorf("the instance without volumes is %q, want running", state)
+			}
+			fixture.vanishIn(t, "k8s.io", "bystander")
+			cluster.cycles(t)
+			if state := cluster.value(types.KeyObservedInstanceState("db-0")); state != string(types.InstanceRunning) {
+				t.Errorf("db-0 is %q once the container is gone", state)
+			}
+		})
+	}
+}
+
+// TestSameIDInTwoNamespacesIsNeverMerged: a container ID that a second namespace holds too is reported twice,
+// and neither entry is taken as the instance's own (M358).
+func TestSameIDInTwoNamespacesIsNeverMerged(t *testing.T) {
+	fixture := newNerdctlFixture(t)
+	containerRuntime := fixture.adapter()
+	hostPath := t.TempDir()
+	claiming, ok := containerRuntime.(*runtime.ContainerRuntime)
+	if !ok {
+		t.Fatalf("the adapter is %T", containerRuntime)
+	}
+	mustForeign(t, claiming.ClaimOwner(strings.Repeat("a", 32)))
+	if startError := containerRuntime.Start(context.Background(),
+		runtime.Spec{ID: "db-0", ServiceName: foreignService, Image: "img",
+			VolumeMounts: map[string]string{hostPath: "/data"}}); startError != nil {
+		t.Fatal(startError)
+	}
+	instances := func() []string {
+		reports, reportError := containerRuntime.ContainerMounts(context.Background())
+		mustForeign(t, reportError)
+		var found []string
+		for _, report := range reports {
+			found = append(found, report.Namespace+"="+report.InstanceID)
+		}
+		return found
+	}
+	if found := instances(); !slices.Equal(found, []string{"default=db-0"}) {
+		t.Fatalf("own container: %v", found)
+	}
+	original := fixture.directories("name", foreignService+"-db-0")[0]
+	copied := original + "@k8s.io"
+	mustForeign(t, os.CopyFS(copied, os.DirFS(original)))
+	mustForeign(t, os.WriteFile(filepath.Join(copied, "namespace"), []byte("k8s.io\n"), 0o600))
+	if found := instances(); !slices.Equal(found, []string{"default=", "k8s.io="}) {
+		t.Errorf("two containers of one ID: %v", found)
+	}
+}
+
+// TestNerdctlUnknownStatusIsNotAnExit: a container whose status nerdctl reports as unknown is not taken as
+// exited: its state is unknown, and a start over it removes nothing (M358).
+func TestNerdctlUnknownStatusIsNotAnExit(t *testing.T) {
+	fixture := newNerdctlFixture(t)
+	containerRuntime, ok := fixture.adapter().(*runtime.ContainerRuntime)
+	if !ok {
+		t.Fatal("not the nerdctl runtime")
+	}
+	mustForeign(t, containerRuntime.ClaimOwner(strings.Repeat("a", 32)))
+	spec := runtime.Spec{ID: "db-0", ServiceName: foreignService, Image: "img"}
+	mustForeign(t, containerRuntime.Start(context.Background(), spec))
+	directory := fixture.directories("name", foreignService+"-db-0")[0]
+	mustForeign(t, os.WriteFile(filepath.Join(directory, "running"), []byte("false\n"), 0o600))
+	mustForeign(t, os.WriteFile(filepath.Join(directory, "status"), []byte("unknown\n"), 0o600))
+	status, statusError := containerRuntime.Status(context.Background(), "db-0")
+	if statusError != nil || !status.StateUnknown {
+		t.Errorf("status %+v, error %v; want state unknown", status, statusError)
+	}
+	startError := containerRuntime.Start(context.Background(), spec)
+	var marked *runtime.StartError
+	if !errors.As(startError, &marked) || marked.PreviousContainer != runtime.PreviousContainerNotLookedUp {
+		t.Errorf("start error %v, want the previous container not looked up", startError)
+	}
+	if _, goneError := os.Stat(directory); goneError != nil {
+		t.Errorf("the container was removed: %v", goneError)
+	}
+}
+
+// TestSameDirectoryUnderAnotherPathIsInUse: a container that mounts the volume's directory, or its parent,
+// through a symlink uses the volume; one that mounts an unrelated link does not (M358).
+func TestSameDirectoryUnderAnotherPathIsInUse(t *testing.T) {
+	cases := map[string]struct {
+		target func(volumeDirectory string) string // target is what the link points to.
+		waits  bool                                // waits is true when the instance must not start.
+	}{
+		"link to the volume":   {func(volume string) string { return volume }, true},
+		"link to its parent":   {filepath.Dir, true},
+		"link to an unrelated": {func(string) string { return os.TempDir() + "/nothing-here" }, false},
+	}
+	for runtimeName, newFixture := range namespaceFixtures() {
+		for caseName, testCase := range cases {
+			t.Run(runtimeName+"/"+caseName, func(t *testing.T) {
+				fixture, _ := newFixture(t)
+				cluster := newForeignCluster(t, fixture)
+				mustForeign(t, os.MkdirAll(cluster.hostPath, 0o700))
+				link := filepath.Join(t.TempDir(), "link")
+				mustForeign(t, os.Symlink(testCase.target(cluster.hostPath), link))
+				fixture.put(t, "k8s.io", "bystander", nil, link)
+				cluster.place(t, foreignService, "db-0")
+				cluster.cycles(t)
+				if testCase.waits {
+					cluster.assertWaits(t, "db-0", "k8s.io/bystander")
+				} else if state := cluster.value(types.KeyObservedInstanceState("db-0")); state != string(types.InstanceRunning) {
+					t.Errorf("db-0 is %q, want running", state)
+				}
+			})
+		}
+	}
+}
+
+// TestOwnContainerStaysInTheReport: a list of namespaces that lacks the runtime's own drops none of its
+// containers from the mount report (M358).
+func TestOwnContainerStaysInTheReport(t *testing.T) {
+	fixture := newNerdctlFixture(t)
+	fixture.put(t, "", "own", nil, "/volumes/data")
+	fixture.put(t, "k8s.io", "bystander", nil, "/elsewhere")
+	mustForeign(t, os.WriteFile(filepath.Join(fixture.state, "only_namespaces"), []byte("k8s.io\n"), 0o600))
+	reports, reportError := fixture.adapter().ContainerMounts(context.Background())
+	mustForeign(t, reportError)
+	var names []string
+	for _, report := range reports {
+		names = append(names, report.ContainerName)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"bystander", "own"}) {
+		t.Errorf("reported %v, want the own container too", names)
 	}
 }

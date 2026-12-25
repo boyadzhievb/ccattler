@@ -47,6 +47,9 @@ type Spec struct {
 	VolumeMounts map[string]string // VolumeMounts maps host paths to container mount paths for persistent storage bind mounts.
 }
 
+// unknownTaskStatusReason is the Error of a container whose runtime cannot tell its process's status.
+const unknownTaskStatusReason = "the runtime reports the process status as unknown"
+
 // Status describes the current observed state of a running or stopped workload.
 type Status struct {
 	ID           string // ID is the unique identifier of the workload this status describes.

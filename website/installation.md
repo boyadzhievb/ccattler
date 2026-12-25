@@ -587,9 +587,11 @@ ends the host's containers, and an agent without a backend does not start them a
 the storage reason.
 
 **Hosts with the nerdctl runtime** need nerdctl 2.4.0 or newer: `cca agent --runtime container` and
-`cca run-container` refuse to start with an older one; upgrade nerdctl or use `--runtime containerd`. After a restart or
+`cca run-container` refuse to start with an older one. Upgrade nerdctl. If you switch to `--runtime containerd`
+instead, first stop the agent and remove or resolve the existing containers of the nerdctl runtime: they are not taken
+over, not named in the agent's log, and one that still runs keeps its exclusive volume closed. After a restart or
 a crash, an agent takes up only containers that it created itself. Containers created by an earlier version of CCattler
-are left alone and named in the agent's log. Stop the agent before upgrading, so that it removes its containers. Before
+are left alone and named in the log of the agent that uses the nerdctl runtime. Stop the agent before upgrading, so that it removes its containers. Before
 you remove one that stays, make sure that no other agent on the host uses it; then `sudo nerdctl rm -f NAME`.
 
 Then install the new binary on every host and restart the services, the control plane first:

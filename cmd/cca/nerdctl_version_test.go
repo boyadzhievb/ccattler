@@ -41,7 +41,8 @@ func TestOldNerdctlIsRefusedWhenTheRuntimeIsSelected(t *testing.T) {
 			if !errors.As(runError, &exitError) || exitError.ExitCode() != 1 {
 				t.Fatalf("want exit 1, got %v: %s", runError, output)
 			}
-			for _, text := range []string{"2.1.6", "2.4.0 or newer", "--runtime containerd"} {
+			for _, text := range []string{"2.1.6", "2.4.0 or newer", "--runtime containerd",
+				"stop the agent and remove or resolve"} {
 				if !strings.Contains(string(output), text) {
 					t.Errorf("the message does not name %q: %s", text, output)
 				}

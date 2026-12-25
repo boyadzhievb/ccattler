@@ -7,13 +7,12 @@ package runtime
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"slices"
 	"syscall"
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
 	"github.com/moby/sys/signal"
 
@@ -30,6 +29,8 @@ const defaultStopSignalName = "SIGTERM"
 type containerdContainerStore interface {
 	// Containers lists the containers that match the filters.
 	Containers(ctx context.Context, filters ...string) ([]containerd.Container, error)
+	// NamespaceService lists the namespaces of the containerd, for the mount report only.
+	NamespaceService() namespaces.Store
 }
 
 // establishedInstance returns the instance whose main container this is, "" for any other: the instance label
@@ -299,62 +300,4 @@ func readImageStopSignal(namespacedCtx context.Context, container containerd.Con
 		parseError = fmt.Errorf("invalid signal: %s", signalName)
 	}
 	return stopSignal, parseError
-}
-
-// ContainerMounts reports every container of the namespace with the host paths its own specification
-// bind-mounts (M358 D1). A failed read is an error, never a shorter list.
-func (containerdRuntime *ContainerdRuntime) ContainerMounts(ctx context.Context) ([]ContainerMounts, error) {
-	namespacedCtx := containerdRuntime.containerdContext(ctx)
-	containers, listError := containerdRuntime.listContainers(namespacedCtx)
-	if listError != nil {
-		return nil, fmt.Errorf("list containers: %w", listError)
-	}
-	found := make([]ContainerMounts, len(containers))
-	readErrors := make([]error, len(containers))
-	queryEachContainer(namespacedCtx, containerdRuntime.callTimeout, containers,
-		func(containerContext context.Context, index int, container containerd.Container) {
-			found[index], readErrors[index] = readContainerdMounts(containerContext, container)
-		})
-	var reports []ContainerMounts
-	for index, container := range containers {
-		if errdefs.IsNotFound(readErrors[index]) {
-			continue // removed since the list
-		}
-		if readErrors[index] != nil {
-			return nil, fmt.Errorf("read mounts of container %s: %w", container.ID(), readErrors[index])
-		}
-		reports = append(reports, found[index])
-	}
-	sortContainerMounts(reports)
-	return reports, nil
-}
-
-// readContainerdMounts reads one container's bind mount sources, identity and process state. The first
-// two come from containerd's metadata; a process state that cannot be read counts as alive.
-func readContainerdMounts(namespacedCtx context.Context, container containerd.Container) (ContainerMounts, error) {
-	containerSpec, specError := container.Spec(namespacedCtx)
-	if specError != nil {
-		return ContainerMounts{}, specError
-	}
-	if containerSpec == nil {
-		return ContainerMounts{}, errors.New("container has no specification")
-	}
-	labels, labelError := container.Labels(namespacedCtx)
-	if labelError != nil {
-		return ContainerMounts{}, labelError
-	}
-	state, stateError := readContainerTask(namespacedCtx, container)
-	if stateError != nil {
-		logging.Default().Warn("cannot read the task state, the container's mounts count as in use",
-			"container", container.ID(), "error", stateError.Error())
-	}
-	report := ContainerMounts{ContainerName: container.ID(), InstanceID: establishedInstance(container.ID(), labels),
-		ProcessGone: stateError == nil && state.processGone()}
-	for _, mount := range containerSpec.Mounts {
-		if mount.Type == "bind" || slices.Contains(mount.Options, "rbind") || slices.Contains(mount.Options, "bind") {
-			report.HostPaths = append(report.HostPaths, mount.Source)
-		}
-	}
-	slices.Sort(report.HostPaths)
-	return report, nil
 }

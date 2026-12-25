@@ -57,7 +57,7 @@ executeReconciliationCycle
 │       ├── detectConfigChange                   [if changed → stop+restart]
 │       ├── reconcileResourceChanges
 │       └── publishRunningInstance               [M267 3e, 3f, 3g]
-│           ├── observeInstanceState             [running | starting, never failed (M238)]
+│           ├── observeInstanceState             [running | starting, never failed (M238); false on a failed query: publishRunningInstance writes nothing (M358)]
 │           └── publishInstanceStateWithIPHandling(state, ip, clear while uncommittedStartFacts[id] exists else keep
 │               (M278 R2.2), host ports, uncommittedStartFacts[id] + DELETE exit-reason)
 │               [one guarded transaction with the host ports (an overflow first, after a `starting` publish:
@@ -463,8 +463,13 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `lockOwner` → `prepareLockDirectory`; `defaultOwnerLockDirectory` | `ContainerRuntime.ClaimOwner`; `NewContainerRuntime` |
 | `reportUnreadableContainer` (state unknown), `clearUnreadableContainerReason` (running) → `hasUnreadableContainerReason` | `executeReconciliationCycle` |
 | `establishedInstance` → `buildContainerName` | `findInstanceContainers` (Status, Stop), `readListedContainer` (List), `readContainerdMounts` |
-| `containersUsing` (foreign as `container/NAME`), `otherUsers` | `volumeHolderReason`, `selectSuccession`, `unconfirmedStopReason`, conflict checks |
-| `ContainerRuntime.ContainerMounts` → `listContainers` (→ `decodeContainerList`), `inspectAll` (→ `containerExists`, list by ID), `mountsOfInspection`, `warnUnreadable` | agent mount readings |
+| `containersUsing` (foreign as `container/NAMESPACE/NAME`, `ContainerMounts.DisplayName`), `otherUsers` | `volumeHolderReason`, `selectSuccession`, `unconfirmedStopReason`, conflict checks |
+| `ContainerRuntime.ContainerMounts` → `listEveryNamespace` (→ `listContainers` own, `listNamespaces`, `listContainers` per namespace → `decodeContainerList`), `inspectAll` (→ `containerExists`, list by ID in that namespace), `mountsOfInspection`, `unreadableWarnings.update` | agent mount readings |
+| `ContainerdRuntime.ContainerMounts` → `listNamespaces`, per namespace `readNamespaceMounts` (→ `listContainers`, `queryEachContainer(readContainerdMounts)`), `unreadableWarnings.update` | agent mount readings (read only, every namespace) |
+| `restoreExitReason` → `hasUnreadableContainerReason`, `describeCrashLoopWait` (also `beginCrashLoopWait`) | `isExitedInstanceDueForRestart` (back-off not over) |
+| `readVolumeMounts` → `readContainerMounts`, `pathResolver.matchDirectory` (→ `resolve` → `ask` → `lookupPathIdentity`; `matchMounts` → `sharesDirectory`) | `volumeHolderReason`, `isStillMounted`, `selectSuccession`, `unconfirmedStopReason`, `reconcileVolumeConflicts`; `usesExclusiveVolume` calls `matchDirectory` → `mayMount` |
+| `isSharedPathMounted` (text only) | `isLastAttachmentInUse` |
+| `ContainerRuntime.removeExitedContainer` → `containerStatus`; `ContainerdRuntime.removeExitedContainer` → `Status` → `statusOf` | `Start` (both); a state unknown (also an unknown process status) removes nothing |
 | `decideImagePull`, `isImagePullDeferred`, `pullInstanceImage` | `ensureImageAvailable`, `isReplacementImageReady` |
 | `publishRefusalReason` | `refuseVolumeStart`, `reportVolumeWait` (waiting: running/starting → pending) |
 | `ContainerdRuntime.endTask` → `signalAndAwaitExit` | graceful signal, then SIGKILL; also after a failed graceful attempt |

@@ -2374,16 +2374,34 @@ Containers of the nerdctl runtime (M358):
   container list: ID, JSON name and JSON instance label per line (a line break stays escaped); an unreadable line
     fails it
 
+The whole containerd (both container runtimes, M358): the mount report lists the namespaces, then the containers of
+  each (nerdctl: `namespace ls -q`, `--namespace NS`; a name containerd would refuse fails it). Only reading names a
+  namespace; every action stays in the runtime's own. A failed namespace list, a failed list of one namespace, or an
+  empty namespace list while the own one holds containers: no report, every exclusive volume waits. One unreadable
+  container: reported as unreadable. A container outside the own namespace is never an instance's own; an ID that two
+  namespaces hold makes neither one. Containers outside this containerd and host processes are not seen.
+  Same directory, other path: paths overlap by text, or by (device, inode) of one in the other's resolved chain,
+  looked up only for exclusive volumes, within 2 s, one outstanding lookup per path; a hanging or failing path makes
+  its container unreadable (the volume's own directory: the volume waits); "no such path" compares as text.
+
+A failed query waits (M358): a Status or look-up that fails, or a state unknown, never leads to a stop, removal or
+  replacement; reclaiming a volume record waits, and a serving instance keeps its recorded state. A process status
+  the runtime reports as unknown is state unknown, not an exit (both runtimes; a start over it removes nothing).
+
+Exit reason (M358): an exited container in its back-off wait that is readable again shows "<exit>; restarting in <left>"
+  again; being unreadable counts as no exit and neither starts nor ends a back-off.
+
 Whose container is it (both runtimes, M358): the mount report names an instance only for a container the runtime
   established as its main container. nerdctl: the full ID of its own start or verified recovery. containerd: instance
   label, service label and the containerd ID that belongs to both (`{service}-{instance}`, `cca-{instance}` without a
   service; unique in the namespace); Status, List and Stop see only such a container. Every other container is a
-  foreign user, `container/NAME`, also with a copied label or an equal name; users are counted per container.
+  foreign user, `container/NAMESPACE/NAME` (`container/NAME` for a runtime without namespaces; a container without a
+  name shows its ID), also with a copied label or an equal name; users are counted per container.
   Process and simulator runtimes: own by construction.
   mount report: all containers by ID, mounts from the specification (inspect --mode native); one that cannot be inspected
     may mount every path: blocks start, hand-over, release and detach of exclusive volumes, is no user in a conflict
     and ends none. List reports a tracked one as state unknown. A container with an undecodable specification fails every
-    list that includes it: the mount report then fails as a whole (exclusive volumes wait), while every question about one
+    list of its namespace that includes it: the mount report then fails as a whole (exclusive volumes wait), while every question about one
     container (exists, still there, name taken) is filtered by ID or name. Warned once per
     container until it is read again
 

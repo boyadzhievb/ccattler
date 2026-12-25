@@ -151,6 +151,7 @@ type Agent struct {
 	incarnationLoggedImage   map[string]string                    // incarnationLoggedImage maps an instance to the recorded image whose new incarnation was last logged (M241 2g.4).
 	bridgeRetryAttempted     bool                                 // bridgeRetryAttempted is true after the first deferred bridge attachment attempt, preventing repeated retries on every container start.
 	mountReading             []runtime.ContainerMounts            // mountReading is the runtime's mount report while mountReadingValid (M358).
+	hostPaths                *pathResolver                        // hostPaths compares mounted directories with a volume's (M358).
 	mountReadingValid        bool                                 // mountReadingValid is false after a start, a stop or a new cycle.
 	placedThisCycle          []placedInstanceInfo                 // placedThisCycle are the instances that should run here, as this cycle read them.
 	volumeConflicts          map[string]types.VolumeConflict      // volumeConflicts are this node's conflicts by volume; nil until read (M358 D7).
@@ -169,6 +170,7 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 	nodeAgent := &Agent{
 		nodeID:                   nodeID,
 		store:                    stateStore,
+		hostPaths:                newPathResolver(),
 		instanceFacts:            instanceFactWriter{factStore: stateStore, nodeID: nodeID},
 		runtime:                  runtimeAdapter,
 		interval:                 defaultAgentReconcileInterval,
@@ -1067,7 +1069,7 @@ func (nodeAgent *Agent) startInstanceAndPublishState(ctx context.Context, instan
 	// sees running also sees when this start happened, M241 D10), the readiness
 	// reset (review B4), image, config hash (M267 3e) and incarnation (M339). Start
 	// facts a store error kept out are carried by the next running publish (3f B2).
-	observedState := nodeAgent.observeInstanceState(ctx, instanceInfo.id)
+	observedState, _ := nodeAgent.observeInstanceState(ctx, instanceInfo.id) // unanswered after a start: starting
 	startFacts := []store.Op{
 		{Type: store.OpPut, Key: types.KeyObservedInstanceStartedAt(instanceInfo.id), Value: []byte(time.Now().UTC().Format(time.RFC3339Nano))},
 		{Type: store.OpDelete, Key: types.KeyObservedInstanceProbeState(instanceInfo.id, types.ProbeReadiness)},
@@ -2183,13 +2185,13 @@ func (nodeAgent *Agent) isInstanceMarkedForSkip(ctx context.Context, instanceID 
 // observeInstanceState queries the runtime for the current state of an instance
 // it has just started or listed as running: running, or starting otherwise. An
 // exited container is never failed here; the next cycle sees it exited and
-// records the exit in place (Flow 33, M238).
-func (nodeAgent *Agent) observeInstanceState(ctx context.Context, instanceID string) types.InstanceState {
+// records the exit in place (Flow 33, M238). False when the query failed (M358).
+func (nodeAgent *Agent) observeInstanceState(ctx context.Context, instanceID string) (types.InstanceState, bool) {
 	observedStatus, statusError := nodeAgent.runtime.Status(ctx, instanceID)
 	if statusError == nil && observedStatus.Running {
-		return types.InstanceRunning
+		return types.InstanceRunning, true
 	}
-	return types.InstanceStarting
+	return types.InstanceStarting, statusError == nil || errors.Is(statusError, runtime.ErrNotFound)
 }
 
 // publishInstanceStateUnlessStopped writes state and node when they changed
@@ -2306,7 +2308,10 @@ func instanceIdentityChanges(instanceInfo placedInstanceInfo, publishedContainer
 // ports (endpoints and remote DNAT need them, same transaction, 3g R6-1), the
 // exit reason deleted (Flow 33) and any start facts a store error kept out (3f B2).
 func (nodeAgent *Agent) publishRunningInstance(ctx context.Context, instanceInfo placedInstanceInfo, runtimeIP string) {
-	observedState := nodeAgent.observeInstanceState(ctx, instanceInfo.id)
+	observedState, answered := nodeAgent.observeInstanceState(ctx, instanceInfo.id)
+	if !answered {
+		return // a serving container keeps its recorded state; the next cycle asks again
+	}
 	uncommittedStartFacts, startNotPublished := nodeAgent.uncommittedStartFacts[instanceInfo.id]
 	runningFacts := append(slices.Clone(uncommittedStartFacts),
 		store.Op{Type: store.OpDelete, Key: types.KeyObservedInstanceExitReason(instanceInfo.id)})

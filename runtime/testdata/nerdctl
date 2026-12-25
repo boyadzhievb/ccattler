@@ -3,35 +3,46 @@
 # $CCA_FAKE_NERDCTL_STATE/c/<id> so that they outlive the runtime that started them.
 # Files: name (nerdctl/name, empty without one), labels (k=v lines), mounts (host paths), running,
 # status (native process status; absent without a process), inspect.json (overrides the native inspect),
+# namespace (absent: "default", the one used without --namespace); a directory "<id>@<namespace>" is a second
+# container with the same ID. Switches: fail_namespaces, fail_ps_<namespace>, extra_namespaces (listed without
+# containers). Writes with --namespace are logged as "foreign-write".
 # broken (every inspect fails), flaky (that many native inspections fail, then none), corrupt (the specification cannot be decoded: a ps whose filter does not
 # exclude it fails, and the native inspect shows no Spec). The log records changes; "-by-name" marks a container addressed by name.
 state="$CCA_FAKE_NERDCTL_STATE"
+selected=default; flagged=""
+[ "$1" = --namespace ] && { selected="$2"; flagged=true; shift 2; }
 command="$1"; shift
 [ "$command" = container ] && { command="$1"; shift; }
 
-value() { sed -n "s/^$2=//p" "$state/c/$1/labels"; }
+case "$command" in
+stop|rm|run|exec) [ -n "$flagged" ] && echo "foreign-write $command $selected" >> "$state/log" ;;
+esac
+
+namespace_of() { cat "$1/namespace" 2>/dev/null || echo default; }
+identifier() { identified="${1##*/}"; echo "${identified%%@*}"; }
+
+value() { sed -n "s/^$2=//p" "$1/labels"; }
 
 # escaped prints a string as the inside of a JSON string.
 escaped() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' | awk 'NR>1{printf "\\n"}{printf "%s",$0}'
 }
 
-# resolve sets id and by from an ID or a name; like nerdctl it refuses a reference that matches two containers.
+# resolve sets directory, id and by from an ID or a name of the selected namespace; like nerdctl it refuses a
+# reference that matches two containers.
 resolve() {
-  id=""; by=""; matches=0
-  if [ -n "$1" ] && [ -d "$state/c/$1" ]; then id="$1"; matches=1; fi
-  for directory in "$state"/c/*; do
-    [ -d "$directory" ] || continue
-    if [ -n "$1" ] && [ "${directory##*/}" != "$1" ] && [ "$(cat "$directory/name")" = "$1" ]; then
-      id="${directory##*/}"; by="-by-name"; matches=$((matches + 1))
-    fi
+  found=""; by=""; matches=0
+  for candidate in "$state"/c/*; do
+    [ -d "$candidate" ] && [ -n "$1" ] && [ "$(namespace_of "$candidate")" = "$selected" ] || continue
+    if [ "$(identifier "$candidate")" = "$1" ]; then found="$candidate"; matches=$((matches + 1))
+    elif [ "$(cat "$candidate/name")" = "$1" ]; then found="$candidate"; by="-by-name"; matches=$((matches + 1)); fi
   done
-  [ "$matches" = 1 ] && return 0
+  [ "$matches" = 1 ] && { directory="$found"; id=$(identifier "$found"); return 0; }
   [ "$matches" = 0 ] && { echo "no such container: $1" >&2; return 1; }
-  id=""; echo "multiple IDs found with provided prefix: $1" >&2; return 1
+  echo "multiple IDs found with provided prefix: $1" >&2; return 1
 }
 
-shown() { shownName=$(cat "$state/c/$id/name"); echo "${shownName:-$id}"; }
+shown() { shownName=$(cat "$directory/name"); echo "${shownName:-$id}"; }
 
 labels_json() {
   printf '{'
@@ -39,36 +50,41 @@ labels_json() {
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     printf '%s"%s":"%s"' "$separator" "${line%%=*}" "${line#*=}"; separator=","
-  done < "$state/c/$id/labels"
-  containerName=$(cat "$state/c/$id/name")
+  done < "$directory/labels"
+  containerName=$(cat "$directory/name")
   [ -n "$containerName" ] && printf '%s"nerdctl/name":"%s"' "$separator" "$(escaped "$containerName")"
   printf '}'
 }
 
 native() {
-  if [ -f "$state/c/$id/inspect.json" ]; then cat "$state/c/$id/inspect.json"; return; fi
-  mounts=$(sed 's|.*|{"destination":"/v","type":"none","source":"&","options":["rbind"]}|' "$state/c/$id/mounts" | paste -sd, -)
+  if [ -f "$directory/inspect.json" ]; then cat "$directory/inspect.json"; return; fi
+  mounts=$(sed 's|.*|{"destination":"/v","type":"none","source":"&","options":["rbind"]}|' "$directory/mounts" | paste -sd, -)
   process=""
-  [ -f "$state/c/$id/status" ] && process=",\"Process\":{\"Status\":{\"Status\":\"$(cat "$state/c/$id/status")\"}}"
+  [ -f "$directory/status" ] && process=",\"Process\":{\"Status\":{\"Status\":\"$(cat "$directory/status")\"}}"
   printf '[{"ID":"%s","Labels":%s,"Spec":{"mounts":[%s]}%s}]\n' "$id" "$(labels_json)" "$mounts" "$process"
 }
 
 compat() {
-  running=$(cat "$state/c/$id/running")
+  running=$(cat "$directory/running")
   case "$1" in
   "{{.State.Running}}") echo "$running" ;;
   "{{.State.OOMKilled}}") echo false ;;
   "{{.State.Pid}}") echo 0 ;;
   "{{json .}}")
     status=exited; [ "$running" = true ] && status=running
-    mounts=$(sed 's/.*/{"Source":"&"}/' "$state/c/$id/mounts" | paste -sd, -)
+    mounts=$(sed 's/.*/{"Source":"&"}/' "$directory/mounts" | paste -sd, -)
     printf '{"State":{"Status":"%s"},"Config":{"Labels":%s},"Mounts":[%s]}\n' "$status" "$(labels_json)" "$mounts" ;;
-  *) echo "$running||0" ;;
+  *) echo "$running||0|$(cat "$directory/status" 2>/dev/null)" ;;
   esac
 }
 
 case "$command" in
 version) cat "$state/version" ;;
+namespace)
+  [ -f "$state/fail_namespaces" ] && { echo "namespace service unavailable" >&2; exit 1; }
+  [ -f "$state/only_namespaces" ] && { cat "$state/only_namespaces"; exit 0; }
+  { for candidate in "$state"/c/*; do [ -d "$candidate" ] && namespace_of "$candidate"; done
+    cat "$state/extra_namespaces" 2>/dev/null; } | sort -u ;;
 ps)
   format=""; filter=""; quiet=""; byID=""; byName=""
   while [ $# -gt 0 ]; do
@@ -79,9 +95,10 @@ ps)
     esac
     shift
   done
+  [ -f "$state/fail_ps_$selected" ] && { echo "cannot list $selected" >&2; exit 1; }
   for directory in "$state"/c/*; do
-    [ -d "$directory" ] || continue
-    id="${directory##*/}"
+    [ -d "$directory" ] && [ "$(namespace_of "$directory")" = "$selected" ] || continue
+    id=$(identifier "$directory")
     if [ -n "$filter" ]; then
       case "$filter" in
       *=*) grep -qxF -- "$filter" "$directory/labels" || continue ;;
@@ -94,9 +111,9 @@ ps)
     if [ -n "$quiet" ]; then echo "$id"; continue; fi
     case "$format" in
     *'json .Names'*) printf '%s\t"%s"\t"%s"\n' "$id" "$(escaped "$(cat "$directory/name")")" \
-      "$(value "$id" ccattler.instance.id)" ;;
-    *.Label*) printf '%s\t%s\t%s\n' "$(cat "$directory/name")" "$(value "$id" ccattler.instance.id)" \
-      "$(value "$id" ccattler.service.name)" ;;
+      "$(value "$directory" ccattler.instance.id)" ;;
+    *.Label*) printf '%s\t%s\t%s\n' "$(cat "$directory/name")" "$(value "$directory" ccattler.instance.id)" \
+      "$(value "$directory" ccattler.service.name)" ;;
     *.ID*) printf '%s\t%s\n' "$id" "$(cat "$directory/name")" ;;
     *) cat "$directory/name"; echo ;;
     esac
@@ -108,12 +125,12 @@ inspect)
     shift
   done
   resolve "$1" || exit 1
-  [ -f "$state/c/$id/broken" ] && { echo "$id" >> "$state/brokeninspects"; echo "1 errors: cannot read the container" >&2; exit 1; }
-  if [ "$mode" = native ] && [ -f "$state/c/$id/flaky" ]; then
-    left=$(cat "$state/c/$id/flaky")
-    [ "$left" -gt 0 ] && { echo $((left - 1)) > "$state/c/$id/flaky"; echo "1 errors: timed out" >&2; exit 1; }
+  [ -f "$directory/broken" ] && { echo "$id" >> "$state/brokeninspects"; echo "1 errors: cannot read the container" >&2; exit 1; }
+  if [ "$mode" = native ] && [ -f "$directory/flaky" ]; then
+    left=$(cat "$directory/flaky")
+    [ "$left" -gt 0 ] && { echo $((left - 1)) > "$directory/flaky"; echo "1 errors: timed out" >&2; exit 1; }
   fi
-  if [ -f "$state/c/$id/corrupt" ]; then
+  if [ -f "$directory/corrupt" ]; then
     [ "$mode" = native ] || { echo "1 errors: cannot decode the specification" >&2; exit 1; }
     printf '[{"ID":"%s","Labels":%s}]\n' "$id" "$(labels_json)"; exit 0
   fi
@@ -121,13 +138,13 @@ inspect)
 stop)
   grace="$2"
   resolve "$3" || exit 1
-  echo false > "$state/c/$id/running"
-  [ -f "$state/c/$id/status" ] && echo stopped > "$state/c/$id/status"
+  echo false > "$directory/running"
+  [ -f "$directory/status" ] && echo stopped > "$directory/status"
   echo "stop$by $(shown)" >> "$state/log"; echo "$grace" >> "$state/graces" ;;
 rm)
   [ -f "$state/refuse_rm" ] && { echo "removal refused" >&2; exit 1; }
   resolve "$2" || exit 1
-  echo "rm$by $(shown)" >> "$state/log"; rm -r "$state/c/$id" ;;
+  echo "rm$by $(shown)" >> "$state/log"; rm -r "$directory" ;;
 exec)
   while [ $# -gt 0 ]; do case "$1" in -e) shift 2 ;; *) break ;; esac; done
   resolve "$1" || exit 1
@@ -148,15 +165,16 @@ run)
   if resolve "$name" 2>/dev/null; then echo "name \"$name\" is already used" >&2; exit 1; fi
   count=$(($(cat "$state/count" 2>/dev/null || echo 0) + 1)); echo "$count" > "$state/count"
   id=$(printf '%064x' "$((count + 4096))")
-  mkdir "$state/c/$id" || exit 1
-  printf '%s' "$name" > "$state/c/$id/name"
-  printf '%s' "$labels" > "$state/c/$id/labels"
-  printf '%s' "$mounts" > "$state/c/$id/mounts"
+  directory="$state/c/$id"
+  mkdir "$directory" || exit 1
+  printf '%s' "$name" > "$directory/name"
+  printf '%s' "$labels" > "$directory/labels"
+  printf '%s' "$mounts" > "$directory/mounts"
   [ -n "$cidfile" ] && printf '%s' "$id" > "$cidfile"
   if [ -f "$state/fail_run" ]; then
-    echo false > "$state/c/$id/running"; echo "cannot start the container" >&2; exit 1
+    echo false > "$directory/running"; echo "cannot start the container" >&2; exit 1
   fi
-  echo true > "$state/c/$id/running"; echo running > "$state/c/$id/status"
+  echo true > "$directory/running"; echo running > "$directory/status"
   echo "run $name" >> "$state/log"; echo "$id" ;;
 esac
 exit 0

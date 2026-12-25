@@ -44,6 +44,9 @@ The agent SHALL decide from the mounts the container runtime reports, not from n
 has not exited mounts the volume, or the mounts cannot be read, the instance SHALL NOT start, and its reason SHALL name the volume and
 that container. It SHALL NOT start after a time limit. (M358.)
 
+Every container of the machine's containerd SHALL count, in any namespace, whatever its name, labels or runtime; a name or a label SHALL NOT make it the instance's own.
+When the agent cannot establish that it sees all of them, the volume SHALL stay closed. Containers outside this containerd are not covered.
+
 #### Scenario: The old container cannot be stopped
 - **GIVEN** instance A, no longer wanted on node N, whose stop fails, and its replacement B placed on N
 - **WHEN** the agent runs several cycles
@@ -69,6 +72,24 @@ that container. It SHALL NOT start after a time limit. (M358.)
 - **WHEN** the agent reconciles an instance with an exclusive volume and one without volumes
 - **THEN** the first waits with a reason, and the second starts
 - Test: `TestAgentWaitsForVolumeUntilOldContainerIsGone/mounts_unreadable`
+
+#### Scenario: A foreign container in any namespace
+- **GIVEN** the containerd or the nerdctl runtime, and a running container with the volume mounted, in the own or another namespace, with a copied name or copied labels
+- **WHEN** the instance is to start, restarts under the same ID, takes over, or gives the volume back
+- **THEN** no second container runs, the instance waits and names the container with its namespace, and an instance without volumes runs
+- Test: `TestForeignContainerIsNeverTheInstancesOwn`, `TestSwitchedRuntimeKeepsTheVolumeClosed`
+
+#### Scenario: The view is not complete
+- **GIVEN** a list of namespaces or of one namespace's containers that fails, or a container that cannot be read
+- **WHEN** the agent reconciles an instance with an exclusive volume and one without volumes
+- **THEN** the first waits, the second runs, and the first starts once the view is complete
+- Test: `TestIncompleteViewKeepsTheVolumeClosed`, `TestUnreadableForeignContainerIsReportedAlone`
+
+#### Scenario: The same directory under another path
+- **GIVEN** a container that mounts the volume's directory or a parent of it through a symlink or a second bind mount on the host, or a path that does not answer
+- **WHEN** an instance that declares the volume is to start
+- **THEN** it waits and its reason names the container
+- Test: `TestSameDirectoryUnderAnotherPathIsInUse`, `TestSecondBindMountIsTheSameDirectory`, `TestHangingDirectoryClosesTheVolume`
 
 #### Scenario: Two instances that both belong on the node
 - **GIVEN** instances A and B on node N whose services declare the exclusive volume V, A running
@@ -99,7 +120,13 @@ A volume SHALL NOT be released or detached while the runtime has any container w
 
 ### Requirement: A nerdctl agent acts only on its own containers
 A nerdctl agent SHALL stop, remove or enter a container only by the ID it got when it started it, or by a recovery in which the node's owner label, the
-instance label, the container ID and the name all agree. Recovery SHALL need nerdctl 2.4.0 or newer. A second process with the same owner SHALL NOT run. (M358.)
+instance label, the container ID and the name all agree. A second process with the same owner SHALL NOT run. The nerdctl runtime SHALL refuse to start with nerdctl older than 2.4.0. (M358.)
+
+#### Scenario: nerdctl is too old
+- **GIVEN** nerdctl older than 2.4.0, or one whose version cannot be read
+- **WHEN** `cca agent --runtime container` or `cca run-container` starts
+- **THEN** it ends before anything else is touched, and names the found and the needed version and what to do with existing containers before a switch to containerd
+- Test: `TestOldNerdctlIsRefusedWhenTheRuntimeIsSelected`, `TestNerdctlVersionIsChecked`
 
 #### Scenario: The agent was killed and its containers still run
 - **GIVEN** nerdctl containers of a killed agent, one no longer wanted and replaced, or one still wanted
@@ -121,6 +148,16 @@ A container that cannot be read SHALL count as having every exclusive volume of 
 - **WHEN** the agent reconciles
 - **THEN** the first waits with a reason that names the container, no volume is released, and the second starts and stops as usual
 - Test: `TestUnreadableContainerBlocksOnlyExclusiveVolumes`, `TestUnreadableContainerKeepsTheVolumeClaimed`
+
+### Requirement: A failed query changes nothing
+A question to the container runtime that fails, or an unknown process state, SHALL NOT lead to a stop, a removal, a replacement or a counted exit. The instance SHALL show
+why its state is unknown, and its former reason again once it is known. (M358.)
+
+#### Scenario: A query fails for a while
+- **GIVEN** a running instance, with and without an exclusive volume, also one whose volume record is being released, or an exited one in its back-off wait
+- **WHEN** one or several queries fail and then succeed
+- **THEN** the container is kept, its state and endpoint stay, and the exited one shows its exit reason and the rest of its wait again
+- Test: `TestFailedLookupNeverRemovesOrReplaces`, `TestFailedStatusStopsNothing`, `TestExitReasonReturnsAfterUnreadable`
 
 ### Requirement: An available volume is claimed once
 An available exclusive volume SHALL be claimed by exactly one instance, atomically. (M358.)

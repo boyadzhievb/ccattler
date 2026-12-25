@@ -39,20 +39,28 @@ func (containerRuntime *ContainerRuntime) runNerdctl(ctx context.Context, args .
 		if command.Process == nil {
 			runError = fmt.Errorf("%w: %w", errNerdctlNotRun, runError)
 		}
-		return "", fmt.Errorf("nerdctl %s: %w: %s", args[0], runError, strings.TrimSpace(errorOutput.String()))
+		verb := args[0]
+		if verb == namespaceFlag && len(args) > 2 {
+			verb = args[2] + " of namespace " + args[1]
+		}
+		return "", fmt.Errorf("nerdctl %s: %w: %s", verb, runError, strings.TrimSpace(errorOutput.String()))
 	}
 	return output.String(), nil
 }
 
 // containerExists asks the list for this one container; an inspect error alone says nothing about existence.
-func (containerRuntime *ContainerRuntime) containerExists(ctx context.Context, containerID string) (bool, error) {
+func (containerRuntime *ContainerRuntime) containerExists(ctx context.Context, namespace string,
+	containerID string) (bool, error) {
 	// Only this one is asked for: one broken container makes the list of all containers fail.
-	containers, listError := containerRuntime.listContainers(ctx, "id="+containerID)
+	containers, listError := containerRuntime.listContainers(ctx, namespace, "id="+containerID)
 	if listError != nil {
 		return false, listError
 	}
 	return slices.ContainsFunc(containers, func(listed listedNerdctlContainer) bool { return listed.id == containerID }), nil
 }
+
+// nerdctlUnknownStatus is the inspect status of a container whose process nerdctl cannot tell about.
+const nerdctlUnknownStatus = "unknown"
 
 // inspectContainer returns the inspect output of one container, or ErrNotFound when nerdctl lists none.
 func (containerRuntime *ContainerRuntime) inspectContainer(ctx context.Context, containerID string, format string) (string, error) {
@@ -62,7 +70,7 @@ func (containerRuntime *ContainerRuntime) inspectContainer(ctx context.Context, 
 	if inspectError == nil {
 		return strings.TrimSpace(output), nil
 	}
-	exists, listError := containerRuntime.containerExists(ctx, containerID)
+	exists, listError := containerRuntime.containerExists(ctx, "", containerID)
 	if listError != nil {
 		return "", errors.Join(inspectError, listError)
 	}
@@ -102,7 +110,7 @@ func (containerRuntime *ContainerRuntime) runRemovalStep(ctx context.Context, gr
 // confirmRemoval asks whether the container is gone; if not, the errors of stop and rm are reported.
 func (containerRuntime *ContainerRuntime) confirmRemoval(ctx context.Context, containerID string,
 	stopError error, removeError error) error {
-	exists, listError := containerRuntime.containerExists(ctx, containerID)
+	exists, listError := containerRuntime.containerExists(ctx, "", containerID)
 	if listError != nil {
 		return fmt.Errorf("confirm the removal of %s: %w", containerID, errors.Join(listError, stopError, removeError))
 	}
@@ -157,12 +165,14 @@ func (containerRuntime *ContainerRuntime) removeExitedContainer(ctx context.Cont
 	if containerID == "" {
 		return false, nil
 	}
-	state, inspectError := containerRuntime.inspectContainer(ctx, containerID, "{{.State.Running}}")
+	previous, inspectError := containerRuntime.containerStatus(ctx, instanceID, containerID)
 	switch {
 	case errors.Is(inspectError, ErrNotFound):
 	case inspectError != nil:
 		return false, fmt.Errorf("look up the previous container: %w", inspectError)
-	case state == "true":
+	case previous.StateUnknown:
+		return false, fmt.Errorf("look up the previous container: %s", previous.Error)
+	case previous.Running:
 		return true, nil
 	default:
 		if removeError := containerRuntime.removeContainerConfirmed(ctx, containerID, nerdctlStopTimeout); removeError != nil {
@@ -186,11 +196,11 @@ func (containerRuntime *ContainerRuntime) Status(ctx context.Context, id string)
 // containerStatus reads the state of the instance's container.
 func (containerRuntime *ContainerRuntime) containerStatus(ctx context.Context, instanceID string, containerID string) (Status, error) {
 	rawOutput, inspectError := containerRuntime.inspectContainer(ctx, containerID,
-		"{{.State.Running}}|{{.NetworkSettings.IPAddress}}|{{.State.ExitCode}}")
+		"{{.State.Running}}|{{.NetworkSettings.IPAddress}}|{{.State.ExitCode}}|{{.State.Status}}")
 	if inspectError != nil {
 		return Status{}, inspectError
 	}
-	outputParts := strings.SplitN(rawOutput, "|", 3)
+	outputParts := strings.SplitN(rawOutput, "|", 4)
 	if len(outputParts) < 2 {
 		return Status{}, fmt.Errorf("unexpected nerdctl inspect output for %s: %q", instanceID, rawOutput)
 	}
@@ -199,6 +209,10 @@ func (containerRuntime *ContainerRuntime) containerStatus(ctx context.Context, i
 		if exitCode, parseError := strconv.Atoi(outputParts[2]); parseError == nil {
 			status.ExitCode = exitCode
 		}
+	}
+	if len(outputParts) > 3 && outputParts[3] == nerdctlUnknownStatus {
+		status.StateUnknown, status.Error = true, unknownTaskStatusReason
+		return status, nil
 	}
 	if !status.Running && status.ExitCode != 0 {
 		status.Error = containerRuntime.outOfMemoryReason(ctx, containerID)

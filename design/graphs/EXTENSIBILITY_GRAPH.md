@@ -42,14 +42,14 @@ Stop :93 / StopWithGracePeriod :99 → stopInstance :106
 Status (containerd.go:143) → findInstanceContainers → readContainerTask → statusOf
 List (containerd.go:177) → containerStore.Containers → readContainerTask (a failed query stays listed, with Error)
 Start (containerd.go:354) → removeExitedContainer (:481) → Status → Stop; either fails → previousContainerStartError (not looked up / not removed)
-ContainerMounts :231 → Containers (no filter) → readContainerdMounts (Spec bind sources, label, task state)
+ContainerMounts (containerd_mounts.go) → NamespaceService().List → per namespace: Containers → readContainerdMounts (Spec bind sources, label, task state); unreadable = Unreadable entry
 
 nerdctl (runtime/container_stop.go, container_recovery.go, container_inspect.go, container_owner.go)
 Stop / StopWithGracePeriod → containerID (tracked, else recoverOwnContainers) → removeContainerConfirmed (by ID) → forgetLocked
 Status → containerID → containerStatus → inspectContainer (on failure ps -a: only an unlisted ID is ErrNotFound)
 List → recoverOwnContainers → containerStatus per tracked (bounded parallel; unanswered = StateUnknown)
 Start → ensureNoStoppedContainer → runContainer (--cidfile) → discardFailedRun on failure
-ContainerMounts → listContainers → inspectAll (inspect --mode native) → mountsOfInspection (failed = Unreadable)
+ContainerMounts → listEveryNamespace (ps; namespace ls -q; --namespace NS ps) → inspectAll (inspect --mode native) → mountsOfInspection (failed = Unreadable)
 
 process: Stop / StopWithGracePeriod → stopProcess → signalAndAwaitExit(SIGTERM, grace) → (SIGKILL, 10 s); forgets on success
 ContainerMounts (process, simulator): from the tracked specs

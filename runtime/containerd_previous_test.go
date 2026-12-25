@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	containerd "github.com/containerd/containerd/v2/client"
 )
 
 // TestContainerdMarksAStartBlockedByThePreviousContainer: a start that cannot look up or remove the instance's
@@ -41,5 +43,26 @@ func TestContainerdStopLeavesACopiedLabelAlone(t *testing.T) {
 	statuses, listError := subject.List(context.Background())
 	if listError != nil || len(statuses) != 0 || len(fake.containers) != 1 || fake.containers["debug"] == nil {
 		t.Errorf("statuses %v (%v), containers %d; want only the foreign one left and unlisted", statuses, listError, len(fake.containers))
+	}
+}
+
+// TestContainerdUnknownTaskStatusIsNotAnExit: a task whose status containerd cannot tell is listed as unknown,
+// and a start over it neither stops nor removes it (M358).
+func TestContainerdUnknownTaskStatusIsNotAnExit(t *testing.T) {
+	fake, subject := newFakeContainerd()
+	container := fake.add(stopTestInstance, contractHostPath)
+	container.task.status = containerd.Unknown
+	subject.trackedContainers[stopTestInstance] = container.name
+	status, statusError := subject.Status(context.Background(), stopTestInstance)
+	if statusError != nil || !status.StateUnknown {
+		t.Errorf("status %+v, error %v; want state unknown", status, statusError)
+	}
+	startError := subject.Start(context.Background(), testSpec(stopTestInstance))
+	var marked *StartError
+	if !errors.As(startError, &marked) || marked.PreviousContainer != PreviousContainerNotLookedUp {
+		t.Errorf("start error %v, want the previous container not looked up", startError)
+	}
+	if len(fake.containers) != 1 || container.task.status != containerd.Unknown {
+		t.Errorf("the container was acted on: %d containers, status %q", len(fake.containers), container.task.status)
 	}
 }

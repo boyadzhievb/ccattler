@@ -32,7 +32,8 @@ func TestNerdctlVersionIsChecked(t *testing.T) {
 				t.Fatalf("error %v, accepted %v", checkError, accepted)
 			}
 			if !accepted && (!strings.Contains(checkError.Error(), "2.4.0 or newer") ||
-				!strings.Contains(checkError.Error(), "--runtime containerd") || !strings.Contains(checkError.Error(), output)) {
+				!strings.Contains(checkError.Error(), "--runtime containerd") ||
+				!strings.Contains(checkError.Error(), "stop the agent and remove or resolve") || !strings.Contains(checkError.Error(), output)) {
 				t.Errorf("the message does not say what was found and what to do: %v", checkError)
 			}
 		})

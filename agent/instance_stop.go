@@ -129,13 +129,20 @@ func (nodeAgent *Agent) usesExclusiveVolume(ctx context.Context, instanceID stri
 	if mountError != nil {
 		return true
 	}
+	return slices.ContainsFunc(records, func(record *types.ExclusiveVolumeRecord) bool {
+		matched, matchError := nodeAgent.hostPaths.matchDirectory(ctx, reports, record.MountPath())
+		return matchError != nil || mayMount(matched, instanceID, record.MountPath())
+	})
+}
+
+// mayMount reports whether the instance's container has the directory mounted, or a container that may be it
+// cannot be read.
+func mayMount(reports []runtime.ContainerMounts, instanceID string, volumeDirectory string) bool {
 	return slices.ContainsFunc(reports, func(report runtime.ContainerMounts) bool {
 		if report.Unreadable {
-			return true // it may be this instance's container
+			return !report.OtherNamespace // it may be this instance's container
 		}
-		return report.InstanceID == instanceID && slices.ContainsFunc(records, func(record *types.ExclusiveVolumeRecord) bool {
-			return slices.ContainsFunc(report.HostPaths, func(mounted string) bool { return pathsOverlap(mounted, record.MountPath()) })
-		})
+		return report.InstanceID == instanceID && mountsPath(report, volumeDirectory)
 	})
 }
 

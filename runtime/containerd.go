@@ -79,6 +79,7 @@ type containerNetworkState struct {
 type ContainerdRuntime struct {
 	mutex              sync.Mutex                        // mutex guards concurrent access to state maps.
 	client             *containerd.Client                // client is the containerd gRPC client.
+	unreadableWarnings unreadableWarnings                // unreadableWarnings remembers the unreadable containers already logged.
 	trackedContainers  map[string]string                 // trackedContainers maps instance IDs to their containerd container name.
 	instanceHostPorts  map[string]map[int]int            // instanceHostPorts maps workload IDs to containerPort→hostPort mappings.
 	containerCNIStates map[string]*containerNetworkState // containerCNIStates tracks per-container CNI network state.
@@ -168,6 +169,9 @@ func (containerdRuntime *ContainerdRuntime) statusOf(instanceID string, state co
 		status.Running = state.status.Status == containerd.Running
 		status.PID = int(state.task.Pid())
 		status.ExitCode = int(state.status.ExitStatus)
+		if state.status.Status == containerd.Unknown {
+			status.StateUnknown, status.Error = true, unknownTaskStatusReason
+		}
 	}
 	containerdRuntime.mutex.Lock()
 	defer containerdRuntime.mutex.Unlock()
@@ -513,6 +517,9 @@ func (containerdRuntime *ContainerdRuntime) removeExitedContainer(ctx context.Co
 	currentStatus, statusError := containerdRuntime.Status(ctx, instanceID)
 	if statusError != nil && !errors.Is(statusError, ErrNotFound) {
 		return false, fmt.Errorf("look up the previous container: %w", statusError)
+	}
+	if currentStatus.StateUnknown {
+		return false, fmt.Errorf("look up the previous container: %s", currentStatus.Error)
 	}
 	if currentStatus.Running {
 		return true, nil

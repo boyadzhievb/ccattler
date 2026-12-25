@@ -59,11 +59,11 @@ type ContainerRuntime struct {
 	dnsSearchDomain           string                 // dnsSearchDomain is the search domain passed to containers via --dns-search (e.g. "cca.local").
 	containerCommand          string                 // containerCommand is the CLI binary to use: "nerdctl" or "lima".
 
-	ownerID          string          // ownerID labels this agent's containers; empty until claimed (M358).
-	ownerLock        *os.File        // ownerLock is the locked file that keeps the owner ID to this process.
-	unownedReported  bool            // unownedReported is set once the containers left alone were logged.
-	unreadableWarned map[string]bool // unreadableWarned holds the unreadable containers already logged.
-	removalMargin    time.Duration   // removalMargin is the time of stop and rm beyond the grace; zero is the default.
+	ownerID            string             // ownerID labels this agent's containers; empty until claimed (M358).
+	ownerLock          *os.File           // ownerLock is the locked file that keeps the owner ID to this process.
+	unownedReported    bool               // unownedReported is set once the containers left alone were logged.
+	unreadableWarnings unreadableWarnings // unreadableWarnings remembers the unreadable containers already logged.
+	removalMargin      time.Duration      // removalMargin is the time of stop and rm beyond the grace; zero is the default.
 	// OwnerLockDirectory is where the owner lock file is kept; NewContainerRuntime sets the user's own.
 	OwnerLockDirectory string
 }
@@ -307,7 +307,7 @@ func (containerRuntime *ContainerRuntime) discardFailedRun(ctx context.Context, 
 		}
 		return runError.Error()
 	}
-	listed, listError := containerRuntime.listContainers(ctx, "name="+containerName)
+	listed, listError := containerRuntime.listContainers(ctx, "", "name="+containerName)
 	if listError == nil && slices.ContainsFunc(listed, func(container listedNerdctlContainer) bool { return container.name == containerName }) {
 		return fmt.Sprintf("the name %s is taken by a container that is not this agent's: %v", containerName, runError)
 	}

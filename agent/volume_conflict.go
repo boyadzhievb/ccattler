@@ -104,14 +104,19 @@ func (nodeAgent *Agent) reconcileVolumeConflicts(ctx context.Context) {
 		nodeAgent.volumeOverlapChecked = true
 		return
 	}
-	reports, mountError := nodeAgent.readContainerMounts(ctx)
-	if mountError != nil {
-		logging.Default().Warn("cannot read the mounts, conflicts are left as they are", "agent", nodeAgent.nodeID, "error", mountError.Error())
-		return
-	}
-	allReadable := len(unreadableContainers(reports)) == 0
-	nodeAgent.volumeOverlapChecked = allReadable
+	nodeAgent.volumeOverlapChecked = true // every failure below leaves it open
 	for _, volumeName := range slices.Sorted(maps.Keys(paths)) {
+		reports, mountError := nodeAgent.readVolumeMounts(ctx, paths[volumeName])
+		if mountError != nil {
+			logging.Default().Warn("cannot read the mounts, the conflict is left as it is",
+				"agent", nodeAgent.nodeID, "volume", volumeName, "error", mountError.Error())
+			nodeAgent.volumeOverlapChecked = false
+			continue
+		}
+		allReadable := len(unreadableContainers(reports)) == 0
+		if !allReadable {
+			nodeAgent.volumeOverlapChecked = false
+		}
 		nodeAgent.reconcileVolumeConflict(ctx, volumeName, paths[volumeName], containersUsing(reports, paths[volumeName]), allReadable)
 	}
 }

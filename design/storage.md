@@ -54,7 +54,17 @@ Exclusive (ReadWriteOnce) volumes use the single `node`/`instance`/`mount_path`
 facts, and an instance waits until the volume is free or attached to its own
 node. Exclusive means one node: every instance placed on that node that
 declares the volume may mount it (M326, Flow 41). The state values are
-`available`, `attached`, `detaching` and `migrating`. `detaching` has one
+`available`, `attached`, `detaching` and `migrating`.
+
+What keeps the volume closed on its node (M358): a running container of any namespace of the machine's containerd
+that mounts the volume's directory, a child or a parent of it (`/`, `/var/lib`, as monitoring agents do), whichever
+runtime the agent uses, and a view that is not known to be complete (a namespace or container list that fails, a
+container that cannot be read). The same directory under another path counts (a symlink, a second bind mount:
+compared by device and inode; a second mount of only a directory inside the volume is not recognised); a mounted
+path that does not answer within 2 s, or fails other than "no such path", keeps the volume closed. Not seen, and not claimed to be: containers outside this containerd (another
+containerd or socket, rootless containers, podman) and processes on the host.
+
+`detaching` has one
 writer, the agent of the record's node, which writes it at the start of a
 release; the record then keeps `node` and `instance` until the container is
 gone and the provider detach succeeded, and other nodes wait. After a release

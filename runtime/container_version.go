@@ -16,7 +16,9 @@ import (
 var minimumNerdctlVersion = [3]int{2, 4, 0}
 
 // nerdctlUpgradeAdvice ends every refusal of the nerdctl runtime.
-const nerdctlUpgradeAdvice = "the nerdctl runtime needs 2.4.0 or newer; upgrade nerdctl or use --runtime containerd"
+const nerdctlUpgradeAdvice = "the nerdctl runtime needs 2.4.0 or newer; upgrade nerdctl. Before using " +
+	"--runtime containerd instead, stop the agent and remove or resolve the existing containers of the nerdctl " +
+	"runtime: they are not taken over, and one that still runs keeps its exclusive volume closed"
 
 // CheckVersion fails unless the installed nerdctl is 2.4.0 or newer. It asks `nerdctl --version`, which needs
 // no daemon; a version that cannot be read is refused.

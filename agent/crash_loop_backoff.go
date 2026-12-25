@@ -117,7 +117,23 @@ func (nodeAgent *Agent) isExitedInstanceDueForRestart(ctx context.Context, insta
 		delete(nodeAgent.crashLoopBackoffs, instanceInfo.id)
 		return true
 	}
+	nodeAgent.restoreExitReason(ctx, instanceInfo, backoffEntry)
 	return false
+}
+
+// restoreExitReason gives an exited container that could not be read for a while the reason of its exit again,
+// with the wait that is left; nothing is counted (M358).
+func (nodeAgent *Agent) restoreExitReason(ctx context.Context, instanceInfo placedInstanceInfo, backoffEntry *crashLoopBackoffEntry) {
+	if !nodeAgent.hasUnreadableContainerReason(ctx, instanceInfo.id) {
+		return
+	}
+	remaining := time.Until(backoffEntry.retryAfter).Truncate(time.Second) + time.Second // rounded up
+	nodeAgent.publishStatusReason(ctx, instanceInfo, describeCrashLoopWait(backoffEntry.lastExitReason, remaining))
+}
+
+// describeCrashLoopWait is the status reason of an exit and the wait before the restart.
+func describeCrashLoopWait(exitDescription string, wait time.Duration) string {
+	return fmt.Sprintf("%s; restarting in %s", exitDescription, wait)
 }
 
 // recordInstanceExit counts a new exit of the instance's container, publishes
@@ -179,7 +195,7 @@ func (nodeAgent *Agent) beginCrashLoopWait(ctx context.Context, instanceInfo pla
 	// last_exit outlives the restart (the status reason becomes "running"), so a
 	// rollback can still name the exit (M241, testbed 4.1 a).
 	crashLoopFacts := append([]store.Op{
-		statusReasonChange(instanceInfo.id, fmt.Sprintf("%s; restarting in %s", backoffEntry.lastExitReason, waitDelay)),
+		statusReasonChange(instanceInfo.id, describeCrashLoopWait(backoffEntry.lastExitReason, waitDelay)),
 		{Type: store.OpPut, Key: types.KeyObservedInstanceLastExit(instanceInfo.id), Value: []byte(backoffEntry.lastExitReason)},
 	}, exitFacts...)
 	nodeAgent.publishInstanceStateToStore(ctx, instanceInfo, types.InstanceCrashLoopBackoff, "", nil, crashLoopFacts...)

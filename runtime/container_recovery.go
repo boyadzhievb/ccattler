@@ -51,7 +51,7 @@ func (containerRuntime *ContainerRuntime) recoverOwnContainers(ctx context.Conte
 	if ownerID == "" {
 		return nil, nil
 	}
-	listed, listError := containerRuntime.listContainers(ctx, "label="+containerLabelOwner+"="+ownerID)
+	listed, listError := containerRuntime.listContainers(ctx, "", "label="+containerLabelOwner+"="+ownerID)
 	if listError != nil {
 		return nil, listError
 	}
@@ -109,7 +109,7 @@ func (containerRuntime *ContainerRuntime) reportUnownedContainers(ctx context.Co
 	if reported {
 		return
 	}
-	labelled, listError := containerRuntime.listContainers(ctx, "label="+containerLabelInstanceID)
+	labelled, listError := containerRuntime.listContainers(ctx, "", "label="+containerLabelInstanceID)
 	if listError != nil {
 		return // the next look-up tries again
 	}
