@@ -120,21 +120,25 @@ func (fake *fakeContainerd) Containers(ctx context.Context, expressions ...strin
 // fakeContainer is one container; methods it does not override panic.
 type fakeContainer struct {
 	containerd.Container
-	owner      *fakeContainerd // owner is the fake containerd holding it
-	name       string          // name is the container ID
-	instanceID string          // instanceID is the CCattler label
-	hostPaths  []string        // hostPaths are the bind mount sources
-	task       *fakeTask       // task is nil when the container has none
-	stopSignal string          // stopSignal is the image's stop signal
-	lingers    bool            // lingers makes a delete report success and keep the container
-	frozen     bool            // frozen makes every call that asks the shim block, as with a stopped shim
+	owner      *fakeContainerd   // owner is the fake containerd holding it
+	name       string            // name is the container ID
+	instanceID string            // instanceID is the CCattler label
+	hostPaths  []string          // hostPaths are the bind mount sources
+	labels     map[string]string // labels replaces the instance label alone when set
+	task       *fakeTask         // task is nil when the container has none
+	stopSignal string            // stopSignal is the image's stop signal
+	lingers    bool              // lingers makes a delete report success and keep the container
+	frozen     bool              // frozen makes every call that asks the shim block, as with a stopped shim
 }
 
 // ID returns the container's name.
 func (container *fakeContainer) ID() string { return container.name }
 
-// Labels returns the instance label.
+// Labels returns the container's labels, the instance label alone without them.
 func (container *fakeContainer) Labels(context.Context) (map[string]string, error) {
+	if container.labels != nil {
+		return container.labels, nil
+	}
 	return map[string]string{containerLabelInstanceID: container.instanceID}, nil
 }
 

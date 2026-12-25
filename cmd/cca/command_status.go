@@ -1700,7 +1700,10 @@ func printVolumesTableWithOptions(volumes []api.VolumeStatus, options getOutputO
 	for _, volume := range volumes {
 		truncatedInstanceIDs := make([]string, 0, len(volume.Instances))
 		for _, instanceID := range volume.Instances {
-			truncatedInstanceIDs = append(truncatedInstanceIDs, truncateValue(instanceID, instanceIDDisplayWidth))
+			if !strings.HasPrefix(instanceID, types.ForeignContainerPrefix) { // a container's name is shown whole
+				instanceID = truncateValue(instanceID, instanceIDDisplayWidth)
+			}
+			truncatedInstanceIDs = append(truncatedInstanceIDs, instanceID)
 		}
 		rows = append(rows, []string{
 			volume.Name,

@@ -3,7 +3,7 @@
 # $CCA_FAKE_NERDCTL_STATE/c/<id> so that they outlive the runtime that started them.
 # Files: name (nerdctl/name, empty without one), labels (k=v lines), mounts (host paths), running,
 # status (native process status; absent without a process), inspect.json (overrides the native inspect),
-# broken (every inspect fails), corrupt (the specification cannot be decoded: a ps whose filter does not
+# broken (every inspect fails), flaky (that many native inspections fail, then none), corrupt (the specification cannot be decoded: a ps whose filter does not
 # exclude it fails, and the native inspect shows no Spec). The log records changes; "-by-name" marks a container addressed by name.
 state="$CCA_FAKE_NERDCTL_STATE"
 command="$1"; shift
@@ -93,9 +93,10 @@ ps)
     [ -f "$directory/corrupt" ] && { echo "fatal: cannot decode the specification of $id" >&2; exit 1; }
     if [ -n "$quiet" ]; then echo "$id"; continue; fi
     case "$format" in
+    *'json .Names'*) printf '%s\t"%s"\t"%s"\n' "$id" "$(escaped "$(cat "$directory/name")")" \
+      "$(value "$id" ccattler.instance.id)" ;;
     *.Label*) printf '%s\t%s\t%s\n' "$(cat "$directory/name")" "$(value "$id" ccattler.instance.id)" \
       "$(value "$id" ccattler.service.name)" ;;
-    *'json .Names'*) printf '%s\t"%s"\n' "$id" "$(escaped "$(cat "$directory/name")")" ;;
     *.ID*) printf '%s\t%s\n' "$id" "$(cat "$directory/name")" ;;
     *) cat "$directory/name"; echo ;;
     esac
@@ -107,7 +108,11 @@ inspect)
     shift
   done
   resolve "$1" || exit 1
-  [ -f "$state/c/$id/broken" ] && { echo "1 errors: cannot read the container" >&2; exit 1; }
+  [ -f "$state/c/$id/broken" ] && { echo "$id" >> "$state/brokeninspects"; echo "1 errors: cannot read the container" >&2; exit 1; }
+  if [ "$mode" = native ] && [ -f "$state/c/$id/flaky" ]; then
+    left=$(cat "$state/c/$id/flaky")
+    [ "$left" -gt 0 ] && { echo $((left - 1)) > "$state/c/$id/flaky"; echo "1 errors: timed out" >&2; exit 1; }
+  fi
   if [ -f "$state/c/$id/corrupt" ]; then
     [ "$mode" = native ] || { echo "1 errors: cannot decode the specification" >&2; exit 1; }
     printf '[{"ID":"%s","Labels":%s}]\n' "$id" "$(labels_json)"; exit 0

@@ -78,7 +78,7 @@ const contractNerdctlScript = `#!/bin/sh
 state="$(dirname "$0")/state"
 [ -e "$(dirname "$0")/silent" ] && { echo "cannot connect" >&2; exit 1; }
 case "$1" in
-ps) for container in $(ls "$state"); do printf '%s\t"contract"\n' "$container"; done ;;
+ps) for container in $(ls "$state"); do printf '%s\t"contract"\t""\n' "$container"; done ;;
 container)
   [ -e "$state/$5" ] || { echo "no such container" >&2; exit 1; }
   process=running; [ "$(cat "$state/$5")" = running ] || process=stopped

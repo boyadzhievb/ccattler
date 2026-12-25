@@ -171,6 +171,9 @@ func validateAgentCommandConfig(parsedConfig agentCommandConfig) error {
 // registers the node, starts the appropriate runtime, and blocks until Ctrl+C.
 func executeAgentCommand(parsedConfig agentCommandConfig) {
 	configureLogger(parsedConfig.logLevel, parsedConfig.logFormat)
+	if runtime.Backend(parsedConfig.runtimeBackend) == runtime.BackendContainer {
+		requireSupportedNerdctl()
+	}
 	factStore, storeCreationError := createStateStoreFromServerConfig(
 		parsedConfig.storeBackend, parsedConfig.etcdEndpoints, parsedConfig.storeKeyPrefix,
 		parsedConfig.etcdCertPath, parsedConfig.etcdKeyPath, parsedConfig.etcdCACertPath)

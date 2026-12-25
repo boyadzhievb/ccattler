@@ -223,6 +223,21 @@ func (nodeAgent *Agent) removeBeforeRestart(ctx context.Context, instanceInfo pl
 	return false
 }
 
+// waitsForPreviousContainer leaves the instance pending when an earlier container stopped the start. A removal
+// is owed only when it failed; a failed look-up is looked up again, and records nothing (M358).
+func (nodeAgent *Agent) waitsForPreviousContainer(ctx context.Context, instanceInfo placedInstanceInfo,
+	startError *runtime.StartError) bool {
+	switch startError.PreviousContainer {
+	case runtime.PreviousContainerNotRemoved:
+		nodeAgent.waitForPreviousContainer(ctx, instanceInfo, startError.Reason)
+	case runtime.PreviousContainerNotLookedUp:
+		nodeAgent.publishRefusalReason(ctx, instanceInfo, "cannot look up the previous container: "+startError.Reason)
+	default:
+		return false
+	}
+	return true
+}
+
 // waitForPreviousContainer leaves the instance pending, without an endpoint, until the removal of its previous
 // container is confirmed; a later cycle retries it (M358).
 func (nodeAgent *Agent) waitForPreviousContainer(ctx context.Context, instanceInfo placedInstanceInfo, reason string) {

@@ -5,6 +5,10 @@ package types
 
 import "encoding/json"
 
+// ForeignContainerPrefix marks a container that is no instance's own in a list of volume users; an instance ID
+// has no slash, so the two cannot be mistaken (M358).
+const ForeignContainerPrefix = "container/"
+
 // VolumeConflict is the value of observed/node/{node}/volume_conflict/{volume} (M358 D7). While it exists no
 // further container gets the volume and nobody is its exclusive owner.
 type VolumeConflict struct {

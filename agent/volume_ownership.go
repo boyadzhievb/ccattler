@@ -67,7 +67,7 @@ func pathsOverlap(leftPath string, rightPath string) bool {
 }
 
 // containersUsing names the containers with a live process that mount the host path: who may start depends on
-// it. The instance ID, else the container's name; sorted, each once. An empty path has no user.
+// it. One entry per container, never merged: the instance it is established as, else "container/NAME". Sorted.
 func containersUsing(reports []runtime.ContainerMounts, hostPath string) []string {
 	var users []string
 	for _, report := range reports {
@@ -76,12 +76,20 @@ func containersUsing(reports []runtime.ContainerMounts, hostPath string) []strin
 		}
 		name := report.InstanceID
 		if name == "" {
-			name = report.ContainerName
+			name = types.ForeignContainerPrefix + report.ContainerName
 		}
 		users = append(users, name)
 	}
 	slices.Sort(users)
-	return slices.Compact(users)
+	return users
+}
+
+// otherUsers returns the users besides the instance's one own container.
+func otherUsers(users []string, instanceID string) []string {
+	if index := slices.Index(users, instanceID); index >= 0 {
+		return slices.Concat(users[:index], users[index+1:])
+	}
+	return users
 }
 
 // containersMounting names every container that mounts the host path, also one without a process: whether the
@@ -199,7 +207,7 @@ func (nodeAgent *Agent) volumeHolderReason(ctx context.Context, instanceInfo pla
 	if len(users) > 1 {
 		nodeAgent.recordVolumeConflict(ctx, volumeName, types.VolumeConflict{HostPath: hostPath, Instances: users})
 	}
-	others := slices.DeleteFunc(slices.Clone(users), func(user string) bool { return user == instanceInfo.id })
+	others := otherUsers(users, instanceInfo.id)
 	if len(others) > 0 {
 		return fmt.Sprintf("volume %s is in use by %s", volumeName, strings.Join(others, ", "))
 	}

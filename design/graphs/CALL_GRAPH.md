@@ -458,7 +458,12 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `stopInstanceWithGracePeriod` | `stopAndConfirm`, `cleanupUndesiredInstance`, `cleanupStoppedStaleInstance` (→ `stopGracePeriod` → `usesExclusiveVolume`; `stopReadings` = mount report and volume records) |
 | `deferredStopError`, `noteStopOutcome` | `stopAndConfirm`, `teardownStaleInstance` (deferred); `removalOutcome` (note) |
 | `ClaimContainerOwner` → `ensureContainerOwnerID` (observed/node/{node}/container_owner) → `ContainerRuntime.ClaimOwner` → `lockOwner` | `cca agent` at start (held: exit), `executeReconciliationCycle` (first; error ends the cycle) |
-| `ContainerRuntime.recoverOwnContainers` → `canRecover`, `listContainers` (owner label), `reportUnownedContainers`, `inspectAll`, `ownInstance`, `trackRecovered` (nerdctl < 2.4.0: `tooOldToRecover`) | `List`, `containerID` (untracked `Status`, `StopWithGracePeriod`, `ensureNoStoppedContainer` of `Start`) |
+| `ContainerRuntime.recoverOwnContainers` → `listContainers` (owner label), `reportUnownedContainers`, `inspectAll`, `ownInstance`, `trackRecovered`; returns the instances it could not establish | `List` (lists them as state unknown), `containerID` (untracked `Status`, `StopWithGracePeriod`, `ensureNoStoppedContainer` of `Start`) |
+| `requireSupportedNerdctl` → `ContainerRuntime.CheckVersion` → `versionAtLeast` | `executeAgentCommand` (runtime container), `executeLiveContainerCommand` |
+| `lockOwner` → `prepareLockDirectory`; `defaultOwnerLockDirectory` | `ContainerRuntime.ClaimOwner`; `NewContainerRuntime` |
+| `reportUnreadableContainer` (state unknown), `clearUnreadableContainerReason` (running) → `hasUnreadableContainerReason` | `executeReconciliationCycle` |
+| `establishedInstance` → `buildContainerName` | `findInstanceContainers` (Status, Stop), `readListedContainer` (List), `readContainerdMounts` |
+| `containersUsing` (foreign as `container/NAME`), `otherUsers` | `volumeHolderReason`, `selectSuccession`, `unconfirmedStopReason`, conflict checks |
 | `ContainerRuntime.ContainerMounts` → `listContainers` (→ `decodeContainerList`), `inspectAll` (→ `containerExists`, list by ID), `mountsOfInspection`, `warnUnreadable` | agent mount readings |
 | `decideImagePull`, `isImagePullDeferred`, `pullInstanceImage` | `ensureImageAvailable`, `isReplacementImageReady` |
 | `publishRefusalReason` | `refuseVolumeStart`, `reportVolumeWait` (waiting: running/starting → pending) |
@@ -699,7 +704,7 @@ reconcileDesiredInstance
 │
 └── startInstanceAndPublishState
     └── runtime.Start → error → handleInstanceStartError
-        ├── StartError.PreviousContainerRemains → waitForPreviousContainer (pending, unconfirmed removal)
+        ├── waitsForPreviousContainer: not removed → waitForPreviousContainer (unconfirmed removal); not looked up → publishRefusalReason
         ├── StartError.ProcessFailed → recordInstanceStartFailure (crash-loop-backoff in place, M238)
         └── otherwise → BAIL: publishes state=failed, returns
 ```

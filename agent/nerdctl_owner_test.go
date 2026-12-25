@@ -256,41 +256,8 @@ func TestCorruptContainerBlocksOnlyExclusiveVolumes(t *testing.T) {
 	}
 }
 
-// TestRecoveryNeedsNerdctl240: an older or unrecognised nerdctl takes up nothing: the own container stays, its
-// instance waits with that reason and the node's other work goes on. 2.4.0 and newer recover (M358).
-func TestRecoveryNeedsNerdctl240(t *testing.T) {
-	for version, recovers := range map[string]bool{
-		"v1.7.7": false, "v2.1.6": false, "v2.3.9": false, "v2.4.0-rc.1": false, "unknown": false,
-		"v2.4.0": true, "v2.4.5": true, "v2.10.0": true, "v3.0.0": true,
-	} {
-		t.Run(version, func(t *testing.T) {
-			node := newNerdctlNode(t)
-			node.fake.setVersion(t, version)
-			node.place(t, "web-aaaa", plainService)
-			node.cycles(t)
-			containerID := node.fake.idOf("web-web-aaaa")
-			node.newProcess(t)
-			if recovers {
-				node.unplace(t, "web-aaaa")
-				node.cycles(t)
-				if node.fake.exists(containerID) {
-					t.Errorf("the orphan was not removed: %v", node.fake.log())
-				}
-				return
-			}
-			node.place(t, "web-bbbb", plainService)
-			node.cycles(t)
-			node.assertUntouched(t, []string{containerID}, "web-web-aaaa")
-			node.assertWaiting(t, "web-aaaa", "older than 2.4.0", "web-web-aaaa")
-			if node.fake.idOf("web-web-bbbb") == "" {
-				t.Errorf("the other instance does not run: %v", node.fake.log())
-			}
-		})
-	}
-}
-
 // TestTwoClaimantsKeepTheInstanceWaiting: with two containers of this agent for one instance neither is taken
-// up, and the instance waits instead of being replaced (M358).
+// up, and nothing is started or removed for the instance (M358).
 func TestTwoClaimantsKeepTheInstanceWaiting(t *testing.T) {
 	node := newNerdctlNode(t)
 	node.place(t, "web-aaaa", plainService)
@@ -301,7 +268,14 @@ func TestTwoClaimantsKeepTheInstanceWaiting(t *testing.T) {
 	node.newProcess(t)
 	node.cycles(t)
 	node.assertUntouched(t, []string{first, second}, "web-web-aaaa", "other-web-aaaa")
-	node.assertWaiting(t, "web-aaaa", "claim instance web-aaaa")
+	if node.runs("web-web-aaaa") != 1 || node.agent.unconfirmedRemovals["web-aaaa"] {
+		t.Errorf("something was started or a removal is owed: %v", node.fake.log())
+	}
+	reason := node.cluster.value(types.KeyObservedInstanceStatusReason("web-aaaa"))
+	if !strings.HasPrefix(reason, "its container cannot be read: ") || !strings.Contains(reason, "claim instance web-aaaa") ||
+		node.state("web-aaaa") != types.InstanceRunning {
+		t.Errorf("state %q, reason %q; want the recorded state and the two claimants named", node.state("web-aaaa"), reason)
+	}
 }
 
 // TestUnremovablePreviousContainerKeepsTheInstanceWaiting: a start that cannot remove the stopped container of
@@ -333,7 +307,8 @@ type remainingContainerRuntime struct {
 // Start fails with the mark while refuse is set.
 func (remaining remainingContainerRuntime) Start(ctx context.Context, spec runtime.Spec) error {
 	if remaining.refuse.Load() {
-		return &runtime.StartError{ID: spec.ID, Reason: "remove the previous container: stuck", PreviousContainerRemains: true}
+		return &runtime.StartError{ID: spec.ID, Reason: "remove the previous container: stuck",
+			PreviousContainer: runtime.PreviousContainerNotRemoved}
 	}
 	return remaining.Runtime.Start(ctx, spec)
 }

@@ -390,9 +390,32 @@ type StartError struct {
 	Reason        string // Reason is a human-readable description of why the start failed.
 	ProcessFailed bool   // ProcessFailed is true when the runtime could not exec the workload's process (bad entrypoint, missing binary); the agent then backs off in place.
 	ProcessError  string // ProcessError is the runtime's short description of why the process could not start (runc's `exec: "…": …`), shown as the exit reason; may be empty.
-	// PreviousContainerRemains is true when the instance's earlier container could not be looked up or removed;
-	// the instance then waits for it (M358).
-	PreviousContainerRemains bool
+	// PreviousContainer says why the instance's earlier container stops the start, "" when it does not (M358).
+	PreviousContainer PreviousContainerProblem
+}
+
+// PreviousContainerProblem is why an earlier container of the instance stops a start.
+type PreviousContainerProblem string
+
+// The problems with an earlier container.
+const (
+	// PreviousContainerNotLookedUp means the runtime could not say what there is: the instance waits.
+	PreviousContainerNotLookedUp PreviousContainerProblem = "not looked up"
+
+	// PreviousContainerNotRemoved means the earlier container is there and its removal is not confirmed.
+	PreviousContainerNotRemoved PreviousContainerProblem = "not removed"
+)
+
+// errPreviousNotRemoved marks the failed removal of an earlier container.
+var errPreviousNotRemoved = errors.New("remove the previous container")
+
+// previousContainerStartError is the failed start over an earlier container: not removed, else not looked up.
+func previousContainerStartError(instanceID string, previousError error) *StartError {
+	problem := PreviousContainerNotLookedUp
+	if errors.Is(previousError, errPreviousNotRemoved) {
+		problem = PreviousContainerNotRemoved
+	}
+	return &StartError{ID: instanceID, Reason: previousError.Error(), PreviousContainer: problem}
 }
 
 // Error returns a formatted error string including the workload ID and failure reason.

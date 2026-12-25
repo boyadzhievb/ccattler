@@ -647,12 +647,14 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 		case instanceInfo.incarnation.unreadable:
 			// Nothing is stopped, started or published without it (M339).
 		case runtimeStatus.StateUnknown:
-			// The container exists: nothing is started or said about it until its state can be read (M358).
+			// The container may exist: nothing is started, stopped or recorded until its state can be read (M358).
+			nodeAgent.reportUnreadableContainer(ctx, instanceInfo, runtimeStatus.Error)
 		case nodeAgent.unconfirmedRemovals[instanceInfo.id] && !runtimeStatus.Running:
 			nodeAgent.removeBeforeRestart(ctx, instanceInfo)
 		case !exists || !runtimeStatus.Running:
 			nodeAgent.reconcileInstanceWithoutRunningContainer(ctx, instanceInfo, runtimeStatus, exists)
 		default:
+			nodeAgent.clearUnreadableContainerReason(ctx, instanceInfo)
 			nodeAgent.reconcileRunningInstance(ctx, instanceInfo, runtimeStatus, cycleVolumeView)
 		}
 	}
@@ -1095,10 +1097,13 @@ func (nodeAgent *Agent) handleInstanceStartError(ctx context.Context, instanceIn
 	if nodeAgent.secretAPIServer != nil {
 		nodeAgent.secretAPIServer.RevokeInstanceToken(instanceInfo.id)
 	}
+	var runtimeStartError *runtime.StartError
+	if errors.As(startError, &runtimeStartError) && nodeAgent.waitsForPreviousContainer(ctx, instanceInfo, runtimeStartError) {
+		return false // nothing was started: no start is recorded
+	}
 	// The failed start belongs to this incarnation: it is not replaced again.
 	startFacts := append(nodeAgent.recordStartedIncarnation(instanceInfo), instanceImageChange(instanceInfo.id, image))
-	var runtimeStartError *runtime.StartError
-	if errors.As(startError, &runtimeStartError) && runtimeStartError.ProcessFailed {
+	if runtimeStartError != nil && runtimeStartError.ProcessFailed {
 		// The stored hash is what a config change during the wait is compared with.
 		nodeAgent.instanceFacts.writeGuarded(ctx, instanceInfo,
 			append(startFacts, instanceConfigHashChange(instanceInfo.id, configHashBeforeBuild))...)
@@ -1108,10 +1113,6 @@ func (nodeAgent *Agent) handleInstanceStartError(ctx context.Context, instanceIn
 		}
 		nodeAgent.recordInstanceStartFailure(ctx, instanceInfo, processError)
 		return true
-	}
-	if runtimeStartError != nil && runtimeStartError.PreviousContainerRemains {
-		nodeAgent.waitForPreviousContainer(ctx, instanceInfo, runtimeStartError.Reason)
-		return false
 	}
 	nodeAgent.publishInstanceStateToStore(ctx, instanceInfo, types.InstanceFailed, "", nil,
 		append(startFacts, statusReasonChange(instanceInfo.id, "start failed: "+startError.Error()))...)
@@ -1526,7 +1527,7 @@ func (nodeAgent *Agent) lookupServiceImageFromStore(ctx context.Context, service
 }
 
 // lookupServicePullPolicyFromStore retrieves the image pull policy for the given
-// service. Returns empty string (meaning pullIfNotPresent) when no policy is set.
+// service. Returns empty string (cache first) when no policy is set.
 func (nodeAgent *Agent) lookupServicePullPolicyFromStore(ctx context.Context, service string) imagePullPolicy {
 	factEntry, err := nodeAgent.store.Get(ctx, types.KeyDesiredServicePullPolicy(service))
 	if err != nil {
@@ -1535,14 +1536,13 @@ func (nodeAgent *Agent) lookupServicePullPolicyFromStore(ctx context.Context, se
 	return imagePullPolicy(factEntry.Value)
 }
 
-// imagePullPolicy is a service's pull_policy; empty means pullIfNotPresent.
+// imagePullPolicy is a service's pull_policy; empty and "if_not_present" pull an image that is not cached.
 type imagePullPolicy string
 
 // The pull policies.
 const (
-	pullAlways       imagePullPolicy = "always"         // pullAlways pulls also a cached image.
-	pullNever        imagePullPolicy = "never"          // pullNever never pulls.
-	pullIfNotPresent imagePullPolicy = "if_not_present" // pullIfNotPresent pulls an image that is not cached.
+	pullAlways imagePullPolicy = "always" // pullAlways pulls also a cached image.
+	pullNever  imagePullPolicy = "never"  // pullNever never pulls.
 )
 
 // imagePullDecision is what the policy and the cache say about a pull.

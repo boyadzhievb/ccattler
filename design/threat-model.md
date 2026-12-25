@@ -213,9 +213,12 @@ the etcd members only, and firewalling is the operator's job.
 share a machine.
 
 **Mitigations:** the agent stops, removes and enters only container IDs from its own `nerdctl run` or from a recovery that
-requires the node's random owner label, the instance ID and the matching name to agree; recovery needs nerdctl 2.4.0,
-whose images cannot set the name label. A lock file keeps a second process with the same owner ID from running. Mounts are
-read from the container's specification, not from labels. The owner ID is not a secret against root on the host.
+requires the node's random owner label, the instance ID and the matching name to agree; the runtime is refused below
+nerdctl 2.4.0, whose images cannot set the name label. A lock file in a directory only the user can write, not chosen by
+the environment, keeps a second process with the same owner ID from running. Mounts are read from the container's
+specification. A name or a copied label makes no container an instance's own: on containerd it needs the ID that belongs
+to its instance and service labels, so a container made by hand with exactly that ID and both labels is not told apart
+(an owner check for containerd is a separate milestone). The owner ID is not a secret against root on the host.
 
 ### T11: Enrollment Identity Spoofing (CRITICAL)
 

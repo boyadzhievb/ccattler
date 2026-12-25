@@ -19,7 +19,7 @@ CCattler has four ways to run workloads — understanding this upfront avoids co
 
 - **Linux or macOS** (amd64 or arm64)
 - **Go 1.22+** (if building from source) or `curl` (if downloading binary)
-- **Container runtime** (for `cca run-container`): Docker Desktop (macOS/Linux), nerdctl+containerd (Linux), or Lima (macOS: `brew install lima`)
+- **Container runtime** (for `cca run-container`): Docker Desktop (macOS/Linux), nerdctl+containerd (Linux), or Lima (macOS: `brew install lima`); nerdctl must be 2.4.0 or newer
 - **`sudo`, `curl` and `tar`**: a fresh install may lack them. See [Prepare a fresh host](/installation#prepare-a-fresh-host).
 
 ## Install

@@ -232,7 +232,7 @@ type listedContainer struct {
 // readListedContainer reads one container's instance label and process state.
 func readListedContainer(namespacedCtx context.Context, container containerd.Container) listedContainer {
 	labels, labelError := container.Labels(namespacedCtx)
-	listed := listedContainer{instanceID: labels[containerLabelInstanceID], labelError: labelError}
+	listed := listedContainer{instanceID: establishedInstance(container.ID(), labels), labelError: labelError}
 	if labelError == nil && listed.instanceID != "" {
 		listed.state, listed.stateError = readContainerTask(namespacedCtx, container)
 	}
@@ -391,7 +391,7 @@ func (containerdRuntime *ContainerdRuntime) Start(ctx context.Context, spec Spec
 		containerdRuntime.mutex.Unlock()
 		running, removeError := containerdRuntime.removeExitedContainer(ctx, spec.ID)
 		if removeError != nil {
-			return &StartError{ID: spec.ID, Reason: removeError.Error(), PreviousContainerRemains: true}
+			return previousContainerStartError(spec.ID, removeError)
 		}
 		if running {
 			return nil
@@ -407,7 +407,7 @@ func (containerdRuntime *ContainerdRuntime) Start(ctx context.Context, spec Spec
 		return &StartError{ID: spec.ID, Reason: fmt.Sprintf("image not found: %s", spec.Image)}
 	}
 
-	containerName := containerdRuntime.buildContainerName(spec.ServiceName, spec.ID)
+	containerName := buildContainerName(spec.ServiceName, spec.ID)
 	logFilePath := instanceRunLogPath(ContainerdLogBaseDir, spec.ID)
 
 	if mkdirError := os.MkdirAll(filepath.Dir(logFilePath), 0750); mkdirError != nil {
@@ -518,7 +518,7 @@ func (containerdRuntime *ContainerdRuntime) removeExitedContainer(ctx context.Co
 		return true, nil
 	}
 	if stopError := containerdRuntime.Stop(ctx, instanceID); stopError != nil {
-		return false, fmt.Errorf("remove the previous container: %w", stopError)
+		return false, fmt.Errorf("%w: %w", errPreviousNotRemoved, stopError)
 	}
 	return false, nil
 }
@@ -861,14 +861,6 @@ func extractContainerEnvVars(ctx context.Context, container containerd.Container
 	result := make([]string, len(containerSpec.Process.Env))
 	copy(result, containerSpec.Process.Env)
 	return result
-}
-
-// buildContainerName generates the containerd container name from service and instance ID.
-func (containerdRuntime *ContainerdRuntime) buildContainerName(serviceName string, instanceID string) string {
-	if serviceName != "" {
-		return serviceName + "-" + instanceID
-	}
-	return "cca-" + instanceID
 }
 
 // cleanupCNIState tears down the CNI network and deletes the network namespace

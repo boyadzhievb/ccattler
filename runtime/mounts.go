@@ -6,10 +6,10 @@ package runtime
 import "sort"
 
 // ContainerMounts is one container of a runtime with the host paths it has mounted (M358 D1). Every
-// container counts, also one the agent knows nothing about.
+// container counts, also one the agent knows nothing about. A name or a copied label establishes nothing.
 type ContainerMounts struct {
 	ContainerName string   // ContainerName is the runtime's name of the container.
-	InstanceID    string   // InstanceID is the CCattler instance, empty when the container does not say.
+	InstanceID    string   // InstanceID is set only when the runtime established the container as that instance's main one.
 	ProcessGone   bool     // ProcessGone is true when the runtime confirms the process has exited or there is none.
 	HostPaths     []string // HostPaths lists the mounted host paths, sorted.
 	Unreadable    bool     // Unreadable is true when the container cannot be read: it may mount any path.

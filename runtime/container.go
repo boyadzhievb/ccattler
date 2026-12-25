@@ -59,12 +59,13 @@ type ContainerRuntime struct {
 	dnsSearchDomain           string                 // dnsSearchDomain is the search domain passed to containers via --dns-search (e.g. "cca.local").
 	containerCommand          string                 // containerCommand is the CLI binary to use: "nerdctl" or "lima".
 
-	ownerID           string          // ownerID labels this agent's containers; empty until claimed (M358).
-	ownerLock         *os.File        // ownerLock is the locked file that keeps the owner ID to this process.
-	recoverySupported *bool           // recoverySupported is whether nerdctl allows recovery; nil until asked.
-	unownedReported   bool            // unownedReported is set once the containers left alone were logged.
-	unreadableWarned  map[string]bool // unreadableWarned holds the unreadable containers already logged.
-	removalMargin     time.Duration   // removalMargin is the time of stop and rm beyond the grace; zero is the default.
+	ownerID          string          // ownerID labels this agent's containers; empty until claimed (M358).
+	ownerLock        *os.File        // ownerLock is the locked file that keeps the owner ID to this process.
+	unownedReported  bool            // unownedReported is set once the containers left alone were logged.
+	unreadableWarned map[string]bool // unreadableWarned holds the unreadable containers already logged.
+	removalMargin    time.Duration   // removalMargin is the time of stop and rm beyond the grace; zero is the default.
+	// OwnerLockDirectory is where the owner lock file is kept; NewContainerRuntime sets the user's own.
+	OwnerLockDirectory string
 }
 
 // detectContainerCommand returns the first available container CLI. Checks
@@ -110,6 +111,7 @@ func NewContainerRuntime() *ContainerRuntime {
 		instanceHostPorts:         make(map[string]map[int]int),
 		configFileTempDirectories: make(map[string]string),
 		containerCommand:          detectContainerCommand(),
+		OwnerLockDirectory:        defaultOwnerLockDirectory(),
 	}
 }
 
@@ -204,7 +206,7 @@ func (containerRuntime *ContainerRuntime) materializeConfigFilesToTempDirectory(
 func (containerRuntime *ContainerRuntime) Start(ctx context.Context, spec Spec) error {
 	running, previousError := containerRuntime.ensureNoStoppedContainer(ctx, spec.ID)
 	if previousError != nil {
-		return &StartError{ID: spec.ID, Reason: previousError.Error(), PreviousContainerRemains: true}
+		return previousContainerStartError(spec.ID, previousError)
 	}
 	if running {
 		return nil
@@ -862,9 +864,8 @@ func (containerRuntime *ContainerRuntime) IsImageCached(ctx context.Context, ima
 	return inspectCommand.Run() == nil
 }
 
-// buildContainerName generates a deterministic nerdctl container name
-// from a service name and instance ID, following the Kubernetes pattern of
-// {resource}-{hash}. For example, "web-a8f31bc2" instead of "cca-a8f31bc2".
+// buildContainerName is the name a runtime gives an instance's container, containerd's ID of it: service and
+// instance, "cca-" and the instance without a service. It has never changed between versions.
 func buildContainerName(serviceName string, instanceID string) string {
 	if serviceName != "" {
 		return serviceName + "-" + instanceID

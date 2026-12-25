@@ -145,6 +145,9 @@ func executeLiveContainerCommand(parsedRunConfig runCommandConfig) {
 		fmt.Fprintln(os.Stderr, "alternatively, use 'cca run <file>' to run as OS processes instead")
 		os.Exit(1)
 	}
+	if runtime.Backend(parsedRunConfig.runtimeBackend) != runtime.BackendContainerd {
+		requireSupportedNerdctl()
+	}
 
 	fileData, err := os.ReadFile(parsedRunConfig.configFilePath)
 	if err != nil {

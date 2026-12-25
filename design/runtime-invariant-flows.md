@@ -2352,17 +2352,34 @@ Stop of a container with an exclusive volume (D3, D5):
     the volume mounted, so it blocks release and detach until it is gone
 
 Containers of the nerdctl runtime (M358):
+  version: nerdctl 2.4.0 or newer, asked (`nerdctl --version`) when the runtime is selected (`cca agent`,
+    `cca run-container`), before anything else; older or unreadable: exit 1 naming the found and needed version
   owner ID: observed/node/N/container_owner, created once; label on every container; a lock file held for the process
     keeps a second process with the same ID out (cca agent exits). Unreadable or malformed: no cycle, retried
+  lock directory: /run/ccattler for root, else .ccattler/locks in the password database's home of the user (never from
+    the environment); a symlink, another user's or a directory writable by others is refused
   the runtime acts only on container IDs from its own `nerdctl run` (stdout or --cidfile) or from recovery, never a name
-  recovery (List, Start, untracked look-up; nerdctl 2.4.0 or newer): owner label, instance ID, ID and the name built from
-    service and instance must all agree; two claimants: neither. Anything else is never adopted, stopped or removed
-    (logged as not this agent's, no removal command). Older nerdctl: the same look-up takes up nothing, and each own
-    container is a problem of its instance (Status, Stop and Start fail; other instances go on)
-  a start blocked by the previous container (not removed, not looked up, two claimants, old nerdctl; containerd too):
-    StartError.PreviousContainerRemains → pending without endpoint, unconfirmed removal, retried. A name taken by a
-    container that is not ours: failed
-  container list: ID and JSON name per line (a name with a line break stays on its line); an unreadable line fails it
+  recovery (List, Start, untracked look-up): owner label, instance ID, ID and the name built from service and instance
+    must all agree; two claimants: neither. Anything else is never adopted, stopped or removed (logged as not this
+    agent's, no removal command)
+  an own-labelled container that cannot be inspected, or several claimants: List reports the instance (its label in the
+    list, used for nothing else) as state unknown (also containerd with an unreadable task): the status reason says
+    "its container cannot be read: <cause>", written once, state and endpoint kept (no state yet: pending), back to
+    "running" once it is read and runs; nothing is started, set up, stopped, recorded or replaced for it,
+    and it goes on by itself once the container is readable
+  a start over an earlier container (both runtimes), StartError.PreviousContainer:
+    not looked up → pending with the reason, no removal owed, no start recorded
+    not removed → pending without endpoint, unconfirmed removal, retried, no start recorded
+    A name taken by a container that is not ours: failed
+  container list: ID, JSON name and JSON instance label per line (a line break stays escaped); an unreadable line
+    fails it
+
+Whose container is it (both runtimes, M358): the mount report names an instance only for a container the runtime
+  established as its main container. nerdctl: the full ID of its own start or verified recovery. containerd: instance
+  label, service label and the containerd ID that belongs to both (`{service}-{instance}`, `cca-{instance}` without a
+  service; unique in the namespace); Status, List and Stop see only such a container. Every other container is a
+  foreign user, `container/NAME`, also with a copied label or an equal name; users are counted per container.
+  Process and simulator runtimes: own by construction.
   mount report: all containers by ID, mounts from the specification (inspect --mode native); one that cannot be inspected
     may mount every path: blocks start, hand-over, release and detach of exclusive volumes, is no user in a conflict
     and ends none. List reports a tracked one as state unknown. A container with an undecodable specification fails every

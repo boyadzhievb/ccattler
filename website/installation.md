@@ -9,7 +9,7 @@ CCattler can be installed as a single binary, built from source, or deployed acr
 | **OS** | Linux (Ubuntu 22.04+, Debian 12+, RHEL/AlmaLinux/Rocky 9 and 10) or macOS (Apple Silicon and Intel) |
 | **Architecture** | amd64 or arm64 |
 | **Go** | 1.22+ (only if building from source) |
-| **Container runtime** | Docker, nerdctl, or Lima — required for `cca run-container`. Optional for simulation and process modes. |
+| **Container runtime** | Docker, nerdctl (2.4.0 or newer), or Lima — required for `cca run-container`. Optional for simulation and process modes. |
 | **etcd** | Required for multi-node clusters (installed by Ansible) |
 
 ### Prepare a fresh host
@@ -586,11 +586,11 @@ in `~/.bashrc`.
 ends the host's containers, and an agent without a backend does not start them again: they show as `pending` with
 the storage reason.
 
-**Hosts with the nerdctl runtime.** After a restart or a crash, an agent takes up only containers that it created
-itself, and only with nerdctl 2.4.0 or newer. Containers created by an earlier version of CCattler are left alone and
-named in the agent's log. Stop the agent before upgrading, so that it removes its containers. Before you remove one
-that stays, make sure that no other agent on the host uses it; then `sudo nerdctl rm -f NAME`. With an older nerdctl
-the instance of such a container stays `pending` until you remove the container or upgrade nerdctl.
+**Hosts with the nerdctl runtime** need nerdctl 2.4.0 or newer: `cca agent --runtime container` and
+`cca run-container` refuse to start with an older one; upgrade nerdctl or use `--runtime containerd`. After a restart or
+a crash, an agent takes up only containers that it created itself. Containers created by an earlier version of CCattler
+are left alone and named in the agent's log. Stop the agent before upgrading, so that it removes its containers. Before
+you remove one that stays, make sure that no other agent on the host uses it; then `sudo nerdctl rm -f NAME`.
 
 Then install the new binary on every host and restart the services, the control plane first:
 

@@ -32,7 +32,7 @@ reading source.
 ```
 containerd (runtime/containerd_stop.go)
 Stop :93 / StopWithGracePeriod :99 → stopInstance :106
-├── findInstanceContainers                    one label-filtered list; a failed list is an error
+├── findInstanceContainers                    one label-filtered list, kept: establishedInstance; a failed list or labels is an error
 ├── removeContainer :133                      container.Task (only "not found" = no task)
 │   ├── endTask → Wait → [grace > 0: imageStopSignal → signalAndAwaitExit] → signalAndAwaitExit(SIGKILL, 10 s)
 │   ├── task.Delete
@@ -41,7 +41,7 @@ Stop :93 / StopWithGracePeriod :99 → stopInstance :106
 └── cleanupCNIState + removeContainerResources   only after confirmation
 Status (containerd.go:143) → findInstanceContainers → readContainerTask → statusOf
 List (containerd.go:177) → containerStore.Containers → readContainerTask (a failed query stays listed, with Error)
-Start (containerd.go:354) → removeExitedContainer (:481) → Status → Stop; either fails → StartError (PreviousContainerRemains)
+Start (containerd.go:354) → removeExitedContainer (:481) → Status → Stop; either fails → previousContainerStartError (not looked up / not removed)
 ContainerMounts :231 → Containers (no filter) → readContainerdMounts (Spec bind sources, label, task state)
 
 nerdctl (runtime/container_stop.go, container_recovery.go, container_inspect.go, container_owner.go)

@@ -32,8 +32,18 @@ type containerdContainerStore interface {
 	Containers(ctx context.Context, filters ...string) ([]containerd.Container, error)
 }
 
-// findInstanceContainers returns the containers labelled with the instance ID, filtered by containerd in one
-// call. No error and no container means the runtime confirms that there is none.
+// establishedInstance returns the instance whose main container this is, "" for any other: the instance label
+// is well-formed and the ID, unique in the namespace, is the one Start gives that instance and service (M358).
+func establishedInstance(containerID string, labels map[string]string) string {
+	instanceID := labels[containerLabelInstanceID]
+	if !InstanceIDPattern.MatchString(instanceID) || containerID != buildContainerName(labels[containerLabelServiceName], instanceID) {
+		return ""
+	}
+	return instanceID
+}
+
+// findInstanceContainers returns the instance's own containers among those labelled with its ID: a copied
+// label makes none its own. No error and no container means the runtime confirms that there is none.
 func (containerdRuntime *ContainerdRuntime) findInstanceContainers(namespacedCtx context.Context,
 	instanceID string) ([]containerd.Container, error) {
 	containers, listError := containerdRuntime.listContainers(namespacedCtx,
@@ -41,7 +51,21 @@ func (containerdRuntime *ContainerdRuntime) findInstanceContainers(namespacedCtx
 	if listError != nil {
 		return nil, fmt.Errorf("lookup containers of %s: %w", instanceID, listError)
 	}
-	return containers, nil
+	var own []containerd.Container
+	for _, container := range containers {
+		labels, labelError := askContainerd(namespacedCtx, containerdRuntime.callTimeout,
+			func(callContext context.Context) (map[string]string, error) { return container.Labels(callContext) })
+		if errdefs.IsNotFound(labelError) {
+			continue // removed since the list
+		}
+		if labelError != nil {
+			return nil, fmt.Errorf("lookup containers of %s: labels of %s: %w", instanceID, container.ID(), labelError)
+		}
+		if establishedInstance(container.ID(), labels) == instanceID {
+			own = append(own, container)
+		}
+	}
+	return own, nil
 }
 
 // listContainers lists containers within the call limit.
@@ -305,7 +329,7 @@ func (containerdRuntime *ContainerdRuntime) ContainerMounts(ctx context.Context)
 	return reports, nil
 }
 
-// readContainerdMounts reads one container's bind mount sources, instance label and process state. The first
+// readContainerdMounts reads one container's bind mount sources, identity and process state. The first
 // two come from containerd's metadata; a process state that cannot be read counts as alive.
 func readContainerdMounts(namespacedCtx context.Context, container containerd.Container) (ContainerMounts, error) {
 	containerSpec, specError := container.Spec(namespacedCtx)
@@ -324,7 +348,7 @@ func readContainerdMounts(namespacedCtx context.Context, container containerd.Co
 		logging.Default().Warn("cannot read the task state, the container's mounts count as in use",
 			"container", container.ID(), "error", stateError.Error())
 	}
-	report := ContainerMounts{ContainerName: container.ID(), InstanceID: labels[containerLabelInstanceID],
+	report := ContainerMounts{ContainerName: container.ID(), InstanceID: establishedInstance(container.ID(), labels),
 		ProcessGone: stateError == nil && state.processGone()}
 	for _, mount := range containerSpec.Mounts {
 		if mount.Type == "bind" || slices.Contains(mount.Options, "rbind") || slices.Contains(mount.Options, "bind") {

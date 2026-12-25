@@ -31,6 +31,8 @@ var errContainerList = errors.New("cannot list the containers")
 type listedNerdctlContainer struct {
 	id   string // id is the full container ID.
 	name string // name is nerdctl's name of the container, empty without one.
+	// instanceID is the container's instance label. It only marks a state as unknown, it never leads to an action.
+	instanceID string
 }
 
 // displayName is the name, or the ID of a nameless container.
@@ -66,7 +68,7 @@ type nativeMount struct {
 func (containerRuntime *ContainerRuntime) listContainers(ctx context.Context, filter string) ([]listedNerdctlContainer, error) {
 	listContext, cancelList := context.WithTimeout(ctx, nerdctlCommandTimeout)
 	defer cancelList()
-	args := []string{"ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{json .Names}}"}
+	args := []string{"ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{json .Names}}\t{{json (.Label \"" + containerLabelInstanceID + "\")}}"}
 	if filter != "" {
 		args = append(args, "--filter", filter)
 	}
@@ -81,20 +83,23 @@ func (containerRuntime *ContainerRuntime) listContainers(ctx context.Context, fi
 	return containers, nil
 }
 
-// decodeContainerList reads the list's lines of an ID and a JSON name. The name is escaped, so that one with a
-// line break, which an image can set, stays on its line. A line that cannot be read fails the whole list.
+// decodeContainerList reads the list's lines of an ID, a JSON name and a JSON instance label. Both are
+// escaped, so that one with a line break, which an image can set, stays on its line. A line that cannot be read
+// fails the whole list.
 func decodeContainerList(output string) ([]listedNerdctlContainer, error) {
 	var containers []listedNerdctlContainer
 	for _, line := range strings.Split(output, "\n") {
 		if line = strings.TrimRight(line, "\r"); line == "" {
 			continue
 		}
-		containerID, encodedName, _ := strings.Cut(line, "\t")
-		var name string
-		if decodeError := json.Unmarshal([]byte(encodedName), &name); containerID == "" || decodeError != nil {
+		columns := strings.Split(line, "\t")
+		var container listedNerdctlContainer
+		if len(columns) != 3 || columns[0] == "" || json.Unmarshal([]byte(columns[1]), &container.name) != nil ||
+			json.Unmarshal([]byte(columns[2]), &container.instanceID) != nil {
 			return nil, fmt.Errorf("unreadable list line %q", line)
 		}
-		containers = append(containers, listedNerdctlContainer{id: containerID, name: name})
+		container.id = columns[0]
+		containers = append(containers, container)
 	}
 	return containers, nil
 }

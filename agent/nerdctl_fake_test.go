@@ -20,6 +20,7 @@ import (
 // fakeNerdctl is the state of runtime/testdata/nerdctl, installed first on the test's PATH. Its containers are
 // directories, so they outlive the runtime that started them, as real ones outlive a killed agent.
 type fakeNerdctl struct {
+	locks string // locks is the directory of the runtimes' owner lock files.
 	state string // state holds the containers, the version and the logs.
 	added int    // added counts the containers put there by the test, for their IDs.
 }
@@ -38,7 +39,7 @@ type fakeContainer struct {
 // installFakeNerdctl puts a fake nerdctl 2.4.5 without containers on the PATH; lock files go to a test directory.
 func installFakeNerdctl(t *testing.T) *fakeNerdctl {
 	t.Helper()
-	fake := &fakeNerdctl{state: t.TempDir()}
+	fake := &fakeNerdctl{state: t.TempDir(), locks: filepath.Join(t.TempDir(), "locks")}
 	script, readError := os.ReadFile(filepath.Join("..", "runtime", "testdata", "nerdctl"))
 	fake.must(t, readError)
 	binaries := t.TempDir()
@@ -47,7 +48,6 @@ func installFakeNerdctl(t *testing.T) *fakeNerdctl {
 	fake.setVersion(t, "v2.4.5")
 	t.Setenv("PATH", binaries+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CCA_FAKE_NERDCTL_STATE", fake.state)
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	return fake
 }
 
@@ -197,6 +197,7 @@ func (node *nerdctlNode) secondProcess(t *testing.T) (*runtime.ContainerRuntime,
 	t.Helper()
 	provider := node.cluster.restartAgent(t, volumeGateNodeID).nodeAgent.storageProvider
 	containerRuntime := runtime.NewContainerRuntime()
+	containerRuntime.OwnerLockDirectory = node.fake.locks
 	nodeAgent := New(volumeGateNodeID, node.cluster.store, containerRuntime)
 	nodeAgent.stopRetryBaseDelay = 0
 	nodeAgent.SetStorageProvider(provider)

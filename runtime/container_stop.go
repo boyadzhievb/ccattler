@@ -166,7 +166,7 @@ func (containerRuntime *ContainerRuntime) removeExitedContainer(ctx context.Cont
 		return true, nil
 	default:
 		if removeError := containerRuntime.removeContainerConfirmed(ctx, containerID, nerdctlStopTimeout); removeError != nil {
-			return false, fmt.Errorf("remove the previous container: %w", removeError)
+			return false, fmt.Errorf("%w: %w", errPreviousNotRemoved, removeError)
 		}
 	}
 	containerRuntime.forgetLocked(instanceID)
@@ -218,7 +218,8 @@ func (containerRuntime *ContainerRuntime) outOfMemoryReason(ctx context.Context,
 // List returns the status of every tracked and recovered container. One that no longer exists is not running,
 // one that cannot be inspected has an unknown state; a failed list of the containers fails.
 func (containerRuntime *ContainerRuntime) List(ctx context.Context) ([]Status, error) {
-	if _, recoveryError := containerRuntime.recoverOwnContainers(ctx); recoveryError != nil {
+	problems, recoveryError := containerRuntime.recoverOwnContainers(ctx)
+	if recoveryError != nil {
 		return nil, fmt.Errorf("list containers: %w", recoveryError)
 	}
 	containerRuntime.mutex.Lock()
@@ -240,6 +241,12 @@ func (containerRuntime *ContainerRuntime) List(ctx context.Context) ([]Status, e
 			result[index] = Status{ID: instanceIDs[index]}
 		default:
 			result[index] = Status{ID: instanceIDs[index], StateUnknown: true, Error: failure.Error()}
+		}
+	}
+	// An instance whose container may be there but is not established is listed, so that nothing acts for it.
+	for _, instanceID := range slices.Sorted(maps.Keys(problems)) {
+		if containerIDs[instanceID] == "" {
+			result = append(result, Status{ID: instanceID, StateUnknown: true, Error: problems[instanceID].Error()})
 		}
 	}
 	return result, nil
