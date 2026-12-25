@@ -245,5 +245,18 @@ to 4, the main session groups 0 and 5.
   R3-4 Low (nerdctl, agents without root): the lock directory depends on XDG_RUNTIME_DIR, so two processes of one owner can miss each other.
   Patterns: constant pullIfNotPresent unused (must go, no dead code); optional: grace period of volume-less stops beside an unreadable container, repeated policy in planAgentStop, a second fake script.
   Outside this change, code-read only: with containerd two CCattler processes on one machine share a namespace without an owner check (e.g. `cca run-container --runtime containerd` beside an agent).
+  R3-1 to R3-4 and the unused constant fixed in 12eb28b8 (2026-12-25), checked on cca-iso with that code (cca sha256 2986aefa): containerd, stateful pgs-0, foreign container in namespace `ccattler` named like the instance, with one or both labels
+  copied, with the labels of another service and the fitting ID: never two running containers on the volume (the last one counted as own and was stopped: M362). nerdctl 2.4.5: the same and a container with the full name; the instance waits,
+  an unrelated one starts. Look-ups failing for 10 s after a killed agent: both containers kept, reason shown and cleared, an unwanted one stopped only once readable. containerd frozen for 15 s: nothing replaced. nerdctl 1.7.7 and 2.1.6 refused by
+  `cca agent` and `cca run-container`. A second process of the same user is refused in another environment (root and a normal user); root is not blocked by the user's lock.
+  Tests: full suite, lint, vet, -race on agent and runtime pass. In the developer's parallel run three integration tests failed, all pass alone, cause not diagnosed: TestInstancesGetUniqueIPsFromNodeSubnet, TestNodeFailureUpdatesNetworking (new names),
+  TestDistributedSpreadAcrossNodes (recorded before).
+  Review of 12eb28b8 (one `code-reviewer`, 2026-12-25): REQUEST CHANGES, no patterns finding, Codex 1 finding discarded. Three findings, each confirmed by the main session, none fixed, waiting for the user:
+  R4-1 High, older than 12eb28b8, whose refusal message now advises the switch that leads to it: the mount report sees only the runtime's own containerd namespace (`ccattler` for containerd, `default` for nerdctl; the second is from the code).
+  A container of the other namespace is no user of the volume. On cca-iso: container in `default` on the volume, restart of pgs-0: two running containers. Reached by a switch from the nerdctl to the containerd runtime while an old container
+  runs, and by a plain `nerdctl run -v` by hand beside a containerd agent. **The invariant does not hold on containerd.** The containerd checks above did not cover it: their foreign containers were in `ccattler`.
+  R4-2 Medium, rest of R3-3, older than 12eb28b8: volumeHolderReason (volume_ownership.go) takes any Status error for "not running" and stops a running container; needs a record left `detaching` and one failed look-up.
+  R4-3 Medium, new in 12eb28b8: the reason "its container cannot be read" stays for the rest of a crash-loop wait although the container is readable again, and hides the exit.
+  Found by the way, not filed yet: a node whose agent ended before its first heartbeat stays `alive`, and instances placed on it stay `pending`, also after `cca drain` (node `x` on cca-iso, made by a check of the main session, left as evidence).
 - [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the
   container times and M357's recovery delays, not only with `ready`. Verify: run ID and `full run` in its summary.

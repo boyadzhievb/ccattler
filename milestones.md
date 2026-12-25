@@ -2977,6 +2977,7 @@ Filed on 2026-12-25 by the user's decision, found by the security review of M358
   A second one without the label ran on until it was removed by hand. The agent's log had no line about the removal.
 - **From the code:** `ContainerdRuntime.List` returns every container of the namespace that has the instance label, and the agent stops each one its store does not want. `cca run-container --runtime containerd`
   uses the same namespace, so it and an agent would each remove the other's containers. This pair itself was not run.
+- **Also seen (12eb28b8):** a hand-made container `foo-pgs-0` with the labels of service `foo` and instance `pgs-0` counted as the instance's own and was stopped. Labels and ID can be copied; only an owner check tells it apart.
 - [ ] A regression test first: two agents with different stores on one containerd; neither touches the other's containers.
 - [ ] Decide the owner evidence (M358's owner ID and lock are there for nerdctl) and how an upgraded agent keeps its containers, which have no owner label and hold running workloads.
 - [ ] The removal of a container that is not wanted is logged.
