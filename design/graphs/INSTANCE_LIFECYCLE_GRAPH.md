@@ -389,15 +389,16 @@ executeReconciliationCycle                                   :539
     │   │   │   both set and different (ID recreated while the old container ran)
     │   │   └── isContainerOfEarlierIncarnation: recorded n > 0 and started < n, started = memory
     │   │       (startedIncarnations), else observed/instance/{id}/incarnation (read error → no change)
-    │   └── outdated → pre_stop hook → stopInstanceWithGracePeriod → forget crash-loop back-off
-    │       → next cycle starts anew (not counted as a restart); a failed stop is retried
+    │   └── outdated → isReplacementImageReady (exclusive volume: image first) → pre_stop hook → stopAndConfirm
+    │       → confirmed: forget crash-loop back-off, next cycle starts anew (not counted as a restart);
+    │         unconfirmed: nothing starts, retried (M358 D3)
     │
     ├── detectConfigChange(ctx, instanceInfo)                :1479
     │   ├── no stored hash → no compare (instance started by an older agent)
     │   ├── computeServiceConfigHash(ctx, service)           :1562  [empty input → hash of "", never ""; M236 inputs above]
     │   │   └── read error → no compare, instance keeps running (a blip is not a change)
     │   └── compare with observed/instance/{id}/config-hash
-    │       → if changed: stopInstanceWithGracePeriod → restart
+    │       → if changed: stopAndConfirm → restart (secret material removed only after the confirmed stop)
     │
     ├── reconcileResourceChanges(ctx, instanceInfo)
     │   └── live resize CPU/memory if supported
@@ -820,7 +821,9 @@ executeReconciliationCycle: container not in this node's desired set
 ├── running → cleanupUndesiredInstance(id, cycleView)       agent.go
 │             removeContainer = pre_stop hook + stopInstanceWithGracePeriod (returns its error, M326)
 └── exited  → cleanupStoppedStaleInstance(id, cycleView)    agent.go
-              removeContainer = runtime.Stop (no hook, container already dead; returns its error)
+              removeContainer = stopInstanceWithGracePeriod (no hook; "not running" includes paused, M358)
+    (a container whose state cannot be read takes the running path)
+    unconfirmed removal → RETURN after volume step B: logs, IP, token, state and claim kept (M358 D3)
     both: teardownStaleInstance(id, cycleView, removeContainer)   agent.go
           cycleView = this cycle's placement result + runtime list (newCycleView, M326)
     ├── FIRST, before anything is removed:

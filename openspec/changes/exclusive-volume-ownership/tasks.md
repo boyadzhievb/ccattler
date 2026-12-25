@@ -42,6 +42,10 @@ to 4, the main session groups 0 and 5.
   `TestAgentStopIsGracefulForExclusiveVolumes`, and the conflict-fact assertions of `TestExistingOverlapIsReportedAndKept` (group 3,
   API missing); the subcases after a confirmed loss of `TestUnreachableNodeKeepsExclusiveVolume` and
   `TestReplacementNeverBypassesVolumeOwnership` (need M356's confirmation).
+  Stage 2 (2026-12-25): written and passing: `TestVolumeConflictIsNotClearedSilently` (no time case: the agent uses no clock for a
+  conflict), `TestVolumeConflictResolvedExplicitly`, `TestVolumeListNamesContendedExclusiveVolumes`, `.../no_owner`,
+  `TestAgentStopIsGracefulForExclusiveVolumes`. Guards, broken versions run: shared treated as exclusive fails
+  `TestSharedVolumeKeepsSeveralRunningContainers` and `.../nfs`; stopping one of an overlap fails `TestExistingOverlapIsReportedAndKept`.
 - [ ] 1.4 Tests that required the old behaviour, each with its reason: `TestAgentReplacementClaimsAttachmentBeforeOldStops`,
   `TestAgentTwoInstancesOnOneNodeMountExclusiveVolume`, `TestStorageControllerForceDetachOnUnreachableNode`, `TestVolumeForceDetachOnUnreachableNode`,
   `TestVolumeReattachAfterForceDetach`, `TestStorageControllerMigratesDetachingLikeAttached`. Verify: no other test is changed for this.
@@ -54,6 +58,13 @@ to 4, the main session groups 0 and 5.
   Also expected to go red in group 3 and not in this list (they start a second consumer while the first runs): the hand-over tests of
   `agent/volume_release_test.go` (`startedWithSecondConsumer` and its users, `TestAgentRefusedHandOverUndoesOnlyItsOwnAttach`,
   `TestAgentStoppedInstanceCannotReleaseOthersAttachment/other_instance`).
+  Stage 2 (2026-12-25), agent tests changed because a second consumer is never started now:
+  `TestAgentReplacementClaimsAttachmentBeforeOldStops` removed (`...AfterOldStops` has its record assertions);
+  `TestAgentTwoInstancesOnOneNodeMountExclusiveVolume` removed (`TestAgentSecondInstanceWaitsForExclusiveVolume`);
+  `startedWithSecondConsumer` (used by `TestAgentHandsOverAttachmentToInstanceOnSameNode`, `TestAgentHandOverRefusedWhenTargetChanged`)
+  and `TestAgentStoppedInstanceCannotReleaseOthersAttachment/other_instance` plant the second container in the runtime,
+  all assertions kept; `TestAgentClaimRetriesAfterConflict` releases the volume before the second instance exists, all
+  assertions kept. Open: the controller tests (group 4).
 - [ ] 1.5 `deploy-run:exclusive-volume-no-overlap` and `deploy-run:database-clean-shutdown` in the volume checks of `test/e2e/`, reading end and start
   times from containerd. Verify: on cca-iso with the old program the first fails.
 
@@ -69,10 +80,11 @@ to 4, the main session groups 0 and 5.
   for a container the old program started.
   Built (2026-12-25): `Runtime.ContainerMounts`, first production caller in 3.1; contract and state tests pass. Open: the cca-iso
   check with a container the old program started; the nerdctl inspect format is unverified against a real nerdctl.
-- [ ] 2.3 D5: the image's stop signal and the grace period. Verify: `TestGracefulStopWithExclusiveVolume`.
+- [x] 2.3 D5: the image's stop signal and the grace period. Verify: `TestGracefulStopWithExclusiveVolume`.
   Built (2026-12-25): containerd sends the image's stop signal (SIGTERM if none, or if it cannot be read, logged), then SIGKILL;
   `TestContainerdGracefulStopUsesImageSignal` passes; nerdctl leaves the signal to `nerdctl stop` (unverified). Open until group 3:
   `TestGracefulStopWithExclusiveVolume/image_signal`, `/ignored`.
+  Stage 2 (2026-12-25): all cases pass.
 
 - Main session on groups 1 and 2 (2026-12-25): runtime diff read against D1, D3 and D5; tests and lint rerun, the same 12 red tests, 0 lint issues. For group 3:
   (a) a container whose process containerd confirms as absent ("not found", e.g. after a machine reboot) uses no volume; today it counts as in use and could block
@@ -83,11 +95,31 @@ to 4, the main session groups 0 and 5.
 
 - [ ] 3.1 D1 and D2: the check before the claim, the reason, and the image fetched before the stop. Verify: the `persistent-volumes` and
   `volume-attachment` tests.
-- [ ] 3.2 D5: the agent's own stop. Verify: `TestAgentStopIsGracefulForExclusiveVolumes`.
-- [ ] 3.3 D7: the conflict fact, its display in `cca get volumes` and on the instances, and the server's list of contended volumes. Verify:
+  Built (2026-12-25), `agent/volume_ownership.go`; the waiting, replacement and upgrade tests pass with `-race -count=10`; removing
+  the mount check fails them. Open: `TestExclusiveVolumeNeverHasTwoRunningContainers` (rollout; rollback fails 13 of 20 runs,
+  it depends on the random instance IDs until group 4), `TestRolloutWithExclusiveVolumeReplacesInPlace`, node-loss cases (group 4).
+  Unresolved: with several remaining containers the hand-over still names the lowest ID, as the `volume-attachment` spec requires;
+  D1 says a half-created container counts, a container without a task counts as not using the volume (coordinator, 2026-12-25).
+- [x] 3.2 D5: the agent's own stop. Verify: `TestAgentStopIsGracefulForExclusiveVolumes`.
+  Result (2026-12-25): passes; parallel stops, periods above 70 s cut and logged, plan reads bounded to 5 s. Real containerd not run.
+- [x] 3.3 D7: the conflict fact, its display in `cca get volumes` and on the instances, and the server's list of contended volumes. Verify:
   `TestExistingOverlapIsReportedAndKept`, `TestVolumeConflictIsNotClearedSilently`, `TestVolumeConflictResolvedExplicitly`,
   `TestVolumeListNamesContendedExclusiveVolumes`, `TestUpgradeStartsOnlyRecordedVolumeOwner`.
-- [ ] 3.4 Cost: runtime and store calls per cycle before and after, and the longest time the loop is blocked by a stop. Verify: numbers here.
+  Result (2026-12-25): all five pass with `-race -count=10`; choosing the lowest ID fails `.../no_owner`, clearing on restart fails
+  `TestVolumeConflictIsNotClearedSilently`. The agent connects to the store directly, so no RBAC rule changed (`node-agent` has no
+  delete on `observed/node/`, as on `observed/volume/`). No production path removes a volume's or node's observed facts.
+- [x] 3.4 Cost: runtime and store calls per cycle before and after, and the longest time the loop is blocked by a stop. Verify: numbers here.
+  Measured (2026-12-25, simulator, fake store, base 33ecc905 against this tree), per steady cycle, 1 and 50 instances: List 1/1,
+  Status 1/50, store reads 25/1323, mount reads 0, writes 0: unchanged, with and without volumes. First cycle of a process: +1
+  mount read and +1 store read; a cycle that starts 50 instances with exclusive volumes reads the mounts 50 times (one per start).
+  A stop blocks the loop for up to the grace period (30 s unset, configured otherwise) plus the runtime's wait after the kill;
+  before, 0 s grace unless configured.
+
+- Main session on group 3 (2026-12-25): code read against D1 to D3, D5, D7; tests and lint rerun (0 issues; red only the group 4 and M356 cases). To fix with group 4:
+  (a) the hand-over among several (design.md, decisions during apply); (b) a waiting instance runs its init steps again every cycle, e.g. a database migration: ask for the
+  volume before them and again before the start; (c) the first cycle runs before the heartbeat loop starts, so one 30 s stop there reaches the 30 s lease and the node is taken
+  as failed; (d) at the agent's stop 5 s + 5 s + 70 s + 10 s leave nothing of systemd's 90 s: the limit becomes 60 s; (e) a volume named `address` or `debug_address` with a
+  conflict is misread as a node address by suffix readers of `observed/node/`.
 
 ## 4. Controllers and docs
 

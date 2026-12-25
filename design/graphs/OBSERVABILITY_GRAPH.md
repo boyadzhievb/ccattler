@@ -620,7 +620,7 @@ STOP — directory KEPT (removeContainerResources containerd.go:861 forgets trac
 │   callers: Start (restart in place, Flow 33), detectConfigChange agent.go:1572,
 │   resize restart, cleanup paths below
 └── StopAll                                         containerd.go:1418
-    callers: cca agent shutdown (command_agent.go:561), cca run-container (command_run.go:220)
+    callers: cca run-container (command_run.go:220); cca agent shutdown uses agent StopAllWorkloads (M358)
 
 REMOVE — directory DELETED (RemoveInstanceData :874 → removeInstanceLogDirectory container_log.go:82)
 ├── agent cleanupUndesiredInstance                  agent.go:1282  (placed elsewhere / removed, running)
@@ -631,7 +631,7 @@ REMOVE — directory DELETED (RemoveInstanceData :874 → removeInstanceLogDirec
     ListInstanceDataIDs :880 → listInstanceLogDirectories container_log.go:92
     (skips cca-init-* dirs of running init steps); removes every ID neither
     desired on the node nor known to runtime.List (exited included)
-    → catches StopAll on agent shutdown + removal while the agent was down
+    → catches the stops of an agent shutdown + removal while the agent was down
 
 INIT STEPS: ExecInit :1029 uses logs/cca-init-<n>/ (config only), removed by defer
 ```

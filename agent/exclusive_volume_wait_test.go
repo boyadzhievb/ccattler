@@ -65,6 +65,7 @@ func TestAgentSecondInstanceWaitsForExclusiveVolume(t *testing.T) {
 func TestAgentReplacementClaimsAttachmentAfterOldStops(t *testing.T) {
 	cluster, node := runningOldInstance(t)
 	node.runtime.failStopOf(waitOldID, errStopRefused)
+	recordBefore := snapshotVolumeRecord(t, cluster.store, attachRepairVolumeName)
 	replaceOldInstance(t, cluster)
 	cluster.cycles(t)
 
@@ -76,6 +77,8 @@ func TestAgentReplacementClaimsAttachmentAfterOldStops(t *testing.T) {
 	node.runtime.failStopOf(waitOldID, nil)
 	cluster.cycles(t)
 	assertRecordIs(t, cluster.store, types.VolumeAttached, volumeGateNodeID, waitNewID, cluster.hostPath())
+	assertRecordKeysUnchangedExcept(t, recordBefore, snapshotVolumeRecord(t, cluster.store, attachRepairVolumeName),
+		types.KeyObservedVolumeInstance(attachRepairVolumeName))
 	if mounts := node.runtime.lastStartedVolumeMounts(waitNewID); mounts[cluster.hostPath()] != exclusiveMountPath {
 		t.Errorf("the replacement started with mounts %v, want %s", mounts, cluster.hostPath())
 	}
@@ -247,7 +250,7 @@ func overlappingPair(t *testing.T) (*exclusiveCluster, *exclusiveNode) {
 }
 
 // TestExistingOverlapIsReportedAndKept: spec persistent-volumes, "Two containers outlive the agent" and "One
-// of the two ends by itself". The conflict fact and its display are asserted from task 3.3 on.
+// of the two ends by itself". The display in "cca get volumes" is TestVolumeListNamesContendedExclusiveVolumes.
 func TestExistingOverlapIsReportedAndKept(t *testing.T) {
 	assertBothKept := func(t *testing.T, node *exclusiveNode) {
 		t.Helper()
@@ -261,6 +264,7 @@ func TestExistingOverlapIsReportedAndKept(t *testing.T) {
 		cluster, node := overlappingPair(t)
 		cluster.cycles(t)
 		assertBothKept(t, node)
+		assertConflictNames(t, cluster, false, waitOldID, waitNewID)
 	})
 	t.Run("third_waits", func(t *testing.T) {
 		cluster, node := overlappingPair(t)
@@ -287,8 +291,8 @@ func TestExistingOverlapIsReportedAndKept(t *testing.T) {
 	})
 }
 
-// TestUpgradeStartsOnlyRecordedVolumeOwner: spec persistent-volumes, "The documented upgrade". The case
-// without a recorded owner asserts the conflict fact and is added with task 3.3.
+// TestUpgradeStartsOnlyRecordedVolumeOwner: spec persistent-volumes, "The documented upgrade" and "No
+// recorded owner".
 func TestUpgradeStartsOnlyRecordedVolumeOwner(t *testing.T) {
 	t.Run("named", func(t *testing.T) {
 		cluster := newExclusiveCluster(t, true, volumeGateNodeID)
@@ -306,6 +310,7 @@ func TestUpgradeStartsOnlyRecordedVolumeOwner(t *testing.T) {
 		cluster.assertNeverStarted(t, waitOldID, attachRepairVolumeName, waitNewID)
 		cluster.recorder.assertNoOverlap(t)
 	})
+	t.Run("no_owner", testUpgradeWithoutRecordedOwner)
 }
 
 // TestReplacementFetchesImageBeforeStoppingPredecessor: spec persistent-volumes, "A slow and a failing
@@ -405,4 +410,34 @@ func TestGracefulStopWithExclusiveVolume(t *testing.T) {
 			t.Errorf("graceful stops %v and %d immediate stops, want one immediate stop", gracePeriods, plainStops)
 		}
 	})
+}
+
+// testUpgradeWithoutRecordedOwner is the "no_owner" case above. Nothing picks an instance by its ID: the one left after scaling the lowest away starts.
+func testUpgradeWithoutRecordedOwner(t *testing.T) {
+	for _, state := range []types.VolumeState{types.VolumeAttached, types.VolumeDetaching} {
+		t.Run(string(state), func(t *testing.T) {
+			cluster := newExclusiveCluster(t, true, volumeGateNodeID)
+			ensureDirectory(t, cluster.hostPath())
+			cluster.place(t, waitOldID, exclusiveService)
+			cluster.place(t, waitNewID, exclusiveService)
+			plantRecordClaimedBy(t, cluster.store, state, volumeGateNodeID, "", cluster.hostPath(), types.VolumeLocalityNode)
+			cluster.cycles(t)
+			node := cluster.restartAgent(t, volumeGateNodeID)
+			cluster.cycles(t)
+
+			for _, instanceID := range []string{waitOldID, waitNewID} {
+				cluster.assertNeverStarted(t, instanceID, attachRepairVolumeName, waitOldID, waitNewID)
+			}
+			assertConflictNames(t, cluster, true, waitOldID, waitNewID)
+
+			removePlacementOf(t, cluster.store, volumeGateNodeID, waitOldID)
+			cluster.cycles(t)
+			if !node.runtime.isRunning(waitNewID) {
+				t.Error("the remaining instance does not start after the explicit resolution")
+			}
+			if conflict, found := storedConflict(cluster); found {
+				t.Errorf("the conflict is still there: %+v", conflict)
+			}
+		})
+	}
 }

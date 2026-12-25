@@ -10,7 +10,7 @@ import "sort"
 type ContainerMounts struct {
 	ContainerName string   // ContainerName is the runtime's name of the container.
 	InstanceID    string   // InstanceID is the CCattler instance, empty when the container does not say.
-	Exited        bool     // Exited is true only when the runtime reports the container's process as ended.
+	ProcessGone   bool     // ProcessGone is true when the runtime confirms the process has exited or there is none.
 	HostPaths     []string // HostPaths lists the mounted host paths, sorted.
 }
 

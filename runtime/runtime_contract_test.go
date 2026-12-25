@@ -158,14 +158,14 @@ func runtimeContract(t *testing.T, build func(t *testing.T) contractSubject) {
 	testContext := context.Background()
 	t.Run("running_container_reports_its_mount", func(t *testing.T) {
 		subject := build(t)
-		if report, found := mountReport(t, subject.runtime); !found || report.Exited {
+		if report, found := mountReport(t, subject.runtime); !found || report.ProcessGone {
 			t.Errorf("report %+v found=%v, want the mount of a running container", report, found)
 		}
 	})
 	t.Run("exited_container_stays_reported_as_exited", func(t *testing.T) {
 		subject := build(t)
 		subject.exit()
-		if report, found := mountReport(t, subject.runtime); !found || !report.Exited {
+		if report, found := mountReport(t, subject.runtime); !found || !report.ProcessGone {
 			t.Errorf("report %+v found=%v, want an exited container", report, found)
 		}
 	})

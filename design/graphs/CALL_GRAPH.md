@@ -85,8 +85,8 @@ executeReconciliationCycle
 │       │       └── none, state detaching → nothing (a teardown entered again)
 │       ├── instanceFactWriter.deleteUnlessPlacedElsewhere(pull-status)  (kept while placed on another node: keyed by ID, B2)
 │       ├── then remove (token, removeContainer = hook/stop, returns its error)
-│       ├── volume step B (finishVolumeReleases, after the removal): container gone? (removal error nil and runtime Status
-│       │   ErrNotFound or not running; else markReleasePending) → exclusive: finishExclusiveRelease = fresh
+│       ├── removalOutcome(id, removeContainer())  [agent/instance_stop.go, M358 D3: only runtime Status ErrNotFound = gone]
+│       ├── volume step B (finishVolumeReleases, after the removal): gone? (else markReleasePending) → exclusive: finishExclusiveRelease = fresh
 │       │   types.ReadExclusiveVolumeRecord (still detaching, this node, id) → provider DetachVolume → types.BuildVolumeReleaseFinalizeTransaction
 │       │   → ONE Transaction (16 record keys; put state available, DEL instance); refused → pending (dated by the cycle, not retried in it; a later sweep rereads the whole record and builds a new
 │       │   transaction, or ends with no write when the owner or state changed); error/other failure → pending; shared → deleteSharedAttachment
@@ -173,7 +173,13 @@ reconcileDesiredInstance(instanceInfo)
 ├── IF len(declaredVolumes) > 0:
 │   └── ensureVolumesReadyForStart  (volume_gate.go) [BAIL if false, revoke token; publishes "waiting for volumes: <reason>" only when not ready]
 │       └── ensureVolumesAttachedForInstance(ctx, instanceInfo, declaredVolumes)  (volume_attach.go) → (notReadyReason, error), per volume in name order
-│           └── ensureVolumeAttached
+│           ├── checkVolumesFree  [agent/volume_ownership.go, M358 D1/D2: every exclusive volume, before any claim:
+│           │   decideExclusiveAttach wait, then exclusiveOwnershipReason]
+│           │   ├── loadVolumeConflicts  [Scan observed/node/{self}/volume_conflict/ once per process]
+│           │   ├── volumeHolderReason → readContainerMounts → containersUsing(path)  [2+ users → recordVolumeConflict;
+│           │   │   own live but not running container → stopAndConfirm]
+│           │   └── stored conflict, then recordedOwnerReason → volumeCandidates  [no owner + several → unknown-owner conflict]
+│           └── ensureVolumeAttached  [exclusiveOwnershipReason again before ready or claim]
 │               ├── types.ReadExclusiveVolumeRecord   [ScanPrefixesAtOneRevision over observed/volume/{name}; read error → error, never "no node"]
 │               ├── no recorded state → wait (reason)
 │               ├── storageProviderForVolume          [route local vs NFS by type fact]
@@ -437,6 +443,16 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `lookupServiceVolumeMountsFromStore` | `checkVolumeStartGate`, `warnRunningInstanceWithoutStorage`, `repairRunningInstanceVolumeFacts` (returns an error since M316; a read error is no longer "no volumes") |
 | `ensureVolumesAttachedForInstance` | `ensureVolumesReadyForStart` (volume_attach.go; returns reason, error) |
 | `ensureVolumeAttached` | `ensureVolumesAttachedForInstance` |
+| `checkVolumesFree` | `ensureVolumesAttachedForInstance` |
+| `exclusiveOwnershipReason` | `checkVolumesFree`, `ensureVolumeAttached` |
+| `volumeHolderReason` | `exclusiveOwnershipReason`, `attachExclusiveVolumeForInstance` (provider's path, before the claim), `repairRunningVolumeFacts` |
+| `readContainerMounts`, `invalidateContainerMounts` | holder, conflict and stop checks; a reading is dropped at each cycle, start and stop |
+| `lookupStorageProvider` | ownership checks, `storageProviderForVolume` (a type read error is never taken as shared) |
+| `reconcileVolumeConflicts` | `executeReconciliationCycle` (before the start loop) → `reconcileVolumeConflict` → `recordVolumeConflict`, `publishConflictReasons`, `clearConflictReasons` |
+| `stopAndConfirm` | `replaceOutdatedContainer`, `detectConfigChange`, `reconcileResourceChanges`, `retryUnconfirmedRemoval`, `volumeHolderReason` |
+| `stopInstanceWithGracePeriod` | `stopAndConfirm`, `cleanupUndesiredInstance`, `cleanupStoppedStaleInstance` (→ `stopGracePeriod` → `usesExclusiveVolume`) |
+| `isReplacementImageReady` | `replaceOutdatedContainer` (image before the stop) |
+| `StopAllWorkloads` | `performAgentShutdownCleanup` (cmd/cca, after `Run` returned) → `planAgentStop`, parallel stops |
 | `decideExclusiveAttach` | `ensureVolumeAttached` (M326 table with the claim and `detaching`) |
 | `restoreMissingVolumeFacts` | `ensureVolumeAttached` (attached here), `repairRunningVolumeFacts` |
 | `repairRunningInstanceVolumeFacts` | `executeReconciliationCycle` running branch (once per instance per process; takes the cycleView) |
@@ -457,7 +473,6 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `sweepVolumeRecord` | `finishPendingVolumeReleases` |
 | `isVolumeSweepDue`, `releasedThisCycle` | `finishPendingVolumeReleases`, `sweepVolumeRecord` |
 | `markReleasePending`, `clearReleasePending` | the release functions and the sweep (pendingVolumeReleases) |
-| `isContainerGone` | `finishVolumeReleases` |
 | `types.BuildVolumeReleaseTransaction`, `types.BuildVolumeHandOverTransaction`, `types.BuildVolumeReleaseFinalizeTransaction` | `releaseOrHandOverVolume`, `handOverVolume`, `finishExclusiveRelease` |
 | `types.ReadVolumeRecords`, `types.ExclusiveVolumeRecord.AttachmentInstancesOnNode` | `planVolumeReleases`, `finishPendingVolumeReleases`, `sweepVolumeRecord` |
 | `types.WriteObservedVolume` | tests only: it lives in `types/volumetest` (M326 task 5.1); no production caller |

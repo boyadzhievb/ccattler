@@ -69,6 +69,9 @@ func volumeLocalityOf(volumeProvider storage.StorageProvider) types.VolumeLocali
 // is ready), or an error when a read or write failed; both keep the instance
 // from starting and are retried next cycle. declaredVolumes is read once by the gate.
 func (nodeAgent *Agent) ensureVolumesAttachedForInstance(ctx context.Context, instanceInfo placedInstanceInfo, declaredVolumes map[string]string) (string, error) {
+	if waitReason, checkError := nodeAgent.checkVolumesFree(ctx, instanceInfo, declaredVolumes); checkError != nil || waitReason != "" {
+		return waitReason, checkError
+	}
 	for _, volumeName := range sortedVolumeNames(declaredVolumes) {
 		notReadyReason, attachError := nodeAgent.ensureVolumeAttached(ctx, instanceInfo, volumeName)
 		if attachError != nil || notReadyReason != "" {
@@ -88,17 +91,23 @@ func (nodeAgent *Agent) ensureVolumeAttached(ctx context.Context, instanceInfo p
 	if record.State() == "" {
 		return fmt.Sprintf("volume %s has no recorded state", volumeName), nil
 	}
-	volumeProvider := nodeAgent.storageProviderForVolume(ctx, volumeName)
+	volumeProvider, providerError := nodeAgent.lookupStorageProvider(ctx, volumeName)
+	if providerError != nil {
+		return "", providerError
+	}
 	if volumeProvider.SupportsSharedAttach() {
 		return "", nodeAgent.attachSharedVolumeForInstance(ctx, volumeProvider, volumeName, instanceInfo.id)
 	}
 	decision, waitReason := decideExclusiveAttach(record, nodeAgent.nodeID, instanceInfo.id, volumeProvider.NodeLocal())
-	switch decision {
-	case exclusiveAttachWait:
+	if decision == exclusiveAttachWait {
 		logging.Default().Warn("volume not attachable here, not starting instance",
 			"volume", volumeName, "instance", instanceInfo.id, "reason", waitReason)
 		return waitReason, nil
-	case exclusiveAttachReady:
+	}
+	if ownershipReason := nodeAgent.exclusiveOwnershipReason(ctx, instanceInfo, record); ownershipReason != "" {
+		return ownershipReason, nil
+	}
+	if decision == exclusiveAttachReady {
 		nodeAgent.restoreMissingVolumeFacts(ctx, instanceInfo, volumeProvider, record)
 		return "", nil
 	}
@@ -122,6 +131,11 @@ func (nodeAgent *Agent) attachExclusiveVolumeForInstance(ctx context.Context, in
 	mountPath, waitReason, attachError := nodeAgent.attachAtProvider(ctx, volumeProvider, record, dataRecordedHere, providerHeldBefore)
 	if attachError != nil || waitReason != "" {
 		return waitReason, attachError
+	}
+	// The directory is known only now for a volume never attached here: ask again before the claim.
+	if holderReason := nodeAgent.volumeHolderReason(ctx, instanceInfo, volumeName, mountPath); holderReason != "" {
+		nodeAgent.undoProviderAttach(ctx, volumeProvider, volumeName, providerHeldBefore)
+		return holderReason, nil
 	}
 	usedBytes, capacityBytes, _ := volumeProvider.VolumeUsage(ctx, volumeName)
 	compares, operations := types.BuildVolumeAttachTransaction(record, types.ExclusiveVolumeAttachment{
@@ -259,6 +273,16 @@ func (nodeAgent *Agent) repairRunningVolumeFacts(ctx context.Context, instanceIn
 	}
 	if !nodeAgent.isReclaimableByRunningInstance(record, view) {
 		return record.State() != types.VolumeAttached || nodeAgent.restoreMissingVolumeFacts(ctx, instanceInfo, volumeProvider, record)
+	}
+	// No claim while the overlap is unknown or the volume is conflicted or used by another (M358).
+	if !nodeAgent.volumeOverlapChecked {
+		return false
+	}
+	if _, conflicted := nodeAgent.volumeConflicts[volumeName]; conflicted {
+		return false
+	}
+	if nodeAgent.volumeHolderReason(ctx, instanceInfo, volumeName, record.MountPath()) != "" {
+		return false
 	}
 	waitReason, attachError := nodeAgent.attachExclusiveVolumeForInstance(ctx, instanceInfo, volumeProvider, record)
 	if attachError != nil || waitReason != "" {

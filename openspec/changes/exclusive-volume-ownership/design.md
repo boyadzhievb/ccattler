@@ -107,6 +107,13 @@ report if the ownership model cannot keep existing storage semantics safely. Upg
 are blocked; a single candidate may start. A record `available` was written after the last user's container was gone: it states that nobody owns the volume, and one of the
 candidates may claim it, as D6 needs when a waiting instance follows one that has ended. A stored conflict blocks new claims in every state.
 
+**Decisions during apply (main session, 2026-12-25, applying the user's correction in D7; to be confirmed at the review):**
+- *Hand-over with several remaining containers.* The requirement of M326, copied into this change, chose the lowest instance ID. That is the arbitrary choice the user ruled out, so
+  the record is handed over only when exactly one other container uses the volume. With more, nobody is named, the provider stays attached, the release is not finished, and the
+  conflict is stored with an unknown owner: it ends only when at most one container uses the volume and at most one instance wants it. An unknown owner is never dropped from a stored conflict.
+- *A container without a process.* D1 counted a half-created container as using the volume. One for which containerd confirms that there is no process (after a machine reboot) does
+  not: otherwise old containers could block every candidate for good. Created, paused, unknown and unreadable states still count.
+
 ## Failure cases
 
 | Case | What the system does |

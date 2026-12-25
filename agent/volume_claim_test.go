@@ -33,42 +33,15 @@ func assertRecordKeysUnchangedExcept(t *testing.T, before map[string]volumeRecor
 	}
 }
 
-// TestAgentReplacementClaimsAttachmentBeforeOldStops: spec volume-attachment, "The replacement starts before
-// the old instance stops". One transaction saves attached and the replacement while the old container runs;
-// node, host path, home node and locality keep their values; after the old instance is removed the record
-// still names the replacement.
-func TestAgentReplacementClaimsAttachmentBeforeOldStops(t *testing.T) {
-	fixture, ownedNode := startedOwnershipNode(t, true)
-	seedOwnershipInstance(t, fixture.memoryStore, ownershipReplacementInstanceID, volumeGateServiceName, volumeGateNodeID)
-	recordBefore := snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName)
-	ownedNode.faultStore.resetWriteLog()
-
-	ownedNode.startInstance(t, ownershipReplacementInstanceID)
-
-	assertSingleRecordTransaction(t, ownedNode.faultStore)
-	assertRecordIs(t, fixture.memoryStore, types.VolumeAttached, volumeGateNodeID, ownershipReplacementInstanceID, ownedNode.directory())
-	assertRecordKeysUnchangedExcept(t, recordBefore, snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName),
-		types.KeyObservedVolumeInstance(attachRepairVolumeName))
-	if mounts := ownedNode.ownedRuntime.lastStartedVolumeMounts(ownershipReplacementInstanceID); mounts[ownedNode.directory()] != attachRepairContainerPath {
-		t.Errorf("the replacement started with mounts %v, want the recorded host path at %s", mounts, attachRepairContainerPath)
-	}
-	if !ownedNode.ownedRuntime.isRunning(ownershipFirstInstanceID) || ownedNode.ownedRuntime.stopCount(ownershipFirstInstanceID) != 0 {
-		t.Error("the old instance does not keep running while the replacement starts")
-	}
-
-	removePlacementOf(t, fixture.memoryStore, volumeGateNodeID, ownershipFirstInstanceID)
-	ownedNode.runCycles(t, releaseCycleCount)
-	assertRecordIs(t, fixture.memoryStore, types.VolumeAttached, volumeGateNodeID, ownershipReplacementInstanceID, ownedNode.directory())
-	if !ownedNode.ownedRuntime.isRunning(ownershipReplacementInstanceID) {
-		t.Error("the replacement does not keep running after the old instance was removed")
-	}
-}
-
 // TestAgentClaimRetriesAfterConflict: spec volume-attachment, "The claim conflicts with another writer".
 // Another writer changes a key of the record before the claim commits: the claim is refused, the record keeps
 // the other writer's values, the replacement does not start in that cycle, and the next cycle decides again.
 func TestAgentClaimRetriesAfterConflict(t *testing.T) {
 	fixture, ownedNode := startedOwnershipNode(t, true)
+	// The old instance is gone and the volume released before the replacement exists: no second consumer runs.
+	removePlacementOf(t, fixture.memoryStore, volumeGateNodeID, ownershipFirstInstanceID)
+	ownedNode.runCycles(t, releaseCycleCount)
+	assertReleasedRecord(t, fixture.memoryStore, ownedNode.directory())
 	seedOwnershipInstance(t, fixture.memoryStore, ownershipReplacementInstanceID, volumeGateServiceName, volumeGateNodeID)
 	var recordAfterOtherWriter map[string]volumeRecordEntry
 	interceptor := newCommitInterceptor(isCommitPuttingState(attachRepairVolumeName, types.VolumeAttached, ownershipReplacementInstanceID), func() error {

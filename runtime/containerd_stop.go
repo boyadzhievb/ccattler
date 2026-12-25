@@ -50,10 +50,10 @@ type containerdTaskState struct {
 	status containerd.Status // status is the task's status; zero without a task.
 }
 
-// exited reports whether containerd says the process has ended. A container without a task, and a paused,
-// created or unknown one, has not exited (M358 D1).
-func (state containerdTaskState) exited() bool {
-	return state.task != nil && state.status.Status == containerd.Stopped
+// processGone reports whether containerd confirms there is no live process: the task has stopped, or there
+// is no task ("not found"). A paused, created or unknown task counts as alive (M358 D1).
+func (state containerdTaskState) processGone() bool {
+	return state.task == nil || state.status.Status == containerd.Stopped
 }
 
 // readContainerTask returns the container's task and status; only "not found" means there is no task.
@@ -253,7 +253,7 @@ func readContainerdMounts(namespacedCtx context.Context, container containerd.Co
 	if stateError != nil {
 		return ContainerMounts{}, stateError
 	}
-	report := ContainerMounts{ContainerName: container.ID(), InstanceID: labels[containerLabelInstanceID], Exited: state.exited()}
+	report := ContainerMounts{ContainerName: container.ID(), InstanceID: labels[containerLabelInstanceID], ProcessGone: state.processGone()}
 	for _, mount := range containerSpec.Mounts {
 		if mount.Type == "bind" || slices.Contains(mount.Options, "rbind") || slices.Contains(mount.Options, "bind") {
 			report.HostPaths = append(report.HostPaths, mount.Source)

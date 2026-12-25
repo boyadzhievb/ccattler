@@ -197,7 +197,7 @@ func (nodeAgent *Agent) handOverVolume(ctx context.Context, record *types.Exclus
 // finishVolumeReleases is volume step B after the container removal: when the container is gone it finishes
 // each exclusive release and deletes each shared attachment; otherwise every volume stays pending.
 func (nodeAgent *Agent) finishVolumeReleases(ctx context.Context, instanceID string, plan volumeReleasePlan, removalError error) {
-	containerGone := removalError == nil && nodeAgent.isContainerGone(ctx, instanceID)
+	containerGone := removalError == nil // the caller has confirmed it
 	for _, volumeName := range plan.exclusiveVolumes {
 		if !containerGone {
 			nodeAgent.markReleasePending(volumeName)
@@ -212,15 +212,6 @@ func (nodeAgent *Agent) finishVolumeReleases(ctx context.Context, instanceID str
 		}
 		nodeAgent.deleteSharedAttachment(ctx, volumeName, instanceID)
 	}
-}
-
-// isContainerGone reports whether the runtime has no running container of the instance.
-func (nodeAgent *Agent) isContainerGone(ctx context.Context, instanceID string) bool {
-	containerStatus, statusError := nodeAgent.runtime.Status(ctx, instanceID)
-	if errors.Is(statusError, runtime.ErrNotFound) {
-		return true
-	}
-	return statusError == nil && !containerStatus.Running
 }
 
 // finishExclusiveRelease runs steps 4 to 6 of a release (M326 decision 6): a fresh read that must still say

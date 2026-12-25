@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/boyadzhievb/ccattler/agent"
 	"github.com/boyadzhievb/ccattler/logging"
@@ -255,7 +256,9 @@ func executeAgentCommand(parsedConfig agentCommandConfig) {
 		fmt.Printf("Agent %s: secret API listening on %s\n", parsedConfig.nodeID, parsedConfig.secretAPIListenAddress)
 	}
 
+	agentLoopDone := make(chan struct{})
 	go func() {
+		defer close(agentLoopDone)
 		if runError := nodeAgent.Run(ctx); runError != nil {
 			logging.Default().Error("node agent exited with error", "node", parsedConfig.nodeID, "error", runError.Error())
 		}
@@ -276,8 +279,16 @@ func executeAgentCommand(parsedConfig agentCommandConfig) {
 
 	<-ctx.Done()
 	fmt.Printf("\nAgent %s shutting down...\n", parsedConfig.nodeID)
+	select {
+	case <-agentLoopDone: // no cycle starts or stops a container while they are all stopped
+	case <-time.After(agentLoopStopTimeout):
+		logging.Default().Warn("the agent loop has not ended, stopping the workloads anyway", "node", parsedConfig.nodeID)
+	}
 	performAgentShutdownCleanup(nodeAgent, runtimeAdapter)
 }
+
+// agentLoopStopTimeout bounds the wait for the agent loop to end before the workloads are stopped.
+const agentLoopStopTimeout = 5 * time.Second
 
 // registerAgentNode registers this node with its real schedulable capacity
 // (agent.DetectNodeCapacity: all CPUs, MemTotal minus the system reserve).
@@ -551,14 +562,8 @@ func performAgentShutdownCleanup(nodeAgent *agent.Agent, runtimeAdapter runtime.
 	if nodeAgent.VXLANReconciler() != nil {
 		nodeAgent.VXLANReconciler().Cleanup(context.Background())
 	}
-	if processRuntime, isProcessRuntime := runtimeAdapter.(*runtime.ProcessRuntime); isProcessRuntime {
-		processRuntime.StopAll(context.Background())
-	}
-	if containerRuntime, isContainerRuntime := runtimeAdapter.(*runtime.ContainerRuntime); isContainerRuntime {
-		containerRuntime.StopAll(context.Background())
-	}
+	nodeAgent.StopAllWorkloads(context.Background())
 	if containerdRuntime, isContainerdRuntime := runtimeAdapter.(*runtime.ContainerdRuntime); isContainerdRuntime {
-		containerdRuntime.StopAll(context.Background())
 		_ = containerdRuntime.Close()
 	}
 }

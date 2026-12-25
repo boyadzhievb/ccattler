@@ -201,6 +201,7 @@ func (containerdRuntime *ContainerdRuntime) List(ctx context.Context) ([]Status,
 		status := containerdRuntime.statusOf(instanceID, state)
 		if stateError != nil {
 			status.Error = stateError.Error()
+			status.StateUnknown = true
 		}
 		containerdRuntime.mutex.Lock()
 		if containerdRuntime.trackedContainers[instanceID] == "" {

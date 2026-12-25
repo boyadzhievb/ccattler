@@ -1,0 +1,260 @@
+// Copyright (C) 2026 CCattler Contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// volume_ownership.go decides whether an instance may have an exclusive volume now (M358): the runtime's
+// mounts are the lock between containers, the volume record the lock between nodes.
+package agent
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/boyadzhievb/ccattler/runtime"
+	"github.com/boyadzhievb/ccattler/storage"
+	"github.com/boyadzhievb/ccattler/types"
+)
+
+// readContainerMounts returns the runtime's mount report. One reading serves until a container is started or
+// stopped (invalidateContainerMounts), so no decision rests on a reading taken before either.
+func (nodeAgent *Agent) readContainerMounts(ctx context.Context) ([]runtime.ContainerMounts, error) {
+	if nodeAgent.mountReadingValid {
+		return nodeAgent.mountReading, nil
+	}
+	reports, readError := nodeAgent.runtime.ContainerMounts(ctx)
+	if readError != nil {
+		return nil, readError
+	}
+	nodeAgent.mountReading, nodeAgent.mountReadingValid = reports, true
+	return reports, nil
+}
+
+// invalidateContainerMounts drops the reading: a container was started or stopped, or a cycle begins.
+func (nodeAgent *Agent) invalidateContainerMounts() {
+	nodeAgent.mountReading, nodeAgent.mountReadingValid = nil, false
+}
+
+// pathsOverlap reports whether one host path is the other, or lies inside it: a container that mounts a
+// parent or a child of the volume's directory uses the volume.
+func pathsOverlap(leftPath string, rightPath string) bool {
+	left, right := filepath.Clean(leftPath), filepath.Clean(rightPath)
+	separator := string(filepath.Separator)
+	return left == right || strings.HasPrefix(left, strings.TrimSuffix(right, separator)+separator) ||
+		strings.HasPrefix(right, strings.TrimSuffix(left, separator)+separator)
+}
+
+// containersUsing names the containers with a live process that mount the host path: the instance ID, else
+// the container's name; sorted, each once. An empty path has no user.
+func containersUsing(reports []runtime.ContainerMounts, hostPath string) []string {
+	if hostPath == "" {
+		return nil
+	}
+	var users []string
+	for _, report := range reports {
+		mountsIt := func(mounted string) bool { return pathsOverlap(mounted, hostPath) }
+		if report.ProcessGone || !slices.ContainsFunc(report.HostPaths, mountsIt) {
+			continue
+		}
+		name := report.InstanceID
+		if name == "" {
+			name = report.ContainerName
+		}
+		users = append(users, name)
+	}
+	slices.Sort(users)
+	return slices.Compact(users)
+}
+
+// lookupStorageProvider returns the volume's provider; an error when its type cannot be read, so that a
+// volume is never taken as shared on an unknown.
+func (nodeAgent *Agent) lookupStorageProvider(ctx context.Context, volumeName string) (storage.StorageProvider, error) {
+	if nodeAgent.localStorageProvider == nil {
+		return nodeAgent.storageProvider, nil
+	}
+	volumeType, readError := nodeAgent.readVolumeType(ctx, volumeName)
+	if readError != nil {
+		return nil, readError
+	}
+	if volumeType == localVolumeType {
+		return nodeAgent.localStorageProvider, nil
+	}
+	return nodeAgent.storageProvider, nil
+}
+
+// volumeCandidates returns the sorted IDs of the instances that should run here and declare the volume.
+func (nodeAgent *Agent) volumeCandidates(ctx context.Context, volumeName string) ([]string, error) {
+	placed := nodeAgent.placedThisCycle
+	if placed == nil {
+		scanned, scanError := nodeAgent.findInstancesPlacedOnThisNode(ctx)
+		if scanError != nil {
+			return nil, scanError
+		}
+		placed = scanned
+	}
+	declaresByService := make(map[string]bool)
+	var candidates []string
+	for _, instanceInfo := range placed {
+		declares, known := declaresByService[instanceInfo.service]
+		if !known {
+			declaredVolumes, readError := nodeAgent.lookupServiceVolumeMountsFromStore(ctx, instanceInfo.service)
+			if readError != nil {
+				return nil, readError
+			}
+			_, declares = declaredVolumes[volumeName]
+			declaresByService[instanceInfo.service] = declares
+		}
+		if declares {
+			candidates = append(candidates, instanceInfo.id)
+		}
+	}
+	slices.Sort(candidates)
+	return candidates, nil
+}
+
+// exclusiveOwnershipReason says why the instance must not have the exclusive volume of the record now, ""
+// when it may: a stored conflict, another container on the volume's directory, or another recorded owner.
+func (nodeAgent *Agent) exclusiveOwnershipReason(ctx context.Context, instanceInfo placedInstanceInfo,
+	record *types.ExclusiveVolumeRecord) string {
+	volumeName := record.VolumeName
+	conflicts, readError := nodeAgent.loadVolumeConflicts(ctx)
+	if readError != nil {
+		return fmt.Sprintf("volume %s: cannot read the recorded conflicts: %v", volumeName, readError)
+	}
+	if holderReason := nodeAgent.volumeHolderReason(ctx, instanceInfo, volumeName, record.MountPath()); holderReason != "" {
+		return holderReason
+	}
+	if conflict, conflicted := conflicts[volumeName]; conflicted {
+		return describeConflict(volumeName, conflict)
+	}
+	return nodeAgent.recordedOwnerReason(ctx, instanceInfo, record)
+}
+
+// volumeHolderReason says which other container has the volume's directory mounted, "" when none. Mounts
+// that cannot be read count as in use. Two or more users are recorded as a conflict. The instance's own
+// container with a live process that does not run (paused, created) is stopped gracefully first.
+func (nodeAgent *Agent) volumeHolderReason(ctx context.Context, instanceInfo placedInstanceInfo, volumeName string, hostPath string) string {
+	if hostPath == "" {
+		return ""
+	}
+	reports, readError := nodeAgent.readContainerMounts(ctx)
+	if readError != nil {
+		return fmt.Sprintf("volume %s: cannot read which containers have it mounted: %v", volumeName, readError)
+	}
+	users := containersUsing(reports, hostPath)
+	if len(users) > 1 {
+		nodeAgent.recordVolumeConflict(ctx, volumeName, types.VolumeConflict{HostPath: hostPath, Instances: users})
+	}
+	others := slices.DeleteFunc(slices.Clone(users), func(user string) bool { return user == instanceInfo.id })
+	if len(others) > 0 {
+		return fmt.Sprintf("volume %s is in use by %s", volumeName, strings.Join(others, ", "))
+	}
+	if len(users) == 0 {
+		return ""
+	}
+	if ownStatus, statusError := nodeAgent.runtime.Status(ctx, instanceInfo.id); statusError == nil && ownStatus.Running {
+		return "" // already running: the start is a no-op
+	}
+	if stopError := nodeAgent.stopAndConfirm(ctx, instanceInfo.id, instanceInfo.service); stopError != nil {
+		return fmt.Sprintf("volume %s is still used by the previous container of %s: %v", volumeName, instanceInfo.id, stopError)
+	}
+	return ""
+}
+
+// recordedOwnerReason applies the record's owner: only the recorded instance may start while it is wanted
+// here. A record attached or detaching without an instance has an unknown owner, so that of several
+// candidates none starts; no order among them proves ownership.
+func (nodeAgent *Agent) recordedOwnerReason(ctx context.Context, instanceInfo placedInstanceInfo, record *types.ExclusiveVolumeRecord) string {
+	volumeName, state, owner := record.VolumeName, record.State(), record.Instance()
+	if (state != types.VolumeAttached && state != types.VolumeDetaching) || owner == instanceInfo.id {
+		return ""
+	}
+	candidates, readError := nodeAgent.volumeCandidates(ctx, volumeName)
+	if readError != nil {
+		return fmt.Sprintf("volume %s: cannot read which instances declare it: %v", volumeName, readError)
+	}
+	if owner != "" {
+		if slices.Contains(candidates, owner) {
+			return fmt.Sprintf("volume %s belongs to %s", volumeName, owner)
+		}
+		return ""
+	}
+	if !slices.ContainsFunc(candidates, func(candidate string) bool { return candidate != instanceInfo.id }) {
+		return ""
+	}
+	conflict := types.VolumeConflict{HostPath: record.MountPath(), Instances: candidates, UnknownOwner: true}
+	nodeAgent.recordVolumeConflict(ctx, volumeName, conflict)
+	return describeConflict(volumeName, conflict)
+}
+
+// describeConflict is the reason shown for a conflicted volume.
+func describeConflict(volumeName string, conflict types.VolumeConflict) string {
+	if conflict.UnknownOwner {
+		return fmt.Sprintf("volume %s has no recorded owner and is wanted by %s: none of them starts",
+			volumeName, strings.Join(conflict.Instances, ", "))
+	}
+	return fmt.Sprintf("volume %s conflict: mounted by %s", volumeName, strings.Join(conflict.Instances, ", "))
+}
+
+// checkVolumesFree asks for every exclusive volume of the instance, before any of them is claimed, whether it
+// may have it: a claim on one volume while another is held elsewhere would block that volume for others.
+func (nodeAgent *Agent) checkVolumesFree(ctx context.Context, instanceInfo placedInstanceInfo, declaredVolumes map[string]string) (string, error) {
+	for _, volumeName := range sortedVolumeNames(declaredVolumes) {
+		record, readError := types.ReadExclusiveVolumeRecord(ctx, nodeAgent.store, volumeName)
+		if readError != nil {
+			return "", readError
+		}
+		volumeProvider, providerError := nodeAgent.lookupStorageProvider(ctx, volumeName)
+		if providerError != nil {
+			return "", providerError
+		}
+		if record.State() == "" || volumeProvider.SupportsSharedAttach() {
+			continue
+		}
+		decision, waitReason := decideExclusiveAttach(record, nodeAgent.nodeID, instanceInfo.id, volumeProvider.NodeLocal())
+		if decision == exclusiveAttachWait {
+			return waitReason, nil
+		}
+		if ownershipReason := nodeAgent.exclusiveOwnershipReason(ctx, instanceInfo, record); ownershipReason != "" {
+			return ownershipReason, nil
+		}
+	}
+	return "", nil
+}
+
+// isReplacementImageReady makes the recorded image available before the running container of an instance with
+// an exclusive volume is stopped, so the download does not lengthen the interval without a container. The
+// old container is not published as pulling: it still serves.
+func (nodeAgent *Agent) isReplacementImageReady(ctx context.Context, instanceInfo placedInstanceInfo) bool {
+	imagePuller, supportsPull := nodeAgent.runtime.(runtime.ImagePuller)
+	if !supportsPull || !nodeAgent.declaresExclusiveVolume(ctx, instanceInfo.service) {
+		return true
+	}
+	image := nodeAgent.lookupInstanceImageFromStore(ctx, instanceInfo)
+	if image == "" {
+		return false
+	}
+	pullPolicy := nodeAgent.lookupServicePullPolicyFromStore(ctx, instanceInfo.service)
+	if pullPolicy == "never" || (pullPolicy != "always" && imagePuller.IsImageCached(ctx, image)) {
+		return true
+	}
+	backoffEntry, failedBefore := nodeAgent.imagePullBackoffs[instanceInfo.id]
+	if failedBefore && time.Now().Before(backoffEntry.retryAfter) {
+		return false
+	}
+	secretValues, secretsReady := nodeAgent.prepareInstanceSecretMaterial(ctx, instanceInfo)
+	if !secretsReady {
+		return false
+	}
+	pullContext, cancelPull := context.WithTimeout(ctx, imagePullTimeout)
+	defer cancelPull()
+	if pullError := imagePuller.PullImage(pullContext, image, nodeAgent.resolveImagePullCredentials(ctx, instanceInfo.service, secretValues)); pullError != nil {
+		nodeAgent.countImagePullFailure(instanceInfo.id, pullError.Error())
+		nodeAgent.publishStatusReason(ctx, instanceInfo, "cannot pull image "+image+", the running container is kept: "+pullError.Error())
+		return false
+	}
+	delete(nodeAgent.imagePullBackoffs, instanceInfo.id)
+	return true
+}

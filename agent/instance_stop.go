@@ -1,0 +1,231 @@
+// Copyright (C) 2026 CCattler Contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// instance_stop.go is how the agent stops containers (M358 D3, D5): gracefully where an exclusive volume is
+// involved, and finished only when the runtime confirms that the container is gone.
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/boyadzhievb/ccattler/logging"
+	"github.com/boyadzhievb/ccattler/runtime"
+	"github.com/boyadzhievb/ccattler/types"
+)
+
+const (
+	// exclusiveStopGracePeriod is the grace period of a container with an exclusive volume whose service sets none.
+	exclusiveStopGracePeriod = 30 * time.Second
+
+	// agentStopGraceLimit is the longest grace period at the agent's own stop: the service manager allows 90 s,
+	// of which the loop's end, the planning and the wait after the kill take up to 20 s.
+	agentStopGraceLimit = 70 * time.Second
+
+	// agentStopPlanTimeout bounds the reads that decide the grace periods at the agent's own stop.
+	agentStopPlanTimeout = 5 * time.Second
+)
+
+// errContainerStillListed is the error of a stop that returned success while the runtime still has the container.
+var errContainerStillListed = errors.New("the runtime still has the container after the stop")
+
+// mountSource reads the runtime's mount report.
+type mountSource func(ctx context.Context) ([]runtime.ContainerMounts, error)
+
+// configuredGracePeriod returns the service's termination_grace_period, false when none is set or readable.
+func (nodeAgent *Agent) configuredGracePeriod(ctx context.Context, serviceName string) (time.Duration, bool) {
+	if serviceName == "" {
+		return 0, false
+	}
+	graceFact, readError := nodeAgent.store.Get(ctx, types.KeyDesiredServiceTerminationGracePeriod(serviceName))
+	if readError != nil || len(graceFact.Value) == 0 {
+		return 0, false
+	}
+	gracePeriod, parseError := time.ParseDuration(string(graceFact.Value))
+	return gracePeriod, parseError == nil
+}
+
+// declaresExclusiveVolume reports whether the service declares a volume that is not shared. What cannot be
+// read counts as exclusive.
+func (nodeAgent *Agent) declaresExclusiveVolume(ctx context.Context, serviceName string) bool {
+	if serviceName == "" {
+		return false
+	}
+	declaredVolumes, readError := nodeAgent.lookupServiceVolumeMountsFromStore(ctx, serviceName)
+	if readError != nil {
+		return true
+	}
+	for volumeName := range declaredVolumes {
+		if nodeAgent.storageProvider == nil {
+			return true
+		}
+		volumeProvider, providerError := nodeAgent.lookupStorageProvider(ctx, volumeName)
+		if providerError != nil || !volumeProvider.SupportsSharedAttach() {
+			return true
+		}
+	}
+	return false
+}
+
+// usesExclusiveVolume reports whether the instance's container has an exclusive volume: declared by its
+// service, or mounted from the directory of a recorded one. When that cannot be determined it counts as yes.
+func (nodeAgent *Agent) usesExclusiveVolume(ctx context.Context, instanceID string, serviceName string, readMounts mountSource) bool {
+	if nodeAgent.declaresExclusiveVolume(ctx, serviceName) {
+		return true
+	}
+	if nodeAgent.storageProvider == nil {
+		return false
+	}
+	records, readError := types.ReadVolumeRecords(ctx, nodeAgent.store)
+	if readError != nil {
+		return true
+	}
+	records = slices.DeleteFunc(records, func(record *types.ExclusiveVolumeRecord) bool {
+		if record.MountPath() == "" {
+			return true
+		}
+		volumeProvider, providerError := nodeAgent.lookupStorageProvider(ctx, record.VolumeName)
+		return providerError == nil && volumeProvider.SupportsSharedAttach()
+	})
+	if len(records) == 0 {
+		return false
+	}
+	reports, mountError := readMounts(ctx)
+	if mountError != nil {
+		return true
+	}
+	return slices.ContainsFunc(reports, func(report runtime.ContainerMounts) bool {
+		return report.InstanceID == instanceID && slices.ContainsFunc(records, func(record *types.ExclusiveVolumeRecord) bool {
+			return slices.ContainsFunc(report.HostPaths, func(mounted string) bool { return pathsOverlap(mounted, record.MountPath()) })
+		})
+	})
+}
+
+// stopGracePeriod returns how the instance is stopped: with the returned grace period, or, when false, at
+// once. The configured period wins; a container with an exclusive volume gets 30 s without one.
+func (nodeAgent *Agent) stopGracePeriod(ctx context.Context, instanceID string, serviceName string, readMounts mountSource) (time.Duration, bool) {
+	if configured, set := nodeAgent.configuredGracePeriod(ctx, serviceName); set {
+		return configured, true
+	}
+	if nodeAgent.usesExclusiveVolume(ctx, instanceID, serviceName, readMounts) {
+		return exclusiveStopGracePeriod, true
+	}
+	return 0, false
+}
+
+// stopRuntimeContainer asks the runtime to stop the instance, gracefully when graceful and it can.
+func (nodeAgent *Agent) stopRuntimeContainer(ctx context.Context, instanceID string, gracePeriod time.Duration, graceful bool) error {
+	if gracefulStopper, supportsGrace := nodeAgent.runtime.(runtime.GracefulStopper); supportsGrace && graceful {
+		return gracefulStopper.StopWithGracePeriod(ctx, instanceID, gracePeriod)
+	}
+	return nodeAgent.runtime.Stop(ctx, instanceID)
+}
+
+// stopInstanceWithGracePeriod stops an instance with the grace period it is due (stopGracePeriod).
+func (nodeAgent *Agent) stopInstanceWithGracePeriod(ctx context.Context, instanceID string, serviceName string) error {
+	gracePeriod, graceful := nodeAgent.stopGracePeriod(ctx, instanceID, serviceName, nodeAgent.readContainerMounts)
+	defer nodeAgent.invalidateContainerMounts()
+	return nodeAgent.stopRuntimeContainer(ctx, instanceID, gracePeriod, graceful)
+}
+
+// confirmContainerRemoved looks at the runtime again: only "not found" says the container is gone.
+func (nodeAgent *Agent) confirmContainerRemoved(ctx context.Context, instanceID string) error {
+	_, statusError := nodeAgent.runtime.Status(ctx, instanceID)
+	switch {
+	case errors.Is(statusError, runtime.ErrNotFound):
+		return nil
+	case statusError != nil:
+		return fmt.Errorf("confirming the removal of %s: %w", instanceID, statusError)
+	default:
+		return errContainerStillListed
+	}
+}
+
+// removalOutcome asks the runtime whether the container is gone, which alone decides: nil when it is, else
+// the stop's error or why the removal is not confirmed.
+func (nodeAgent *Agent) removalOutcome(ctx context.Context, instanceID string, stopError error) error {
+	confirmError := nodeAgent.confirmContainerRemoved(ctx, instanceID)
+	if confirmError != nil && stopError != nil {
+		return stopError
+	}
+	return confirmError
+}
+
+// stopAndConfirm stops an instance that stays here. Until the removal is confirmed it is remembered, and the
+// next cycle stops it again before anything is started or reported about it.
+func (nodeAgent *Agent) stopAndConfirm(ctx context.Context, instanceID string, serviceName string) error {
+	stopError := nodeAgent.removalOutcome(ctx, instanceID, nodeAgent.stopInstanceWithGracePeriod(ctx, instanceID, serviceName))
+	if stopError != nil {
+		nodeAgent.unconfirmedRemovals[instanceID] = true
+		return stopError
+	}
+	delete(nodeAgent.unconfirmedRemovals, instanceID)
+	return nil
+}
+
+// retryUnconfirmedRemoval stops again a container that no longer runs and whose removal was never confirmed.
+func (nodeAgent *Agent) retryUnconfirmedRemoval(ctx context.Context, instanceInfo placedInstanceInfo) {
+	if stopError := nodeAgent.stopAndConfirm(ctx, instanceInfo.id, instanceInfo.service); stopError != nil {
+		logging.Default().Error("the previous container is still not removed, nothing is started",
+			"agent", nodeAgent.nodeID, "instance", instanceInfo.id, "error", stopError.Error())
+		nodeAgent.publishStatusReason(ctx, instanceInfo, "the previous container is not removed: "+stopError.Error())
+	}
+}
+
+// plannedStop is one container to stop at the agent's own stop.
+type plannedStop struct {
+	instanceID  string        // instanceID is the container's instance.
+	gracePeriod time.Duration // gracePeriod is the time between the stop signal and the kill.
+	graceful    bool          // graceful is false for an immediate kill.
+}
+
+// planAgentStop decides how every container is stopped: those with an exclusive volume gracefully, a period
+// above the service manager's limit cut and logged, all others at once.
+func (nodeAgent *Agent) planAgentStop(ctx context.Context, statuses []runtime.Status) []plannedStop {
+	planContext, cancelPlan := context.WithTimeout(ctx, agentStopPlanTimeout)
+	defer cancelPlan()
+	reports, mountError := nodeAgent.runtime.ContainerMounts(planContext)
+	readOnce := func(context.Context) ([]runtime.ContainerMounts, error) { return reports, mountError }
+
+	planned := make([]plannedStop, 0, len(statuses))
+	for _, status := range statuses {
+		serviceName := nodeAgent.lookupServiceNameForInstance(planContext, status.ID)
+		stop := plannedStop{instanceID: status.ID}
+		if nodeAgent.usesExclusiveVolume(planContext, status.ID, serviceName, readOnce) {
+			stop.graceful = true
+			stop.gracePeriod, _ = nodeAgent.stopGracePeriod(planContext, status.ID, serviceName, readOnce)
+		}
+		if stop.gracePeriod > agentStopGraceLimit {
+			logging.Default().Warn("grace period cut at the agent's stop", "agent", nodeAgent.nodeID, "instance", status.ID,
+				"configured", stop.gracePeriod.String(), "used", agentStopGraceLimit.String())
+			stop.gracePeriod = agentStopGraceLimit
+		}
+		planned = append(planned, stop)
+	}
+	return planned
+}
+
+// StopAllWorkloads stops every container of the runtime when the agent stops, all in parallel. Call it after
+// Run has returned.
+func (nodeAgent *Agent) StopAllWorkloads(ctx context.Context) {
+	statuses, listError := nodeAgent.runtime.List(ctx)
+	if listError != nil {
+		logging.Default().Error("cannot list containers to stop", "agent", nodeAgent.nodeID, "error", listError.Error())
+		return
+	}
+	var stops sync.WaitGroup
+	for _, stop := range nodeAgent.planAgentStop(ctx, statuses) {
+		stops.Add(1)
+		go func() {
+			defer stops.Done()
+			if stopError := nodeAgent.stopRuntimeContainer(ctx, stop.instanceID, stop.gracePeriod, stop.graceful); stopError != nil {
+				logging.Default().Error("failed to stop container", "agent", nodeAgent.nodeID, "instance", stop.instanceID, "error", stopError.Error())
+			}
+		}()
+	}
+	stops.Wait()
+}

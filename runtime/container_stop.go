@@ -99,13 +99,15 @@ func (containerRuntime *ContainerRuntime) Stop(ctx context.Context, id string) e
 // StopWithGracePeriod is Stop with a custom time between the image's stop signal, which nerdctl sends, and
 // SIGKILL.
 func (containerRuntime *ContainerRuntime) StopWithGracePeriod(ctx context.Context, instanceID string, gracePeriod time.Duration) error {
+	// The mutex is not held while nerdctl waits, so that several containers can be stopped at once.
 	containerRuntime.mutex.Lock()
-	defer containerRuntime.mutex.Unlock()
-
 	containerName := containerRuntime.resolveContainerName(instanceID)
+	containerRuntime.mutex.Unlock()
 	if removeError := containerRuntime.removeContainerConfirmed(ctx, containerName, gracePeriod); removeError != nil {
 		return removeError
 	}
+	containerRuntime.mutex.Lock()
+	defer containerRuntime.mutex.Unlock()
 	containerRuntime.forgetLocked(instanceID)
 	return nil
 }
@@ -283,7 +285,7 @@ func parseContainerMounts(containerName string, output string) (ContainerMounts,
 	if inspection.State == nil || len(inspection.Mounts) == 0 {
 		return ContainerMounts{}, fmt.Errorf("inspect of %s names no state or no mounts", containerName)
 	}
-	report := ContainerMounts{ContainerName: containerName, Exited: inspection.State.Status == nerdctlExitedStatus}
+	report := ContainerMounts{ContainerName: containerName, ProcessGone: inspection.State.Status == nerdctlExitedStatus}
 	if inspection.Config != nil {
 		report.InstanceID = inspection.Config.Labels[containerLabelInstanceID]
 	}

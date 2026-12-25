@@ -49,12 +49,13 @@ type Spec struct {
 
 // Status describes the current observed state of a running or stopped workload.
 type Status struct {
-	ID       string // ID is the unique identifier of the workload this status describes.
-	Running  bool   // Running is true if the workload is currently alive and executing.
-	PID      int    // PID is the OS process ID (only meaningful for ProcessRuntime).
-	ExitCode int    // ExitCode is the exit code of the workload after it has stopped.
-	Error    string // Error holds a human-readable description of any failure that occurred.
-	IP       string // IP is the container's bridge IP reported by the runtime. Populated for ContainerRuntime and ContainerdRuntime; empty for ProcessRuntime and SimulatorRuntime.
+	ID           string // ID is the unique identifier of the workload this status describes.
+	Running      bool   // Running is true if the workload is currently alive and executing.
+	PID          int    // PID is the OS process ID (only meaningful for ProcessRuntime).
+	ExitCode     int    // ExitCode is the exit code of the workload after it has stopped.
+	Error        string // Error holds a human-readable description of any failure that occurred.
+	IP           string // IP is the container's bridge IP reported by the runtime. Populated for ContainerRuntime and ContainerdRuntime; empty for ProcessRuntime and SimulatorRuntime.
+	StateUnknown bool   // StateUnknown means the container exists and its process state cannot be read.
 }
 
 // Runtime is the pluggable interface for running workloads.
@@ -80,9 +81,8 @@ type Runtime interface {
 	List(ctx context.Context) ([]Status, error)
 
 	// ContainerMounts reports every workload of the runtime, also one it was not
-	// asked to start by this process, with its mounted host paths and whether it
-	// has exited. A failed read is an error, never an empty list (M358 D1). The
-	// agent calls it from M358 task 3.1.
+	// asked to start by this process, with its mounted host paths and whether its
+	// process is gone. A failed read is an error, never an empty list (M358 D1).
 	ContainerMounts(ctx context.Context) ([]ContainerMounts, error)
 
 	// Exec runs a command inside the context of a workload. For init steps, the

@@ -200,7 +200,7 @@ func (processRuntime *ProcessRuntime) ContainerMounts(_ context.Context) ([]Cont
 
 	reports := make([]ContainerMounts, 0, len(processRuntime.processes))
 	for id, process := range processRuntime.processes {
-		reports = append(reports, ContainerMounts{ContainerName: id, InstanceID: id, Exited: !process.isRunning(),
+		reports = append(reports, ContainerMounts{ContainerName: id, InstanceID: id, ProcessGone: !process.isRunning(),
 			HostPaths: sortedHostPaths(process.workloadSpec.VolumeMounts)})
 	}
 	sortContainerMounts(reports)

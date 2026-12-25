@@ -649,7 +649,7 @@ func printTopVolumes(volumes []api.VolumeStatus) {
 		}
 		rows = append(rows, []string{
 			volumeStatus.Name,
-			displayValueOrDash(volumeStatus.Access),
+			volumeAccessColumn(volumeStatus),
 			volumeStatus.State,
 			volumeStatus.Size,
 			displayValueOrDash(strings.Join(volumeStatus.Nodes, ",")),
@@ -658,6 +658,7 @@ func printTopVolumes(volumes []api.VolumeStatus) {
 		})
 	}
 	printAlignedTableFiltered(header, rows, false)
+	printVolumeContentionNotes(volumes)
 }
 
 // formatResourceUsage formats a used/capacity pair as "used/capacity unit" or
@@ -1704,7 +1705,7 @@ func printVolumesTableWithOptions(volumes []api.VolumeStatus, options getOutputO
 		rows = append(rows, []string{
 			volume.Name,
 			volume.Size,
-			displayValueOrDash(volume.Access),
+			volumeAccessColumn(volume),
 			volume.State,
 			displayValueOrDash(strings.Join(volume.Nodes, ",")),
 			displayValueOrDash(strings.Join(truncatedInstanceIDs, ",")),
@@ -1712,6 +1713,27 @@ func printVolumesTableWithOptions(volumes []api.VolumeStatus, options getOutputO
 		})
 	}
 	printAlignedTableFiltered(header, rows, options.noHeaders)
+	printVolumeContentionNotes(volumes)
+}
+
+// volumeAccessColumn shows "conflict" for a volume that nobody owns because of one.
+func volumeAccessColumn(volume api.VolumeStatus) string {
+	if len(volume.Conflict) > 0 {
+		return "conflict"
+	}
+	return displayValueOrDash(volume.Access)
+}
+
+// printVolumeContentionNotes names every volume in conflict or wanted by several instances (M358).
+func printVolumeContentionNotes(volumes []api.VolumeStatus) {
+	for _, volume := range volumes {
+		switch {
+		case len(volume.Conflict) > 0:
+			fmt.Printf("NOTE: volume %s is in conflict between %s: no further instance gets it\n", volume.Name, strings.Join(volume.Conflict, ", "))
+		case len(volume.Contenders) > 1:
+			fmt.Printf("NOTE: volume %s is exclusive and wanted by %s: only one of them will run\n", volume.Name, strings.Join(volume.Contenders, ", "))
+		}
+	}
 }
 
 func printNetworkingTableWithOptions(networking []api.NetworkStatus, options getOutputOptions) {

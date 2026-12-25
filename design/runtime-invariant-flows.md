@@ -2299,10 +2299,9 @@ running branch, no backend: one Warn per running instance whose service declares
 ## Flow 41: Exclusive volume ownership (M326, M358)
 
 **Invariant (M358):** at most one running container has an exclusive volume mounted, regardless of instance name,
-incarnation, node failure or replacement path. **Design approved, implementation in progress:** the runtime part
-(confirmed stop, mounts, stop signal) is built; the check before the start, the conflict fact, the in-place rollout
-and the node rule below are M358's later tasks. Until then the agent still starts a replacement before it stops the
-old container.
+incarnation, node failure or replacement path. **Design approved, implementation in progress:** the runtime and
+agent parts are built (check before the start, confirmed stop, conflict fact, graceful agent stop); the in-place
+rollout and the node rule below are M358's later tasks.
 
 **Chain:** `executeReconciliationCycle` → start path (check, then `ensureVolumeAttached`), running branch
 (`repairRunningInstanceVolumeFacts`), stale teardown (`teardownStaleInstance`), sweep at the end of the cycle.
@@ -2340,6 +2339,8 @@ Stop of a container with an exclusive volume (D3, D5):
   stop: tracking kept, record stays with the old instance, retried next cycle, reason on B
   the agent looks at the runtime again after a stop that reported success
   agent shutdown: the same, all containers in parallel, within the service manager's 90 s limit
+    (a longer period is cut to 70 s and logged; containers without an exclusive volume are killed at once)
+  a container without a task ("not found") has no process and uses no volume (e.g. after a reboot)
 
 Existing overlap, two containers already on V (D7):
   stop neither · start none further · observed/node/N/volume_conflict/{V} names them

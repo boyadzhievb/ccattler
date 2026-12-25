@@ -65,7 +65,8 @@ keep the instance from starting in that cycle. (M358.)
 
 ### Requirement: A volume still used on the node is handed over, not detached
 When a release is due and another instance placed on this node, with a container that has the volume mounted, declares
-the volume, the agent SHALL hand the record to that instance instead. If there are several, the lowest instance ID is chosen. The hand-over
+the volume, the agent SHALL hand the record to that instance instead. If there are several, the agent SHALL NOT choose one: no
+instance is named, the volume is not detached or released, and the conflict is stored with an unknown owner. The hand-over
 is one transaction saving state `attached` and that instance. It is made under the record-wide compare, with that
 instance's placement on this node and its service's declaration of the volume at the revisions read. The provider
 SHALL NOT be detached.
@@ -77,6 +78,14 @@ SHALL NOT be detached.
 - **THEN** one transaction saves state `attached` and instance C; node, host path and home node keep their values
 - **AND** the volume is not detached at the provider, and C keeps running with the mount
 - Test: `TestAgentHandsOverAttachmentToInstanceOnSameNode`
+
+#### Scenario: Two other containers remain
+- **GIVEN** instances A, B and C on node N, with running containers that an earlier version started on the exclusive volume V, and a
+  record `attached` to N naming A
+- **WHEN** N's agent removes A, and afterwards the agent restarts and finds none of the containers running
+- **THEN** the record names neither B nor C, the volume is neither detached nor `available`, and neither B nor C starts
+- **AND** the conflict ends only when at most one of them is still wanted, and that one may then start
+- Test: `TestAgentHandOverNeverChoosesAmongSeveral`
 
 #### Scenario: The other instance stops qualifying before the commit
 - **GIVEN** an agent that read C's placement on N and its service's declaration of V

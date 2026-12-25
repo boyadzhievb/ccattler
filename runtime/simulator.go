@@ -327,7 +327,7 @@ func (simulator *SimulatorRuntime) ContainerMounts(_ context.Context) ([]Contain
 
 	reports := make([]ContainerMounts, 0, len(simulator.workloads))
 	for id, workload := range simulator.workloads {
-		reports = append(reports, ContainerMounts{ContainerName: id, InstanceID: id, Exited: !workload.isRunning,
+		reports = append(reports, ContainerMounts{ContainerName: id, InstanceID: id, ProcessGone: !workload.isRunning,
 			HostPaths: sortedHostPaths(workload.workloadSpec.VolumeMounts)})
 	}
 	sortContainerMounts(reports)

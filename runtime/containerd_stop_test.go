@@ -154,15 +154,16 @@ func TestContainerdListKeepsContainerItCannotQuery(t *testing.T) {
 	}
 }
 
-// TestContainerdMountsCountsEveryStateButExited: only an ended process counts as exited (M358 D1).
-func TestContainerdMountsCountsEveryStateButExited(t *testing.T) {
+// TestContainerdMountsCountsEveryLiveState: an ended process and a confirmed missing task use nothing; every
+// other state does (M358 D1; a taskless container: coordinator decision, 2026-12-25).
+func TestContainerdMountsCountsEveryLiveState(t *testing.T) {
 	for _, testCase := range []struct {
-		state      containerd.ProcessStatus // state of the task, "" for no task
-		wantExited bool                     // wantExited is the report
+		state    containerd.ProcessStatus // state of the task, "" for no task
+		wantGone bool                     // wantGone is the report
 	}{
 		{state: containerd.Running}, {state: containerd.Paused}, {state: containerd.Pausing},
-		{state: containerd.Created}, {state: containerd.Unknown}, {state: ""},
-		{state: containerd.Stopped, wantExited: true},
+		{state: containerd.Created}, {state: containerd.Unknown}, {state: "", wantGone: true},
+		{state: containerd.Stopped, wantGone: true},
 	} {
 		t.Run("state_"+string(testCase.state), func(t *testing.T) {
 			fake, subject := newFakeContainerd()
@@ -173,9 +174,9 @@ func TestContainerdMountsCountsEveryStateButExited(t *testing.T) {
 				container.task.status = testCase.state
 			}
 			reports, reportError := subject.ContainerMounts(context.Background())
-			if reportError != nil || len(reports) != 1 || reports[0].Exited != testCase.wantExited ||
+			if reportError != nil || len(reports) != 1 || reports[0].ProcessGone != testCase.wantGone ||
 				!slices.Equal(reports[0].HostPaths, []string{"/volumes/data"}) {
-				t.Errorf("reports %+v, %v: want one with exited=%v", reports, reportError, testCase.wantExited)
+				t.Errorf("reports %+v, %v: want one with process gone=%v", reports, reportError, testCase.wantGone)
 			}
 		})
 	}

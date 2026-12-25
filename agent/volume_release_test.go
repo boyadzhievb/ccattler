@@ -63,7 +63,7 @@ func TestAgentStoppedInstanceCannotReleaseOthersAttachment(t *testing.T) {
 			fixture, ownedNode := startedOwnershipNode(t, true)
 			if testCase.extra {
 				seedOwnershipInstance(t, fixture.memoryStore, ownershipReplacementInstanceID, volumeGateServiceName, volumeGateNodeID)
-				ownedNode.startInstance(t, ownershipReplacementInstanceID)
+				ownedNode.plantRunningContainer(t, ownershipReplacementInstanceID) // left running by an earlier version (M358)
 			}
 			testCase.plant(t, fixture.memoryStore)
 			recordBefore := snapshotVolumeRecord(t, fixture.memoryStore, attachRepairVolumeName)
@@ -446,15 +446,15 @@ func TestAgentReleaseTransactionFailureStopsTeardown(t *testing.T) {
 	}
 }
 
-// startedWithSecondConsumer returns a started first instance and a started second consumer (gate-3, service
-// web) on node-1, with the record then naming the first instance (planted: it is the state a hand-over starts
-// from, and a start by this version would have named the later claimant).
+// startedWithSecondConsumer returns a started first instance and a second consumer (gate-3, service web) on
+// node-1 whose running container is planted in the runtime, as an earlier version left it: this version never
+// starts a second consumer (M358). The record names the first instance.
 func startedWithSecondConsumer(t *testing.T) (*ownershipFixture, *ownershipNode) {
 	t.Helper()
 	fixture, ownedNode := startedOwnershipNode(t, true)
 	seedOwnershipInstance(t, fixture.memoryStore, ownershipOtherConsumerID, ownershipOtherService, volumeGateNodeID)
-	ownedNode.startInstance(t, ownershipOtherConsumerID)
-	ownedNode.runCycles(t, 2) // the running branch checks the second consumer's volume once, before the record names the first
+	ownedNode.plantRunningContainer(t, ownershipOtherConsumerID)
+	ownedNode.runCycles(t, 2) // the running branch checks the second consumer's volume once
 	plantVolumeRecord(t, fixture.memoryStore, map[string]string{types.KeyObservedVolumeInstance(attachRepairVolumeName): ownershipFirstInstanceID})
 	return fixture, ownedNode
 }

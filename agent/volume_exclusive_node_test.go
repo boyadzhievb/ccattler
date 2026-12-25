@@ -4,39 +4,8 @@
 package agent
 
 import (
-	"context"
 	"testing"
-
-	"github.com/boyadzhievb/ccattler/types"
 )
-
-// TestAgentTwoInstancesOnOneNodeMountExclusiveVolume: spec persistent-volumes, "Two instances on the same
-// node". An exclusive volume belongs to one node, and every instance placed on it whose service declares the
-// volume may mount it: both containers start with the recorded host path, and the record names one of them.
-// It passes on the base commit and guards the one-node model (no instance-level exclusivity).
-func TestAgentTwoInstancesOnOneNodeMountExclusiveVolume(t *testing.T) {
-	fixture := newOwnershipFixture(t)
-	seedOwnershipInstance(t, fixture.memoryStore, ownershipOtherConsumerID, ownershipOtherService, volumeGateNodeID)
-	ownedNode := newOwnershipNode(t, volumeGateNodeID, fixture.memoryStore, fixture.events, true)
-
-	ownedNode.startInstance(t, ownershipFirstInstanceID)
-	ownedNode.startInstance(t, ownershipOtherConsumerID)
-
-	for _, instanceID := range []string{ownershipFirstInstanceID, ownershipOtherConsumerID} {
-		if mounts := ownedNode.ownedRuntime.lastStartedVolumeMounts(instanceID); mounts[ownedNode.directory()] != attachRepairContainerPath {
-			t.Errorf("instance %s started with mounts %v, want %s at %s", instanceID, mounts, ownedNode.directory(), attachRepairContainerPath)
-		}
-	}
-	assertRecordValues(t, fixture.memoryStore, map[string]string{
-		types.KeyObservedVolumeState(attachRepairVolumeName):     string(types.VolumeAttached),
-		types.KeyObservedVolumeNode(attachRepairVolumeName):      volumeGateNodeID,
-		types.KeyObservedVolumeMountPath(attachRepairVolumeName): ownedNode.directory(),
-	})
-	claimant := readFactValue(context.Background(), fixture.memoryStore, types.KeyObservedVolumeInstance(attachRepairVolumeName))
-	if claimant != ownershipFirstInstanceID && claimant != ownershipOtherConsumerID {
-		t.Errorf("the record names instance %q, want one of the two", claimant)
-	}
-}
 
 // TestAgentExclusiveVolumeAttachesOnOneNodeOnly: spec persistent-volumes, "Two nodes". A network-backed
 // exclusive volume (the simulator provider, one provider per agent as in production) has instances on

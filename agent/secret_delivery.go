@@ -395,7 +395,7 @@ func (nodeAgent *Agent) sweepSecretMaterial(ctx context.Context, desiredByID map
 	}
 	runningInstanceIDs := make(map[string]bool, len(running))
 	for _, runtimeStatus := range running {
-		if runtimeStatus.Running {
+		if runtimeStatus.Running || runtimeStatus.StateUnknown {
 			runningInstanceIDs[runtimeStatus.ID] = true
 		}
 	}

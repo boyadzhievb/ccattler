@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/boyadzhievb/ccattler/runtime"
 	"github.com/boyadzhievb/ccattler/storage"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
@@ -404,4 +405,14 @@ func reasonNames(factStore store.StateStore, instanceID string, texts ...string)
 		}
 	}
 	return true
+}
+
+// plantRunningContainer starts a container of the instance on the volume's directory directly in the runtime,
+// past the agent: what an earlier version, which let two instances share an exclusive volume, left running.
+func (ownedNode *ownershipNode) plantRunningContainer(t *testing.T, instanceID string) {
+	t.Helper()
+	spec := runtime.Spec{ID: instanceID, Image: "postgres:16", VolumeMounts: map[string]string{ownedNode.directory(): attachRepairContainerPath}}
+	if startError := ownedNode.ownedRuntime.Start(context.Background(), spec); startError != nil {
+		t.Fatal(startError)
+	}
 }

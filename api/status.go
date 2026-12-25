@@ -108,6 +108,8 @@ type VolumeStatus struct {
 	Nodes         []string                 `json:"nodes,omitempty"`       // Nodes lists every node the volume is attached on, sorted.
 	Instances     []string                 `json:"instances,omitempty"`   // Instances lists every instance the volume is mounted into, sorted.
 	Attachments   []types.VolumeAttachment `json:"attachments,omitempty"` // Attachments lists each shared attachment with its node, instance and mount path.
+	Conflict      []string                 `json:"conflict,omitempty"`    // Conflict names the containers of a recorded conflict; nobody owns the volume then (M358).
+	Contenders    []string                 `json:"contenders,omitempty"`  // Contenders names the instances that want one exclusive volume, when several do.
 }
 
 // SecretStatus represents one secret in the cluster status. Only the name and
@@ -209,7 +211,7 @@ func buildStatusFromStore(ctx context.Context, factStore store.StateStore, attri
 		Instances:       collectInstanceStatus(snapshot, allInstances, includeAllInstances),
 		Nodes:           collectNodeStatus(snapshot, allInstances),
 		Networking:      collectNetworkingStatus(snapshot),
-		Volumes:         collectVolumeStatus(snapshot),
+		Volumes:         collectVolumeStatus(snapshot, allInstances),
 		Secrets:         collectSecretStatus(snapshot, sortedServiceNames),
 		Config:          collectConfigStatus(snapshot, sortedServiceNames),
 		CloudIdentities: collectCloudIdentityStatus(snapshot),
@@ -474,10 +476,11 @@ func collectNetworkingStatus(snapshot *statusFactSnapshot) []NetworkStatus {
 
 // collectVolumeStatus builds observed volumes and returns a sorted list of
 // volume status entries.
-func collectVolumeStatus(snapshot *statusFactSnapshot) []VolumeStatus {
+func collectVolumeStatus(snapshot *statusFactSnapshot, allInstances []types.Instance) []VolumeStatus {
 	allVolumes := types.VolumesFromFields(types.GroupFactFieldsByID(types.ScanObservedVolumes, snapshot.factsUnder(types.ScanObservedVolumes), nil))
 	sort.Slice(allVolumes, func(i, j int) bool { return allVolumes[i].Name < allVolumes[j].Name })
 	var volumeStatusList []VolumeStatus
+	conflictsByVolume := collectVolumeConflicts(snapshot)
 	for _, volume := range allVolumes {
 		attachedNodeIDs, attachedInstanceIDs, attachedMountPaths := volume.AttachmentSummary()
 		volumeStatusList = append(volumeStatusList, VolumeStatus{
@@ -494,6 +497,7 @@ func collectVolumeStatus(snapshot *statusFactSnapshot) []VolumeStatus {
 			Instances:     attachedInstanceIDs,
 			Attachments:   volume.Attachments,
 		})
+		describeVolumeContention(snapshot, &volumeStatusList[len(volumeStatusList)-1], allInstances, conflictsByVolume[volume.Name])
 	}
 	return volumeStatusList
 }

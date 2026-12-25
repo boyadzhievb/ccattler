@@ -147,13 +147,17 @@ type intervalRuntime struct {
 	failingStarts     int                        // failingStarts is how many of the next starts fail.
 	paused            map[string]bool            // paused lists the containers reported as paused.
 	mountsError       error                      // mountsError, when set, is what the mount report returns.
+	stateUnknown      map[string]bool            // stateUnknown lists the containers whose process state cannot be read.
+	shutdownNeeds     map[string]time.Duration   // shutdownNeeds is how long a container takes to end after its stop signal.
+	killed            []string                   // killed lists the containers stopped with less time than they need.
+	resizeUnsupported bool                       // resizeUnsupported makes a live resize impossible.
 }
 
 // newIntervalRuntime returns a runtime of nodeID that records into recorder.
 func newIntervalRuntime(nodeID string, recorder *intervalRecorder, events *ownershipEventLog) *intervalRuntime {
 	return &intervalRuntime{ownershipRuntime: newOwnershipRuntime(events), nodeID: nodeID, recorder: recorder,
 		falseSuccess: make(map[string]bool), gracePeriods: make(map[string][]time.Duration), plainStops: make(map[string]int),
-		paused: make(map[string]bool)}
+		paused: make(map[string]bool), stateUnknown: make(map[string]bool), shutdownNeeds: make(map[string]time.Duration)}
 }
 
 // Start starts the workload and records it; a broken image's process exits at once.
@@ -206,6 +210,9 @@ func (recording *intervalRuntime) setFalseSuccess(instanceID string, enabled boo
 func (recording *intervalRuntime) Stop(ctx context.Context, instanceID string) error {
 	recording.mutex.Lock()
 	recording.plainStops[instanceID]++
+	if recording.shutdownNeeds[instanceID] > 0 {
+		recording.killed = append(recording.killed, instanceID)
+	}
 	recording.mutex.Unlock()
 	return recording.stopRecorded(ctx, instanceID)
 }
@@ -214,7 +221,16 @@ func (recording *intervalRuntime) Stop(ctx context.Context, instanceID string) e
 func (recording *intervalRuntime) StopWithGracePeriod(ctx context.Context, instanceID string, gracePeriod time.Duration) error {
 	recording.mutex.Lock()
 	recording.gracePeriods[instanceID] = append(recording.gracePeriods[instanceID], gracePeriod)
+	need := recording.shutdownNeeds[instanceID]
+	if need > gracePeriod {
+		recording.killed, need = append(recording.killed, instanceID), gracePeriod
+	}
 	recording.mutex.Unlock()
+	select { // the container ends by itself after the time it needs
+	case <-time.After(need):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	return recording.stopRecorded(ctx, instanceID)
 }
 
@@ -458,10 +474,33 @@ func (recording *intervalRuntime) Status(ctx context.Context, instanceID string)
 	if recording.paused[instanceID] {
 		status.Running = false
 	}
+	if recording.stateUnknown[instanceID] {
+		status.Running, status.StateUnknown = false, true
+	}
 	return status, statusError
 }
 
-// ContainerMounts reports the injected error, or the simulator's mounts with paused containers not exited.
+// List reports the unreadable states as Status does.
+func (recording *intervalRuntime) List(ctx context.Context) ([]runtime.Status, error) {
+	statuses, listError := recording.SimulatorRuntime.List(ctx)
+	recording.mutex.Lock()
+	defer recording.mutex.Unlock()
+	for index := range statuses {
+		if recording.stateUnknown[statuses[index].ID] {
+			statuses[index].Running, statuses[index].StateUnknown = false, true
+		}
+	}
+	return statuses, listError
+}
+
+// setStateUnknown makes the process state of the container unreadable.
+func (recording *intervalRuntime) setStateUnknown(instanceID string) {
+	recording.mutex.Lock()
+	defer recording.mutex.Unlock()
+	recording.stateUnknown[instanceID] = true
+}
+
+// ContainerMounts reports the injected error, or the simulator's mounts with paused containers alive.
 func (recording *intervalRuntime) ContainerMounts(ctx context.Context) ([]runtime.ContainerMounts, error) {
 	reports, reportError := recording.SimulatorRuntime.ContainerMounts(ctx)
 	recording.mutex.Lock()
@@ -471,7 +510,7 @@ func (recording *intervalRuntime) ContainerMounts(ctx context.Context) ([]runtim
 	}
 	for index := range reports {
 		if recording.paused[reports[index].InstanceID] {
-			reports[index].Exited = false
+			reports[index].ProcessGone = false
 		}
 	}
 	return reports, reportError
@@ -517,4 +556,32 @@ func (node *exclusiveNode) startContainerDirectly(t *testing.T, instanceID strin
 	if startError := node.runtime.Start(context.Background(), spec); startError != nil {
 		t.Fatal(startError)
 	}
+}
+
+// Resize refuses a live resize when resizeUnsupported is set, so that the agent stops the container instead.
+func (recording *intervalRuntime) Resize(ctx context.Context, instanceID string, cpuMillicores int64, memoryBytes int64) error {
+	recording.mutex.Lock()
+	unsupported := recording.resizeUnsupported
+	recording.mutex.Unlock()
+	if unsupported {
+		return runtime.ErrResizeUnsupported
+	}
+	return recording.SimulatorRuntime.Resize(ctx, instanceID, cpuMillicores, memoryBytes)
+}
+
+// restartAgent replaces the node's agent by a new process: the runtime and its containers stay.
+func (cluster *exclusiveCluster) restartAgent(t *testing.T, nodeID string) *exclusiveNode {
+	t.Helper()
+	node := cluster.nodes[nodeID]
+	provider := node.nodeAgent.storageProvider
+	if cluster.nodeDirectory != "" {
+		localProvider, providerError := storage.NewLocalPathStorageProvider(cluster.nodeDirectory)
+		if providerError != nil {
+			t.Fatal(providerError)
+		}
+		provider = localProvider
+	}
+	node.nodeAgent = New(nodeID, cluster.store, node.runtime)
+	node.nodeAgent.SetStorageProvider(provider)
+	return node
 }

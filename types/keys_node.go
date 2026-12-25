@@ -137,3 +137,16 @@ func KeyDerivedNodeDrainEvict(nodeID string, instanceID string) string {
 func KeyDerivedNodePressure(nodeID string) string {
 	return fmt.Sprintf("%s/node/%s/pressure", PrefixDerived, nodeID)
 }
+
+// ScanObservedNodeVolumeConflicts is the prefix of a node's volume conflicts.
+// Path: observed/node/{nodeID}/volume_conflict/
+func ScanObservedNodeVolumeConflicts(nodeID string) string {
+	return KeyObservedNode(nodeID) + "/volume_conflict/"
+}
+
+// KeyObservedNodeVolumeConflict returns the conflict of one volume on a node: several containers use an
+// exclusive volume, or none may start because no owner is recorded (M358 D7). Only that node's agent writes it.
+// Path: observed/node/{nodeID}/volume_conflict/{volumeName}
+func KeyObservedNodeVolumeConflict(nodeID string, volumeName string) string {
+	return ScanObservedNodeVolumeConflicts(nodeID) + volumeName
+}
