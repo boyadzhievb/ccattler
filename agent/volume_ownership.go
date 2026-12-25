@@ -237,6 +237,9 @@ func (nodeAgent *Agent) checkVolumesFree(ctx context.Context, instanceInfo place
 		if volumeProvider.SupportsSharedAttach() {
 			continue
 		}
+		if stopReason := nodeAgent.unconfirmedStopReason(ctx, instanceInfo.id, record); stopReason != "" {
+			return stopReason, nil
+		}
 		decision, waitReason := decideExclusiveAttach(record, nodeAgent.nodeID, instanceInfo.id, volumeProvider.NodeLocal())
 		if decision == exclusiveAttachWait {
 			return waitReason, nil

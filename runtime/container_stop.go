@@ -23,12 +23,16 @@ import (
 // nerdctlStopTimeout is how long a plain stop gives the container before nerdctl kills it.
 const nerdctlStopTimeout = 10 * time.Second
 
+// nerdctlPipeDelay is how long the output of an ended nerdctl command is still read.
+const nerdctlPipeDelay = time.Second
+
 // runNerdctl runs one nerdctl command and returns its standard output; the error carries its stderr.
 func (containerRuntime *ContainerRuntime) runNerdctl(ctx context.Context, args ...string) (string, error) {
 	command := containerRuntime.buildExecCommand(ctx, args...)
 	var output, errorOutput bytes.Buffer
 	command.Stdout = &output
 	command.Stderr = &errorOutput
+	command.WaitDelay = nerdctlPipeDelay // a killed nerdctl's children must not hold the pipes open
 	if runError := command.Run(); runError != nil {
 		return "", fmt.Errorf("nerdctl %s: %v: %s", args[0], runError, strings.TrimSpace(errorOutput.String()))
 	}
@@ -77,8 +81,33 @@ func (containerRuntime *ContainerRuntime) inspectContainer(ctx context.Context, 
 // makes it a success. The errors of stop and rm are reported when it is still there.
 func (containerRuntime *ContainerRuntime) removeContainerConfirmed(ctx context.Context, containerName string,
 	stopTimeout time.Duration) error {
-	_, stopError := containerRuntime.runNerdctl(ctx, "stop", "-t", strconv.Itoa(int(stopTimeout.Seconds())), containerName)
-	_, removeError := containerRuntime.runNerdctl(ctx, "rm", "-f", containerName)
+	started := time.Now()
+	stopError := containerRuntime.runRemovalStep(ctx, stopTimeout, "stop", "-t", strconv.Itoa(int(stopTimeout.Seconds())), containerName)
+	graceSpent := stopTimeout > 0 && time.Since(started) >= stopTimeout
+	removeError := containerRuntime.runRemovalStep(ctx, stopTimeout, "rm", "-f", containerName)
+	failure := containerRuntime.confirmRemoval(ctx, containerName, stopError, removeError)
+	if graceSpent {
+		return MarkGracePeriodSpent(failure)
+	}
+	return failure
+}
+
+// runRemovalStep runs nerdctl stop or rm with a time limit: the grace period, the plain stop's time and the
+// command limit.
+func (containerRuntime *ContainerRuntime) runRemovalStep(ctx context.Context, gracePeriod time.Duration, args ...string) error {
+	margin := containerRuntime.removalMargin
+	if margin == 0 {
+		margin = nerdctlStopTimeout + nerdctlCommandTimeout
+	}
+	stepContext, cancelStep := context.WithTimeout(ctx, gracePeriod+margin)
+	defer cancelStep()
+	_, stepError := containerRuntime.runNerdctl(stepContext, args...)
+	return stepError
+}
+
+// confirmRemoval asks whether the container is gone; if not, the errors of stop and rm are reported.
+func (containerRuntime *ContainerRuntime) confirmRemoval(ctx context.Context, containerName string,
+	stopError error, removeError error) error {
 	exists, listError := containerRuntime.containerExists(ctx, containerName)
 	if listError != nil {
 		return fmt.Errorf("confirm the removal of %s: %w", containerName, errors.Join(listError, stopError, removeError))

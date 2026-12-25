@@ -36,12 +36,21 @@ type containerdContainerStore interface {
 // call. No error and no container means the runtime confirms that there is none.
 func (containerdRuntime *ContainerdRuntime) findInstanceContainers(namespacedCtx context.Context,
 	instanceID string) ([]containerd.Container, error) {
-	containers, listError := containerdRuntime.containerStore.Containers(namespacedCtx,
+	containers, listError := containerdRuntime.listContainers(namespacedCtx,
 		fmt.Sprintf("labels.%q==%q", containerLabelInstanceID, instanceID))
 	if listError != nil {
 		return nil, fmt.Errorf("lookup containers of %s: %w", instanceID, listError)
 	}
 	return containers, nil
+}
+
+// listContainers lists containers within the call limit.
+func (containerdRuntime *ContainerdRuntime) listContainers(namespacedCtx context.Context,
+	filters ...string) ([]containerd.Container, error) {
+	return askContainerd(namespacedCtx, containerdRuntime.callTimeout,
+		func(callContext context.Context) ([]containerd.Container, error) {
+			return containerdRuntime.containerStore.Containers(callContext, filters...)
+		})
 }
 
 // containerdTaskState is what containerd says about a container's process.
@@ -56,7 +65,8 @@ func (state containerdTaskState) processGone() bool {
 	return state.task == nil || state.status.Status == containerd.Stopped
 }
 
-// readContainerTask returns the container's task and status; only "not found" means there is no task.
+// readContainerTask returns the container's task and status; only "not found" means there is no task. The
+// caller's context bounds both questions together.
 func readContainerTask(namespacedCtx context.Context, container containerd.Container) (containerdTaskState, error) {
 	task, taskError := container.Task(namespacedCtx, nil)
 	if errdefs.IsNotFound(taskError) {
@@ -119,58 +129,96 @@ func (containerdRuntime *ContainerdRuntime) stopInstance(ctx context.Context, in
 // "Not found" at any step means that step is already done.
 func (containerdRuntime *ContainerdRuntime) removeContainer(namespacedCtx context.Context, container containerd.Container,
 	gracePeriod time.Duration) error {
-	task, taskError := container.Task(namespacedCtx, nil)
+	limit := containerdRuntime.callTimeout
+	task, taskError := askContainerd(namespacedCtx, limit, func(callContext context.Context) (containerd.Task, error) {
+		return container.Task(callContext, nil)
+	})
 	if taskError != nil && !errdefs.IsNotFound(taskError) {
 		return fmt.Errorf("lookup task: %w", taskError)
 	}
+	graceSpent := false
 	if taskError == nil {
-		if endError := containerdRuntime.endTask(namespacedCtx, container, task, gracePeriod); endError != nil {
+		spent, endError := containerdRuntime.endTask(namespacedCtx, container, task, gracePeriod)
+		if endError != nil {
 			return endError
 		}
-		if _, deleteError := task.Delete(namespacedCtx); deleteError != nil && !errdefs.IsNotFound(deleteError) {
+		graceSpent = spent
+	}
+	if removeError := containerdRuntime.deleteEnded(namespacedCtx, container, task, taskError == nil); removeError != nil {
+		if graceSpent {
+			return MarkGracePeriodSpent(removeError)
+		}
+		return removeError
+	}
+	return nil
+}
+
+// deleteEnded deletes the ended task, when there is one, then the container with its snapshot.
+func (containerdRuntime *ContainerdRuntime) deleteEnded(namespacedCtx context.Context, container containerd.Container,
+	task containerd.Task, hasTask bool) error {
+	limit := containerdRuntime.callTimeout
+	if hasTask {
+		deleteError := tellContainerd(namespacedCtx, limit, func(callContext context.Context) error {
+			_, taskDeleteError := task.Delete(callContext)
+			return taskDeleteError
+		})
+		if deleteError != nil && !errdefs.IsNotFound(deleteError) {
 			return fmt.Errorf("delete task: %w", deleteError)
 		}
 	}
-	deleteError := container.Delete(namespacedCtx, containerd.WithSnapshotCleanup)
+	deleteError := tellContainerd(namespacedCtx, limit, func(callContext context.Context) error {
+		return container.Delete(callContext, containerd.WithSnapshotCleanup)
+	})
 	if deleteError != nil && !errdefs.IsNotFound(deleteError) {
 		return fmt.Errorf("delete container: %w", deleteError)
 	}
 	return nil
 }
 
-// endTask ends the task's process: with a gracePeriod the image's stop signal first, then SIGKILL. It
-// fails when containerd does not report the process as ended.
+// endTask ends the task's process: with a gracePeriod the image's stop signal first, then SIGKILL. It fails
+// when containerd does not report the end. True: the grace period ran out, also on a failure.
 func (containerdRuntime *ContainerdRuntime) endTask(namespacedCtx context.Context, container containerd.Container,
-	task containerd.Task, gracePeriod time.Duration) error {
-	exitChannel, waitError := task.Wait(namespacedCtx)
+	task containerd.Task, gracePeriod time.Duration) (bool, error) {
+	// The wait lasts as long as this context, so only its registration gets the call limit.
+	waitContext, cancelWait := context.WithCancel(namespacedCtx)
+	defer cancelWait()
+	unanswered := time.AfterFunc(containerdRuntime.callTimeout, cancelWait)
+	exitChannel, waitError := task.Wait(waitContext)
+	unanswered.Stop()
 	if errdefs.IsNotFound(waitError) {
-		return nil
+		return false, nil
 	}
 	if waitError != nil {
-		return fmt.Errorf("wait for task: %w", waitError)
+		return false, fmt.Errorf("wait for task: %w", waitError)
 	}
+	graceSpent := false
 	if gracePeriod > 0 {
-		exited, signalError := signalAndAwaitExit(namespacedCtx, task, exitChannel,
-			imageStopSignal(namespacedCtx, container), gracePeriod)
+		stopSignal := containerdRuntime.imageStopSignal(namespacedCtx, container)
+		exited, signalError := containerdRuntime.signalAndAwaitExit(namespacedCtx, task, exitChannel, stopSignal, gracePeriod)
 		if signalError != nil || exited {
-			return signalError
+			return false, signalError
 		}
+		graceSpent = true
 	}
-	exited, killError := signalAndAwaitExit(namespacedCtx, task, exitChannel, syscall.SIGKILL, containerdRuntime.killWaitTimeout)
-	if killError != nil {
-		return killError
+	exited, killError := containerdRuntime.signalAndAwaitExit(namespacedCtx, task, exitChannel, syscall.SIGKILL,
+		containerdRuntime.killWaitTimeout)
+	if killError == nil && !exited {
+		killError = fmt.Errorf("process did not end within %s after SIGKILL", containerdRuntime.killWaitTimeout)
 	}
-	if !exited {
-		return fmt.Errorf("process did not end within %s after SIGKILL", containerdRuntime.killWaitTimeout)
+	if graceSpent {
+		return true, MarkGracePeriodSpent(killError)
 	}
-	return nil
+	return false, killError
 }
 
 // signalAndAwaitExit sends the signal and waits up to timeout; true means containerd reported the exit.
 // A "not found" signal error means the process has already ended, which the exit channel then reports.
-func signalAndAwaitExit(namespacedCtx context.Context, task containerd.Task, exitChannel <-chan containerd.ExitStatus,
-	stopSignal syscall.Signal, timeout time.Duration) (bool, error) {
-	if signalError := task.Kill(namespacedCtx, stopSignal); signalError != nil && !errdefs.IsNotFound(signalError) {
+func (containerdRuntime *ContainerdRuntime) signalAndAwaitExit(namespacedCtx context.Context, task containerd.Task,
+	exitChannel <-chan containerd.ExitStatus, stopSignal syscall.Signal, timeout time.Duration) (bool, error) {
+	signalError := tellContainerd(namespacedCtx, containerdRuntime.callTimeout, func(callContext context.Context) error {
+		return task.Kill(callContext, stopSignal)
+	})
+	if signalError != nil && !errdefs.IsNotFound(signalError) {
 		return false, fmt.Errorf("kill task with signal %d: %w", stopSignal, signalError)
 	}
 	waitTimer := time.NewTimer(timeout)
@@ -190,8 +238,12 @@ func signalAndAwaitExit(namespacedCtx context.Context, task containerd.Task, exi
 
 // imageStopSignal returns the stop signal the container's image names, read from the image itself so that
 // containers of earlier versions work. SIGTERM when it names none or cannot be read (logged).
-func imageStopSignal(namespacedCtx context.Context, container containerd.Container) syscall.Signal {
-	stopSignal, readError := readImageStopSignal(namespacedCtx, container)
+func (containerdRuntime *ContainerdRuntime) imageStopSignal(namespacedCtx context.Context,
+	container containerd.Container) syscall.Signal {
+	stopSignal, readError := askContainerd(namespacedCtx, containerdRuntime.callTimeout,
+		func(callContext context.Context) (syscall.Signal, error) {
+			return readImageStopSignal(callContext, container)
+		})
 	if readError != nil {
 		logging.Default().Warn("cannot read the image's stop signal, using SIGTERM",
 			"container", container.ID(), "error", readError.Error())
@@ -217,26 +269,32 @@ func readImageStopSignal(namespacedCtx context.Context, container containerd.Con
 // bind-mounts (M358 D1). A failed read is an error, never a shorter list.
 func (containerdRuntime *ContainerdRuntime) ContainerMounts(ctx context.Context) ([]ContainerMounts, error) {
 	namespacedCtx := containerdRuntime.containerdContext(ctx)
-	containers, listError := containerdRuntime.containerStore.Containers(namespacedCtx)
+	containers, listError := containerdRuntime.listContainers(namespacedCtx)
 	if listError != nil {
 		return nil, fmt.Errorf("list containers: %w", listError)
 	}
+	found := make([]ContainerMounts, len(containers))
+	readErrors := make([]error, len(containers))
+	queryEachContainer(namespacedCtx, containerdRuntime.callTimeout, containers,
+		func(containerContext context.Context, index int, container containerd.Container) {
+			found[index], readErrors[index] = readContainerdMounts(containerContext, container)
+		})
 	var reports []ContainerMounts
-	for _, container := range containers {
-		report, readError := readContainerdMounts(namespacedCtx, container)
-		if errdefs.IsNotFound(readError) {
+	for index, container := range containers {
+		if errdefs.IsNotFound(readErrors[index]) {
 			continue // removed since the list
 		}
-		if readError != nil {
-			return nil, fmt.Errorf("read mounts of container %s: %w", container.ID(), readError)
+		if readErrors[index] != nil {
+			return nil, fmt.Errorf("read mounts of container %s: %w", container.ID(), readErrors[index])
 		}
-		reports = append(reports, report)
+		reports = append(reports, found[index])
 	}
 	sortContainerMounts(reports)
 	return reports, nil
 }
 
-// readContainerdMounts reads one container's bind mount sources, instance label and process state.
+// readContainerdMounts reads one container's bind mount sources, instance label and process state. The first
+// two come from containerd's metadata; a process state that cannot be read counts as alive.
 func readContainerdMounts(namespacedCtx context.Context, container containerd.Container) (ContainerMounts, error) {
 	containerSpec, specError := container.Spec(namespacedCtx)
 	if specError != nil {
@@ -251,9 +309,11 @@ func readContainerdMounts(namespacedCtx context.Context, container containerd.Co
 	}
 	state, stateError := readContainerTask(namespacedCtx, container)
 	if stateError != nil {
-		return ContainerMounts{}, stateError
+		logging.Default().Warn("cannot read the task state, the container's mounts count as in use",
+			"container", container.ID(), "error", stateError.Error())
 	}
-	report := ContainerMounts{ContainerName: container.ID(), InstanceID: labels[containerLabelInstanceID], ProcessGone: state.processGone()}
+	report := ContainerMounts{ContainerName: container.ID(), InstanceID: labels[containerLabelInstanceID],
+		ProcessGone: stateError == nil && state.processGone()}
 	for _, mount := range containerSpec.Mounts {
 		if mount.Type == "bind" || slices.Contains(mount.Options, "rbind") || slices.Contains(mount.Options, "bind") {
 			report.HostPaths = append(report.HostPaths, mount.Source)

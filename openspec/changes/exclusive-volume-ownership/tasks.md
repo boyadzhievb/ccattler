@@ -134,6 +134,10 @@ to 4, the main session groups 0 and 5.
   mount read and +1 store read; a cycle that starts 50 instances with exclusive volumes reads the mounts 50 times (one per start).
   A stop blocks the loop for up to the grace period (30 s unset, configured otherwise) plus the runtime's wait after the kill;
   before, 0 s grace unless configured.
+  Found on cca-iso (frozen containerd-shim, 2026-12-25): the loop hung in the stop. Fixed: every containerd call of stop, status,
+  list, mounts and statistics has a 5 s limit (nerdctl stop and rm: grace + 20 s), a container with an unreadable task state counts
+  as live in the mount report, unconfirmed stops are retried after 5 to 30 s, the waiting replacement names them, the agent's stop
+  has 80 s in all. A stuck container costs a cycle about 10 s (list, mounts), about 25 s when its retry is due. Unit tests only.
 
 - Main session on group 3 (2026-12-25): code read against D1 to D3, D5, D7; tests and lint rerun (0 issues; red only the group 4 and M356 cases). To fix with group 4:
   (a) the hand-over among several (design.md, decisions during apply); (b) a waiting instance runs its init steps again every cycle, e.g. a database migration: ask for the

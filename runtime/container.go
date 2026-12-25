@@ -53,6 +53,7 @@ type ContainerRuntime struct {
 	dnsAddress                string                 // dnsAddress is the DNS server address passed to containers via --dns (empty = use runtime default).
 	dnsSearchDomain           string                 // dnsSearchDomain is the search domain passed to containers via --dns-search (e.g. "cca.local").
 	containerCommand          string                 // containerCommand is the CLI binary to use: "nerdctl" or "lima".
+	removalMargin             time.Duration          // removalMargin is the time of stop and rm beyond the grace; zero is the default.
 }
 
 // detectContainerCommand returns the first available container CLI. Checks

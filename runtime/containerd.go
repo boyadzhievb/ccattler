@@ -89,6 +89,7 @@ type ContainerdRuntime struct {
 	cniNetwork         gocni.CNI                         // cniNetwork is the lazily-initialized go-cni instance.
 	containerStore     containerdContainerStore          // containerStore is the client as stop, status and mount reports see it.
 	killWaitTimeout    time.Duration                     // killWaitTimeout bounds the wait for a killed process.
+	callTimeout        time.Duration                     // callTimeout bounds one containerd call.
 }
 
 // NewContainerdRuntime creates a ContainerdRuntime connected to the containerd
@@ -107,6 +108,7 @@ func NewContainerdRuntime(socketPath string) (*ContainerdRuntime, error) {
 		client:             containerdClient,
 		containerStore:     containerdClient,
 		killWaitTimeout:    containerdKillWaitTimeout,
+		callTimeout:        containerdCallTimeout,
 		trackedContainers:  make(map[string]string),
 		instanceHostPorts:  make(map[string]map[int]int),
 		containerCNIStates: make(map[string]*containerNetworkState),
@@ -149,7 +151,10 @@ func (containerdRuntime *ContainerdRuntime) Status(ctx context.Context, id strin
 	if len(containers) == 0 {
 		return Status{}, ErrNotFound
 	}
-	state, stateError := readContainerTask(namespacedCtx, containers[0])
+	state, stateError := askContainerd(namespacedCtx, containerdRuntime.callTimeout,
+		func(callContext context.Context) (containerdTaskState, error) {
+			return readContainerTask(callContext, containers[0])
+		})
 	if stateError != nil {
 		return Status{}, fmt.Errorf("status of %s: %w", id, stateError)
 	}
@@ -177,40 +182,61 @@ func (containerdRuntime *ContainerdRuntime) statusOf(instanceID string, state co
 func (containerdRuntime *ContainerdRuntime) List(ctx context.Context) ([]Status, error) {
 	namespacedCtx := containerdRuntime.containerdContext(ctx)
 
-	containers, listError := containerdRuntime.containerStore.Containers(namespacedCtx,
+	containers, listError := containerdRuntime.listContainers(namespacedCtx,
 		fmt.Sprintf("labels.%q", containerLabelInstanceID))
 	if listError != nil {
 		return nil, fmt.Errorf("list containers: %w", listError)
 	}
 
-	var results []Status
-	for _, container := range containers {
-		labels, labelError := container.Labels(namespacedCtx)
-		if errdefs.IsNotFound(labelError) {
-			continue
-		}
-		if labelError != nil {
-			return nil, fmt.Errorf("list containers: labels of %s: %w", container.ID(), labelError)
-		}
-		instanceID := labels[containerLabelInstanceID]
-		if instanceID == "" {
-			continue
-		}
+	found := make([]listedContainer, len(containers))
+	queryEachContainer(namespacedCtx, containerdRuntime.callTimeout, containers,
+		func(containerContext context.Context, index int, container containerd.Container) {
+			found[index] = readListedContainer(containerContext, container)
+		})
 
-		state, stateError := readContainerTask(namespacedCtx, container)
-		status := containerdRuntime.statusOf(instanceID, state)
-		if stateError != nil {
-			status.Error = stateError.Error()
+	var results []Status
+	for index, container := range containers {
+		listed := found[index]
+		if errdefs.IsNotFound(listed.labelError) {
+			continue
+		}
+		if listed.labelError != nil {
+			return nil, fmt.Errorf("list containers: labels of %s: %w", container.ID(), listed.labelError)
+		}
+		if listed.instanceID == "" {
+			continue
+		}
+		status := containerdRuntime.statusOf(listed.instanceID, listed.state)
+		if listed.stateError != nil {
+			status.Error = listed.stateError.Error()
 			status.StateUnknown = true
 		}
 		containerdRuntime.mutex.Lock()
-		if containerdRuntime.trackedContainers[instanceID] == "" {
-			containerdRuntime.trackedContainers[instanceID] = container.ID()
+		if containerdRuntime.trackedContainers[listed.instanceID] == "" {
+			containerdRuntime.trackedContainers[listed.instanceID] = container.ID()
 		}
 		containerdRuntime.mutex.Unlock()
 		results = append(results, status)
 	}
 	return results, nil
+}
+
+// listedContainer is what one container of the list said about itself.
+type listedContainer struct {
+	instanceID string              // instanceID is the CCattler label, empty without one.
+	labelError error               // labelError is why the labels could not be read.
+	state      containerdTaskState // state is the process state.
+	stateError error               // stateError is why the process state could not be read.
+}
+
+// readListedContainer reads one container's instance label and process state.
+func readListedContainer(namespacedCtx context.Context, container containerd.Container) listedContainer {
+	labels, labelError := container.Labels(namespacedCtx)
+	listed := listedContainer{instanceID: labels[containerLabelInstanceID], labelError: labelError}
+	if labelError == nil && listed.instanceID != "" {
+		listed.state, listed.stateError = readContainerTask(namespacedCtx, container)
+	}
+	return listed
 }
 
 // cpuSampleInterval is the delay between two CPU usage samples used to
@@ -224,17 +250,21 @@ func (containerdRuntime *ContainerdRuntime) Stats(ctx context.Context, instanceI
 	namespacedCtx := containerdRuntime.containerdContext(ctx)
 	containerName := containerdRuntime.resolveContainerName(instanceID)
 
-	container, loadError := containerdRuntime.client.LoadContainer(namespacedCtx, containerName)
+	// The agent's loop reads statistics, so these calls are bounded too: both samples and the pause between.
+	statsContext, cancelStats := context.WithTimeout(namespacedCtx, containerdRuntime.callTimeout+cpuSampleInterval)
+	defer cancelStats()
+
+	container, loadError := containerdRuntime.client.LoadContainer(statsContext, containerName)
 	if loadError != nil {
 		return ResourceStats{}, ErrNotFound
 	}
 
-	task, taskError := container.Task(namespacedCtx, nil)
+	task, taskError := container.Task(statsContext, nil)
 	if taskError != nil {
 		return ResourceStats{}, nil
 	}
 
-	firstSample, firstError := containerdRuntime.readCgroupMetrics(namespacedCtx, task)
+	firstSample, firstError := containerdRuntime.readCgroupMetrics(statsContext, task)
 	if firstError != nil {
 		return ResourceStats{}, nil
 	}
@@ -245,7 +275,7 @@ func (containerdRuntime *ContainerdRuntime) Stats(ctx context.Context, instanceI
 		return ResourceStats{}, ctx.Err()
 	}
 
-	secondSample, secondError := containerdRuntime.readCgroupMetrics(namespacedCtx, task)
+	secondSample, secondError := containerdRuntime.readCgroupMetrics(statsContext, task)
 	if secondError != nil {
 		return ResourceStats{
 			MemoryBytes: firstSample.memoryUsageBytes,

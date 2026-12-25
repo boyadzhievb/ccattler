@@ -71,7 +71,7 @@ func TestAgentStopPlanCutsLongPeriodsAndAssumesAVolume(t *testing.T) {
 	}
 
 	planned := make(map[string]plannedStop, len(statuses))
-	for _, stop := range node.nodeAgent.planAgentStop(context.Background(), statuses) {
+	for _, stop := range node.nodeAgent.planAgentStop(context.Background(), statuses, node.nodeAgent.readMountsAhead(context.Background())) {
 		planned[stop.instanceID] = stop
 	}
 

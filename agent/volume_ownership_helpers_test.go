@@ -248,6 +248,7 @@ func (ownedNode *ownershipNode) startAgentProcess(t *testing.T) {
 	}
 	ownedNode.ownedProvider = newOwnershipProvider(underlying, ownedNode.events)
 	ownedNode.nodeAgent = New(ownedNode.nodeID, ownedNode.faultStore, ownedNode.ownedRuntime)
+	ownedNode.nodeAgent.stopRetryBaseDelay = 0 // cycles run back to back: a failed stop is due again at once
 	ownedNode.nodeAgent.SetStorageProvider(ownedNode.ownedProvider)
 }
 

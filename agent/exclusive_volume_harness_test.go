@@ -335,6 +335,7 @@ func (cluster *exclusiveCluster) addNode(t *testing.T, nodeID string) {
 	}
 	node := &exclusiveNode{runtime: newIntervalRuntime(nodeID, cluster.recorder, cluster.events)}
 	node.nodeAgent = New(nodeID, cluster.store, node.runtime)
+	node.nodeAgent.stopRetryBaseDelay = 0 // the harness runs cycles back to back: a failed stop is due again at once
 	var provider storage.StorageProvider = storage.NewSimulatorStorageProvider()
 	if cluster.nodeDirectory != "" {
 		localProvider, providerError := storage.NewLocalPathStorageProvider(cluster.nodeDirectory)
@@ -582,6 +583,7 @@ func (cluster *exclusiveCluster) restartAgent(t *testing.T, nodeID string) *excl
 		provider = localProvider
 	}
 	node.nodeAgent = New(nodeID, cluster.store, node.runtime)
+	node.nodeAgent.stopRetryBaseDelay = 0 // the harness runs cycles back to back: a failed stop is due again at once
 	node.nodeAgent.SetStorageProvider(provider)
 	return node
 }

@@ -34,6 +34,8 @@ const (
 	failKill            = "kill"
 	failTaskDelete      = "taskDelete"
 	failContainerDelete = "containerDelete"
+	failStatus          = "status"
+	failWait            = "wait"
 )
 
 // fakeContainerd is a containerd holding containers in memory; only what stop, status and mounts use.
@@ -41,12 +43,15 @@ type fakeContainerd struct {
 	mutex      sync.Mutex
 	containers map[string]*fakeContainer // containers by name
 	failures   map[string]bool           // failures names the steps that return an error
+	hanging    map[string]bool           // hanging names the steps that block until the call's context ends
 }
 
 // newFakeContainerd returns an empty fake and a runtime that talks to it.
 func newFakeContainerd() (*fakeContainerd, *ContainerdRuntime) {
-	fake := &fakeContainerd{containers: make(map[string]*fakeContainer), failures: make(map[string]bool)}
+	fake := &fakeContainerd{containers: make(map[string]*fakeContainer), failures: make(map[string]bool),
+		hanging: make(map[string]bool)}
 	return fake, &ContainerdRuntime{containerStore: fake, killWaitTimeout: 20 * time.Millisecond,
+		callTimeout:       100 * time.Millisecond,
 		trackedContainers: make(map[string]string), instanceHostPorts: make(map[string]map[int]int),
 		containerCNIStates: make(map[string]*containerNetworkState)}
 }
@@ -79,7 +84,10 @@ func (fake *fakeContainerd) failure(step string) error {
 }
 
 // Containers lists the matching containers in name order, with containerd's own filter parser.
-func (fake *fakeContainerd) Containers(_ context.Context, expressions ...string) ([]containerd.Container, error) {
+func (fake *fakeContainerd) Containers(ctx context.Context, expressions ...string) ([]containerd.Container, error) {
+	if hangError := fake.hangOn(ctx, failList); hangError != nil {
+		return nil, hangError
+	}
 	if listError := fake.failure(failList); listError != nil {
 		return nil, listError
 	}
@@ -119,6 +127,7 @@ type fakeContainer struct {
 	task       *fakeTask       // task is nil when the container has none
 	stopSignal string          // stopSignal is the image's stop signal
 	lingers    bool            // lingers makes a delete report success and keep the container
+	frozen     bool            // frozen makes every call that asks the shim block, as with a stopped shim
 }
 
 // ID returns the container's name.
@@ -130,7 +139,10 @@ func (container *fakeContainer) Labels(context.Context) (map[string]string, erro
 }
 
 // Task returns the task, or not found.
-func (container *fakeContainer) Task(context.Context, cio.Attach) (containerd.Task, error) {
+func (container *fakeContainer) Task(ctx context.Context, _ cio.Attach) (containerd.Task, error) {
+	if hangError := container.shimCall(ctx, failTaskLookup); hangError != nil {
+		return nil, hangError
+	}
 	if lookupError := container.owner.failure(failTaskLookup); lookupError != nil {
 		return nil, lookupError
 	}
@@ -141,7 +153,10 @@ func (container *fakeContainer) Task(context.Context, cio.Attach) (containerd.Ta
 }
 
 // Delete removes the container.
-func (container *fakeContainer) Delete(context.Context, ...containerd.DeleteOpts) error {
+func (container *fakeContainer) Delete(ctx context.Context, _ ...containerd.DeleteOpts) error {
+	if hangError := container.owner.hangOn(ctx, failContainerDelete); hangError != nil {
+		return hangError
+	}
 	if deleteError := container.owner.failure(failContainerDelete); deleteError != nil {
 		return deleteError
 	}
@@ -202,12 +217,18 @@ type fakeTask struct {
 func (task *fakeTask) Pid() uint32 { return 1 }
 
 // Status returns the task's status.
-func (task *fakeTask) Status(context.Context) (containerd.Status, error) {
+func (task *fakeTask) Status(ctx context.Context) (containerd.Status, error) {
+	if hangError := task.container.shimCall(ctx, failStatus); hangError != nil {
+		return containerd.Status{}, hangError
+	}
 	return containerd.Status{Status: task.status}, nil
 }
 
 // Wait returns the exit channel.
-func (task *fakeTask) Wait(context.Context) (<-chan containerd.ExitStatus, error) {
+func (task *fakeTask) Wait(ctx context.Context) (<-chan containerd.ExitStatus, error) {
+	if hangError := task.container.shimCall(ctx, failWait); hangError != nil {
+		return nil, hangError
+	}
 	if task.status == containerd.Stopped {
 		ended := make(chan containerd.ExitStatus, 1)
 		ended <- containerd.ExitStatus{}
@@ -217,7 +238,10 @@ func (task *fakeTask) Wait(context.Context) (<-chan containerd.ExitStatus, error
 }
 
 // Kill records the signal and ends the process unless it ignores it.
-func (task *fakeTask) Kill(_ context.Context, sent syscall.Signal, _ ...containerd.KillOpts) error {
+func (task *fakeTask) Kill(ctx context.Context, sent syscall.Signal, _ ...containerd.KillOpts) error {
+	if hangError := task.container.shimCall(ctx, failKill); hangError != nil {
+		return hangError
+	}
 	if killError := task.container.owner.failure(failKill); killError != nil {
 		return killError
 	}
@@ -233,7 +257,10 @@ func (task *fakeTask) Kill(_ context.Context, sent syscall.Signal, _ ...containe
 }
 
 // Delete removes the task of an ended process.
-func (task *fakeTask) Delete(context.Context, ...containerd.ProcessDeleteOpts) (*containerd.ExitStatus, error) {
+func (task *fakeTask) Delete(ctx context.Context, _ ...containerd.ProcessDeleteOpts) (*containerd.ExitStatus, error) {
+	if hangError := task.container.shimCall(ctx, failTaskDelete); hangError != nil {
+		return nil, hangError
+	}
 	if deleteError := task.container.owner.failure(failTaskDelete); deleteError != nil {
 		return nil, deleteError
 	}
@@ -242,4 +269,32 @@ func (task *fakeTask) Delete(context.Context, ...containerd.ProcessDeleteOpts) (
 	}
 	task.container.task = nil
 	return &containerd.ExitStatus{}, nil
+}
+
+// hang makes a step block until the call's context ends, or answer again.
+func (fake *fakeContainerd) hang(step string, hanging bool) {
+	fake.mutex.Lock()
+	defer fake.mutex.Unlock()
+	fake.hanging[step] = hanging
+}
+
+// hangOn blocks like a call that never returns, when the step is to hang.
+func (fake *fakeContainerd) hangOn(ctx context.Context, step string) error {
+	fake.mutex.Lock()
+	hanging := fake.hanging[step]
+	fake.mutex.Unlock()
+	if !hanging {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// shimCall blocks when the step hangs or the container's shim is frozen.
+func (container *fakeContainer) shimCall(ctx context.Context, step string) error {
+	if container.frozen {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return container.owner.hangOn(ctx, step)
 }

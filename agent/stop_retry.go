@@ -1,0 +1,91 @@
+// Copyright (C) 2026 CCattler Contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// stop_retry.go remembers the stops that are not confirmed (M358): their retries are spaced, so that one stuck
+// container does not hold up the node's loop in every cycle, and the waiting replacement is told why.
+package agent
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/boyadzhievb/ccattler/backoff"
+	"github.com/boyadzhievb/ccattler/logging"
+	"github.com/boyadzhievb/ccattler/runtime"
+	"github.com/boyadzhievb/ccattler/types"
+)
+
+const (
+	// failedStopBaseDelay is the wait before the second attempt of a stop that was not confirmed.
+	failedStopBaseDelay = 5 * time.Second
+
+	// failedStopMaximumDelay is the longest wait between two attempts.
+	failedStopMaximumDelay = 30 * time.Second
+)
+
+// failedStop is one container whose removal was asked for and is not confirmed. An agent restart forgets it.
+type failedStop struct {
+	attempts   int       // attempts counts the unconfirmed stops.
+	retryAfter time.Time // retryAfter is when the next attempt may run.
+	graceSpent bool      // graceSpent is true once the container had its whole grace period.
+	failure    error     // failure is the last attempt's error.
+}
+
+// noteStopOutcome remembers an unconfirmed stop, or forgets the instance once it is confirmed gone.
+func (nodeAgent *Agent) noteStopOutcome(instanceID string, stopError error) {
+	if stopError == nil {
+		delete(nodeAgent.failedStops, instanceID)
+		return
+	}
+	failed := nodeAgent.failedStops[instanceID]
+	if failed == nil {
+		failed = &failedStop{}
+		nodeAgent.failedStops[instanceID] = failed
+	}
+	failed.attempts++
+	delay := backoff.Delay(nodeAgent.stopRetryBaseDelay, failedStopMaximumDelay, failed.attempts)
+	failed.retryAfter = time.Now().Add(delay)
+	failed.graceSpent = failed.graceSpent || runtime.GracePeriodSpent(stopError)
+	failed.failure = stopError
+	logging.Default().Warn("stop not confirmed, the container counts as running",
+		"agent", nodeAgent.nodeID, "instance", instanceID, "attempt", strconv.Itoa(failed.attempts),
+		"next_attempt_in", delay.String(), "error", stopError.Error())
+}
+
+// deferredStopError returns the last failure while the instance's next stop attempt is not due yet, else nil.
+func (nodeAgent *Agent) deferredStopError(instanceID string) error {
+	failed := nodeAgent.failedStops[instanceID]
+	if failed == nil || !time.Now().Before(failed.retryAfter) {
+		return nil
+	}
+	return failed.failure
+}
+
+// forgetUnlistedStops drops the failures of containers the runtime no longer lists.
+func (nodeAgent *Agent) forgetUnlistedStops(listed []runtime.Status) {
+	maps.DeleteFunc(nodeAgent.failedStops, func(instanceID string, _ *failedStop) bool {
+		return !slices.ContainsFunc(listed, func(status runtime.Status) bool { return status.ID == instanceID })
+	})
+}
+
+// unconfirmedStopReason says that the volume waits for a previous container whose stop is not confirmed: one
+// that mounts its directory or that its record names. Empty when there is none.
+func (nodeAgent *Agent) unconfirmedStopReason(ctx context.Context, instanceID string, record *types.ExclusiveVolumeRecord) string {
+	if len(nodeAgent.failedStops) == 0 {
+		return ""
+	}
+	holders := []string{record.Instance()}
+	if reports, readError := nodeAgent.readContainerMounts(ctx); readError == nil {
+		holders = append(containersUsing(reports, record.MountPath()), holders...)
+	}
+	for _, holder := range holders {
+		if holder != instanceID && nodeAgent.failedStops[holder] != nil {
+			return fmt.Sprintf("volume %s is still used by %s: its stop is not confirmed", record.VolumeName, holder)
+		}
+	}
+	return ""
+}

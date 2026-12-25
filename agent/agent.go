@@ -152,6 +152,8 @@ type Agent struct {
 	volumeConflicts          map[string]types.VolumeConflict      // volumeConflicts are this node's conflicts by volume; nil until read (M358 D7).
 	volumeOverlapChecked     bool                                 // volumeOverlapChecked is set once this process has looked for an existing overlap.
 	unconfirmedRemovals      map[string]bool                      // unconfirmedRemovals marks instances that stay here and whose container removal is not confirmed.
+	failedStops              map[string]*failedStop               // failedStops holds the containers whose stop is not confirmed, by instance (M358).
+	stopRetryBaseDelay       time.Duration                        // stopRetryBaseDelay is the wait before the second attempt of such a stop.
 	testHookChannel          chan func()                          // testHookChannel lets tests inject closures that execute inside the agent goroutine, avoiding data races on agent-internal state.
 }
 
@@ -185,6 +187,8 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 		pendingVolumeReleases:    make(map[string]uint64),
 		keptVolumeClaimants:      make(map[string]string),
 		unconfirmedRemovals:      make(map[string]bool),
+		failedStops:              make(map[string]*failedStop),
+		stopRetryBaseDelay:       failedStopBaseDelay,
 		legacyKeyFilePath:        LegacySecretMasterKeyPath,
 		probeScheduler:           NewProbeScheduler(nodeID, stateStore, runtimeAdapter, defaultAgentReconcileInterval),
 		nodeReporter:             NewNodeReporter(nodeID, stateStore, runtimeAdapter, ""),
@@ -589,6 +593,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 	for _, runtimeStatus := range running {
 		runningByID[runtimeStatus.ID] = runtimeStatus
 	}
+	nodeAgent.forgetUnlistedStops(running)
 
 	logging.Default().Debug("reconcile cycle",
 		"agent", nodeAgent.nodeID,
@@ -1179,6 +1184,9 @@ func (nodeAgent *Agent) cleanupStoppedStaleInstance(ctx context.Context, instanc
 // container is touched and finished after it is gone (M326 decisions 4 to 7);
 // a failed volume step or incarnation read stops the teardown, container kept.
 func (nodeAgent *Agent) teardownStaleInstance(ctx context.Context, instanceID string, view cycleView, removeContainer func() error) {
+	if nodeAgent.deferredStopError(instanceID) != nil {
+		return // the last stop was not confirmed and the next attempt is not due yet (M358)
+	}
 	movedElsewhere, checkedPlacementRevision, readError := nodeAgent.isInstanceMovedToAnotherNode(ctx, instanceID)
 	if readError != nil {
 		logging.Default().Warn("cannot read where the stale instance is placed, leaving its container until the next cycle",
@@ -1738,6 +1746,9 @@ func (nodeAgent *Agent) executeLifecycleHook(ctx context.Context, instanceID str
 		return
 	}
 	hookCommand := string(hookFact.Value)
+	if hookType == "pre_stop" && nodeAgent.failedStops[instanceID] != nil {
+		return // a retried stop goes straight to the kill; the hook already ran (M358)
+	}
 
 	hookContext, cancelHook := context.WithTimeout(ctx, lifecycleHookTimeout)
 	defer cancelHook()

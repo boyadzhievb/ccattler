@@ -23,11 +23,14 @@ const (
 	exclusiveStopGracePeriod = 30 * time.Second
 
 	// agentStopGraceLimit is the longest grace period at the agent's own stop. The service manager allows 90 s:
-	// up to 5 s for the loop to end, 5 s for the plan, this limit and 10 s after the kill leave 10 s spare.
+	// 5 s for the loop to end, 5 s for list and mount report, 5 s for the plan, this limit, 10 s after the kill.
 	agentStopGraceLimit = 60 * time.Second
 
 	// agentStopPlanTimeout bounds the reads that decide the grace periods at the agent's own stop.
 	agentStopPlanTimeout = 5 * time.Second
+
+	// agentStopTotalLimit bounds the agent's whole stop: with the 5 s for the loop to end it stays below 90 s.
+	agentStopTotalLimit = 80 * time.Second
 )
 
 // errContainerStillListed is the error of a stop that returned success while the runtime still has the container.
@@ -125,8 +128,13 @@ func (nodeAgent *Agent) stopRuntimeContainer(ctx context.Context, instanceID str
 	return nodeAgent.runtime.Stop(ctx, instanceID)
 }
 
-// stopInstanceWithGracePeriod stops an instance with the grace period it is due (stopGracePeriod).
+// stopInstanceWithGracePeriod stops an instance with the grace period it is due (stopGracePeriod). After a
+// stop that used up the period without a confirmed removal it is killed at once.
 func (nodeAgent *Agent) stopInstanceWithGracePeriod(ctx context.Context, instanceID string, serviceName string) error {
+	if failed := nodeAgent.failedStops[instanceID]; failed != nil && failed.graceSpent {
+		defer nodeAgent.invalidateContainerMounts()
+		return nodeAgent.stopRuntimeContainer(ctx, instanceID, 0, true)
+	}
 	gracePeriod, graceful := nodeAgent.stopGracePeriod(ctx, instanceID, serviceName, nodeAgent.readContainerMounts)
 	defer nodeAgent.invalidateContainerMounts()
 	return nodeAgent.stopRuntimeContainer(ctx, instanceID, gracePeriod, graceful)
@@ -146,19 +154,23 @@ func (nodeAgent *Agent) confirmContainerRemoved(ctx context.Context, instanceID 
 }
 
 // removalOutcome asks the runtime whether the container is gone, which alone decides: nil when it is, else
-// the stop's error or why the removal is not confirmed.
+// the stop's error or why the removal is not confirmed. The outcome is remembered for the retries.
 func (nodeAgent *Agent) removalOutcome(ctx context.Context, instanceID string, stopError error) error {
-	confirmError := nodeAgent.confirmContainerRemoved(ctx, instanceID)
-	if confirmError != nil && stopError != nil {
-		return stopError
+	outcome := nodeAgent.confirmContainerRemoved(ctx, instanceID)
+	if outcome != nil && stopError != nil {
+		outcome = stopError
 	}
-	return confirmError
+	nodeAgent.noteStopOutcome(instanceID, outcome)
+	return outcome
 }
 
 // stopAndConfirm stops an instance that stays here. Until the removal is confirmed it is remembered, and the
 // next cycle stops it again before anything is started or reported about it.
 func (nodeAgent *Agent) stopAndConfirm(ctx context.Context, instanceID string, serviceName string) error {
-	stopError := nodeAgent.removalOutcome(ctx, instanceID, nodeAgent.stopInstanceWithGracePeriod(ctx, instanceID, serviceName))
+	stopError := nodeAgent.deferredStopError(instanceID) // nil when an attempt is due
+	if stopError == nil {
+		stopError = nodeAgent.removalOutcome(ctx, instanceID, nodeAgent.stopInstanceWithGracePeriod(ctx, instanceID, serviceName))
+	}
 	if stopError != nil {
 		nodeAgent.unconfirmedRemovals[instanceID] = true
 		return stopError
@@ -185,11 +197,11 @@ type plannedStop struct {
 
 // planAgentStop decides how every container is stopped: those with an exclusive volume gracefully, a period
 // above the service manager's limit cut and logged, all others at once.
-func (nodeAgent *Agent) planAgentStop(ctx context.Context, statuses []runtime.Status) []plannedStop {
+func (nodeAgent *Agent) planAgentStop(ctx context.Context, statuses []runtime.Status, mounts func() ([]runtime.ContainerMounts, error)) []plannedStop {
+	reports, mountError := mounts() // waited for before the plan's own time starts
+	readOnce := func(context.Context) ([]runtime.ContainerMounts, error) { return reports, mountError }
 	planContext, cancelPlan := context.WithTimeout(ctx, agentStopPlanTimeout)
 	defer cancelPlan()
-	reports, mountError := nodeAgent.runtime.ContainerMounts(planContext)
-	readOnce := func(context.Context) ([]runtime.ContainerMounts, error) { return reports, mountError }
 
 	planned := make([]plannedStop, 0, len(statuses))
 	for _, status := range statuses {
@@ -209,16 +221,37 @@ func (nodeAgent *Agent) planAgentStop(ctx context.Context, statuses []runtime.St
 	return planned
 }
 
+// readMountsAhead starts reading the mount report, so that it runs beside the list: a stuck container then
+// costs the shutdown one limit and not two. The returned function waits for the report.
+func (nodeAgent *Agent) readMountsAhead(ctx context.Context) func() ([]runtime.ContainerMounts, error) {
+	var reports []runtime.ContainerMounts
+	var readError error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		reportContext, cancelReport := context.WithTimeout(ctx, agentStopPlanTimeout)
+		defer cancelReport()
+		reports, readError = nodeAgent.runtime.ContainerMounts(reportContext)
+	}()
+	return func() ([]runtime.ContainerMounts, error) {
+		<-done
+		return reports, readError
+	}
+}
+
 // StopAllWorkloads stops every container of the runtime when the agent stops, all in parallel. Call it after
 // Run has returned.
 func (nodeAgent *Agent) StopAllWorkloads(ctx context.Context) {
+	ctx, cancelStopAll := context.WithTimeout(ctx, agentStopTotalLimit)
+	defer cancelStopAll()
+	mounts := nodeAgent.readMountsAhead(ctx)
 	statuses, listError := nodeAgent.runtime.List(ctx)
 	if listError != nil {
 		logging.Default().Error("cannot list containers to stop", "agent", nodeAgent.nodeID, "error", listError.Error())
 		return
 	}
 	var stops sync.WaitGroup
-	for _, stop := range nodeAgent.planAgentStop(ctx, statuses) {
+	for _, stop := range nodeAgent.planAgentStop(ctx, statuses, mounts) {
 		stops.Add(1)
 		go func() {
 			defer stops.Done()

@@ -128,6 +128,7 @@ func newIncarnationFixture(t *testing.T, incarnation int) *incarnationFixture {
 		recorder: &recordingRuntime{SimulatorRuntime: runtime.NewSimulatorRuntime()}}
 	t.Cleanup(func() { fixture.factStore.Close() })
 	fixture.nodeAgent = New("node-1", fixture.factStore, fixture.recorder)
+	fixture.nodeAgent.stopRetryBaseDelay = 0 // cycles run back to back: a failed stop is due again at once
 	fixture.put(types.KeyDesiredServiceImage("db"), "redis:7")
 	types.WriteInstance(fixture.ctx, fixture.factStore, types.Instance{ID: incarnationInstanceID, Service: "db", State: types.InstancePending})
 	types.WritePlacement(fixture.ctx, fixture.factStore, types.Placement{InstanceID: incarnationInstanceID, NodeID: "node-1"})
