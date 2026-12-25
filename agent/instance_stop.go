@@ -36,8 +36,19 @@ const (
 // errContainerStillListed is the error of a stop that returned success while the runtime still has the container.
 var errContainerStillListed = errors.New("the runtime still has the container after the stop")
 
-// mountSource reads the runtime's mount report.
-type mountSource func(ctx context.Context) ([]runtime.ContainerMounts, error)
+// stopReadings is where the decision how to stop takes the mount report and the volume records from.
+type stopReadings struct {
+	mounts  func(ctx context.Context) ([]runtime.ContainerMounts, error)      // mounts reads the runtime's mount report.
+	records func(ctx context.Context) ([]*types.ExclusiveVolumeRecord, error) // records reads every volume record.
+}
+
+// currentReadings reads the cycle's mount report and the volume records as they are now.
+func (nodeAgent *Agent) currentReadings() stopReadings {
+	return stopReadings{mounts: nodeAgent.readContainerMounts,
+		records: func(ctx context.Context) ([]*types.ExclusiveVolumeRecord, error) {
+			return types.ReadVolumeRecords(ctx, nodeAgent.store)
+		}}
+}
 
 // configuredGracePeriod returns the service's termination_grace_period, false when none is set or readable.
 func (nodeAgent *Agent) configuredGracePeriod(ctx context.Context, serviceName string) (time.Duration, bool) {
@@ -49,19 +60,23 @@ func (nodeAgent *Agent) configuredGracePeriod(ctx context.Context, serviceName s
 		return 0, false
 	}
 	gracePeriod, parseError := types.ParseTerminationGracePeriod(string(graceFact.Value))
+	if errors.Is(parseError, types.ErrGracePeriodTooLong) {
+		nodeAgent.warnInvalidGracePeriod(serviceName, string(graceFact.Value), "termination_grace_period above 24h is cut to 24h", parseError)
+		return gracePeriod, true
+	}
 	if parseError != nil {
-		nodeAgent.warnInvalidGracePeriod(serviceName, string(graceFact.Value), parseError)
+		nodeAgent.warnInvalidGracePeriod(serviceName, string(graceFact.Value), "invalid termination_grace_period, the default applies", parseError)
 		return 0, false
 	}
 	return gracePeriod, true
 }
 
-// warnInvalidGracePeriod warns once per service and value about a stored period that counts as unset.
-func (nodeAgent *Agent) warnInvalidGracePeriod(serviceName string, value string, parseError error) {
+// warnInvalidGracePeriod warns once per service and value about a stored period that is not used as it is.
+func (nodeAgent *Agent) warnInvalidGracePeriod(serviceName string, value string, message string, parseError error) {
 	if previous, warned := nodeAgent.warnedGracePeriods.Swap(serviceName, value); warned && previous == value {
 		return
 	}
-	logging.Default().Warn("invalid termination_grace_period, the default applies",
+	logging.Default().Warn(message,
 		"agent", nodeAgent.nodeID, "service", serviceName, "value", value, "error", parseError.Error())
 }
 
@@ -89,18 +104,18 @@ func (nodeAgent *Agent) declaresExclusiveVolume(ctx context.Context, serviceName
 
 // usesExclusiveVolume reports whether the instance's container has an exclusive volume: declared by its
 // service, or mounted from the directory of a recorded one. When that cannot be determined it counts as yes.
-func (nodeAgent *Agent) usesExclusiveVolume(ctx context.Context, instanceID string, serviceName string, readMounts mountSource) bool {
+func (nodeAgent *Agent) usesExclusiveVolume(ctx context.Context, instanceID string, serviceName string, readings stopReadings) bool {
 	if nodeAgent.declaresExclusiveVolume(ctx, serviceName) {
 		return true
 	}
 	if nodeAgent.storageProvider == nil {
 		return false
 	}
-	records, readError := types.ReadVolumeRecords(ctx, nodeAgent.store)
+	records, readError := readings.records(ctx)
 	if readError != nil {
 		return true
 	}
-	records = slices.DeleteFunc(records, func(record *types.ExclusiveVolumeRecord) bool {
+	records = slices.DeleteFunc(slices.Clone(records), func(record *types.ExclusiveVolumeRecord) bool {
 		if record.MountPath() == "" {
 			return true
 		}
@@ -110,11 +125,14 @@ func (nodeAgent *Agent) usesExclusiveVolume(ctx context.Context, instanceID stri
 	if len(records) == 0 {
 		return false
 	}
-	reports, mountError := readMounts(ctx)
+	reports, mountError := readings.mounts(ctx)
 	if mountError != nil {
 		return true
 	}
 	return slices.ContainsFunc(reports, func(report runtime.ContainerMounts) bool {
+		if report.Unreadable {
+			return true // it may be this instance's container
+		}
 		return report.InstanceID == instanceID && slices.ContainsFunc(records, func(record *types.ExclusiveVolumeRecord) bool {
 			return slices.ContainsFunc(report.HostPaths, func(mounted string) bool { return pathsOverlap(mounted, record.MountPath()) })
 		})
@@ -123,11 +141,11 @@ func (nodeAgent *Agent) usesExclusiveVolume(ctx context.Context, instanceID stri
 
 // stopGracePeriod returns how the instance is stopped: with the returned grace period, or, when false, at
 // once. The configured period wins; a container with an exclusive volume gets 30 s without one.
-func (nodeAgent *Agent) stopGracePeriod(ctx context.Context, instanceID string, serviceName string, readMounts mountSource) (time.Duration, bool) {
+func (nodeAgent *Agent) stopGracePeriod(ctx context.Context, instanceID string, serviceName string, readings stopReadings) (time.Duration, bool) {
 	if configured, set := nodeAgent.configuredGracePeriod(ctx, serviceName); set {
 		return configured, true
 	}
-	if nodeAgent.usesExclusiveVolume(ctx, instanceID, serviceName, readMounts) {
+	if nodeAgent.usesExclusiveVolume(ctx, instanceID, serviceName, readings) {
 		return exclusiveStopGracePeriod, true
 	}
 	return 0, false
@@ -148,7 +166,7 @@ func (nodeAgent *Agent) stopInstanceWithGracePeriod(ctx context.Context, instanc
 		defer nodeAgent.invalidateContainerMounts()
 		return nodeAgent.stopRuntimeContainer(ctx, instanceID, 0, true)
 	}
-	gracePeriod, graceful := nodeAgent.stopGracePeriod(ctx, instanceID, serviceName, nodeAgent.readContainerMounts)
+	gracePeriod, graceful := nodeAgent.stopGracePeriod(ctx, instanceID, serviceName, nodeAgent.currentReadings())
 	defer nodeAgent.invalidateContainerMounts()
 	return nodeAgent.stopRuntimeContainer(ctx, instanceID, gracePeriod, graceful)
 }
@@ -192,13 +210,24 @@ func (nodeAgent *Agent) stopAndConfirm(ctx context.Context, instanceID string, s
 	return nil
 }
 
-// retryUnconfirmedRemoval stops again a container that no longer runs and whose removal was never confirmed.
-func (nodeAgent *Agent) retryUnconfirmedRemoval(ctx context.Context, instanceInfo placedInstanceInfo) {
-	if stopError := nodeAgent.stopAndConfirm(ctx, instanceInfo.id, instanceInfo.service); stopError != nil {
-		logging.Default().Error("the previous container is still not removed, nothing is started",
-			"agent", nodeAgent.nodeID, "instance", instanceInfo.id, "error", stopError.Error())
-		nodeAgent.publishStatusReason(ctx, instanceInfo, "the previous container is not removed: "+stopError.Error())
+// removeBeforeRestart stops the container of an instance that stays here. Until it is gone the instance
+// waits: it is pending, so that it gets no traffic. Returns whether the container is gone (M358).
+func (nodeAgent *Agent) removeBeforeRestart(ctx context.Context, instanceInfo placedInstanceInfo) bool {
+	stopError := nodeAgent.stopAndConfirm(ctx, instanceInfo.id, instanceInfo.service)
+	if stopError == nil {
+		return true
 	}
+	logging.Default().Error("the previous container is not removed, nothing is started",
+		"agent", nodeAgent.nodeID, "instance", instanceInfo.id, "error", stopError.Error())
+	nodeAgent.waitForPreviousContainer(ctx, instanceInfo, stopError.Error())
+	return false
+}
+
+// waitForPreviousContainer leaves the instance pending, without an endpoint, until the removal of its previous
+// container is confirmed; a later cycle retries it (M358).
+func (nodeAgent *Agent) waitForPreviousContainer(ctx context.Context, instanceInfo placedInstanceInfo, reason string) {
+	nodeAgent.unconfirmedRemovals[instanceInfo.id] = true
+	nodeAgent.publishRefusalReason(ctx, instanceInfo, "the previous container is not removed: "+reason)
 }
 
 // plannedStop is one container to stop at the agent's own stop.
@@ -212,9 +241,14 @@ type plannedStop struct {
 // above the service manager's limit cut and logged, all others at once.
 func (nodeAgent *Agent) planAgentStop(ctx context.Context, statuses []runtime.Status, mounts func() ([]runtime.ContainerMounts, error)) []plannedStop {
 	reports, mountError := mounts() // waited for before the plan's own time starts
-	readOnce := func(context.Context) ([]runtime.ContainerMounts, error) { return reports, mountError }
 	planContext, cancelPlan := context.WithTimeout(ctx, agentStopPlanTimeout)
 	defer cancelPlan()
+	// Read once for all containers. It decides grace periods only, no ownership (M358).
+	records, recordsError := types.ReadVolumeRecords(planContext, nodeAgent.store)
+	readOnce := stopReadings{
+		mounts:  func(context.Context) ([]runtime.ContainerMounts, error) { return reports, mountError },
+		records: func(context.Context) ([]*types.ExclusiveVolumeRecord, error) { return records, recordsError },
+	}
 
 	planned := make([]plannedStop, 0, len(statuses))
 	for _, status := range statuses {
@@ -222,7 +256,10 @@ func (nodeAgent *Agent) planAgentStop(ctx context.Context, statuses []runtime.St
 		stop := plannedStop{instanceID: status.ID}
 		if nodeAgent.usesExclusiveVolume(planContext, status.ID, serviceName, readOnce) {
 			stop.graceful = true
-			stop.gracePeriod, _ = nodeAgent.stopGracePeriod(planContext, status.ID, serviceName, readOnce)
+			stop.gracePeriod = exclusiveStopGracePeriod
+			if configured, set := nodeAgent.configuredGracePeriod(planContext, serviceName); set {
+				stop.gracePeriod = configured
+			}
 		}
 		if stop.gracePeriod > agentStopGraceLimit {
 			logging.Default().Warn("grace period cut at the agent's stop", "agent", nodeAgent.nodeID, "instance", status.ID,

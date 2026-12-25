@@ -586,6 +586,12 @@ in `~/.bashrc`.
 ends the host's containers, and an agent without a backend does not start them again: they show as `pending` with
 the storage reason.
 
+**Hosts with the nerdctl runtime.** After a restart or a crash, an agent takes up only containers that it created
+itself, and only with nerdctl 2.4.0 or newer. Containers created by an earlier version of CCattler are left alone and
+named in the agent's log. Stop the agent before upgrading, so that it removes its containers. Before you remove one
+that stays, make sure that no other agent on the host uses it; then `sudo nerdctl rm -f NAME`. With an older nerdctl
+the instance of such a container stays `pending` until you remove the container or upgrade nerdctl.
+
 Then install the new binary on every host and restart the services, the control plane first:
 
 ```bash

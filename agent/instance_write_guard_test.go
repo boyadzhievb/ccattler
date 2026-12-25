@@ -36,6 +36,7 @@ var transactionWriters = map[string]transactionWriter{
 	"Agent.createInstanceCreatedAtOnce":              {"create-only created-at, with placementGuard", 1},
 	"Agent.markMovedInstancePending":                 {"exception: the source after a move, guarded by observed node and state revisions", 1},
 	"Agent.publishRemovedInstanceState":              {"exception: the stopped write, on the placement/instance/{id} revision the move check read", 1},
+	"Agent.ensureContainerOwnerID":                   {"not an instance key: create-only container owner ID of the node (M358)", 1},
 	"Agent.attachExclusiveVolumeForInstance":         {"not an instance key: the volume record, record-wide compare and placementGuard", 1},
 	"Agent.releaseOrHandOverVolume":                  {"not an instance key: the volume record, record-wide compare (release: detaching)", 1},
 	"Agent.handOverVolume":                           {"not an instance key: the volume record, record-wide compare and the target's placement and declaration", 1},

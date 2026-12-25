@@ -36,8 +36,7 @@ func describeVolumeContention(snapshot *statusFactSnapshot, volumeStatus *Volume
 	if len(conflicting) > 0 {
 		volumeStatus.Conflict, volumeStatus.Instance, volumeStatus.Instances = conflicting, "", conflicting
 	}
-	recordedType, _ := snapshot.value(types.KeyObservedVolumeType(volumeStatus.Name))
-	if volumeStatus.Access == string(types.VolumeAccessShared) || (volumeStatus.Access == "" && recordedType == sharedVolumeType) {
+	if !isKnownExclusive(snapshot, volumeStatus) {
 		return
 	}
 	var contenders []string
@@ -56,4 +55,18 @@ func describeVolumeContention(snapshot *statusFactSnapshot, volumeStatus *Volume
 		slices.Sort(contenders)
 		volumeStatus.Contenders = contenders
 	}
+}
+
+// isKnownExclusive reports whether the facts say the volume is exclusive: its recorded access mode, else an
+// attachment to one node or an exclusive type. The decoded access mode defaults to exclusive, also for a
+// never attached NFS volume (M358).
+func isKnownExclusive(snapshot *statusFactSnapshot, volumeStatus *VolumeStatus) bool {
+	if access, recorded := snapshot.value(types.KeyObservedVolumeAccess(volumeStatus.Name)); recorded && access != "" {
+		return types.VolumeAccessMode(access) != types.VolumeAccessShared
+	}
+	if volumeStatus.Node != "" {
+		return true // a shared attachment records the access mode, an exclusive one names its node
+	}
+	volumeType, recorded := snapshot.value(types.KeyObservedVolumeType(volumeStatus.Name))
+	return recorded && volumeType != "" && volumeType != sharedVolumeType
 }

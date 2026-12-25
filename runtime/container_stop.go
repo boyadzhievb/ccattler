@@ -1,23 +1,22 @@
 // Copyright (C) 2026 CCattler Contributors
 // SPDX-License-Identifier: GPL-3.0-only
 
-// container_stop.go holds what the nerdctl runtime says about existing containers: confirmed stops, status
-// and mount reports (M358). A failed nerdctl call never counts as "the container is gone".
+// container_stop.go holds what the nerdctl runtime does with existing containers: confirmed stops and status
+// (M358). It acts on container IDs only. A failed nerdctl call never counts as "the container is gone".
 package runtime
 
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/boyadzhievb/ccattler/logging"
 )
 
 // nerdctlStopTimeout is how long a plain stop gives the container before nerdctl kills it.
@@ -45,35 +44,25 @@ func (containerRuntime *ContainerRuntime) runNerdctl(ctx context.Context, args .
 	return output.String(), nil
 }
 
-// listContainerNames returns the names of all containers, running or not.
-func (containerRuntime *ContainerRuntime) listContainerNames(ctx context.Context) ([]string, error) {
-	listContext, cancelList := context.WithTimeout(ctx, nerdctlCommandTimeout)
-	defer cancelList()
-	output, listError := containerRuntime.runNerdctl(listContext, "ps", "-a", "--format", "{{.Names}}")
-	if listError != nil {
-		return nil, listError
-	}
-	return strings.Fields(output), nil
-}
-
-// containerExists asks for the list of containers; false is nerdctl's own answer that there is none.
-func (containerRuntime *ContainerRuntime) containerExists(ctx context.Context, containerName string) (bool, error) {
-	names, listError := containerRuntime.listContainerNames(ctx)
+// containerExists asks the list for this one container; an inspect error alone says nothing about existence.
+func (containerRuntime *ContainerRuntime) containerExists(ctx context.Context, containerID string) (bool, error) {
+	// Only this one is asked for: one broken container makes the list of all containers fail.
+	containers, listError := containerRuntime.listContainers(ctx, "id="+containerID)
 	if listError != nil {
 		return false, listError
 	}
-	return slices.Contains(names, containerName), nil
+	return slices.ContainsFunc(containers, func(listed listedNerdctlContainer) bool { return listed.id == containerID }), nil
 }
 
 // inspectContainer returns the inspect output of one container, or ErrNotFound when nerdctl lists none.
-func (containerRuntime *ContainerRuntime) inspectContainer(ctx context.Context, containerName string, format string) (string, error) {
+func (containerRuntime *ContainerRuntime) inspectContainer(ctx context.Context, containerID string, format string) (string, error) {
 	inspectContext, cancelInspect := context.WithTimeout(ctx, nerdctlCommandTimeout)
 	defer cancelInspect()
-	output, inspectError := containerRuntime.runNerdctl(inspectContext, "inspect", "--format", format, containerName)
+	output, inspectError := containerRuntime.runNerdctl(inspectContext, "inspect", "--format", format, containerID)
 	if inspectError == nil {
 		return strings.TrimSpace(output), nil
 	}
-	exists, listError := containerRuntime.containerExists(ctx, containerName)
+	exists, listError := containerRuntime.containerExists(ctx, containerID)
 	if listError != nil {
 		return "", errors.Join(inspectError, listError)
 	}
@@ -85,11 +74,11 @@ func (containerRuntime *ContainerRuntime) inspectContainer(ctx context.Context, 
 
 // removeContainerConfirmed stops and removes a container and then asks whether it is gone: only that answer
 // makes it a success. The errors of stop and rm are reported when it is still there.
-func (containerRuntime *ContainerRuntime) removeContainerConfirmed(ctx context.Context, containerName string,
+func (containerRuntime *ContainerRuntime) removeContainerConfirmed(ctx context.Context, containerID string,
 	stopTimeout time.Duration) error {
-	stopError := containerRuntime.runRemovalStep(ctx, stopTimeout, "stop", "-t", strconv.Itoa(int(stopTimeout.Seconds())), containerName)
-	removeError := containerRuntime.runRemovalStep(ctx, stopTimeout, "rm", "-f", containerName)
-	failure := containerRuntime.confirmRemoval(ctx, containerName, stopError, removeError)
+	stopError := containerRuntime.runRemovalStep(ctx, stopTimeout, "stop", "-t", strconv.Itoa(int(math.Ceil(stopTimeout.Seconds()))), containerID)
+	removeError := containerRuntime.runRemovalStep(ctx, stopTimeout, "rm", "-f", containerID)
+	failure := containerRuntime.confirmRemoval(ctx, containerID, stopError, removeError)
 	// nerdctl's errors do not say whether a signal was sent: only commands that never ran are no attempt.
 	if errors.Is(stopError, errNerdctlNotRun) && errors.Is(removeError, errNerdctlNotRun) {
 		return MarkStopNotAttempted(failure)
@@ -111,14 +100,14 @@ func (containerRuntime *ContainerRuntime) runRemovalStep(ctx context.Context, gr
 }
 
 // confirmRemoval asks whether the container is gone; if not, the errors of stop and rm are reported.
-func (containerRuntime *ContainerRuntime) confirmRemoval(ctx context.Context, containerName string,
+func (containerRuntime *ContainerRuntime) confirmRemoval(ctx context.Context, containerID string,
 	stopError error, removeError error) error {
-	exists, listError := containerRuntime.containerExists(ctx, containerName)
+	exists, listError := containerRuntime.containerExists(ctx, containerID)
 	if listError != nil {
-		return fmt.Errorf("confirm the removal of %s: %w", containerName, errors.Join(listError, stopError, removeError))
+		return fmt.Errorf("confirm the removal of %s: %w", containerID, errors.Join(listError, stopError, removeError))
 	}
 	if exists {
-		return fmt.Errorf("container %s still exists after its removal: %w", containerName,
+		return fmt.Errorf("container %s still exists after its removal: %w", containerID,
 			errors.Join(stopError, removeError, errors.New("remove not confirmed")))
 	}
 	return nil
@@ -134,11 +123,14 @@ func (containerRuntime *ContainerRuntime) Stop(ctx context.Context, id string) e
 // SIGKILL.
 func (containerRuntime *ContainerRuntime) StopWithGracePeriod(ctx context.Context, instanceID string, gracePeriod time.Duration) error {
 	// The mutex is not held while nerdctl waits, so that several containers can be stopped at once.
-	containerRuntime.mutex.Lock()
-	containerName := containerRuntime.resolveContainerName(instanceID)
-	containerRuntime.mutex.Unlock()
-	if removeError := containerRuntime.removeContainerConfirmed(ctx, containerName, gracePeriod); removeError != nil {
-		return removeError
+	containerID, lookupError := containerRuntime.containerID(ctx, instanceID)
+	if lookupError != nil && !errors.Is(lookupError, ErrNotFound) {
+		return MarkStopNotAttempted(lookupError)
+	}
+	if lookupError == nil {
+		if removeError := containerRuntime.removeContainerConfirmed(ctx, containerID, boundedGracePeriod(gracePeriod)); removeError != nil {
+			return removeError
+		}
 	}
 	containerRuntime.mutex.Lock()
 	defer containerRuntime.mutex.Unlock()
@@ -152,8 +144,7 @@ func (containerRuntime *ContainerRuntime) forgetLocked(instanceID string) {
 		_ = os.RemoveAll(configTempDir)
 		delete(containerRuntime.configFileTempDirectories, instanceID)
 	}
-	delete(containerRuntime.trackedContainers, instanceID)
-	delete(containerRuntime.containerNames, instanceID)
+	delete(containerRuntime.containerIDs, instanceID)
 	delete(containerRuntime.instanceHostPorts, instanceID)
 }
 
@@ -162,11 +153,11 @@ func (containerRuntime *ContainerRuntime) forgetLocked(instanceID string) {
 func (containerRuntime *ContainerRuntime) removeExitedContainer(ctx context.Context, instanceID string) (bool, error) {
 	containerRuntime.mutex.Lock()
 	defer containerRuntime.mutex.Unlock()
-	if !containerRuntime.trackedContainers[instanceID] {
+	containerID := containerRuntime.containerIDs[instanceID]
+	if containerID == "" {
 		return false, nil
 	}
-	containerName := containerRuntime.resolveContainerName(instanceID)
-	state, inspectError := containerRuntime.inspectContainer(ctx, containerName, "{{.State.Running}}")
+	state, inspectError := containerRuntime.inspectContainer(ctx, containerID, "{{.State.Running}}")
 	switch {
 	case errors.Is(inspectError, ErrNotFound):
 	case inspectError != nil:
@@ -174,7 +165,7 @@ func (containerRuntime *ContainerRuntime) removeExitedContainer(ctx context.Cont
 	case state == "true":
 		return true, nil
 	default:
-		if removeError := containerRuntime.removeContainerConfirmed(ctx, containerName, nerdctlStopTimeout); removeError != nil {
+		if removeError := containerRuntime.removeContainerConfirmed(ctx, containerID, nerdctlStopTimeout); removeError != nil {
 			return false, fmt.Errorf("remove the previous container: %w", removeError)
 		}
 	}
@@ -182,215 +173,74 @@ func (containerRuntime *ContainerRuntime) removeExitedContainer(ctx context.Cont
 	return false, nil
 }
 
-// adoptOrRemoveExistingContainer handles a container left over from a previous agent run: a running one is
-// adopted (true), a stopped one removed. An unanswered question or removal is an error. Mutex held.
-func (containerRuntime *ContainerRuntime) adoptOrRemoveExistingContainer(ctx context.Context, instanceID string,
-	containerName string) (bool, error) {
-	state, inspectError := containerRuntime.inspectContainer(ctx, containerName, "{{.State.Running}}")
-	switch {
-	case errors.Is(inspectError, ErrNotFound):
-		return false, nil
-	case inspectError != nil:
-		return false, fmt.Errorf("look up container %s: %w", containerName, inspectError)
-	case state == "true":
-		logging.Default().Info("adopting running container from previous agent run", "instance", instanceID, "container", containerName)
-		containerRuntime.trackedContainers[instanceID] = true
-		containerRuntime.containerNames[instanceID] = containerName
-		return true, nil
+// Status returns the current state of the workload's container from `nerdctl inspect`. ErrNotFound only when
+// this agent has no such container; a question nerdctl cannot answer is another error.
+func (containerRuntime *ContainerRuntime) Status(ctx context.Context, id string) (Status, error) {
+	containerID, lookupError := containerRuntime.containerID(ctx, id)
+	if lookupError != nil {
+		return Status{}, lookupError
 	}
-	if removeError := containerRuntime.removeContainerConfirmed(ctx, containerName, nerdctlStopTimeout); removeError != nil {
-		return false, fmt.Errorf("remove the previous container: %w", removeError)
-	}
-	return false, nil
+	return containerRuntime.containerStatus(ctx, id, containerID)
 }
 
-// Status returns the current state of the workload's container from `nerdctl inspect`. ErrNotFound only when
-// nerdctl lists no such container; a question it cannot answer is another error.
-func (containerRuntime *ContainerRuntime) Status(ctx context.Context, id string) (Status, error) {
-	containerRuntime.mutex.Lock()
-	defer containerRuntime.mutex.Unlock()
-
-	containerName := containerRuntime.resolveContainerName(id)
-	rawOutput, inspectError := containerRuntime.inspectContainer(ctx, containerName,
+// containerStatus reads the state of the instance's container.
+func (containerRuntime *ContainerRuntime) containerStatus(ctx context.Context, instanceID string, containerID string) (Status, error) {
+	rawOutput, inspectError := containerRuntime.inspectContainer(ctx, containerID,
 		"{{.State.Running}}|{{.NetworkSettings.IPAddress}}|{{.State.ExitCode}}")
 	if inspectError != nil {
 		return Status{}, inspectError
 	}
 	outputParts := strings.SplitN(rawOutput, "|", 3)
 	if len(outputParts) < 2 {
-		return Status{}, fmt.Errorf("unexpected nerdctl inspect output for %s: %q", id, rawOutput)
+		return Status{}, fmt.Errorf("unexpected nerdctl inspect output for %s: %q", instanceID, rawOutput)
 	}
-	status := Status{ID: id, Running: outputParts[0] == "true", IP: outputParts[1]}
+	status := Status{ID: instanceID, Running: outputParts[0] == "true", IP: outputParts[1]}
 	if len(outputParts) > 2 {
 		if exitCode, parseError := strconv.Atoi(outputParts[2]); parseError == nil {
 			status.ExitCode = exitCode
 		}
 	}
 	if !status.Running && status.ExitCode != 0 {
-		status.Error = containerRuntime.outOfMemoryReason(ctx, containerName)
+		status.Error = containerRuntime.outOfMemoryReason(ctx, containerID)
 	}
 	return status, nil
 }
 
 // outOfMemoryReason returns "OOMKilled" when nerdctl says the container was, else "".
-func (containerRuntime *ContainerRuntime) outOfMemoryReason(ctx context.Context, containerName string) string {
-	killed, inspectError := containerRuntime.inspectContainer(ctx, containerName, "{{.State.OOMKilled}}")
+func (containerRuntime *ContainerRuntime) outOfMemoryReason(ctx context.Context, containerID string) string {
+	killed, inspectError := containerRuntime.inspectContainer(ctx, containerID, "{{.State.OOMKilled}}")
 	if inspectError == nil && killed == "true" {
 		return "OOMKilled"
 	}
 	return ""
 }
 
-// List returns the status of every tracked container. One that no longer exists is listed as not running;
-// an unanswered question fails the list.
+// List returns the status of every tracked and recovered container. One that no longer exists is not running,
+// one that cannot be inspected has an unknown state; a failed list of the containers fails.
 func (containerRuntime *ContainerRuntime) List(ctx context.Context) ([]Status, error) {
-	if discoveryError := containerRuntime.trackEarlierContainers(ctx); discoveryError != nil {
-		return nil, fmt.Errorf("list containers: %w", discoveryError)
+	if _, recoveryError := containerRuntime.recoverOwnContainers(ctx); recoveryError != nil {
+		return nil, fmt.Errorf("list containers: %w", recoveryError)
 	}
 	containerRuntime.mutex.Lock()
-	ids := make([]string, 0, len(containerRuntime.trackedContainers))
-	for id := range containerRuntime.trackedContainers {
-		ids = append(ids, id)
-	}
+	containerIDs := maps.Clone(containerRuntime.containerIDs)
 	containerRuntime.mutex.Unlock()
-	slices.Sort(ids)
+	instanceIDs := slices.Sorted(maps.Keys(containerIDs))
 
-	var result []Status
-	for _, id := range ids {
-		status, statusError := containerRuntime.Status(ctx, id)
-		if errors.Is(statusError, ErrNotFound) {
-			status = Status{ID: id}
-		} else if statusError != nil {
-			return nil, fmt.Errorf("list containers: %w", statusError)
+	result := make([]Status, len(instanceIDs))
+	failures := make([]error, len(instanceIDs))
+	forEachBounded(len(instanceIDs), func(index int) {
+		result[index], failures[index] = containerRuntime.containerStatus(ctx, instanceIDs[index], containerIDs[instanceIDs[index]])
+	})
+	for index, failure := range failures {
+		switch {
+		case failure == nil:
+		case errors.Is(failure, errContainerList):
+			return nil, fmt.Errorf("list containers: %w", failure)
+		case errors.Is(failure, ErrNotFound):
+			result[index] = Status{ID: instanceIDs[index]}
+		default:
+			result[index] = Status{ID: instanceIDs[index], StateUnknown: true, Error: failure.Error()}
 		}
-		result = append(result, status)
 	}
 	return result, nil
-}
-
-// SetServiceNameLookup sets how the service of an instance is read.
-func (containerRuntime *ContainerRuntime) SetServiceNameLookup(lookup func(ctx context.Context, instanceID string) string) {
-	containerRuntime.serviceNameLookup = lookup
-}
-
-// earlierContainerFormat prints a container's name, instance label and service label.
-const earlierContainerFormat = "{{.Names}}\t{{.Label \"" + containerLabelInstanceID + "\"}}\t{{.Label \"" +
-	containerLabelServiceName + "\"}}"
-
-// trackEarlierContainers takes up the containers an earlier agent process started, with one list call (M358).
-func (containerRuntime *ContainerRuntime) trackEarlierContainers(ctx context.Context) error {
-	listContext, cancelList := context.WithTimeout(ctx, nerdctlCommandTimeout)
-	defer cancelList()
-	output, listError := containerRuntime.runNerdctl(listContext, "ps", "-a",
-		"--filter", "label="+containerLabelInstanceID, "--format", earlierContainerFormat)
-	if listError != nil {
-		return listError
-	}
-	for _, line := range strings.Split(output, "\n") {
-		fields := strings.Split(strings.TrimSpace(line), "\t")
-		if len(fields) < 2 || fields[1] == "" {
-			continue
-		}
-		containerName, instanceID, labelledService := fields[0], fields[1], ""
-		if len(fields) > 2 {
-			labelledService = fields[2]
-		}
-		containerRuntime.mutex.Lock()
-		_, tracked := containerRuntime.trackedContainers[instanceID]
-		containerRuntime.mutex.Unlock()
-		if tracked || !containerRuntime.isMainContainer(ctx, containerName, instanceID, labelledService) {
-			continue
-		}
-		containerRuntime.mutex.Lock()
-		containerRuntime.trackedContainers[instanceID] = true
-		containerRuntime.containerNames[instanceID] = containerName
-		containerRuntime.mutex.Unlock()
-	}
-	return nil
-}
-
-// isMainContainer reports whether the name is exactly the one this runtime gives the instance's main container,
-// with the service from the container's label or from the store. Any other container is none of the agent's.
-func (containerRuntime *ContainerRuntime) isMainContainer(ctx context.Context, containerName string, instanceID string,
-	labelledService string) bool {
-	if containerName == buildContainerName("", instanceID) || containerName == buildContainerName(labelledService, instanceID) {
-		return true
-	}
-	return containerRuntime.serviceNameLookup != nil &&
-		containerName == buildContainerName(containerRuntime.serviceNameLookup(ctx, instanceID), instanceID)
-}
-
-// nerdctlInspection is the part of `nerdctl inspect` output a mount report reads.
-type nerdctlInspection struct {
-	State *struct {
-		Status string // Status is "exited" for a container whose process has ended.
-	} // State is the process state.
-	Config *struct {
-		Labels map[string]string // Labels are the container's labels.
-	} // Config carries the labels.
-	Mounts json.RawMessage // Mounts lists the container's mounts; null means none, absent means not told.
-}
-
-// nerdctlMount is one entry of an inspection's mounts.
-type nerdctlMount struct {
-	Source string // Source is the mounted host path.
-}
-
-// nerdctlExitedStatus is the inspect state of a container whose process has ended.
-const nerdctlExitedStatus = "exited"
-
-// ContainerMounts reports every container nerdctl lists with the host paths it mounts (M358 D1). A failed
-// or incomplete read is an error, never a shorter list.
-func (containerRuntime *ContainerRuntime) ContainerMounts(ctx context.Context) ([]ContainerMounts, error) {
-	names, listError := containerRuntime.listContainerNames(ctx)
-	if listError != nil {
-		return nil, listError
-	}
-	var reports []ContainerMounts
-	for _, containerName := range names {
-		output, inspectError := containerRuntime.inspectContainer(ctx, containerName, "{{json .}}")
-		if errors.Is(inspectError, ErrNotFound) {
-			continue // removed since the list
-		}
-		if inspectError != nil {
-			return nil, fmt.Errorf("read mounts of container %s: %w", containerName, inspectError)
-		}
-		report, parseError := parseContainerMounts(containerName, output)
-		if parseError != nil {
-			return nil, parseError
-		}
-		if report.InstanceID != "" && !containerRuntime.isMainContainer(ctx, containerName, report.InstanceID, report.serviceName) {
-			report.InstanceID = "" // a copied label: the container is named by its own name
-		}
-		reports = append(reports, report)
-	}
-	sortContainerMounts(reports)
-	return reports, nil
-}
-
-// parseContainerMounts reads one container's inspect JSON.
-func parseContainerMounts(containerName string, output string) (ContainerMounts, error) {
-	var inspection nerdctlInspection
-	if decodeError := json.Unmarshal([]byte(output), &inspection); decodeError != nil {
-		return ContainerMounts{}, fmt.Errorf("decode inspect of %s: %w", containerName, decodeError)
-	}
-	if inspection.State == nil || len(inspection.Mounts) == 0 {
-		return ContainerMounts{}, fmt.Errorf("inspect of %s names no state or no mounts", containerName)
-	}
-	report := ContainerMounts{ContainerName: containerName, ProcessGone: inspection.State.Status == nerdctlExitedStatus}
-	if inspection.Config != nil {
-		report.InstanceID = inspection.Config.Labels[containerLabelInstanceID]
-		report.serviceName = inspection.Config.Labels[containerLabelServiceName]
-	}
-	var mounts []nerdctlMount
-	if decodeError := json.Unmarshal(inspection.Mounts, &mounts); decodeError != nil {
-		return ContainerMounts{}, fmt.Errorf("decode mounts of %s: %w", containerName, decodeError)
-	}
-	for _, mount := range mounts {
-		if mount.Source != "" {
-			report.HostPaths = append(report.HostPaths, mount.Source)
-		}
-	}
-	slices.Sort(report.HostPaths)
-	return report, nil
 }

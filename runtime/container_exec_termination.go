@@ -20,7 +20,7 @@ import (
 // containerExecTerminator stops one nerdctl exec at its output limit.
 type containerExecTerminator struct {
 	containerRuntime *ContainerRuntime  // containerRuntime runs `inspect` to find the container's init
-	containerName    string             // containerName is the container the exec runs in
+	containerID      string             // containerID is the container the exec runs in
 	outputCapture    *execOutputCapture // outputCapture receives the cleanup state
 	marker           string             // marker is the exec's CCA_EXEC_ID value
 	execStartTicks   uint64             // execStartTicks is the boot-clock time before the client started
@@ -91,7 +91,7 @@ func (terminator *containerExecTerminator) startProcessSweep(deadline time.Time)
 func (terminator *containerExecTerminator) readInitProcessID(deadline time.Time) (int, error) {
 	inspectContext, cancelInspect := context.WithDeadline(context.Background(), deadline)
 	defer cancelInspect()
-	inspectCommand := terminator.containerRuntime.buildExecCommand(inspectContext, "inspect", "--format", "{{.State.Pid}}", terminator.containerName)
+	inspectCommand := terminator.containerRuntime.buildExecCommand(inspectContext, "inspect", "--format", "{{.State.Pid}}", terminator.containerID)
 	var inspectOutput bytes.Buffer
 	inspectCommand.Stdout = &inspectOutput
 	if runError := inspectCommand.Run(); runError != nil {

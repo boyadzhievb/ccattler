@@ -150,3 +150,10 @@ func ScanObservedNodeVolumeConflicts(nodeID string) string {
 func KeyObservedNodeVolumeConflict(nodeID string, volumeName string) string {
 	return ScanObservedNodeVolumeConflicts(nodeID) + volumeName
 }
+
+// KeyObservedNodeContainerOwner returns the random ID that the node's agent puts on its nerdctl containers,
+// created once (M358).
+// Path: observed/node/{nodeID}/container_owner
+func KeyObservedNodeContainerOwner(nodeID string) string {
+	return KeyObservedNode(nodeID) + "/container_owner"
+}

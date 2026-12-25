@@ -390,6 +390,9 @@ type StartError struct {
 	Reason        string // Reason is a human-readable description of why the start failed.
 	ProcessFailed bool   // ProcessFailed is true when the runtime could not exec the workload's process (bad entrypoint, missing binary); the agent then backs off in place.
 	ProcessError  string // ProcessError is the runtime's short description of why the process could not start (runc's `exec: "…": …`), shown as the exit reason; may be empty.
+	// PreviousContainerRemains is true when the instance's earlier container could not be looked up or removed;
+	// the instance then waits for it (M358).
+	PreviousContainerRemains bool
 }
 
 // Error returns a formatted error string including the workload ID and failure reason.

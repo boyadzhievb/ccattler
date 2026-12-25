@@ -391,7 +391,7 @@ func (containerdRuntime *ContainerdRuntime) Start(ctx context.Context, spec Spec
 		containerdRuntime.mutex.Unlock()
 		running, removeError := containerdRuntime.removeExitedContainer(ctx, spec.ID)
 		if removeError != nil {
-			return &StartError{ID: spec.ID, Reason: removeError.Error()}
+			return &StartError{ID: spec.ID, Reason: removeError.Error(), PreviousContainerRemains: true}
 		}
 		if running {
 			return nil

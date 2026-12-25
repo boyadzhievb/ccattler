@@ -95,7 +95,7 @@ func (containerdRuntime *ContainerdRuntime) Stop(ctx context.Context, instanceID
 // confirmation as Stop (M358 D5).
 func (containerdRuntime *ContainerdRuntime) StopWithGracePeriod(ctx context.Context, instanceID string,
 	gracePeriod time.Duration) error {
-	return containerdRuntime.stopInstance(ctx, instanceID, gracePeriod)
+	return containerdRuntime.stopInstance(ctx, instanceID, boundedGracePeriod(gracePeriod))
 }
 
 // stopInstance removes every container of the instance, then asks containerd again. A gracePeriod of zero

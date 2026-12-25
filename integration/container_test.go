@@ -98,6 +98,10 @@ func TestContainerGetsIPAndServesConfigFile(t *testing.T) {
 
 	// Create ContainerRuntime with a dedicated test nerdctl network.
 	containerRuntime := runtime.NewContainerRuntime()
+	if claimError := containerRuntime.ClaimOwner(strings.Repeat("a", 32)); claimError != nil {
+		t.Fatal(claimError)
+	}
+	t.Cleanup(func() { _ = containerRuntime.Close() })
 	containerRuntime.SetNetwork(testNetworkName, network.DefaultClusterCIDR)
 	t.Cleanup(func() { containerRuntime.StopAll(context.Background()) })
 

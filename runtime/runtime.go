@@ -204,9 +204,9 @@ type ExecSpec struct {
 	SecretMounts map[string]string // SecretMounts maps container-absolute paths to host files on tmpfs; same secret mounts as the main container, read-only.
 }
 
-// EarlierContainerRecognizer is implemented by runtimes that need an instance's service name to recognise a
-// container an earlier agent process started (M358).
-type EarlierContainerRecognizer interface {
-	// SetServiceNameLookup sets how the service of an instance is read; "" when unknown.
-	SetServiceNameLookup(lookup func(ctx context.Context, instanceID string) string)
+// OwnerScoped is implemented by runtimes that act only on the containers of one owner, also across restarts
+// of the agent (M358).
+type OwnerScoped interface {
+	// ClaimOwner sets the owner ID; ErrContainerOwnerHeld while another process holds it.
+	ClaimOwner(ownerID string) error
 }

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/boyadzhievb/ccattler/logging"
 	"github.com/boyadzhievb/ccattler/runtime"
@@ -72,7 +71,7 @@ func pathsOverlap(leftPath string, rightPath string) bool {
 func containersUsing(reports []runtime.ContainerMounts, hostPath string) []string {
 	var users []string
 	for _, report := range reports {
-		if report.ProcessGone || !mountsPath(report, hostPath) {
+		if report.ProcessGone || report.Unreadable || !mountsPath(report, hostPath) {
 			continue
 		}
 		name := report.InstanceID
@@ -98,8 +97,24 @@ func containersMounting(reports []runtime.ContainerMounts, hostPath string) []st
 	return containers
 }
 
-// mountsPath reports whether the container has the host path, or a parent or child of it, mounted.
+// unreadableContainers names the containers whose mounts cannot be read: each may have any volume. Sorted.
+func unreadableContainers(reports []runtime.ContainerMounts) []string {
+	var containers []string
+	for _, report := range reports {
+		if report.Unreadable {
+			containers = append(containers, report.ContainerName)
+		}
+	}
+	slices.Sort(containers)
+	return containers
+}
+
+// mountsPath reports whether the container has the host path, or a parent or child of it, mounted. One whose
+// mounts cannot be read counts as mounting every path.
 func mountsPath(report runtime.ContainerMounts, hostPath string) bool {
+	if hostPath != "" && report.Unreadable {
+		return true
+	}
 	return hostPath != "" && slices.ContainsFunc(report.HostPaths, func(mounted string) bool {
 		return pathsOverlap(mounted, hostPath)
 	})
@@ -187,6 +202,9 @@ func (nodeAgent *Agent) volumeHolderReason(ctx context.Context, instanceInfo pla
 	others := slices.DeleteFunc(slices.Clone(users), func(user string) bool { return user == instanceInfo.id })
 	if len(others) > 0 {
 		return fmt.Sprintf("volume %s is in use by %s", volumeName, strings.Join(others, ", "))
+	}
+	if unreadable := unreadableContainers(reports); len(unreadable) > 0 {
+		return fmt.Sprintf("volume %s: cannot read container %s, which may have it mounted", volumeName, strings.Join(unreadable, ", "))
 	}
 	if len(users) == 0 {
 		return ""
@@ -279,25 +297,21 @@ func (nodeAgent *Agent) isReplacementImageReady(ctx context.Context, instanceInf
 	if image == "" {
 		return false
 	}
-	pullPolicy := nodeAgent.lookupServicePullPolicyFromStore(ctx, instanceInfo.service)
-	if pullPolicy == "never" || (pullPolicy != "always" && imagePuller.IsImageCached(ctx, image)) {
+	if nodeAgent.decideImagePull(ctx, imagePuller, instanceInfo.service, image) != imagePullNeeded {
 		return true
 	}
-	backoffEntry, failedBefore := nodeAgent.imagePullBackoffs[instanceInfo.id]
-	if failedBefore && time.Now().Before(backoffEntry.retryAfter) {
+	if nodeAgent.isImagePullDeferred(instanceInfo.id) {
 		return false
 	}
 	secretValues, secretsReady := nodeAgent.prepareInstanceSecretMaterial(ctx, instanceInfo)
 	if !secretsReady {
 		return false
 	}
-	pullContext, cancelPull := context.WithTimeout(ctx, imagePullTimeout)
-	defer cancelPull()
-	if pullError := imagePuller.PullImage(pullContext, image, nodeAgent.resolveImagePullCredentials(ctx, instanceInfo.service, secretValues)); pullError != nil {
+	credentials := nodeAgent.resolveImagePullCredentials(ctx, instanceInfo.service, secretValues)
+	if pullError := nodeAgent.pullInstanceImage(ctx, imagePuller, instanceInfo.id, image, credentials); pullError != nil {
 		nodeAgent.countImagePullFailure(instanceInfo.id, pullError.Error())
 		nodeAgent.publishStatusReason(ctx, instanceInfo, "cannot pull image "+image+", the running container is kept: "+pullError.Error())
 		return false
 	}
-	delete(nodeAgent.imagePullBackoffs, instanceInfo.id)
 	return true
 }

@@ -5,11 +5,13 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -76,13 +78,16 @@ const contractNerdctlScript = `#!/bin/sh
 state="$(dirname "$0")/state"
 [ -e "$(dirname "$0")/silent" ] && { echo "cannot connect" >&2; exit 1; }
 case "$1" in
-ps) ls "$state" ;;
+ps) for container in $(ls "$state"); do printf '%s\t"contract"\n' "$container"; done ;;
+container)
+  [ -e "$state/$5" ] || { echo "no such container" >&2; exit 1; }
+  process=running; [ "$(cat "$state/$5")" = running ] || process=stopped
+  printf '[{"ID":"%s","Spec":{"mounts":[{"source":"/volumes/contract","type":"bind"}]},"Process":{"Status":{"Status":"%s"}}}]\n' "$5" "$process" ;;
 inspect)
   [ -e "$state/$4" ] || { echo "no such container" >&2; exit 1; }
   status=$(cat "$state/$4")
   running=false; [ "$status" = running ] && running=true
   case "$3" in
-  "{{json .}}") printf '{"State":{"Status":"%s"},"Mounts":[{"Source":"/volumes/contract"}]}\n' "$status" ;;
   "{{.State.Running}}") echo "$running" ;;
   *) echo "$running|10.0.0.2|0" ;;
   esac ;;
@@ -94,9 +99,9 @@ esac
 // nerdctlContract returns the nerdctl runtime over a shell script that keeps the containers as files.
 func nerdctlContract(t *testing.T) contractSubject {
 	directory := t.TempDir()
-	containerName := buildContainerName(testSpec(contractInstanceID).ServiceName, contractInstanceID)
+	containerID := strings.Repeat("c", 64)
 	scriptPath := filepath.Join(directory, "nerdctl")
-	stateFile := filepath.Join(directory, "state", containerName)
+	stateFile := filepath.Join(directory, "state", containerID)
 	if setupError := errors.Join(os.Mkdir(filepath.Join(directory, "state"), 0o700),
 		os.WriteFile(scriptPath, []byte(contractNerdctlScript), 0o700), //nolint:gosec // the test's own script
 		os.WriteFile(stateFile, []byte("running"), 0o600)); setupError != nil {
@@ -104,8 +109,7 @@ func nerdctlContract(t *testing.T) contractSubject {
 	}
 	subject := NewContainerRuntime()
 	subject.containerCommand = scriptPath
-	subject.trackedContainers[contractInstanceID] = true
-	subject.containerNames[contractInstanceID] = containerName
+	subject.containerIDs[contractInstanceID] = containerID
 
 	toggle := func(name string) func(bool) {
 		return func(present bool) {
@@ -256,20 +260,27 @@ func TestEveryRuntimeConstructorIsUnderContract(t *testing.T) {
 	}
 }
 
-// TestNerdctlMountReportNeedsStateAndMounts: an inspection that does not tell is an error; "no mounts" is not.
-func TestNerdctlMountReportNeedsStateAndMounts(t *testing.T) {
+// TestNerdctlMountReportNeedsMounts: an inspection that does not tell its mounts is unreadable; "no mounts" is
+// not, and only a stopped process is gone.
+func TestNerdctlMountReportNeedsMounts(t *testing.T) {
 	for _, testCase := range []struct {
-		output  string // output of nerdctl inspect
-		wantErr bool   // wantErr means the report must fail
+		output      string // output is the native inspection of one container.
+		unreadable  bool   // unreadable means the report must say it cannot tell.
+		processGone bool   // processGone is what the report must say about the process.
 	}{
-		{output: `{"State":{"Status":"running"},"Mounts":null}`},
-		{output: `{"State":{"Status":"running"},"Mounts":[]}`},
-		{output: `{"State":{"Status":"running"}}`, wantErr: true},
-		{output: `{"Mounts":[]}`, wantErr: true},
-		{output: `not json`, wantErr: true},
+		{output: `{"Spec":{"mounts":[]}}`},
+		{output: `{"Spec":{"mounts":[]},"Process":{"Status":{"Status":"paused"}}}`},
+		{output: `{"Spec":{"mounts":[]},"Process":{"Status":{"Status":"stopped"}}}`, processGone: true},
+		{output: `{"Spec":{}}`, unreadable: true},
+		{output: `{}`, unreadable: true},
 	} {
-		if _, parseError := parseContainerMounts("name", testCase.output); (parseError != nil) != testCase.wantErr {
-			t.Errorf("parse %s: error %v, want error %v", testCase.output, parseError, testCase.wantErr)
+		var inspected nativeContainer
+		if decodeError := json.Unmarshal([]byte(testCase.output), &inspected); decodeError != nil {
+			t.Fatal(decodeError)
+		}
+		report, readError := mountsOfInspection(inspected, nil)
+		if report.Unreadable != testCase.unreadable || (readError != nil) != testCase.unreadable || report.ProcessGone != testCase.processGone {
+			t.Errorf("%s: report %+v, error %v", testCase.output, report, readError)
 		}
 	}
 }

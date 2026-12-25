@@ -12,7 +12,7 @@ type ContainerMounts struct {
 	InstanceID    string   // InstanceID is the CCattler instance, empty when the container does not say.
 	ProcessGone   bool     // ProcessGone is true when the runtime confirms the process has exited or there is none.
 	HostPaths     []string // HostPaths lists the mounted host paths, sorted.
-	serviceName   string   // serviceName is the service label, for the nerdctl runtime's own name check.
+	Unreadable    bool     // Unreadable is true when the container cannot be read: it may mount any path.
 }
 
 // sortedHostPaths returns the host paths of a spec's volume mounts, sorted.

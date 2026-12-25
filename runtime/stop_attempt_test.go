@@ -48,8 +48,7 @@ func TestContainerdMarksAStopThatNeverReachedTheContainer(t *testing.T) {
 func TestNerdctlMarksOnlyAStopItCouldNotRun(t *testing.T) {
 	for command, notAttempted := range map[string]bool{"/nonexistent/nerdctl": true, "false": false} {
 		t.Run(command, func(t *testing.T) {
-			containerRuntime := &ContainerRuntime{containerCommand: command, containerNames: map[string]string{},
-				trackedContainers: map[string]bool{"aaa": true}}
+			containerRuntime := &ContainerRuntime{containerCommand: command, containerIDs: map[string]string{"aaa": "container"}}
 			stopError := containerRuntime.StopWithGracePeriod(patientContext(t), "aaa", time.Second)
 			if stopError == nil || StopNotAttempted(stopError) != notAttempted {
 				t.Fatalf("stop: %v, not attempted %v, want %v", stopError, StopNotAttempted(stopError), notAttempted)

@@ -453,10 +453,14 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `readContainerMounts`, `invalidateContainerMounts` | holder, conflict and stop checks; a reading is dropped at each cycle, start and stop |
 | `lookupStorageProvider` | ownership checks, `storageProviderForVolume` (a type read error is never taken as shared) |
 | `reconcileVolumeConflicts` | `executeReconciliationCycle` (before the start loop) → `reconcileVolumeConflict` → `recordVolumeConflict`, `publishConflictReasons`, `clearConflictReasons` |
-| `stopAndConfirm` | `replaceOutdatedContainer`, `detectConfigChange`, `reconcileResourceChanges`, `retryUnconfirmedRemoval`, `volumeHolderReason` |
-| `stopInstanceWithGracePeriod` | `stopAndConfirm`, `cleanupUndesiredInstance`, `cleanupStoppedStaleInstance` (→ `stopGracePeriod` → `usesExclusiveVolume`) |
+| `stopAndConfirm` | `replaceOutdatedContainer`, `detectConfigChange`, `volumeHolderReason`, `removeBeforeRestart` |
+| `removeBeforeRestart` → `stopAndConfirm`, `waitForPreviousContainer` → `publishRefusalReason` (pending) | `executeReconciliationCycle` (unconfirmed removal), `replaceOutdatedContainer`, `detectConfigChange`, `reconcileResourceChanges` (returns stopRequested: no running publish) |
+| `stopInstanceWithGracePeriod` | `stopAndConfirm`, `cleanupUndesiredInstance`, `cleanupStoppedStaleInstance` (→ `stopGracePeriod` → `usesExclusiveVolume`; `stopReadings` = mount report and volume records) |
 | `deferredStopError`, `noteStopOutcome` | `stopAndConfirm`, `teardownStaleInstance` (deferred); `removalOutcome` (note) |
-| `ContainerRuntime.trackEarlierContainers` → `isMainContainer` | `List` (nerdctl; service from `SetServiceNameLookup`, wired in `New`), `ContainerMounts` (name check) |
+| `ClaimContainerOwner` → `ensureContainerOwnerID` (observed/node/{node}/container_owner) → `ContainerRuntime.ClaimOwner` → `lockOwner` | `cca agent` at start (held: exit), `executeReconciliationCycle` (first; error ends the cycle) |
+| `ContainerRuntime.recoverOwnContainers` → `canRecover`, `listContainers` (owner label), `reportUnownedContainers`, `inspectAll`, `ownInstance`, `trackRecovered` (nerdctl < 2.4.0: `tooOldToRecover`) | `List`, `containerID` (untracked `Status`, `StopWithGracePeriod`, `ensureNoStoppedContainer` of `Start`) |
+| `ContainerRuntime.ContainerMounts` → `listContainers` (→ `decodeContainerList`), `inspectAll` (→ `containerExists`, list by ID), `mountsOfInspection`, `warnUnreadable` | agent mount readings |
+| `decideImagePull`, `isImagePullDeferred`, `pullInstanceImage` | `ensureImageAvailable`, `isReplacementImageReady` |
 | `publishRefusalReason` | `refuseVolumeStart`, `reportVolumeWait` (waiting: running/starting → pending) |
 | `ContainerdRuntime.endTask` → `signalAndAwaitExit` | graceful signal, then SIGKILL; also after a failed graceful attempt |
 | `forgetUnlistedStops` | `executeReconciliationCycle` (after `List`) |
@@ -695,6 +699,7 @@ reconcileDesiredInstance
 │
 └── startInstanceAndPublishState
     └── runtime.Start → error → handleInstanceStartError
+        ├── StartError.PreviousContainerRemains → waitForPreviousContainer (pending, unconfirmed removal)
         ├── StartError.ProcessFailed → recordInstanceStartFailure (crash-loop-backoff in place, M238)
         └── otherwise → BAIL: publishes state=failed, returns
 ```

@@ -207,6 +207,16 @@ the etcd members only, and firewalling is the operator's job.
 - No `--privileged` flag in container start
 - No capability additions beyond defaults
 
+### T10a: Acting on Another Owner's Container (nerdctl runtime, M358)
+
+**Attack surface:** image labels become container labels, and several CCattler processes or other users of containerd can
+share a machine.
+
+**Mitigations:** the agent stops, removes and enters only container IDs from its own `nerdctl run` or from a recovery that
+requires the node's random owner label, the instance ID and the matching name to agree; recovery needs nerdctl 2.4.0,
+whose images cannot set the name label. A lock file keeps a second process with the same owner ID from running. Mounts are
+read from the container's specification, not from labels. The owner ID is not a secret against root on the host.
+
 ### T11: Enrollment Identity Spoofing (CRITICAL)
 
 **Attack surface:** `SignCSR` copied the CSR subject and SANs into the node certificate, and the mTLS authenticator maps the certificate CN to `node:<CN>`. The server certificate's CN is `ccattler-server`, and `node:ccattler-server` is bound to cluster-admin.

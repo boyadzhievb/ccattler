@@ -254,11 +254,23 @@ func ScanDesiredServiceInitSteps(serviceName string) string {
 	return fmt.Sprintf("%s/service/%s/init/", PrefixDesired, serviceName)
 }
 
-// ParseTerminationGracePeriod reads a termination_grace_period, such as "600s"; a negative one is an error.
+// MaximumTerminationGracePeriod is the longest accepted termination_grace_period (M358).
+const MaximumTerminationGracePeriod = 24 * time.Hour
+
+// ErrGracePeriodTooLong marks a termination_grace_period above MaximumTerminationGracePeriod.
+var ErrGracePeriodTooLong = errors.New("a grace period cannot exceed 24h")
+
+// ParseTerminationGracePeriod reads a termination_grace_period, such as "600s". A negative one and one above
+// 24h are errors; the latter returns the maximum with ErrGracePeriodTooLong.
 func ParseTerminationGracePeriod(value string) (time.Duration, error) {
 	gracePeriod, parseError := time.ParseDuration(value)
-	if parseError == nil && gracePeriod < 0 {
-		parseError = errors.New("a grace period cannot be negative")
+	switch {
+	case parseError != nil:
+		return 0, parseError
+	case gracePeriod < 0:
+		return 0, errors.New("a grace period cannot be negative")
+	case gracePeriod > MaximumTerminationGracePeriod:
+		return MaximumTerminationGracePeriod, ErrGracePeriodTooLong
 	}
-	return gracePeriod, parseError
+	return gracePeriod, nil
 }

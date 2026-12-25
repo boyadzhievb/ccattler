@@ -109,9 +109,10 @@ func (nodeAgent *Agent) reconcileVolumeConflicts(ctx context.Context) {
 		logging.Default().Warn("cannot read the mounts, conflicts are left as they are", "agent", nodeAgent.nodeID, "error", mountError.Error())
 		return
 	}
-	nodeAgent.volumeOverlapChecked = true
+	allReadable := len(unreadableContainers(reports)) == 0
+	nodeAgent.volumeOverlapChecked = allReadable
 	for _, volumeName := range slices.Sorted(maps.Keys(paths)) {
-		nodeAgent.reconcileVolumeConflict(ctx, volumeName, paths[volumeName], containersUsing(reports, paths[volumeName]))
+		nodeAgent.reconcileVolumeConflict(ctx, volumeName, paths[volumeName], containersUsing(reports, paths[volumeName]), allReadable)
 	}
 }
 
@@ -129,13 +130,14 @@ func (nodeAgent *Agent) hasTwoContainersWithMounts(ctx context.Context) bool {
 			withMounts++
 		}
 	}
-	nodeAgent.volumeOverlapChecked = withMounts < 2
-	return !nodeAgent.volumeOverlapChecked
+	nodeAgent.volumeOverlapChecked = withMounts < 2 && len(unreadableContainers(reports)) == 0
+	return withMounts >= 2
 }
 
 // reconcileVolumeConflict records, keeps or ends one volume's conflict. It ends only when at most one
-// container uses the volume and, for an unknown owner, at most one instance wants it.
-func (nodeAgent *Agent) reconcileVolumeConflict(ctx context.Context, volumeName string, hostPath string, users []string) {
+// container uses the volume, all can be read and, for an unknown owner, at most one instance wants it.
+func (nodeAgent *Agent) reconcileVolumeConflict(ctx context.Context, volumeName string, hostPath string, users []string,
+	allReadable bool) {
 	conflict, conflicted := nodeAgent.volumeConflicts[volumeName]
 	switch {
 	case len(users) > 1:
@@ -143,7 +145,7 @@ func (nodeAgent *Agent) reconcileVolumeConflict(ctx context.Context, volumeName 
 		nodeAgent.recordVolumeConflict(ctx, volumeName, conflict)
 		nodeAgent.publishConflictReasons(ctx, volumeName, conflict)
 		return
-	case !conflicted:
+	case !conflicted || !allReadable:
 		return
 	}
 	cause := "at most one container has it mounted: " + strings.Join(users, ",")

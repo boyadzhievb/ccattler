@@ -2337,17 +2337,38 @@ Stop of a container with an exclusive volume (D3, D5):
   image's stop signal (SIGTERM if none or not a signal 1 to 64) → termination_grace_period (30 s if unset) → SIGKILL
   a graceful attempt that fails for any cause → SIGKILL in the same attempt; a retry after an attempt kills at once, one
   after a failure before any signal (a lookup that fails or is not answered) starts over with signal and grace period
-  a negative or unreadable stored period counts as unset (warned once); the compiler refuses one
+  a negative or unreadable stored period counts as unset, one above 24 h is cut to 24 h (warned once); the compiler
+  refuses all three; runtimes bound a period to 0..24 h, nerdctl rounds up to whole seconds
   success only when the runtime confirms container and process gone; anything else is a failed
   stop: tracking kept, record stays with the old instance, retried after 5 to 30 s, reason on B
-  a waiting instance recorded running or starting becomes pending in the same write: no endpoint, no name
+  a waiting instance recorded running or starting becomes pending in the same write: no endpoint, no name; this also
+  holds for one waiting for the removal of its own old container (config change, another image, resize, retries)
   the agent looks at the runtime again after a stop that reported success
   agent shutdown: the same, all containers in parallel, within the service manager's 90 s limit
     (a longer period is cut to 60 s and logged; containers without an exclusive volume are killed at once);
-    heartbeats go on from the loop's end until the whole shutdown has ended. A new nerdctl agent takes up a container of an earlier one only
-    by instance label and exact main-container name
+    heartbeats go on from the loop's end until the whole shutdown has ended; the volume records are read once and decide
+    grace periods only
   a container without a task ("not found") has no process and blocks no start (e.g. after a reboot); it still has
     the volume mounted, so it blocks release and detach until it is gone
+
+Containers of the nerdctl runtime (M358):
+  owner ID: observed/node/N/container_owner, created once; label on every container; a lock file held for the process
+    keeps a second process with the same ID out (cca agent exits). Unreadable or malformed: no cycle, retried
+  the runtime acts only on container IDs from its own `nerdctl run` (stdout or --cidfile) or from recovery, never a name
+  recovery (List, Start, untracked look-up; nerdctl 2.4.0 or newer): owner label, instance ID, ID and the name built from
+    service and instance must all agree; two claimants: neither. Anything else is never adopted, stopped or removed
+    (logged as not this agent's, no removal command). Older nerdctl: the same look-up takes up nothing, and each own
+    container is a problem of its instance (Status, Stop and Start fail; other instances go on)
+  a start blocked by the previous container (not removed, not looked up, two claimants, old nerdctl; containerd too):
+    StartError.PreviousContainerRemains → pending without endpoint, unconfirmed removal, retried. A name taken by a
+    container that is not ours: failed
+  container list: ID and JSON name per line (a name with a line break stays on its line); an unreadable line fails it
+  mount report: all containers by ID, mounts from the specification (inspect --mode native); one that cannot be inspected
+    may mount every path: blocks start, hand-over, release and detach of exclusive volumes, is no user in a conflict
+    and ends none. List reports a tracked one as state unknown. A container with an undecodable specification fails every
+    list that includes it: the mount report then fails as a whole (exclusive volumes wait), while every question about one
+    container (exists, still there, name taken) is filtered by ID or name. Warned once per
+    container until it is read again
 
 Existing overlap, two containers already on V (D7):
   stop neither · start none further · observed/node/N/volume_conflict/{V} names them

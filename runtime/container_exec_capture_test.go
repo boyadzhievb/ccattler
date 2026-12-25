@@ -86,7 +86,7 @@ func newFakeContainerCommandRuntime(t *testing.T, commandName string) (*Containe
 		t.Setenv("PATH", fakeDirectory+string(os.PathListSeparator)+os.Getenv("PATH"))
 		containerRuntime.containerCommand = commandName
 	}
-	containerRuntime.trackedContainers["exec-1"] = true
+	containerRuntime.containerIDs["exec-1"] = strings.Repeat("e", 64)
 	return containerRuntime, fakeDirectory
 }
 

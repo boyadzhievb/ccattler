@@ -17,6 +17,7 @@ func TestCompileRefusesAnInvalidTerminationGracePeriod(t *testing.T) {
 	}{
 		{value: `"-5s"`, refused: true}, {value: `"-1ns"`, refused: true}, {value: `"soon"`, refused: true},
 		{value: "30", refused: true}, {value: "600s"}, {value: `"0s"`},
+		{value: "24h"}, {value: `"24h0m1s"`, refused: true}, {value: `"1000h"`, refused: true},
 	} {
 		t.Run(testCase.value, func(t *testing.T) {
 			file, parseError := Parse("service db {\n image postgres\n termination_grace_period " + testCase.value + "\n}\n")

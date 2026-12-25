@@ -130,6 +130,7 @@ type Agent struct {
 	heartbeatFrequency       time.Duration                        // heartbeatFrequency is the period between independent heartbeat writes.
 	heartbeatSlot            chan struct{}                        // heartbeatSlot is held by the one running heartbeat loop.
 	warnedGracePeriods       sync.Map                             // warnedGracePeriods maps a service to the invalid grace period warned about.
+	containerOwnerClaimed    bool                                 // containerOwnerClaimed is set once the runtime holds the node's owner ID (M358).
 	appliedInstanceResources map[string]appliedResourceAllocation // appliedInstanceResources tracks the resources last applied to each running instance for resize detection.
 	probeScheduler           *ProbeScheduler                      // probeScheduler runs health checks and probes independently of reconciliation.
 	nodeReporter             *NodeReporter                        // nodeReporter collects telemetry and publishes node state to the store.
@@ -197,9 +198,6 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 		probeScheduler:           NewProbeScheduler(nodeID, stateStore, runtimeAdapter, defaultAgentReconcileInterval),
 		nodeReporter:             NewNodeReporter(nodeID, stateStore, runtimeAdapter, ""),
 		dataPlaneReconciler:      NewDataPlaneReconciler(nodeID, stateStore, nil, ""),
-	}
-	if recognizer, recognizes := runtimeAdapter.(runtime.EarlierContainerRecognizer); recognizes {
-		recognizer.SetServiceNameLookup(nodeAgent.lookupServiceNameForInstance)
 	}
 	return nodeAgent
 }
@@ -590,6 +588,9 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 	reconcileTrace := tracing.NewTraceContext()
 	ctx = tracing.ContextWithTrace(ctx, reconcileTrace)
 
+	if claimError := nodeAgent.ClaimContainerOwner(ctx); claimError != nil {
+		return claimError // without it no container is started, stopped or recovered
+	}
 	// Find instances placed on this node.
 	desired, incarnations, err := nodeAgent.scanPlacementsForThisNode(ctx)
 	if err != nil {
@@ -648,7 +649,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 		case runtimeStatus.StateUnknown:
 			// The container exists: nothing is started or said about it until its state can be read (M358).
 		case nodeAgent.unconfirmedRemovals[instanceInfo.id] && !runtimeStatus.Running:
-			nodeAgent.retryUnconfirmedRemoval(ctx, instanceInfo)
+			nodeAgent.removeBeforeRestart(ctx, instanceInfo)
 		case !exists || !runtimeStatus.Running:
 			nodeAgent.reconcileInstanceWithoutRunningContainer(ctx, instanceInfo, runtimeStatus, exists)
 		default:
@@ -731,7 +732,9 @@ func (nodeAgent *Agent) reconcileRunningInstance(ctx context.Context, instanceIn
 	if nodeAgent.detectConfigChange(ctx, instanceInfo) {
 		return
 	}
-	nodeAgent.reconcileResourceChanges(ctx, instanceInfo)
+	if nodeAgent.reconcileResourceChanges(ctx, instanceInfo) {
+		return // the container was to be removed: it is not published as running
+	}
 	nodeAgent.publishRunningInstance(ctx, instanceInfo, runtimeStatus.IP)
 }
 
@@ -925,36 +928,26 @@ func (nodeAgent *Agent) ensureImageAvailable(ctx context.Context, instanceInfo p
 		return true
 	}
 
-	pullPolicy := nodeAgent.lookupServicePullPolicyFromStore(ctx, instanceInfo.service)
-
-	if pullPolicy == "never" {
+	switch nodeAgent.decideImagePull(ctx, imagePuller, instanceInfo.service, image) {
+	case imagePullForbidden:
 		return true
-	}
-
-	if pullPolicy != "always" && imagePuller.IsImageCached(ctx, image) {
+	case imagePullNotNeeded:
 		delete(nodeAgent.imagePullBackoffs, instanceInfo.id)
 		nodeAgent.clearPullStatusFromStore(ctx, instanceInfo)
 		return true
 	}
-
-	if backoffEntry, hasBackoff := nodeAgent.imagePullBackoffs[instanceInfo.id]; hasBackoff {
-		if time.Now().Before(backoffEntry.retryAfter) {
-			return false
-		}
+	if nodeAgent.isImagePullDeferred(instanceInfo.id) {
+		return false
 	}
 
 	nodeAgent.publishInstanceStateToStore(ctx, instanceInfo, types.InstancePulling, "", nil)
 	logging.Default().Info("pulling image", "agent", nodeAgent.nodeID, "instance", instanceInfo.id, "image", image)
 
-	pullContext, cancelPull := context.WithTimeout(ctx, imagePullTimeout)
-	defer cancelPull()
-
-	if pullError := imagePuller.PullImage(pullContext, image, credentials); pullError != nil {
+	if pullError := nodeAgent.pullInstanceImage(ctx, imagePuller, instanceInfo.id, image, credentials); pullError != nil {
 		nodeAgent.recordImagePullFailure(ctx, instanceInfo, image, pullError.Error())
 		return false
 	}
 
-	delete(nodeAgent.imagePullBackoffs, instanceInfo.id)
 	nodeAgent.clearPullStatusFromStore(ctx, instanceInfo)
 	logging.Default().Info("image pulled", "agent", nodeAgent.nodeID, "instance", instanceInfo.id, "image", image)
 	return true
@@ -1115,6 +1108,10 @@ func (nodeAgent *Agent) handleInstanceStartError(ctx context.Context, instanceIn
 		}
 		nodeAgent.recordInstanceStartFailure(ctx, instanceInfo, processError)
 		return true
+	}
+	if runtimeStartError != nil && runtimeStartError.PreviousContainerRemains {
+		nodeAgent.waitForPreviousContainer(ctx, instanceInfo, runtimeStartError.Reason)
+		return false
 	}
 	nodeAgent.publishInstanceStateToStore(ctx, instanceInfo, types.InstanceFailed, "", nil,
 		append(startFacts, statusReasonChange(instanceInfo.id, "start failed: "+startError.Error()))...)
@@ -1478,8 +1475,7 @@ func (nodeAgent *Agent) replaceOutdatedContainer(ctx context.Context, instanceIn
 		return true // the old container keeps running until the new image is here (M358)
 	}
 	nodeAgent.executeLifecycleHook(ctx, instanceInfo.id, instanceInfo.service, "pre_stop")
-	if stopError := nodeAgent.stopAndConfirm(ctx, instanceInfo.id, instanceInfo.service); stopError != nil {
-		logging.Default().Error("failed to stop outdated instance", "instance", instanceInfo.id, "error", stopError.Error())
+	if !nodeAgent.removeBeforeRestart(ctx, instanceInfo) {
 		return true
 	}
 	delete(nodeAgent.crashLoopBackoffs, instanceInfo.id) // a new incarnation starts without the old one's back-off
@@ -1530,13 +1526,63 @@ func (nodeAgent *Agent) lookupServiceImageFromStore(ctx context.Context, service
 }
 
 // lookupServicePullPolicyFromStore retrieves the image pull policy for the given
-// service. Returns empty string (meaning "if_not_present") when no policy is set.
-func (nodeAgent *Agent) lookupServicePullPolicyFromStore(ctx context.Context, service string) string {
+// service. Returns empty string (meaning pullIfNotPresent) when no policy is set.
+func (nodeAgent *Agent) lookupServicePullPolicyFromStore(ctx context.Context, service string) imagePullPolicy {
 	factEntry, err := nodeAgent.store.Get(ctx, types.KeyDesiredServicePullPolicy(service))
 	if err != nil {
 		return ""
 	}
-	return string(factEntry.Value)
+	return imagePullPolicy(factEntry.Value)
+}
+
+// imagePullPolicy is a service's pull_policy; empty means pullIfNotPresent.
+type imagePullPolicy string
+
+// The pull policies.
+const (
+	pullAlways       imagePullPolicy = "always"         // pullAlways pulls also a cached image.
+	pullNever        imagePullPolicy = "never"          // pullNever never pulls.
+	pullIfNotPresent imagePullPolicy = "if_not_present" // pullIfNotPresent pulls an image that is not cached.
+)
+
+// imagePullDecision is what the policy and the cache say about a pull.
+type imagePullDecision int
+
+// The pull decisions.
+const (
+	imagePullNeeded    imagePullDecision = iota // imagePullNeeded means the image must be pulled.
+	imagePullNotNeeded                          // imagePullNotNeeded means the cached image serves.
+	imagePullForbidden                          // imagePullForbidden means the policy never pulls.
+)
+
+// decideImagePull applies the service's pull policy to the image.
+func (nodeAgent *Agent) decideImagePull(ctx context.Context, imagePuller runtime.ImagePuller, service string,
+	image string) imagePullDecision {
+	switch policy := nodeAgent.lookupServicePullPolicyFromStore(ctx, service); {
+	case policy == pullNever:
+		return imagePullForbidden
+	case policy != pullAlways && imagePuller.IsImageCached(ctx, image):
+		return imagePullNotNeeded
+	}
+	return imagePullNeeded
+}
+
+// isImagePullDeferred reports whether the instance's next pull is not due after a failed one.
+func (nodeAgent *Agent) isImagePullDeferred(instanceID string) bool {
+	backoffEntry, failedBefore := nodeAgent.imagePullBackoffs[instanceID]
+	return failedBefore && time.Now().Before(backoffEntry.retryAfter)
+}
+
+// pullInstanceImage pulls within the time limit; a success ends the instance's back-off.
+func (nodeAgent *Agent) pullInstanceImage(ctx context.Context, imagePuller runtime.ImagePuller, instanceID string,
+	image string, credentials string) error {
+	pullContext, cancelPull := context.WithTimeout(ctx, imagePullTimeout)
+	defer cancelPull()
+	pullError := imagePuller.PullImage(pullContext, image, credentials)
+	if pullError == nil {
+		delete(nodeAgent.imagePullBackoffs, instanceID)
+	}
+	return pullError
 }
 
 // lookupImagePullSecretFromStore retrieves the image pull secret name for the
@@ -1731,9 +1777,7 @@ func (nodeAgent *Agent) detectConfigChange(ctx context.Context, instanceInfo pla
 		"agent", nodeAgent.nodeID, "instance", instanceInfo.id,
 		"service", instanceInfo.service)
 	nodeAgent.executeLifecycleHook(ctx, instanceInfo.id, instanceInfo.service, "pre_stop")
-	if stopError := nodeAgent.stopAndConfirm(ctx, instanceInfo.id, instanceInfo.service); stopError != nil {
-		logging.Default().Error("failed to stop instance for config reload",
-			"instance", instanceInfo.id, "error", stopError.Error())
+	if !nodeAgent.removeBeforeRestart(ctx, instanceInfo) {
 		return true // the container still needs its secret material
 	}
 	if nodeAgent.secretMaterialStore != nil {
@@ -2329,10 +2373,10 @@ func (nodeAgent *Agent) resolvePublishedContainerIP(ctx context.Context, instanc
 // memory), the agent attempts a live resize via the runtime. If the runtime
 // does not support live resize, the instance is stopped so the next
 // reconciliation cycle restarts it with the updated resources.
-func (nodeAgent *Agent) reconcileResourceChanges(ctx context.Context, instanceInfo placedInstanceInfo) {
+func (nodeAgent *Agent) reconcileResourceChanges(ctx context.Context, instanceInfo placedInstanceInfo) (stopRequested bool) {
 	effectiveCPU, effectiveMemory := nodeAgent.nodeReporter.lookupServiceResourcesFromStore(ctx, instanceInfo.service)
 	if effectiveCPU == 0 && effectiveMemory == 0 {
-		return
+		return false
 	}
 
 	applied, tracked := nodeAgent.appliedInstanceResources[instanceInfo.id]
@@ -2341,11 +2385,11 @@ func (nodeAgent *Agent) reconcileResourceChanges(ctx context.Context, instanceIn
 			cpuMillicores: effectiveCPU,
 			memoryBytes:   effectiveMemory,
 		}
-		return
+		return false
 	}
 
 	if applied.cpuMillicores == effectiveCPU && applied.memoryBytes == effectiveMemory {
-		return
+		return false
 	}
 
 	logging.Default().Info("resource change detected",
@@ -2364,7 +2408,7 @@ func (nodeAgent *Agent) reconcileResourceChanges(ctx context.Context, instanceIn
 			cpuMillicores: effectiveCPU,
 			memoryBytes:   effectiveMemory,
 		}
-		return
+		return false
 	}
 
 	if errors.Is(resizeError, runtime.ErrResizeUnsupported) {
@@ -2373,16 +2417,10 @@ func (nodeAgent *Agent) reconcileResourceChanges(ctx context.Context, instanceIn
 			"instance", instanceInfo.id,
 		)
 		nodeAgent.executeLifecycleHook(ctx, instanceInfo.id, instanceInfo.service, "pre_stop")
-		if stopError := nodeAgent.stopAndConfirm(ctx, instanceInfo.id, instanceInfo.service); stopError != nil {
-			logging.Default().Error("failed to stop instance for resize",
-				"agent", nodeAgent.nodeID,
-				"instance", instanceInfo.id,
-				"error", stopError.Error(),
-			)
-			return
+		if nodeAgent.removeBeforeRestart(ctx, instanceInfo) {
+			delete(nodeAgent.appliedInstanceResources, instanceInfo.id)
 		}
-		delete(nodeAgent.appliedInstanceResources, instanceInfo.id)
-		return
+		return true
 	}
 
 	logging.Default().Error("resize failed",
@@ -2390,4 +2428,5 @@ func (nodeAgent *Agent) reconcileResourceChanges(ctx context.Context, instanceIn
 		"instance", instanceInfo.id,
 		"error", resizeError.Error(),
 	)
+	return false
 }

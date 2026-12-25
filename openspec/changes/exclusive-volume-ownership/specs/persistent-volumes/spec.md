@@ -97,16 +97,30 @@ A volume SHALL NOT be released or detached while the runtime has any container w
   finishes once the container is gone; exited containers of instances that left are removed and do not block it
 - Test: `TestContainerWithoutAProcessKeepsTheVolumeClaimed`, `TestExitedContainersOfStaleInstancesAreReleased`
 
-### Requirement: Containers of an earlier agent process are recovered
-A nerdctl agent SHALL take up a container of an earlier agent process only by its instance label and the exact name of that
-instance's main container. (M358.)
+### Requirement: A nerdctl agent acts only on its own containers
+A nerdctl agent SHALL stop, remove or enter a container only by the ID it got when it started it, or by a recovery in which the node's owner label, the
+instance label, the container ID and the name all agree. Recovery SHALL need nerdctl 2.4.0 or newer. A second process with the same owner SHALL NOT run. (M358.)
 
 #### Scenario: The agent was killed and its containers still run
-- **GIVEN** nerdctl containers of a killed agent, one no longer wanted and replaced, or one still wanted, and other containers with a
-  copied label or a similar name
+- **GIVEN** nerdctl containers of a killed agent, one no longer wanted and replaced, or one still wanted
 - **WHEN** the new agent reconciles
-- **THEN** the old one is stopped and confirmed gone before the new one starts, a wanted one is kept running, the others are untouched
+- **THEN** the old one is stopped and confirmed gone before the new one starts, and a wanted one is kept running
 - Test: `TestKilledAgentsNerdctlContainersAreRecovered`
+
+#### Scenario: Containers of others with crafted metadata
+- **GIVEN** containers of another agent, another user or an earlier version, with copied or crafted labels and names
+- **WHEN** the agent starts, recovers and stops its own instances
+- **THEN** none of the others is adopted, stopped or removed
+- Test: `TestCraftedLabelsNeverTouchAForeignContainer`, `TestAnotherAgentsContainersAreLeftAlone`, `TestSecondProcessWithTheSameOwnerActsOnNothing`
+
+### Requirement: Unknown container metadata blocks only exclusive volumes
+A container that cannot be read SHALL count as having every exclusive volume of its machine mounted, for start and release, and SHALL NOT hold up instances without one. (M358.)
+
+#### Scenario: One container cannot be inspected
+- **GIVEN** a container that cannot be inspected, an instance with an exclusive volume and one without volumes
+- **WHEN** the agent reconciles
+- **THEN** the first waits with a reason that names the container, no volume is released, and the second starts and stops as usual
+- Test: `TestUnreadableContainerBlocksOnlyExclusiveVolumes`, `TestUnreadableContainerKeepsTheVolumeClaimed`
 
 ### Requirement: An available volume is claimed once
 An available exclusive volume SHALL be claimed by exactly one instance, atomically. (M358.)

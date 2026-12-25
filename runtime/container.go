@@ -6,12 +6,15 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,6 +23,9 @@ import (
 	"github.com/boyadzhievb/ccattler/logging"
 	"github.com/boyadzhievb/ccattler/types"
 )
+
+// fullContainerIDPattern is the form of the IDs nerdctl gives its containers.
+var fullContainerIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 var validImageReferencePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$`)
 
@@ -41,9 +47,8 @@ const nerdctlCommandTimeout = 10 * time.Second
 // Config files specified in Spec.ConfigFiles are materialized to a temporary
 // directory on the host and bind-mounted read-only into the container.
 type ContainerRuntime struct {
-	mutex                     sync.Mutex             // mutex guards concurrent access to the trackedContainers and configFileTempDirectories maps.
-	trackedContainers         map[string]bool        // trackedContainers maps workload IDs to their running state (true = started, false = stopped).
-	containerNames            map[string]string      // containerNames maps workload IDs to their container names.
+	mutex                     sync.Mutex             // mutex guards the maps, the owner and the recovery state.
+	containerIDs              map[string]string      // containerIDs maps workload IDs to the container started or recovered for them.
 	allocatedHostPorts        map[int]int            // allocatedHostPorts tracks the next host port offset per container port.
 	instanceHostPorts         map[string]map[int]int // instanceHostPorts maps workload IDs to containerPort→hostPort mappings.
 	configFileTempDirectories map[string]string      // configFileTempDirectories maps workload IDs to the temp directory holding their materialized config files.
@@ -54,9 +59,12 @@ type ContainerRuntime struct {
 	dnsSearchDomain           string                 // dnsSearchDomain is the search domain passed to containers via --dns-search (e.g. "cca.local").
 	containerCommand          string                 // containerCommand is the CLI binary to use: "nerdctl" or "lima".
 
-	// serviceNameLookup reads an instance's service, to recognise containers of an earlier agent; nil without one.
-	serviceNameLookup func(ctx context.Context, instanceID string) string
-	removalMargin     time.Duration // removalMargin is the time of stop and rm beyond the grace; zero is the default.
+	ownerID           string          // ownerID labels this agent's containers; empty until claimed (M358).
+	ownerLock         *os.File        // ownerLock is the locked file that keeps the owner ID to this process.
+	recoverySupported *bool           // recoverySupported is whether nerdctl allows recovery; nil until asked.
+	unownedReported   bool            // unownedReported is set once the containers left alone were logged.
+	unreadableWarned  map[string]bool // unreadableWarned holds the unreadable containers already logged.
+	removalMargin     time.Duration   // removalMargin is the time of stop and rm beyond the grace; zero is the default.
 }
 
 // detectContainerCommand returns the first available container CLI. Checks
@@ -97,8 +105,7 @@ func (containerRuntime *ContainerRuntime) buildExecCommand(ctx context.Context, 
 // registry. Automatically detects whether to use nerdctl or lima.
 func NewContainerRuntime() *ContainerRuntime {
 	return &ContainerRuntime{
-		trackedContainers:         make(map[string]bool),
-		containerNames:            make(map[string]string),
+		containerIDs:              make(map[string]string),
 		allocatedHostPorts:        make(map[int]int),
 		instanceHostPorts:         make(map[string]map[int]int),
 		configFileTempDirectories: make(map[string]string),
@@ -191,18 +198,13 @@ func (containerRuntime *ContainerRuntime) materializeConfigFilesToTempDirectory(
 	return volumeMountArgs, configTempDirectory, nil
 }
 
-// Start launches a nerdctl container for the workload described by spec. If the
-// workload is already tracked as running, this is a no-op (idempotent). The
-// container is started in detached mode with a deterministic name derived from
-// the workload ID. When a nerdctl network is configured, the container is
-// connected to it with a DNS alias matching the service name; if spec.IP is
-// also set, the container receives that specific IP. Config files from
-// spec.ConfigFiles are materialized to a temp directory and bind-mounted
-// read-only into the container.
+// Start launches a nerdctl container for the workload described by spec; a running one is kept. The container
+// is named after service and instance, joins the network with its DNS alias and IP, and gets spec.ConfigFiles
+// bind-mounted read-only. Nothing starts before the owner ID is claimed.
 func (containerRuntime *ContainerRuntime) Start(ctx context.Context, spec Spec) error {
-	running, removeError := containerRuntime.removeExitedContainer(ctx, spec.ID)
-	if removeError != nil {
-		return &StartError{ID: spec.ID, Reason: removeError.Error()}
+	running, previousError := containerRuntime.ensureNoStoppedContainer(ctx, spec.ID)
+	if previousError != nil {
+		return &StartError{ID: spec.ID, Reason: previousError.Error(), PreviousContainerRemains: true}
 	}
 	if running {
 		return nil
@@ -214,7 +216,7 @@ func (containerRuntime *ContainerRuntime) Start(ctx context.Context, spec Spec) 
 		}
 	}
 
-	volumeMountArgs, configTempDirectoryPath, err := containerRuntime.materializeConfigFilesToTempDirectory(spec.ID, spec.ConfigFiles)
+	volumeMountArgs, configDirectory, err := containerRuntime.materializeConfigFilesToTempDirectory(spec.ID, spec.ConfigFiles)
 	if err != nil {
 		return &StartError{ID: spec.ID, Reason: fmt.Sprintf("config files: %v", err)}
 	}
@@ -222,50 +224,92 @@ func (containerRuntime *ContainerRuntime) Start(ctx context.Context, spec Spec) 
 	containerRuntime.mutex.Lock()
 	defer containerRuntime.mutex.Unlock()
 
-	if containerRuntime.trackedContainers[spec.ID] {
-		if configTempDirectoryPath != "" {
-			_ = os.RemoveAll(configTempDirectoryPath)
+	if containerRuntime.containerIDs[spec.ID] != "" {
+		if configDirectory != "" {
+			_ = os.RemoveAll(configDirectory)
 		}
 		return nil
 	}
 
 	containerName := buildContainerName(spec.ServiceName, spec.ID)
-
-	adopted, existingError := containerRuntime.adoptOrRemoveExistingContainer(ctx, spec.ID, containerName)
-	if adopted || existingError != nil {
-		if configTempDirectoryPath != "" {
-			_ = os.RemoveAll(configTempDirectoryPath)
-		}
-		if existingError != nil {
-			return &StartError{ID: spec.ID, Reason: existingError.Error()}
-		}
-		return nil
-	}
-
 	args, portMappings, validationError := containerRuntime.buildRunArguments(spec, containerName, volumeMountArgs)
 	if validationError != nil {
 		return validationError
 	}
 
-	runCommand := containerRuntime.buildExecCommand(ctx, args...)
-	var stderr bytes.Buffer
-	runCommand.Stderr = &stderr
-	if err := runCommand.Run(); err != nil {
-		if configTempDirectoryPath != "" {
-			_ = os.RemoveAll(configTempDirectoryPath)
+	containerID, runError := containerRuntime.runContainer(ctx, args)
+	if runError != nil {
+		if configDirectory != "" {
+			_ = os.RemoveAll(configDirectory)
 		}
-		return &StartError{ID: spec.ID, Reason: fmt.Sprintf("%v: %s", err, stderr.String())}
+		return &StartError{ID: spec.ID, Reason: containerRuntime.discardFailedRun(ctx, spec.ID, containerName, containerID, runError)}
 	}
 
-	containerRuntime.trackedContainers[spec.ID] = true
-	containerRuntime.containerNames[spec.ID] = containerName
+	containerRuntime.containerIDs[spec.ID] = containerID
 	if len(portMappings) > 0 {
 		containerRuntime.instanceHostPorts[spec.ID] = portMappings
 	}
-	if configTempDirectoryPath != "" {
-		containerRuntime.configFileTempDirectories[spec.ID] = configTempDirectoryPath
+	if configDirectory != "" {
+		containerRuntime.configFileTempDirectories[spec.ID] = configDirectory
 	}
 	return nil
+}
+
+// ensureNoStoppedContainer looks for a container of the instance, also one of an earlier process: true when it
+// runs, a stopped one is removed.
+func (containerRuntime *ContainerRuntime) ensureNoStoppedContainer(ctx context.Context, instanceID string) (bool, error) {
+	if containerRuntime.claimedOwner() == "" {
+		return false, errors.New("the node's container owner ID is not claimed yet")
+	}
+	if _, lookupError := containerRuntime.containerID(ctx, instanceID); lookupError != nil && !errors.Is(lookupError, ErrNotFound) {
+		return false, lookupError
+	}
+	return containerRuntime.removeExitedContainer(ctx, instanceID)
+}
+
+// runContainer runs `nerdctl run` and returns the new container's ID, also of one that was created and then
+// failed to start, when nerdctl names it.
+func (containerRuntime *ContainerRuntime) runContainer(ctx context.Context, args []string) (string, error) {
+	identifierFile := ""
+	if containerRuntime.containerCommand != limaContainerCommand { // the VM does not see the host's files
+		directory, directoryError := os.MkdirTemp("", "cca-cid-")
+		if directoryError != nil {
+			return "", fmt.Errorf("container ID file: %w", directoryError)
+		}
+		defer func() { _ = os.RemoveAll(directory) }()
+		identifierFile = filepath.Join(directory, "cid")
+		args = append([]string{args[0], "--cidfile", identifierFile}, args[1:]...)
+	}
+	output, runError := containerRuntime.runNerdctl(ctx, args...)
+	lines := strings.Fields(output)
+	if len(lines) > 0 && fullContainerIDPattern.MatchString(lines[len(lines)-1]) {
+		return lines[len(lines)-1], runError
+	}
+	written, readError := os.ReadFile(identifierFile) //nolint:gosec // our own temporary file
+	if readError == nil && fullContainerIDPattern.MatchString(strings.TrimSpace(string(written))) {
+		return strings.TrimSpace(string(written)), runError
+	}
+	if runError == nil {
+		runError = errors.New("nerdctl run named no container ID")
+	}
+	return "", runError
+}
+
+// discardFailedRun removes the container a failed run created, keeping it tracked when that is not confirmed,
+// and returns the reason of the failure. Called with the mutex held.
+func (containerRuntime *ContainerRuntime) discardFailedRun(ctx context.Context, instanceID string, containerName string,
+	containerID string, runError error) string {
+	if containerID != "" {
+		if removeError := containerRuntime.removeContainerConfirmed(ctx, containerID, 0); removeError != nil {
+			containerRuntime.containerIDs[instanceID] = containerID
+		}
+		return runError.Error()
+	}
+	listed, listError := containerRuntime.listContainers(ctx, "name="+containerName)
+	if listError == nil && slices.ContainsFunc(listed, func(container listedNerdctlContainer) bool { return container.name == containerName }) {
+		return fmt.Sprintf("the name %s is taken by a container that is not this agent's: %v", containerName, runError)
+	}
+	return runError.Error()
 }
 
 // buildRunArguments constructs the nerdctl run argument list from a
@@ -275,7 +319,8 @@ func (containerRuntime *ContainerRuntime) Start(ctx context.Context, spec Spec) 
 func (containerRuntime *ContainerRuntime) buildRunArguments(spec Spec, containerName string, volumeMountArgs []string) ([]string, map[int]int, error) {
 	args := []string{"run", "-d", "--pull", "never", "--name", containerName,
 		"--label", containerLabelInstanceID + "=" + spec.ID,
-		"--label", containerLabelServiceName + "=" + spec.ServiceName}
+		"--label", containerLabelServiceName + "=" + spec.ServiceName,
+		"--label", containerLabelOwner + "=" + containerRuntime.ownerID}
 
 	if containerRuntime.networkName != "" {
 		args = append(args, "--network", containerRuntime.networkName)
@@ -357,16 +402,12 @@ func (containerRuntime *ContainerRuntime) HostPortsForInstance(instanceID string
 
 // Exec runs a command inside a running nerdctl container via `nerdctl exec`.
 func (containerRuntime *ContainerRuntime) Exec(ctx context.Context, id string, execSpec ExecSpec) error {
-	containerRuntime.mutex.Lock()
-	tracked := containerRuntime.trackedContainers[id]
-	containerName := containerRuntime.resolveContainerName(id)
-	containerRuntime.mutex.Unlock()
-
-	if !tracked {
+	containerID := containerRuntime.trackedContainer(id)
+	if containerID == "" {
 		return ErrNotFound
 	}
 
-	args := append([]string{"exec", containerName}, execProcessArgs(execSpec)...)
+	args := append([]string{"exec", containerID}, execProcessArgs(execSpec)...)
 	execCommand := containerRuntime.buildExecCommand(ctx, args...)
 	var stderr bytes.Buffer
 	execCommand.Stderr = &stderr
@@ -384,12 +425,8 @@ func (containerRuntime *ContainerRuntime) ExecCapture(ctx context.Context, insta
 	if policyError != nil {
 		return ExecCaptureResult{}, policyError
 	}
-	containerRuntime.mutex.Lock()
-	tracked := containerRuntime.trackedContainers[instanceID]
-	containerName := containerRuntime.resolveContainerName(instanceID)
-	containerRuntime.mutex.Unlock()
-
-	if !tracked {
+	containerID := containerRuntime.trackedContainer(instanceID)
+	if containerID == "" {
 		return ExecCaptureResult{}, ErrNotFound
 	}
 	execMarker, markerError := newExecMarker()
@@ -399,11 +436,11 @@ func (containerRuntime *ContainerRuntime) ExecCapture(ctx context.Context, insta
 
 	captureContext, stopClient := context.WithCancel(ctx)
 	defer stopClient()
-	terminator := &containerExecTerminator{containerRuntime: containerRuntime, containerName: containerName, outputCapture: outputCapture,
+	terminator := &containerExecTerminator{containerRuntime: containerRuntime, containerID: containerID, outputCapture: outputCapture,
 		marker: execMarker, execStartTicks: readBootClockTicks(procDirectory), clientEnded: make(chan struct{}), stopClient: stopClient,
 		stopSequence: newExecStopSequence()}
 	outputCapture.setStopFunction(terminator.requestStop)
-	args := append([]string{"exec", "-e", execMarkerVariable + "=" + execMarker, containerName}, execProcessArgs(execSpec)...)
+	args := append([]string{"exec", "-e", execMarkerVariable + "=" + execMarker, containerID}, execProcessArgs(execSpec)...)
 	execCommand := containerRuntime.buildExecCommand(captureContext, args...)
 	execCommand.Stdout = outputCapture
 	execCommand.Stderr = outputCapture
@@ -461,12 +498,8 @@ func (containerRuntime *ContainerRuntime) ExecInit(ctx context.Context, image st
 // by querying `nerdctl stats --no-stream`. Returns zero values if the container
 // is not running or the stats cannot be parsed.
 func (containerRuntime *ContainerRuntime) Stats(ctx context.Context, id string) (ResourceStats, error) {
-	containerRuntime.mutex.Lock()
-	tracked := containerRuntime.trackedContainers[id]
-	containerName := containerRuntime.resolveContainerName(id)
-	containerRuntime.mutex.Unlock()
-
-	if !tracked {
+	containerID := containerRuntime.trackedContainer(id)
+	if containerID == "" {
 		return ResourceStats{}, ErrNotFound
 	}
 
@@ -474,7 +507,7 @@ func (containerRuntime *ContainerRuntime) Stats(ctx context.Context, id string) 
 	defer cancelStats()
 
 	statsCommand := containerRuntime.buildExecCommand(statsContext, "stats", "--no-stream",
-		"--format", "{{.CPUPerc}} {{.MemUsage}}", containerName)
+		"--format", "{{.CPUPerc}} {{.MemUsage}}", containerID)
 	var statsOutput bytes.Buffer
 	statsCommand.Stdout = &statsOutput
 	if statsError := statsCommand.Run(); statsError != nil {
@@ -572,12 +605,8 @@ func (containerRuntime *ContainerRuntime) Logs(ctx context.Context, id string, o
 	if options.Previous {
 		return nil, ErrPreviousLogNotAvailable
 	}
-	containerRuntime.mutex.Lock()
-	tracked := containerRuntime.trackedContainers[id]
-	containerName := containerRuntime.resolveContainerName(id)
-	containerRuntime.mutex.Unlock()
-
-	if !tracked {
+	containerID := containerRuntime.trackedContainer(id)
+	if containerID == "" {
 		return nil, ErrNotFound
 	}
 
@@ -594,7 +623,7 @@ func (containerRuntime *ContainerRuntime) Logs(ctx context.Context, id string, o
 	if options.Timestamps {
 		logsArgs = append(logsArgs, "--timestamps")
 	}
-	logsArgs = append(logsArgs, containerName)
+	logsArgs = append(logsArgs, containerID)
 
 	logsCommand := containerRuntime.buildExecCommand(ctx, logsArgs...)
 	stdoutPipe, pipeError := logsCommand.StdoutPipe()
@@ -630,10 +659,7 @@ func (commandReader *commandReadCloser) Close() error {
 // if one was created. Typically called during shutdown.
 func (containerRuntime *ContainerRuntime) StopAll(ctx context.Context) {
 	containerRuntime.mutex.Lock()
-	ids := make([]string, 0, len(containerRuntime.trackedContainers))
-	for id := range containerRuntime.trackedContainers {
-		ids = append(ids, id)
-	}
+	ids := slices.Sorted(maps.Keys(containerRuntime.containerIDs))
 	containerRuntime.mutex.Unlock()
 
 	for _, id := range ids {
@@ -842,16 +868,6 @@ func (containerRuntime *ContainerRuntime) IsImageCached(ctx context.Context, ima
 func buildContainerName(serviceName string, instanceID string) string {
 	if serviceName != "" {
 		return serviceName + "-" + instanceID
-	}
-	return "cca-" + instanceID
-}
-
-// resolveContainerName returns the tracked nerdctl container name for an
-// instance. Falls back to "cca-{id}" for containers started before service
-// names were tracked.
-func (containerRuntime *ContainerRuntime) resolveContainerName(instanceID string) string {
-	if trackedName, exists := containerRuntime.containerNames[instanceID]; exists {
-		return trackedName
 	}
 	return "cca-" + instanceID
 }

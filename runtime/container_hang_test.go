@@ -21,12 +21,12 @@ func TestNerdctlStopAndRemoveAreBounded(t *testing.T) {
 		t.Fatal(writeError)
 	}
 	containerRuntime := &ContainerRuntime{containerCommand: script, removalMargin: 100 * time.Millisecond,
-		containerNames: map[string]string{"aaa": "cca-aaa"}, trackedContainers: map[string]bool{"aaa": true}}
+		containerIDs: map[string]string{"aaa": "cca-aaa"}}
 	ctx := patientContext(t)
 	started := time.Now()
 	stopError := containerRuntime.StopWithGracePeriod(ctx, "aaa", 100*time.Millisecond)
 	assertGaveUp(t, ctx, started, hangTestPatience)
-	if stopError == nil || !containerRuntime.trackedContainers["aaa"] {
-		t.Fatalf("stop: %v, tracked %v", stopError, containerRuntime.trackedContainers["aaa"])
+	if stopError == nil || containerRuntime.containerIDs["aaa"] == "" {
+		t.Fatalf("stop: %v, tracked %v", stopError, containerRuntime.containerIDs["aaa"])
 	}
 }

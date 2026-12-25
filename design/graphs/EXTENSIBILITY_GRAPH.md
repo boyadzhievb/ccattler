@@ -41,15 +41,15 @@ Stop :93 / StopWithGracePeriod :99 → stopInstance :106
 └── cleanupCNIState + removeContainerResources   only after confirmation
 Status (containerd.go:143) → findInstanceContainers → readContainerTask → statusOf
 List (containerd.go:177) → containerStore.Containers → readContainerTask (a failed query stays listed, with Error)
-Start (containerd.go:354) → removeExitedContainer (:481) → Status → Stop; either fails → StartError
+Start (containerd.go:354) → removeExitedContainer (:481) → Status → Stop; either fails → StartError (PreviousContainerRemains)
 ContainerMounts :231 → Containers (no filter) → readContainerdMounts (Spec bind sources, label, task state)
 
-nerdctl (runtime/container_stop.go)
-Stop / StopWithGracePeriod → removeContainerConfirmed (stop -t, rm -f, ps -a) → forgetLocked
-Status → inspectContainer (inspect; on failure ps -a: only an unlisted name is ErrNotFound)
-List → Status per tracked ID (an unanswered one fails the list)
-Start → removeExitedContainer, adoptOrRemoveExistingContainer   (no confirmed removal → StartError)
-ContainerMounts → listContainerNames → inspectContainer "{{json .}}" → parseContainerMounts
+nerdctl (runtime/container_stop.go, container_recovery.go, container_inspect.go, container_owner.go)
+Stop / StopWithGracePeriod → containerID (tracked, else recoverOwnContainers) → removeContainerConfirmed (by ID) → forgetLocked
+Status → containerID → containerStatus → inspectContainer (on failure ps -a: only an unlisted ID is ErrNotFound)
+List → recoverOwnContainers → containerStatus per tracked (bounded parallel; unanswered = StateUnknown)
+Start → ensureNoStoppedContainer → runContainer (--cidfile) → discardFailedRun on failure
+ContainerMounts → listContainers → inspectAll (inspect --mode native) → mountsOfInspection (failed = Unreadable)
 
 process: Stop / StopWithGracePeriod → stopProcess → signalAndAwaitExit(SIGTERM, grace) → (SIGKILL, 10 s); forgets on success
 ContainerMounts (process, simulator): from the tracked specs

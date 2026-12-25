@@ -151,6 +151,10 @@ func TestContainerRuntimeConformanceWithNerdctl(t *testing.T) {
 	skipIfNoContainerd(t)
 	skipIfNoNerdctl(t)
 	containerRuntime := NewContainerRuntime()
+	if claimError := containerRuntime.ClaimOwner(strings.Repeat("a", 32)); claimError != nil {
+		t.Fatal(claimError)
+	}
+	t.Cleanup(func() { _ = containerRuntime.Close() })
 	pullContext, cancelPull := context.WithTimeout(context.Background(), execTerminationHelperTimeout*4)
 	defer cancelPull()
 	if pullError := containerRuntime.PullImage(pullContext, containerdTestImage, ""); pullError != nil {

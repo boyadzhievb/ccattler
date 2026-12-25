@@ -220,5 +220,19 @@ to 4, the main session groups 0 and 5.
   (volume_ownership.go, agent.go). Optional: volume records read once per container at the agent's stop, unconfirmedRemovals beside failedStops, contenders per status call, one inspect per container, function lengths.
   The patterns review follows the fixes. One failure in the reviewer's loaded run, `TestE2EAirflowDagLoadJudgementReadsTheEvidence` (off by one second), passed 5 of 5
   alone; not touched by this change, recorded as a timing-dependent test.
+  Fixed (2026-12-25, user approval), red first (scratchpad m358-rework2/red_*.log). R2-1, R2-2: random owner ID per node as a label, a lock per process, and every stop, removal and exec by container
+  ID from the own start or a recovery in which owner, instance label, ID and name agree. R2-3: mounts from the container's specification, an unreadable container is unknown and blocks only
+  exclusive volumes, recovery from nerdctl 2.4.0. R2-4: `pending` in every path that waits for the own old container, also a start that cannot remove it, both runtimes. R2-5: 0 to 24 h.
+  P1 to P3 and one read of the volume records at the agent's stop done.
+  Main-session check: eight points sent back and done, among them: names in the list are read as JSON (a container made outside nerdctl could still forge a line), `pending` instead of `failed`
+  for a start that cannot remove the previous container, no ready-made removal command in logs, and, found only with the real nerdctl, a container with a broken specification makes the
+  unfiltered `nerdctl ps` fail: questions about one container now ask by ID.
+  Real nerdctl 1.7.7 and 2.4.5 on a cca-iso VM with real agent processes: agent killed and started again keeps the wanted container and removes the unwanted one; a second process with
+  the same owner refuses to run; an agent of another store and five crafted containers: nothing touched; broken specification: exclusive start and release wait, others start and stop.
+  cca-iso, containerd, container that cannot die (frozen disk) after a config change: before `running 1/1` with its endpoint for the whole time, after `pending` without endpoint once the
+  first stop attempt has failed (about 15 s; until then it is still published running), 0 overlaps.
+  Known limits: an own container with a broken specification still fails the node's list; with an old nerdctl an instance waits until its leftover container is removed by hand; containerd reports a frozen shim's
+  task as "unknown", which is shown as an exit (older behaviour, no overlap). Timing-dependent, not touched: `TestDistributedSpreadAcrossNodes` failed once under load, then 5 of 5;
+  `TestCLIServerDependentCommands/get_nodes` failed again under parallel -race.
 - [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the
   container times and M357's recovery delays, not only with `ready`. Verify: run ID and `full run` in its summary.

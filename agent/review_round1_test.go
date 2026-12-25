@@ -16,7 +16,6 @@ import (
 	"github.com/boyadzhievb/ccattler/logging"
 	"github.com/boyadzhievb/ccattler/network"
 	"github.com/boyadzhievb/ccattler/runtime"
-	"github.com/boyadzhievb/ccattler/runtime/nerdctltest"
 	"github.com/boyadzhievb/ccattler/types"
 )
 
@@ -200,7 +199,7 @@ func TestExitedContainersOfStaleInstancesAreReleased(t *testing.T) {
 
 // TestKilledAgentsNerdctlContainersAreRecovered: a new nerdctl agent stops the container a killed agent left
 // before the new instance of the exclusive volume starts, adopts one still wanted without restarting it, and
-// leaves every other container alone.
+// leaves every other container alone, also one of an earlier version without the owner label.
 func TestKilledAgentsNerdctlContainersAreRecovered(t *testing.T) {
 	for _, testCase := range []struct {
 		name   string // name of the case.
@@ -211,48 +210,40 @@ func TestKilledAgentsNerdctlContainersAreRecovered(t *testing.T) {
 		{name: "still_wanted", wanted: true}, {name: "still_wanted_older_version", legacy: true, wanted: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			fake := nerdctltest.Install(t)
-			cluster := newExclusiveCluster(t, true, volumeGateNodeID)
-			node := cluster.nodes[volumeGateNodeID]
-			// newAgent is a new agent process: a runtime that knows no container, the same containers and facts.
-			newAgent := func() {
-				provider := cluster.restartAgent(t, volumeGateNodeID).nodeAgent.storageProvider
-				node.nodeAgent = New(volumeGateNodeID, cluster.store, runtime.NewContainerRuntime())
-				node.nodeAgent.SetStorageProvider(provider)
-			}
-			newAgent()
-			cluster.place(t, "db-aaaa", exclusiveService)
-			cluster.cycles(t)
+			node := newNerdctlNode(t)
+			node.place(t, "db-aaaa", exclusiveService)
+			node.cycles(t)
 			oldName := exclusiveService + "-db-aaaa"
 			if testCase.legacy {
-				hostPath := cluster.value(types.KeyObservedVolumeMountPath(attachRepairVolumeName))
-				fake.Remove(t, oldName)
-				fake.Add(t, oldName, []string{"ccattler.instance.id=db-aaaa"}, hostPath)
+				hostPath := node.cluster.value(types.KeyObservedVolumeMountPath(attachRepairVolumeName))
+				node.fake.remove(t, node.fake.idOf(oldName))
+				node.fake.add(t, fakeContainer{name: oldName, labels: []string{"ccattler.instance.id=db-aaaa"},
+					mounts: []string{hostPath}})
 			}
 			// Not this agent's: a copied label under another name, and the same kind of name without the label.
-			fake.Add(t, "copy-of-db-aaaa", []string{"ccattler.instance.id=db-aaaa", "ccattler.service.name=" + exclusiveService})
-			fake.Add(t, exclusiveService+"-db-zzzz", nil)
-			before := len(fake.Log())
+			node.fake.add(t, fakeContainer{name: "copy-of-db-aaaa",
+				labels: []string{"ccattler.instance.id=db-aaaa", "ccattler.service.name=" + exclusiveService}})
+			node.fake.add(t, fakeContainer{name: exclusiveService + "-db-zzzz"})
+			before := len(node.fake.log())
 
-			newAgent()
+			node.newProcess(t)
 			if !testCase.wanted {
-				removePlacementOf(t, cluster.store, volumeGateNodeID, "db-aaaa")
-				cluster.place(t, "db-bbbb", exclusiveService)
+				node.unplace(t, "db-aaaa")
+				node.place(t, "db-bbbb", exclusiveService)
 			}
-			cluster.cycles(t)
-			cluster.cycles(t)
+			node.cycles(t)
+			node.cycles(t)
 
-			events := fake.Log()[before:]
 			want := []string{"stop " + oldName, "rm " + oldName, "run " + exclusiveService + "-db-bbbb"}
 			wantNames := []string{"copy-of-db-aaaa", exclusiveService + "-db-bbbb", exclusiveService + "-db-zzzz"}
-			if testCase.wanted {
+			if testCase.wanted || testCase.legacy {
 				want, wantNames = nil, []string{"copy-of-db-aaaa", oldName, exclusiveService + "-db-zzzz"}
 			}
-			if !slices.Equal(events, want) {
+			if events := node.fake.log()[before:]; !slices.Equal(events, want) {
 				t.Errorf("the new agent ran %v, want %v", events, want)
 			}
 			slices.Sort(wantNames)
-			if got := fake.Names(t); !slices.Equal(got, wantNames) {
+			if got := node.fake.names(); !slices.Equal(got, wantNames) {
 				t.Errorf("containers %v, want %v", got, wantNames)
 			}
 		})
@@ -288,5 +279,87 @@ func TestAvailableVolumeIsClaimedOnce(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestInstanceWaitingForItsRemovalGetsNoTraffic: whatever asked for the stop, an instance whose old container
+// cannot be removed is pending, in the first cycle and in the deferred ones (M358).
+func TestInstanceWaitingForItsRemovalGetsNoTraffic(t *testing.T) {
+	configChange := func(t *testing.T, cluster *exclusiveCluster, _ *exclusiveNode) {
+		cluster.put(t, types.KeyDesiredServiceConfigEnv(exclusiveService, "MODE"), "new")
+	}
+	for _, testCase := range []struct {
+		name    string                                              // name of the case.
+		trigger func(*testing.T, *exclusiveCluster, *exclusiveNode) // trigger asks for the stop.
+		exited  bool                                                // exited ends the process after the first failed stop.
+	}{
+		{name: "config change", trigger: configChange},
+		{name: "process ended, removal unconfirmed", trigger: configChange, exited: true},
+		{name: "another image", trigger: func(t *testing.T, cluster *exclusiveCluster, _ *exclusiveNode) {
+			cluster.put(t, types.KeyDerivedInstanceImage("db-aaaa"), "postgres:next")
+		}},
+		{name: "resize needs a restart", trigger: func(t *testing.T, cluster *exclusiveCluster, node *exclusiveNode) {
+			node.runtime.resizeUnsupported = true
+			cluster.put(t, types.KeyDesiredServiceResourcesCPU(exclusiveService), "500")
+		}},
+	} {
+		for _, deferred := range []bool{false, true} {
+			t.Run(testCase.name+map[bool]string{true: "/deferred retry", false: ""}[deferred], func(t *testing.T) {
+				cluster := newExclusiveCluster(t, true, volumeGateNodeID)
+				node := cluster.nodes[volumeGateNodeID]
+				if deferred {
+					node.nodeAgent.stopRetryBaseDelay = time.Hour
+				}
+				cluster.place(t, "db-aaaa", exclusiveService)
+				cluster.cycles(t)
+				node.runtime.failStopOf("db-aaaa", errors.New("stop refused"))
+				testCase.trigger(t, cluster, node)
+				runVolumeGateCycles(t, node.nodeAgent, 1)
+				if testCase.exited {
+					node.runtime.exit("db-aaaa")
+				}
+				for cycle := range releaseCycleCount {
+					if got := cluster.value(types.KeyObservedInstanceState("db-aaaa")); got != string(types.InstancePending) {
+						t.Fatalf("after cycle %d the waiting instance is %q, want pending", cycle, got)
+					}
+					runVolumeGateCycles(t, node.nodeAgent, 1)
+				}
+			})
+		}
+	}
+}
+
+// TestStoredTooLongGracePeriodIsCut: a period above 24 h already in the store is used as 24 h, with one warning.
+func TestStoredTooLongGracePeriodIsCut(t *testing.T) {
+	var logged bytes.Buffer
+	previous := logging.Default()
+	logging.SetDefault(logging.New(&logged, logging.LevelInfo, logging.FormatHuman))
+	t.Cleanup(func() { logging.SetDefault(previous) })
+	cluster := newExclusiveCluster(t, true, volumeGateNodeID)
+	node := cluster.nodes[volumeGateNodeID]
+	cluster.put(t, types.KeyDesiredServiceTerminationGracePeriod(exclusiveService), "1000h")
+	for range 2 {
+		if period, set := node.nodeAgent.configuredGracePeriod(context.Background(), exclusiveService); !set || period != 24*time.Hour {
+			t.Errorf("period %s, set %v, want 24h", period, set)
+		}
+	}
+	if warnings := strings.Count(logged.String(), "termination_grace_period"); warnings != 1 {
+		t.Errorf("%d warnings about the value, want 1:\n%s", warnings, logged.String())
+	}
+}
+
+// TestAgentStopReadsTheVolumeRecordsOnce: the stop of the agent reads the records once for all its containers.
+func TestAgentStopReadsTheVolumeRecordsOnce(t *testing.T) {
+	cluster := newExclusiveCluster(t, true, volumeGateNodeID)
+	node := cluster.nodes[volumeGateNodeID]
+	for _, instanceID := range []string{"web-aaaa", "web-bbbb", "web-cccc"} {
+		placePlainInstance(t, cluster, instanceID)
+	}
+	cluster.cycles(t)
+	counting := &volumeFaultStore{StateStore: cluster.store}
+	node.nodeAgent.store = counting
+	node.nodeAgent.StopAllWorkloads(context.Background())
+	if scans := counting.allRecordsScanCount(); scans != 1 {
+		t.Errorf("the volume records were read %d times, want once", scans)
 	}
 }

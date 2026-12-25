@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -212,6 +213,11 @@ func executeAgentCommand(parsedConfig agentCommandConfig) {
 
 	runtimeAdapter := createAgentRuntimeAdapter(parsedConfig.runtimeBackend, parsedConfig.advertiseAddress, containerNetworkCIDR)
 	nodeAgent := agent.New(parsedConfig.nodeID, factStore, runtimeAdapter)
+	// A second agent process of this node ends here; any other failure is retried by every cycle.
+	if claimError := nodeAgent.ClaimContainerOwner(ctx); errors.Is(claimError, runtime.ErrContainerOwnerHeld) {
+		fmt.Fprintf(os.Stderr, "error: %v\n", claimError)
+		os.Exit(1)
+	}
 
 	if vxlanReconciler != nil {
 		nodeAgent.SetVXLANReconciler(vxlanReconciler)
@@ -564,8 +570,8 @@ func performAgentShutdownCleanup(nodeAgent *agent.Agent, runtimeAdapter runtime.
 		nodeAgent.VXLANReconciler().Cleanup(context.Background())
 	}
 	nodeAgent.StopAllWorkloads(context.Background())
-	if containerdRuntime, isContainerdRuntime := runtimeAdapter.(*runtime.ContainerdRuntime); isContainerdRuntime {
-		_ = containerdRuntime.Close()
+	if closer, closes := runtimeAdapter.(io.Closer); closes {
+		_ = closer.Close()
 	}
 }
 

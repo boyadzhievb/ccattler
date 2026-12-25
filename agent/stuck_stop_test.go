@@ -133,7 +133,7 @@ func TestUnconfirmedRemovalRetriesAreSpaced(t *testing.T) {
 	node.runtime.exit("db-aaaa")
 	info := placedInfoOf(t, cluster.store, volumeGateNodeID, "db-aaaa", exclusiveService)
 	for range 4 {
-		node.nodeAgent.retryUnconfirmedRemoval(context.Background(), info)
+		node.nodeAgent.removeBeforeRestart(context.Background(), info)
 	}
 	if periods, plain := node.runtime.stopsOf("db-aaaa"); len(periods)+plain != 1 {
 		t.Errorf("%d stops in four retries within the wait, want 1", len(periods)+plain)

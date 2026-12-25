@@ -253,7 +253,7 @@ func TestNerdctlStopNeverWaitsForABlockedSweep(t *testing.T) {
 		t.Fatal(captureError)
 	}
 	var clientStopped atomic.Bool
-	terminator := &containerExecTerminator{containerRuntime: &ContainerRuntime{containerCommand: scriptPath}, containerName: "blocked-sweep-test",
+	terminator := &containerExecTerminator{containerRuntime: &ContainerRuntime{containerCommand: scriptPath}, containerID: "blocked-sweep-test",
 		outputCapture: outputCapture, marker: "m311-blocked-sweep-" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36),
 		execStartTicks: 1, clientEnded: make(chan struct{}), stopClient: func() { clientStopped.Store(true) }, stopSequence: newExecStopSequence()}
 

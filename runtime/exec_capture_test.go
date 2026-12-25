@@ -166,7 +166,7 @@ func TestExecCaptureRequiresPolicy(t *testing.T) {
 	simulator := NewSimulatorRuntime()
 	_ = simulator.Start(context.Background(), Spec{ID: "policy-1", ServiceName: "web", Image: "whoami"})
 	nerdctlRuntime := NewContainerRuntime()
-	nerdctlRuntime.trackedContainers["policy-1"] = true
+	nerdctlRuntime.containerIDs["policy-1"] = "policy-container"
 	nerdctlRuntime.containerCommand = "/nonexistent/nerdctl-must-not-run"
 	capturers := map[string]ExecCapturer{
 		"simulator":  simulator,
