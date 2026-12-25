@@ -259,6 +259,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M361 — A Service That Cannot Start Is Replaced About Once a Second | 361 | Product bug (found 2026-12-25): when a service's instance could not be started, it was replaced again and again without the growing wait and the circuit breaker that should slow this down, up to twice a second. The wait and the breaker now hold until an instance of the service runs. | 0S | open, no OpenSpec change yet, priority not set |
 | M362 — With containerd, Two CCattler Processes on One Machine Remove Each Other's Containers | 362 | Product bug (found 2026-12-25): with the containerd runtime, an agent treated every container with CCattler's instance label as its own and removed those it did not know, for example the ones of `cca run-container --runtime containerd` on the same machine. An agent now acts only on containers proven to be its own. | 0S | open, no OpenSpec change yet, priority not set |
 | M363 — A Node Whose Agent Ends before Its First Heartbeat Stays Alive | 363 | Product bug (found 2026-12-25): when an agent registered its machine and ended before its first heartbeat, the machine was shown as `alive` for good and received instances, which then stayed `pending`, also after `cca drain`. Such a machine is now marked unreachable like any other that stops reporting. | 0S | open, no OpenSpec change yet, priority not set |
+| M364 — One Coherent Owner for Each Instance's Lifecycle in the Agent | 364 | Architecture (proposal only): what the agent knows and decides about one instance has one owner, with explicit coordination for what the instances of a machine share. | - | proposal only; not before M358 is closed, implementation not approved |
 
 ### Future (unscheduled)
 
@@ -3002,6 +3003,29 @@ Filed on 2026-12-25 by the user's decision, found by accident during M358's chec
 - [ ] Decide when a node may receive work: after its first heartbeat, or from its registration with a time limit.
 
 Related: M356 (what a lost machine means for an exclusive volume), M358 (its rule keeps the volumes of such a node claimed).
+
+### M364 — One Coherent Owner for Each Instance's Lifecycle in the Agent
+
+**Tier:** not set · **Status:** proposal only (user decision 2026-12-25); nothing is implemented before M358 is closed and the proposal is approved
+
+#### Phase 364 — One Coherent Owner for Each Instance's Lifecycle in the Agent (M364, architecture)
+
+Facts, rules and reconciliation stay. Why: M358's reviews kept finding the same kind of mistake, a failed or unknown answer taken for "not running", and texts left behind by another code path.
+- **Counted at d6642dd0:** the state of one instance is spread over about a dozen maps of `Agent` (waits, failed stops, owed removals, back-offs, incarnations, refusals), and state or reason are written through seven functions.
+- **Acceptance criterion:** one coherent owner for each instance's lifecycle decisions, with explicit coordination for shared resources. The size of `Agent` (53 fields, 214 methods) is not a criterion.
+
+The proposal covers:
+- [ ] A map of today's per-instance state: all fields, maps and lifecycle functions of the agent.
+- [ ] Where status and operation state have two owners or contradict each other.
+- [ ] An instance-scoped lifecycle coordinator: desired identity and allocation, observed state and its uncertainty, pending operations, retries, stop and removal progress, last exit reason. It is derived from facts and
+  runtime observations, never a source of truth of its own.
+- [ ] The state and observation model, with unknown and stale observations. Phase, confidence of the observation and progress of an operation are looked at as separate things, not as one list of states; the model comes from the existing code.
+  A single place that writes the status must not hide uncertainty.
+- [ ] How workers per instance coordinate around what the machine shares: exclusive volume claims, runtime operations, resource limits, shutdown and recovery, network configuration.
+- [ ] Whether this solves M359 without new races and without weakening M358's volume invariant.
+- [ ] A migration in small steps that keeps today's reconciliation and store semantics.
+
+Related: M359 (a setup step holds up the machine), M358 (its invariant and tests are the safety net), M238 and M339 (back-off and incarnation state).
 
 ## Unscheduled work
 

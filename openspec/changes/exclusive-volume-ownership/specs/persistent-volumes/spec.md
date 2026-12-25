@@ -44,9 +44,6 @@ The agent SHALL decide from the mounts the container runtime reports, not from n
 has not exited mounts the volume, or the mounts cannot be read, the instance SHALL NOT start, and its reason SHALL name the volume and
 that container. It SHALL NOT start after a time limit. (M358.)
 
-Every container of the machine's containerd SHALL count, in any namespace, whatever its name, labels or runtime; a name or a label SHALL NOT make it the instance's own.
-When the agent cannot establish that it sees all of them, the volume SHALL stay closed. Containers outside this containerd are not covered.
-
 #### Scenario: The old container cannot be stopped
 - **GIVEN** instance A, no longer wanted on node N, whose stop fails, and its replacement B placed on N
 - **WHEN** the agent runs several cycles
@@ -73,6 +70,16 @@ When the agent cannot establish that it sees all of them, the volume SHALL stay 
 - **THEN** the first waits with a reason, and the second starts
 - Test: `TestAgentWaitsForVolumeUntilOldContainerIsGone/mounts_unreadable`
 
+#### Scenario: Two instances that both belong on the node
+- **GIVEN** instances A and B on node N whose services declare the exclusive volume V, A running
+- **WHEN** the agent reconciles several times
+- **THEN** A keeps running, B waits, and B's reason names V and A
+- Test: `TestAgentSecondInstanceWaitsForExclusiveVolume`
+
+### Requirement: Every container of the machine's containerd counts
+Every container of the machine's containerd SHALL count, in any namespace, whatever its name, labels or runtime; a name or a label SHALL NOT make it the instance's own.
+When the agent cannot establish that it sees all of them, the volume SHALL stay closed. Containers outside this containerd are not covered. (M358.)
+
 #### Scenario: A foreign container in any namespace
 - **GIVEN** the containerd or the nerdctl runtime, and a running container with the volume mounted, in the own or another namespace, with a copied name or copied labels
 - **WHEN** the instance is to start, restarts under the same ID, takes over, or gives the volume back
@@ -90,12 +97,6 @@ When the agent cannot establish that it sees all of them, the volume SHALL stay 
 - **WHEN** an instance that declares the volume is to start
 - **THEN** it waits and its reason names the container
 - Test: `TestSameDirectoryUnderAnotherPathIsInUse`, `TestSecondBindMountIsTheSameDirectory`, `TestHangingDirectoryClosesTheVolume`
-
-#### Scenario: Two instances that both belong on the node
-- **GIVEN** instances A and B on node N whose services declare the exclusive volume V, A running
-- **WHEN** the agent reconciles several times
-- **THEN** A keeps running, B waits, and B's reason names V and A
-- Test: `TestAgentSecondInstanceWaitsForExclusiveVolume`
 
 ### Requirement: A waiting instance gets no traffic
 An instance that waits for its volume SHALL NOT be recorded as running or starting. (M358.)
