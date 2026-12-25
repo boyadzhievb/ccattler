@@ -26,6 +26,9 @@ const nerdctlStopTimeout = 10 * time.Second
 // nerdctlPipeDelay is how long the output of an ended nerdctl command is still read.
 const nerdctlPipeDelay = time.Second
 
+// errNerdctlNotRun marks a nerdctl command whose process never started.
+var errNerdctlNotRun = errors.New("nerdctl did not run")
+
 // runNerdctl runs one nerdctl command and returns its standard output; the error carries its stderr.
 func (containerRuntime *ContainerRuntime) runNerdctl(ctx context.Context, args ...string) (string, error) {
 	command := containerRuntime.buildExecCommand(ctx, args...)
@@ -34,7 +37,10 @@ func (containerRuntime *ContainerRuntime) runNerdctl(ctx context.Context, args .
 	command.Stderr = &errorOutput
 	command.WaitDelay = nerdctlPipeDelay // a killed nerdctl's children must not hold the pipes open
 	if runError := command.Run(); runError != nil {
-		return "", fmt.Errorf("nerdctl %s: %v: %s", args[0], runError, strings.TrimSpace(errorOutput.String()))
+		if command.Process == nil {
+			runError = fmt.Errorf("%w: %w", errNerdctlNotRun, runError)
+		}
+		return "", fmt.Errorf("nerdctl %s: %w: %s", args[0], runError, strings.TrimSpace(errorOutput.String()))
 	}
 	return output.String(), nil
 }
@@ -81,13 +87,12 @@ func (containerRuntime *ContainerRuntime) inspectContainer(ctx context.Context, 
 // makes it a success. The errors of stop and rm are reported when it is still there.
 func (containerRuntime *ContainerRuntime) removeContainerConfirmed(ctx context.Context, containerName string,
 	stopTimeout time.Duration) error {
-	started := time.Now()
 	stopError := containerRuntime.runRemovalStep(ctx, stopTimeout, "stop", "-t", strconv.Itoa(int(stopTimeout.Seconds())), containerName)
-	graceSpent := stopTimeout > 0 && time.Since(started) >= stopTimeout
 	removeError := containerRuntime.runRemovalStep(ctx, stopTimeout, "rm", "-f", containerName)
 	failure := containerRuntime.confirmRemoval(ctx, containerName, stopError, removeError)
-	if graceSpent {
-		return MarkGracePeriodSpent(failure)
+	// nerdctl's errors do not say whether a signal was sent: only commands that never ran are no attempt.
+	if errors.Is(stopError, errNerdctlNotRun) && errors.Is(removeError, errNerdctlNotRun) {
+		return MarkStopNotAttempted(failure)
 	}
 	return failure
 }
@@ -239,6 +244,9 @@ func (containerRuntime *ContainerRuntime) outOfMemoryReason(ctx context.Context,
 // List returns the status of every tracked container. One that no longer exists is listed as not running;
 // an unanswered question fails the list.
 func (containerRuntime *ContainerRuntime) List(ctx context.Context) ([]Status, error) {
+	if discoveryError := containerRuntime.trackEarlierContainers(ctx); discoveryError != nil {
+		return nil, fmt.Errorf("list containers: %w", discoveryError)
+	}
 	containerRuntime.mutex.Lock()
 	ids := make([]string, 0, len(containerRuntime.trackedContainers))
 	for id := range containerRuntime.trackedContainers {
@@ -258,6 +266,58 @@ func (containerRuntime *ContainerRuntime) List(ctx context.Context) ([]Status, e
 		result = append(result, status)
 	}
 	return result, nil
+}
+
+// SetServiceNameLookup sets how the service of an instance is read.
+func (containerRuntime *ContainerRuntime) SetServiceNameLookup(lookup func(ctx context.Context, instanceID string) string) {
+	containerRuntime.serviceNameLookup = lookup
+}
+
+// earlierContainerFormat prints a container's name, instance label and service label.
+const earlierContainerFormat = "{{.Names}}\t{{.Label \"" + containerLabelInstanceID + "\"}}\t{{.Label \"" +
+	containerLabelServiceName + "\"}}"
+
+// trackEarlierContainers takes up the containers an earlier agent process started, with one list call (M358).
+func (containerRuntime *ContainerRuntime) trackEarlierContainers(ctx context.Context) error {
+	listContext, cancelList := context.WithTimeout(ctx, nerdctlCommandTimeout)
+	defer cancelList()
+	output, listError := containerRuntime.runNerdctl(listContext, "ps", "-a",
+		"--filter", "label="+containerLabelInstanceID, "--format", earlierContainerFormat)
+	if listError != nil {
+		return listError
+	}
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Split(strings.TrimSpace(line), "\t")
+		if len(fields) < 2 || fields[1] == "" {
+			continue
+		}
+		containerName, instanceID, labelledService := fields[0], fields[1], ""
+		if len(fields) > 2 {
+			labelledService = fields[2]
+		}
+		containerRuntime.mutex.Lock()
+		_, tracked := containerRuntime.trackedContainers[instanceID]
+		containerRuntime.mutex.Unlock()
+		if tracked || !containerRuntime.isMainContainer(ctx, containerName, instanceID, labelledService) {
+			continue
+		}
+		containerRuntime.mutex.Lock()
+		containerRuntime.trackedContainers[instanceID] = true
+		containerRuntime.containerNames[instanceID] = containerName
+		containerRuntime.mutex.Unlock()
+	}
+	return nil
+}
+
+// isMainContainer reports whether the name is exactly the one this runtime gives the instance's main container,
+// with the service from the container's label or from the store. Any other container is none of the agent's.
+func (containerRuntime *ContainerRuntime) isMainContainer(ctx context.Context, containerName string, instanceID string,
+	labelledService string) bool {
+	if containerName == buildContainerName("", instanceID) || containerName == buildContainerName(labelledService, instanceID) {
+		return true
+	}
+	return containerRuntime.serviceNameLookup != nil &&
+		containerName == buildContainerName(containerRuntime.serviceNameLookup(ctx, instanceID), instanceID)
 }
 
 // nerdctlInspection is the part of `nerdctl inspect` output a mount report reads.
@@ -299,6 +359,9 @@ func (containerRuntime *ContainerRuntime) ContainerMounts(ctx context.Context) (
 		if parseError != nil {
 			return nil, parseError
 		}
+		if report.InstanceID != "" && !containerRuntime.isMainContainer(ctx, containerName, report.InstanceID, report.serviceName) {
+			report.InstanceID = "" // a copied label: the container is named by its own name
+		}
 		reports = append(reports, report)
 	}
 	sortContainerMounts(reports)
@@ -317,6 +380,7 @@ func parseContainerMounts(containerName string, output string) (ContainerMounts,
 	report := ContainerMounts{ContainerName: containerName, ProcessGone: inspection.State.Status == nerdctlExitedStatus}
 	if inspection.Config != nil {
 		report.InstanceID = inspection.Config.Labels[containerLabelInstanceID]
+		report.serviceName = inspection.Config.Labels[containerLabelServiceName]
 	}
 	var mounts []nerdctlMount
 	if decodeError := json.Unmarshal(inspection.Mounts, &mounts); decodeError != nil {

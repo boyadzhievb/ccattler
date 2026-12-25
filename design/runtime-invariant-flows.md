@@ -2334,13 +2334,20 @@ Replacement on the same node (new ID, rollout, rollback, failure): image for B �
 runtime confirms A gone → B claims → B starts. Same ID: stop, confirm, start in a later cycle.
 
 Stop of a container with an exclusive volume (D3, D5):
-  image's stop signal (SIGTERM if none) → termination_grace_period (30 s if unset) → SIGKILL
+  image's stop signal (SIGTERM if none or not a signal 1 to 64) → termination_grace_period (30 s if unset) → SIGKILL
+  a graceful attempt that fails for any cause → SIGKILL in the same attempt; a retry after an attempt kills at once, one
+  after a failure before any signal (a lookup that fails or is not answered) starts over with signal and grace period
+  a negative or unreadable stored period counts as unset (warned once); the compiler refuses one
   success only when the runtime confirms container and process gone; anything else is a failed
-  stop: tracking kept, record stays with the old instance, retried next cycle, reason on B
+  stop: tracking kept, record stays with the old instance, retried after 5 to 30 s, reason on B
+  a waiting instance recorded running or starting becomes pending in the same write: no endpoint, no name
   the agent looks at the runtime again after a stop that reported success
   agent shutdown: the same, all containers in parallel, within the service manager's 90 s limit
-    (a longer period is cut to 70 s and logged; containers without an exclusive volume are killed at once)
-  a container without a task ("not found") has no process and uses no volume (e.g. after a reboot)
+    (a longer period is cut to 60 s and logged; containers without an exclusive volume are killed at once);
+    heartbeats go on from the loop's end until the whole shutdown has ended. A new nerdctl agent takes up a container of an earlier one only
+    by instance label and exact main-container name
+  a container without a task ("not found") has no process and blocks no start (e.g. after a reboot); it still has
+    the volume mounted, so it blocks release and detach until it is gone
 
 Existing overlap, two containers already on V (D7):
   stop neither · start none further · observed/node/N/volume_conflict/{V} names them
@@ -2367,7 +2374,7 @@ Teardown of stale instance X on N:
       no consumer, detaching  → nothing
       refused or error        → stop the teardown, container kept; next cycle decides again
   3 remove the container (confirmed, or reports its error)
-  4 per released V: container gone? → reread (detaching, N, X)? → read the mounts anew: a container uses V, or
+  4 per released V: container gone? → reread (detaching, N, X)? → read the mounts anew: any container mounts V, or
       the report is unreadable → stays detaching, pending (M358; the same before every provider detach, the
       shared one and the undo of a refused attach included) → provider DetachVolume
       → TXN(record): available, DEL instance; any failure, a refused finalize included → stays detaching, pending

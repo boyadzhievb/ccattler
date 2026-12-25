@@ -53,7 +53,10 @@ type ContainerRuntime struct {
 	dnsAddress                string                 // dnsAddress is the DNS server address passed to containers via --dns (empty = use runtime default).
 	dnsSearchDomain           string                 // dnsSearchDomain is the search domain passed to containers via --dns-search (e.g. "cca.local").
 	containerCommand          string                 // containerCommand is the CLI binary to use: "nerdctl" or "lima".
-	removalMargin             time.Duration          // removalMargin is the time of stop and rm beyond the grace; zero is the default.
+
+	// serviceNameLookup reads an instance's service, to recognise containers of an earlier agent; nil without one.
+	serviceNameLookup func(ctx context.Context, instanceID string) string
+	removalMargin     time.Duration // removalMargin is the time of stop and rm beyond the grace; zero is the default.
 }
 
 // detectContainerCommand returns the first available container CLI. Checks
@@ -271,7 +274,8 @@ func (containerRuntime *ContainerRuntime) Start(ctx context.Context, spec Spec) 
 // invalid. This function is separated from Start for testability.
 func (containerRuntime *ContainerRuntime) buildRunArguments(spec Spec, containerName string, volumeMountArgs []string) ([]string, map[int]int, error) {
 	args := []string{"run", "-d", "--pull", "never", "--name", containerName,
-		"--label", containerLabelInstanceID + "=" + spec.ID}
+		"--label", containerLabelInstanceID + "=" + spec.ID,
+		"--label", containerLabelServiceName + "=" + spec.ServiceName}
 
 	if containerRuntime.networkName != "" {
 		args = append(args, "--network", containerRuntime.networkName)

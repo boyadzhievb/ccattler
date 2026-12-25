@@ -74,28 +74,32 @@ func TestStuckStopReportsTheReplacementAndSparesOthers(t *testing.T) {
 	}
 }
 
-// TestStopRetryKillsOnlyAfterASpentGracePeriod: a retry goes straight to the kill when the failed attempt used
-// up the grace period, and gives it again when the stop signal was never delivered.
-func TestStopRetryKillsOnlyAfterASpentGracePeriod(t *testing.T) {
+// TestStopRetryKillsOnlyAfterAnAttempt: after a stop that sent, or tried to send, a signal every retry kills at
+// once; one that never reached the container is followed by a whole graceful stop again (user decisions
+// 2026-12-25). Once attempted, a later failure before any signal does not bring the grace period back.
+func TestStopRetryKillsOnlyAfterAnAttempt(t *testing.T) {
+	unreached := runtime.MarkStopNotAttempted(errStopUnanswered)
 	tests := []struct {
-		name      string          // name is the case.
-		stopError error           // stopError is what the first attempts return.
-		periods   []time.Duration // periods are the grace periods of the attempts.
+		name       string          // name of the case.
+		stopErrors []error         // stopErrors are what the attempts return.
+		periods    []time.Duration // periods are the grace periods of the attempts.
 	}{
-		{name: "grace spent", stopError: runtime.MarkGracePeriodSpent(errStopUnanswered),
+		{name: "a signal was tried", stopErrors: []error{errStopUnanswered, errStopUnanswered, errStopUnanswered},
 			periods: []time.Duration{exclusiveStopGracePeriod, 0, 0}},
-		{name: "never signalled", stopError: errStopUnanswered,
+		{name: "failed before any signal", stopErrors: []error{unreached, unreached, unreached},
 			periods: []time.Duration{exclusiveStopGracePeriod, exclusiveStopGracePeriod, exclusiveStopGracePeriod}},
+		{name: "attempted, then unreached", stopErrors: []error{errStopUnanswered, unreached, unreached},
+			periods: []time.Duration{exclusiveStopGracePeriod, 0, 0}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			cluster, node := stuckStopSetup(t, test.stopError)
-			for range test.periods {
+			cluster, node := stuckStopSetup(t, test.stopErrors[0])
+			for _, stopError := range test.stopErrors {
+				node.runtime.failStopOf("db-aaaa", stopError)
 				makeStopRetriesDue(node.nodeAgent)
 				runVolumeGateCycles(t, node.nodeAgent, 1)
 			}
-			periods, _ := node.runtime.stopsOf("db-aaaa")
-			if !slices.Equal(periods, test.periods) {
+			if periods, _ := node.runtime.stopsOf("db-aaaa"); !slices.Equal(periods, test.periods) {
 				t.Errorf("grace periods of the attempts = %v, want %v", periods, test.periods)
 			}
 			cluster.assertNeverStarted(t, "db-bbbb", "db-aaaa", "not confirmed")

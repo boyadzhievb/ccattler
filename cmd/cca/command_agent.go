@@ -554,6 +554,7 @@ func startAgentHTTPProxy(ctx context.Context, factStore store.StateStore, gateCe
 // performAgentShutdownCleanup cleans up the data plane provider, VXLAN overlay,
 // and stops all running workloads when the agent is shutting down.
 func performAgentShutdownCleanup(nodeAgent *agent.Agent, runtimeAdapter runtime.Runtime) {
+	defer nodeAgent.KeepHeartbeats()() // until everything below has ended (M358)
 	if nodeAgent.DataPlaneProvider() != nil {
 		if cleanupError := nodeAgent.DataPlaneProvider().Cleanup(context.Background()); cleanupError != nil {
 			logging.Default().Error("data plane cleanup failed", "error", cleanupError.Error())

@@ -206,11 +206,14 @@ func (image fakeImage) ContentStore() content.Store { return nil }
 // fakeTask is a container's process.
 type fakeTask struct {
 	containerd.Task
-	container *fakeContainer             // container owns the task
-	status    containerd.ProcessStatus   // status is what containerd reports
-	exit      chan containerd.ExitStatus // exit receives the end of the process
-	ignores   map[syscall.Signal]bool    // ignores names signals that do not end the process
-	signals   []syscall.Signal           // signals records what was sent
+	container    *fakeContainer             // container owns the task
+	status       containerd.ProcessStatus   // status is what containerd reports
+	exit         chan containerd.ExitStatus // exit receives the end of the process
+	ignores      map[syscall.Signal]bool    // ignores names signals that do not end the process
+	signals      []syscall.Signal           // signals records what was sent
+	refuses      map[syscall.Signal]bool    // refuses names signals containerd rejects
+	hangsOn      map[syscall.Signal]bool    // hangsOn names signals whose sending never returns
+	failingWaits int                        // failingWaits is how many of the next waits are refused
 }
 
 // Pid returns a fixed process ID.
@@ -226,6 +229,10 @@ func (task *fakeTask) Status(ctx context.Context) (containerd.Status, error) {
 
 // Wait returns the exit channel.
 func (task *fakeTask) Wait(ctx context.Context) (<-chan containerd.ExitStatus, error) {
+	if task.failingWaits > 0 {
+		task.failingWaits--
+		return nil, errFakeContainerd
+	}
 	if hangError := task.container.shimCall(ctx, failWait); hangError != nil {
 		return nil, hangError
 	}
@@ -239,6 +246,13 @@ func (task *fakeTask) Wait(ctx context.Context) (<-chan containerd.ExitStatus, e
 
 // Kill records the signal and ends the process unless it ignores it.
 func (task *fakeTask) Kill(ctx context.Context, sent syscall.Signal, _ ...containerd.KillOpts) error {
+	if task.hangsOn[sent] {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if task.refuses[sent] {
+		return errFakeContainerd
+	}
 	if hangError := task.container.shimCall(ctx, failKill); hangError != nil {
 		return hangError
 	}

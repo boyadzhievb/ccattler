@@ -118,6 +118,19 @@ candidates may claim it, as D6 needs when a waiting instance follows one that ha
   refused hand-over is undone). Another machine could then claim a network volume. The invariant decides: every provider detach and every `available` needs a fresh runtime
   report without a user; an unreadable report keeps the claim. The scenario "The other instance stops qualifying before the commit" and its two tests change accordingly.
 
+2026-12-25, after review round 1: **the four readings and decisions above are confirmed by the user, the five fixes approved**, then the second and last review round and the patterns
+review. Local commits only; no push, no Deploy Testbed run; stop before M356; M359 stays a proposal. With these precisions:
+- *`available`* is claimed by exactly one instance, atomically.
+- *A container without a process:* a live process and a mount are two questions. **Who may start** asks for a live process: a container without one does not block a candidate.
+  **Whether a volume may be released or detached** asks for the mount: any container the runtime still has with the volume's path, also one without a process, keeps the claim until a fresh
+  runtime report no longer shows it. This changes the third decision above: `mayBeInUse` ignored containers without a process.
+- *Stop signal (C/S fixes):* a graceful attempt that fails, for whatever cause, is followed by the forced kill in the same attempt. A signal that is not valid is replaced by SIGTERM with the normal
+  grace period. This replaces the earlier rule that an attempt whose signal could not be sent never kills.
+- *Heartbeats* continue until the shutdown has ended. *A container of an earlier nerdctl agent* is recognised by its instance label and the name this runtime gives it, both; anything else is never
+  adopted, stopped or removed. *A negative grace period* is rejected when the configuration is compiled; one already stored never reaches the runtime.
+- Required regressions: a waiting instance gets no traffic; an invalid stop signal still ends in the kill; a shutdown over 30 s causes no machine-loss replacement; an orphaned nerdctl container
+  is recovered; negative periods are rejected; a container without a process but with the mount prevents the release; several unowned containers name no owner.
+
 ## Failure cases
 
 | Case | What the system does |

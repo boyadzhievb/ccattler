@@ -76,6 +76,47 @@ that container. It SHALL NOT start after a time limit. (M358.)
 - **THEN** A keeps running, B waits, and B's reason names V and A
 - Test: `TestAgentSecondInstanceWaitsForExclusiveVolume`
 
+### Requirement: A waiting instance gets no traffic
+An instance that waits for its volume SHALL NOT be recorded as running or starting. (M358.)
+
+#### Scenario: A waiting instance gets no traffic
+- **GIVEN** an instance recorded running with endpoints, whose container is gone and whose volume another container has, or whose
+  mounts cannot be read
+- **WHEN** the agent's first cycle after a restart runs
+- **THEN** it is pending, and has no endpoint and no name
+- Test: `TestWaitingInstanceGetsNoTraffic`
+
+### Requirement: A mounted volume is neither released nor detached
+A volume SHALL NOT be released or detached while the runtime has any container with it mounted, also one without a process.
+(M358.)
+
+#### Scenario: A container without a process has the volume mounted
+- **GIVEN** an exited container that mounts a local or network exclusive volume whose instance leaves
+- **WHEN** the agent reconciles
+- **THEN** the volume is not released and the log names the container, a new instance on that node can start, and the release
+  finishes once the container is gone; exited containers of instances that left are removed and do not block it
+- Test: `TestContainerWithoutAProcessKeepsTheVolumeClaimed`, `TestExitedContainersOfStaleInstancesAreReleased`
+
+### Requirement: Containers of an earlier agent process are recovered
+A nerdctl agent SHALL take up a container of an earlier agent process only by its instance label and the exact name of that
+instance's main container. (M358.)
+
+#### Scenario: The agent was killed and its containers still run
+- **GIVEN** nerdctl containers of a killed agent, one no longer wanted and replaced, or one still wanted, and other containers with a
+  copied label or a similar name
+- **WHEN** the new agent reconciles
+- **THEN** the old one is stopped and confirmed gone before the new one starts, a wanted one is kept running, the others are untouched
+- Test: `TestKilledAgentsNerdctlContainersAreRecovered`
+
+### Requirement: An available volume is claimed once
+An available exclusive volume SHALL be claimed by exactly one instance, atomically. (M358.)
+
+#### Scenario: One claim of an available volume
+- **GIVEN** an available exclusive volume and two instances on two nodes
+- **WHEN** both claim it at once
+- **THEN** exactly one claim is saved and one instance starts
+- Test: `TestAvailableVolumeIsClaimedOnce`
+
 ### Requirement: No recovery path bypasses volume ownership
 The decision that an instance needs a replacement, the recovery of its ordinal ID, and the confirmation that a node is lost SHALL NOT start a
 container by themselves. Each replacement SHALL pass the same ownership check as any other start. (M356, M358.)

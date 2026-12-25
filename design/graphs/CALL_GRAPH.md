@@ -88,9 +88,9 @@ executeReconciliationCycle
 │       ├── instanceFactWriter.deleteUnlessPlacedElsewhere(pull-status)  (kept while placed on another node: keyed by ID, B2)
 │       ├── then remove (token, removeContainer = hook/stop, returns its error)
 │       ├── removalOutcome(id, removeContainer())  [agent/instance_stop.go, M358 D3: only runtime Status ErrNotFound = gone]
-│       │   └── noteStopOutcome: failedStops[id], retries 5 s doubling to 30 s; after a spent grace period the retry kills at once, without pre_stop
+│       │   └── noteStopOutcome: failedStops[id], retries 5 s doubling to 30 s; a retry kills at once unless every attempt so far was StopNotAttempted (containerd's two lookups, nerdctl not run); no pre_stop on retries
 │       ├── volume step B (finishVolumeReleases, after the removal): gone? (else markReleasePending) → exclusive: finishExclusiveRelease = fresh
-│       │   types.ReadExclusiveVolumeRecord (still detaching, this node, id) → mayBeInUse (fresh mount report; also before
+│       │   types.ReadExclusiveVolumeRecord (still detaching, this node, id) → isStillMounted (containersMounting: any container; fresh mount report; also before
 │       │   the detach of deleteSharedAttachment, via isLastAttachmentInUse, and of undoProviderAttach) → provider DetachVolume → types.BuildVolumeReleaseFinalizeTransaction
 │       │   → ONE Transaction (16 record keys; put state available, DEL instance); refused → pending (dated by the cycle, not retried in it; a later sweep rereads the whole record and builds a new
 │       │   transaction, or ends with no write when the owner or state changed); error/other failure → pending; shared → deleteSharedAttachment
@@ -456,9 +456,12 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `stopAndConfirm` | `replaceOutdatedContainer`, `detectConfigChange`, `reconcileResourceChanges`, `retryUnconfirmedRemoval`, `volumeHolderReason` |
 | `stopInstanceWithGracePeriod` | `stopAndConfirm`, `cleanupUndesiredInstance`, `cleanupStoppedStaleInstance` (→ `stopGracePeriod` → `usesExclusiveVolume`) |
 | `deferredStopError`, `noteStopOutcome` | `stopAndConfirm`, `teardownStaleInstance` (deferred); `removalOutcome` (note) |
+| `ContainerRuntime.trackEarlierContainers` → `isMainContainer` | `List` (nerdctl; service from `SetServiceNameLookup`, wired in `New`), `ContainerMounts` (name check) |
+| `publishRefusalReason` | `refuseVolumeStart`, `reportVolumeWait` (waiting: running/starting → pending) |
+| `ContainerdRuntime.endTask` → `signalAndAwaitExit` | graceful signal, then SIGKILL; also after a failed graceful attempt |
 | `forgetUnlistedStops` | `executeReconciliationCycle` (after `List`) |
 | `isReplacementImageReady` | `replaceOutdatedContainer` (image before the stop) |
-| `StopAllWorkloads` | `performAgentShutdownCleanup` (cmd/cca, after `Run` returned) → `readMountsAhead` beside `List`, `planAgentStop`, parallel stops, 80 s in all |
+| `StopAllWorkloads` | `performAgentShutdownCleanup` (cmd/cca, after `Run` returned) → `readMountsAhead` beside `List`, `planAgentStop`, parallel stops, 80 s in all; performAgentShutdownCleanup holds KeepHeartbeats over cleanups, stops and Close |
 | `decideExclusiveAttach` | `ensureVolumeAttached` (M326 table with the claim and `detaching`) |
 | `restoreMissingVolumeFacts` | `ensureVolumeAttached` (attached here), `repairRunningVolumeFacts` |
 | `repairRunningInstanceVolumeFacts` | `executeReconciliationCycle` running branch (once per instance per process; takes the cycleView) |

@@ -190,7 +190,7 @@ func (nodeAgent *Agent) providerHoldsVolumeHere(ctx context.Context, volumeProvi
 // could not say (providerHoldsVolumeHere), or a container has one of its host paths: it never detaches an
 // attachment it did not acquire, nor one under a running container.
 func (nodeAgent *Agent) undoProviderAttach(ctx context.Context, volumeProvider storage.StorageProvider, volumeName string, providerHeldBefore bool, hostPaths ...string) {
-	if providerHeldBefore || nodeAgent.mayBeInUse(ctx, volumeName, hostPaths...) {
+	if providerHeldBefore || nodeAgent.isStillMounted(ctx, volumeName, hostPaths...) {
 		return
 	}
 	if detachError := volumeProvider.DetachVolume(ctx, volumeName, nodeAgent.nodeID); detachError != nil {

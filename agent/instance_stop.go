@@ -48,8 +48,21 @@ func (nodeAgent *Agent) configuredGracePeriod(ctx context.Context, serviceName s
 	if readError != nil || len(graceFact.Value) == 0 {
 		return 0, false
 	}
-	gracePeriod, parseError := time.ParseDuration(string(graceFact.Value))
-	return gracePeriod, parseError == nil
+	gracePeriod, parseError := types.ParseTerminationGracePeriod(string(graceFact.Value))
+	if parseError != nil {
+		nodeAgent.warnInvalidGracePeriod(serviceName, string(graceFact.Value), parseError)
+		return 0, false
+	}
+	return gracePeriod, true
+}
+
+// warnInvalidGracePeriod warns once per service and value about a stored period that counts as unset.
+func (nodeAgent *Agent) warnInvalidGracePeriod(serviceName string, value string, parseError error) {
+	if previous, warned := nodeAgent.warnedGracePeriods.Swap(serviceName, value); warned && previous == value {
+		return
+	}
+	logging.Default().Warn("invalid termination_grace_period, the default applies",
+		"agent", nodeAgent.nodeID, "service", serviceName, "value", value, "error", parseError.Error())
 }
 
 // declaresExclusiveVolume reports whether the service declares a volume that is not shared. What cannot be
@@ -128,10 +141,10 @@ func (nodeAgent *Agent) stopRuntimeContainer(ctx context.Context, instanceID str
 	return nodeAgent.runtime.Stop(ctx, instanceID)
 }
 
-// stopInstanceWithGracePeriod stops an instance with the grace period it is due (stopGracePeriod). After a
-// stop that used up the period without a confirmed removal it is killed at once.
+// stopInstanceWithGracePeriod stops an instance with the grace period it is due (stopGracePeriod). A retry after
+// a signal was sent or tried kills at once; one that never reached the container starts over.
 func (nodeAgent *Agent) stopInstanceWithGracePeriod(ctx context.Context, instanceID string, serviceName string) error {
-	if failed := nodeAgent.failedStops[instanceID]; failed != nil && failed.graceSpent {
+	if failed := nodeAgent.failedStops[instanceID]; failed != nil && failed.attempted {
 		defer nodeAgent.invalidateContainerMounts()
 		return nodeAgent.stopRuntimeContainer(ctx, instanceID, 0, true)
 	}
@@ -236,6 +249,22 @@ func (nodeAgent *Agent) readMountsAhead(ctx context.Context) func() ([]runtime.C
 	return func() ([]runtime.ContainerMounts, error) {
 		<-done
 		return reports, readError
+	}
+}
+
+// KeepHeartbeats writes heartbeats, also after Run's context has ended, until the returned function is called:
+// a node that is shutting down is not lost. The loop waits for Run's to end, so there is never a second one.
+func (nodeAgent *Agent) KeepHeartbeats() func() {
+	heartbeatContext, stopHeartbeats := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		nodeAgent.nodeReporter.WriteHeartbeat(heartbeatContext)
+		nodeAgent.heartbeatLoop(heartbeatContext)
+	}()
+	return func() {
+		stopHeartbeats()
+		<-ended
 	}
 }
 

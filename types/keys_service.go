@@ -3,7 +3,11 @@
 
 package types
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+	"time"
+)
 
 // KeyDesiredService returns the store path for a service's root marker key.
 // Path: desired/service/{name}
@@ -248,4 +252,13 @@ func KeyDesiredServiceInitStepConnection(serviceName string, stepIndex int) stri
 // ScanDesiredServiceInitSteps returns the scan prefix for all init steps of a service.
 func ScanDesiredServiceInitSteps(serviceName string) string {
 	return fmt.Sprintf("%s/service/%s/init/", PrefixDesired, serviceName)
+}
+
+// ParseTerminationGracePeriod reads a termination_grace_period, such as "600s"; a negative one is an error.
+func ParseTerminationGracePeriod(value string) (time.Duration, error) {
+	gracePeriod, parseError := time.ParseDuration(value)
+	if parseError == nil && gracePeriod < 0 {
+		parseError = errors.New("a grace period cannot be negative")
+	}
+	return gracePeriod, parseError
 }

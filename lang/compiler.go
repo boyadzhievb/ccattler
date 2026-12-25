@@ -285,6 +285,15 @@ func validateServiceDeclarationFields(serviceDecl ServiceDecl, sourceLines []str
 			SourceLine: sourceLineAt(sourceLines, serviceDecl.Line),
 		}
 	}
+	if declared := serviceDecl.TerminationGracePeriod; declared != "" {
+		if _, parseError := types.ParseTerminationGracePeriod(declared); parseError != nil {
+			return &ParseError{
+				Line: serviceDecl.Line, SourceLine: sourceLineAt(sourceLines, serviceDecl.Line),
+				Message: fmt.Sprintf("service %q termination_grace_period %q: %v (such as 30s or 10m)",
+					serviceDecl.Name, declared, parseError),
+			}
+		}
+	}
 	return validateServiceResourceValues(serviceDecl, sourceLines)
 }
 

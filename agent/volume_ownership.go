@@ -38,9 +38,9 @@ func (nodeAgent *Agent) invalidateContainerMounts() {
 	nodeAgent.mountReading, nodeAgent.mountReadingValid = nil, false
 }
 
-// mayBeInUse reads the mounts anew and reports whether a live container may use one of the host paths: the
-// last question before a provider detach or a release. An unreadable report counts as in use (M358).
-func (nodeAgent *Agent) mayBeInUse(ctx context.Context, volumeName string, hostPaths ...string) bool {
+// isStillMounted reads the mounts anew and reports whether any container, with or without a process, has one
+// of the host paths: the last question before a detach or a release. An unreadable report counts as mounted.
+func (nodeAgent *Agent) isStillMounted(ctx context.Context, volumeName string, hostPaths ...string) bool {
 	nodeAgent.invalidateContainerMounts()
 	reports, readError := nodeAgent.readContainerMounts(ctx)
 	if readError != nil {
@@ -49,9 +49,9 @@ func (nodeAgent *Agent) mayBeInUse(ctx context.Context, volumeName string, hostP
 		return true
 	}
 	for _, hostPath := range hostPaths {
-		if users := containersUsing(reports, hostPath); len(users) > 0 {
+		if containers := containersMounting(reports, hostPath); len(containers) > 0 {
 			logging.Default().Info("the volume is still mounted, it stays claimed and attached",
-				"agent", nodeAgent.nodeID, "volume", volumeName, "containers", strings.Join(users, ","))
+				"agent", nodeAgent.nodeID, "volume", volumeName, "containers", strings.Join(containers, ","))
 			return true
 		}
 	}
@@ -67,16 +67,12 @@ func pathsOverlap(leftPath string, rightPath string) bool {
 		strings.HasPrefix(right, strings.TrimSuffix(left, separator)+separator)
 }
 
-// containersUsing names the containers with a live process that mount the host path: the instance ID, else
-// the container's name; sorted, each once. An empty path has no user.
+// containersUsing names the containers with a live process that mount the host path: who may start depends on
+// it. The instance ID, else the container's name; sorted, each once. An empty path has no user.
 func containersUsing(reports []runtime.ContainerMounts, hostPath string) []string {
-	if hostPath == "" {
-		return nil
-	}
 	var users []string
 	for _, report := range reports {
-		mountsIt := func(mounted string) bool { return pathsOverlap(mounted, hostPath) }
-		if report.ProcessGone || !slices.ContainsFunc(report.HostPaths, mountsIt) {
+		if report.ProcessGone || !mountsPath(report, hostPath) {
 			continue
 		}
 		name := report.InstanceID
@@ -87,6 +83,26 @@ func containersUsing(reports []runtime.ContainerMounts, hostPath string) []strin
 	}
 	slices.Sort(users)
 	return slices.Compact(users)
+}
+
+// containersMounting names every container that mounts the host path, also one without a process: whether the
+// volume may be released depends on it. Container names, sorted.
+func containersMounting(reports []runtime.ContainerMounts, hostPath string) []string {
+	var containers []string
+	for _, report := range reports {
+		if mountsPath(report, hostPath) {
+			containers = append(containers, report.ContainerName)
+		}
+	}
+	slices.Sort(containers)
+	return containers
+}
+
+// mountsPath reports whether the container has the host path, or a parent or child of it, mounted.
+func mountsPath(report runtime.ContainerMounts, hostPath string) bool {
+	return hostPath != "" && slices.ContainsFunc(report.HostPaths, func(mounted string) bool {
+		return pathsOverlap(mounted, hostPath)
+	})
 }
 
 // lookupStorageProvider returns the volume's provider; an error when its type cannot be read, so that a

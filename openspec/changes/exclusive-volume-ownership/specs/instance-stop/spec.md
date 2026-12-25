@@ -60,12 +60,51 @@ The agent SHALL stop such a container with the stop signal its image names, or S
 - **THEN** it is killed at once, as before
 - Test: `TestGracefulStopWithExclusiveVolume/no_volume_unchanged`
 
+### Requirement: A graceful stop that cannot be made still ends in the kill
+A stop signal that is not a signal SHALL be replaced by SIGTERM with the same grace period. A graceful attempt that fails for any
+cause SHALL be followed by the kill in the same attempt, and a retry after it SHALL kill at once. A stop that failed before any signal
+was sent or tried SHALL be retried with the signal and grace period. (M358.)
+
+#### Scenario: The image names a signal that does not exist
+- **GIVEN** an image whose stop signal is 0, 999, -1 or 65
+- **WHEN** its container is stopped gracefully and ignores SIGTERM
+- **THEN** it receives SIGTERM, the whole grace period passes, and it is killed
+- Test: `TestContainerdInvalidStopSignalBecomesSIGTERM`
+
+#### Scenario: The graceful attempt fails
+- **GIVEN** a runtime that refuses the graceful signal, never delivers it, or cannot wait for the process
+- **WHEN** the container is stopped
+- **THEN** it is killed in the same attempt without the grace period; if the kill fails too, the error names both
+- Test: `TestContainerdFailedGracefulStopIsFollowedByTheKill`, `TestStopRetryKillsOnlyAfterAnAttempt`
+
+#### Scenario: The runtime does not answer before any signal
+- **GIVEN** a container or task lookup that fails or is never answered
+- **WHEN** the stop is retried
+- **THEN** the container gets its stop signal and whole grace period
+- Test: `TestContainerdMarksAStopThatNeverReachedTheContainer`, `TestStopRetryKillsOnlyAfterAnAttempt`
+
+### Requirement: A negative grace period never reaches the runtime
+A negative or unreadable grace period SHALL be refused when a configuration is compiled, and one already stored SHALL count as
+unset. (M358.)
+
+#### Scenario: A negative grace period
+- **GIVEN** a configuration, or a stored fact, with a negative or unreadable `termination_grace_period`
+- **WHEN** it is compiled, or the instance is stopped
+- **THEN** the compiler refuses it naming service and value; the agent uses the default, warns once and passes it to no runtime
+- Test: `TestCompileRefusesAnInvalidTerminationGracePeriod`, `TestStoredInvalidGracePeriodNeverReachesTheRuntime`
+
 ### Requirement: Stopping the agent shuts these containers down gracefully too
 When the agent process is asked to stop, it SHALL shut down the containers with an exclusive volume as gracefully as in a replacement,
-in parallel, and SHALL end within the service manager's stop limit. (M358.)
+in parallel, and SHALL end within the service manager's stop limit. Its heartbeats SHALL continue until the whole shutdown has ended. (M358.)
 
 #### Scenario: The agent service is stopped
 - **GIVEN** an agent with three containers with an exclusive volume that each need 5 s, and ten without
 - **WHEN** the agent is asked to stop
 - **THEN** none of the three is killed, and the agent has ended after less than 10 s
 - Test: `TestAgentStopIsGracefulForExclusiveVolumes`
+
+#### Scenario: The shutdown takes longer than the node's lease
+- **GIVEN** an agent whose data plane cleanup and container stops each take longer than the lease lasts
+- **WHEN** the agent is asked to stop
+- **THEN** the node is not taken as unreachable and no instance is replaced; after the shutdown the heartbeats end
+- Test: `TestShutdownLongerThanTheLeaseIsNotAMachineLoss`

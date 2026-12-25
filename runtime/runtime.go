@@ -203,3 +203,10 @@ type ExecSpec struct {
 	ConfigFiles  map[string]string // ConfigFiles maps container-absolute paths to file content. Init containers get the same secret/connection mounts as the main container.
 	SecretMounts map[string]string // SecretMounts maps container-absolute paths to host files on tmpfs; same secret mounts as the main container, read-only.
 }
+
+// EarlierContainerRecognizer is implemented by runtimes that need an instance's service name to recognise a
+// container an earlier agent process started (M358).
+type EarlierContainerRecognizer interface {
+	// SetServiceNameLookup sets how the service of an instance is read; "" when unknown.
+	SetServiceNameLookup(lookup func(ctx context.Context, instanceID string) string)
+}

@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/boyadzhievb/ccattler/backoff"
@@ -127,6 +128,8 @@ type Agent struct {
 	advertiseAddress         string                               // advertiseAddress is this node's LAN-routable IP for cross-host data plane.
 	interval                 time.Duration                        // interval is the period between periodic reconciliation cycles.
 	heartbeatFrequency       time.Duration                        // heartbeatFrequency is the period between independent heartbeat writes.
+	heartbeatSlot            chan struct{}                        // heartbeatSlot is held by the one running heartbeat loop.
+	warnedGracePeriods       sync.Map                             // warnedGracePeriods maps a service to the invalid grace period warned about.
 	appliedInstanceResources map[string]appliedResourceAllocation // appliedInstanceResources tracks the resources last applied to each running instance for resize detection.
 	probeScheduler           *ProbeScheduler                      // probeScheduler runs health checks and probes independently of reconciliation.
 	nodeReporter             *NodeReporter                        // nodeReporter collects telemetry and publishes node state to the store.
@@ -162,13 +165,14 @@ type Agent struct {
 // network provider is nil by default, meaning instances get 127.0.0.1 as their
 // IP. Use SetNetworkProvider to enable real IP allocation.
 func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runtime) *Agent {
-	return &Agent{
+	nodeAgent := &Agent{
 		nodeID:                   nodeID,
 		store:                    stateStore,
 		instanceFacts:            instanceFactWriter{factStore: stateStore, nodeID: nodeID},
 		runtime:                  runtimeAdapter,
 		interval:                 defaultAgentReconcileInterval,
 		heartbeatFrequency:       heartbeatInterval,
+		heartbeatSlot:            make(chan struct{}, 1),
 		appliedInstanceResources: make(map[string]appliedResourceAllocation),
 		imagePullBackoffs:        make(map[string]*imagePullBackoffEntry),
 		crashLoopBackoffs:        make(map[string]*crashLoopBackoffEntry),
@@ -194,6 +198,10 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 		nodeReporter:             NewNodeReporter(nodeID, stateStore, runtimeAdapter, ""),
 		dataPlaneReconciler:      NewDataPlaneReconciler(nodeID, stateStore, nil, ""),
 	}
+	if recognizer, recognizes := runtimeAdapter.(runtime.EarlierContainerRecognizer); recognizes {
+		recognizer.SetServiceNameLookup(nodeAgent.lookupServiceNameForInstance)
+	}
+	return nodeAgent
 }
 
 // SetNetworkProvider configures the agent to use the given network provider for
@@ -530,6 +538,13 @@ func (nodeAgent *Agent) registerEndpointIdentityIfSupported(ctx context.Context,
 // Only the heartbeat timestamp is written here — the NodeFailureController
 // owns all node state transitions (unreachable→alive recovery included).
 func (nodeAgent *Agent) heartbeatLoop(ctx context.Context) {
+	select {
+	case nodeAgent.heartbeatSlot <- struct{}{}:
+	case <-ctx.Done():
+		return
+	}
+	defer func() { <-nodeAgent.heartbeatSlot }()
+
 	ticker := time.NewTicker(nodeAgent.heartbeatFrequency)
 	defer ticker.Stop()
 
@@ -1747,7 +1762,7 @@ func (nodeAgent *Agent) executeLifecycleHook(ctx context.Context, instanceID str
 	}
 	hookCommand := string(hookFact.Value)
 	if hookType == "pre_stop" && nodeAgent.failedStops[instanceID] != nil {
-		return // a retried stop goes straight to the kill; the hook already ran (M358)
+		return // the hook already ran before the first attempt (M358)
 	}
 
 	hookContext, cancelHook := context.WithTimeout(ctx, lifecycleHookTimeout)

@@ -309,7 +309,7 @@ func (nodeAgent *Agent) finishExclusiveRelease(ctx context.Context, volumeName s
 		nodeAgent.clearReleasePending(volumeName)
 		return
 	}
-	if nodeAgent.mayBeInUse(ctx, volumeName, record.MountPath()) {
+	if nodeAgent.isStillMounted(ctx, volumeName, record.MountPath()) {
 		nodeAgent.markReleasePending(volumeName)
 		return
 	}
@@ -377,7 +377,7 @@ func (nodeAgent *Agent) isLastAttachmentInUse(ctx context.Context, volumeName st
 	if len(attachments) != 1 || attachments[0].Key != ownKey {
 		return false
 	}
-	return nodeAgent.mayBeInUse(ctx, volumeName, string(attachments[0].Value))
+	return nodeAgent.isStillMounted(ctx, volumeName, string(attachments[0].Value))
 }
 
 // markReleasePending records that a volume's release did not finish in this cycle; the sweep retries it from

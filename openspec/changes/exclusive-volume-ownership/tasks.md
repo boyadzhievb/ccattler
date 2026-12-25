@@ -195,6 +195,15 @@ to 4, the main session groups 0 and 5.
   C1 High: a waiting instance recorded `running` keeps that state and its endpoint (volume_gate.go, reportVolumeWait). C2 Medium: heartbeats end before the agent's graceful stop,
   which can outlast the 30 s lease (command_agent.go). C3 Medium: nerdctl's List does not know containers of an earlier agent process, ContainerMounts does (container_stop.go).
   S1 High: a stop signal that cannot be sent prevents the kill (containerd_stop.go). S2 Medium: a negative termination_grace_period prevents nerdctl's stop (container_stop.go).
+  Fixed (2026-12-25, user approval), each red first on the unfixed code (scratchpad m358-rework/red_*.log): C1 the wait turns running or
+  starting into pending; C2 heartbeats cover the whole shutdown; C3 the nerdctl agent takes up earlier containers by label and exact name;
+  S1 invalid signal = SIGTERM, a failed graceful attempt is killed in the same attempt, a retry kills once a signal was sent or tried; S2 refused by the compiler,
+  a stored one counts as unset; release and detach wait for every mount, also without a process. `TestE2EAirflowDagLoadJudgementReadsTheEvidence`
+  failed again in a full run (slice at 59 s instead of 60) and passed 5 of 5 later: timing-dependent, not touched.
+  Main-session check of the fixes (2026-12-25): two corrections sent back and done: a retry after a failure before any signal gives the grace period again; heartbeats also cover
+  the data plane cleanup and the runtime's close. Setup containers mount no service volume, so one left behind holds no claim. `TestAvailableVolumeIsClaimedOnce` also run on a real
+  etcd 3.5.16: one claim in every order. nerdctl 2.4.5 with its containerd 2.2.2 on a cca-iso VM: earlier containers listed (one exited), foreign ones with a copied label or a similar name untouched,
+  stops confirmed. Full `go test ./...` and lint clean. A second timing-dependent test, not touched: `TestCLIServerDependentCommands/get_nodes` failed once under parallel -race, then 5 of 5.
   The patterns review follows the fixes. One failure in the reviewer's loaded run, `TestE2EAirflowDagLoadJudgementReadsTheEvidence` (off by one second), passed 5 of 5
   alone; not touched by this change, recorded as a timing-dependent test.
 - [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the

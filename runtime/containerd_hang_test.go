@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -113,30 +112,4 @@ func TestContainerdMountReportWithStuckContainers(t *testing.T) {
 		t.Fatal("a list that never returns gave a report")
 	}
 	assertGaveUp(t, ctx, started, time.Second)
-}
-
-// TestContainerdMarksASpentGracePeriod: only a failure after the whole grace period is marked, so that only
-// then a retry kills at once.
-func TestContainerdMarksASpentGracePeriod(t *testing.T) {
-	tests := []struct {
-		name  string // name is the case.
-		step  string // step hangs.
-		spent bool   // spent is whether the grace period counts as given.
-	}{
-		{name: "the task lookup never returns", step: failTaskLookup},
-		{name: "the stop signal is not delivered", step: failKill},
-		{name: "the deletion fails after the grace period", step: failTaskDelete, spent: true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			fake, containerdRuntime := newFakeContainerd()
-			container := fake.add("aaa")
-			container.task.ignores = map[syscall.Signal]bool{syscall.SIGTERM: true}
-			fake.hang(test.step, true)
-			stopError := containerdRuntime.StopWithGracePeriod(patientContext(t), "aaa", 20*time.Millisecond)
-			if stopError == nil || GracePeriodSpent(stopError) != test.spent {
-				t.Fatalf("stop: %v, spent %v, want %v", stopError, GracePeriodSpent(stopError), test.spent)
-			}
-		})
-	}
 }

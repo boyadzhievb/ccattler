@@ -88,7 +88,8 @@ func (nodeAgent *Agent) areVolumesFreeBeforeSetup(ctx context.Context, instanceI
 	return nodeAgent.reportVolumeWait(ctx, instanceInfo, notReadyReason, checkError)
 }
 
-// reportVolumeWait returns true when there is nothing to wait for, else publishes the reason.
+// reportVolumeWait returns true when there is nothing to wait for, else publishes the reason; a waiting
+// instance recorded running or starting becomes pending, so that it gets no traffic (M358).
 func (nodeAgent *Agent) reportVolumeWait(ctx context.Context, instanceInfo placedInstanceInfo, notReadyReason string, attachError error) bool {
 	if attachError != nil {
 		logging.Default().Error("volume error", "agent", nodeAgent.nodeID, "instance", instanceInfo.id, "error", attachError.Error())
@@ -97,7 +98,7 @@ func (nodeAgent *Agent) reportVolumeWait(ctx context.Context, instanceInfo place
 	if notReadyReason == "" {
 		return true
 	}
-	nodeAgent.publishStatusReason(ctx, instanceInfo, volumeWaitReasonPrefix+notReadyReason)
+	nodeAgent.publishRefusalReason(ctx, instanceInfo, volumeWaitReasonPrefix+notReadyReason)
 	return false
 }
 

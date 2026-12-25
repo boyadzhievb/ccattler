@@ -27,12 +27,13 @@ const (
 	failedStopMaximumDelay = 30 * time.Second
 )
 
-// failedStop is one container whose removal was asked for and is not confirmed. An agent restart forgets it.
+// failedStop is one container whose removal was asked for and is not confirmed. Once a signal was sent or tried,
+// its retries kill at once. An agent restart forgets it, so the grace period is given again.
 type failedStop struct {
 	attempts   int       // attempts counts the unconfirmed stops.
 	retryAfter time.Time // retryAfter is when the next attempt may run.
-	graceSpent bool      // graceSpent is true once the container had its whole grace period.
 	failure    error     // failure is the last attempt's error.
+	attempted  bool      // attempted is true once an attempt reached the container, so that a retry kills.
 }
 
 // noteStopOutcome remembers an unconfirmed stop, or forgets the instance once it is confirmed gone.
@@ -49,8 +50,8 @@ func (nodeAgent *Agent) noteStopOutcome(instanceID string, stopError error) {
 	failed.attempts++
 	delay := backoff.Delay(nodeAgent.stopRetryBaseDelay, failedStopMaximumDelay, failed.attempts)
 	failed.retryAfter = time.Now().Add(delay)
-	failed.graceSpent = failed.graceSpent || runtime.GracePeriodSpent(stopError)
 	failed.failure = stopError
+	failed.attempted = failed.attempted || !runtime.StopNotAttempted(stopError)
 	logging.Default().Warn("stop not confirmed, the container counts as running",
 		"agent", nodeAgent.nodeID, "instance", instanceID, "attempt", strconv.Itoa(failed.attempts),
 		"next_attempt_in", delay.String(), "error", stopError.Error())

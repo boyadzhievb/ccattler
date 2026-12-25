@@ -104,7 +104,7 @@ func (containerdRuntime *ContainerdRuntime) stopInstance(ctx context.Context, in
 	namespacedCtx := containerdRuntime.containerdContext(ctx)
 	containers, lookupError := containerdRuntime.findInstanceContainers(namespacedCtx, instanceID)
 	if lookupError != nil {
-		return lookupError
+		return MarkStopNotAttempted(lookupError)
 	}
 	for _, container := range containers {
 		if removeError := containerdRuntime.removeContainer(namespacedCtx, container, gracePeriod); removeError != nil {
@@ -134,23 +134,14 @@ func (containerdRuntime *ContainerdRuntime) removeContainer(namespacedCtx contex
 		return container.Task(callContext, nil)
 	})
 	if taskError != nil && !errdefs.IsNotFound(taskError) {
-		return fmt.Errorf("lookup task: %w", taskError)
+		return MarkStopNotAttempted(fmt.Errorf("lookup task: %w", taskError))
 	}
-	graceSpent := false
 	if taskError == nil {
-		spent, endError := containerdRuntime.endTask(namespacedCtx, container, task, gracePeriod)
-		if endError != nil {
+		if endError := containerdRuntime.endTask(namespacedCtx, container, task, gracePeriod); endError != nil {
 			return endError
 		}
-		graceSpent = spent
 	}
-	if removeError := containerdRuntime.deleteEnded(namespacedCtx, container, task, taskError == nil); removeError != nil {
-		if graceSpent {
-			return MarkGracePeriodSpent(removeError)
-		}
-		return removeError
-	}
-	return nil
+	return containerdRuntime.deleteEnded(namespacedCtx, container, task, taskError == nil)
 }
 
 // deleteEnded deletes the ended task, when there is one, then the container with its snapshot.
@@ -175,10 +166,40 @@ func (containerdRuntime *ContainerdRuntime) deleteEnded(namespacedCtx context.Co
 	return nil
 }
 
-// endTask ends the task's process: with a gracePeriod the image's stop signal first, then SIGKILL. It fails
-// when containerd does not report the end. True: the grace period ran out, also on a failure.
+// endTask ends the task's process: with a gracePeriod the image's stop signal first, then SIGKILL, which also
+// follows at once when the graceful attempt fails for any cause. The kill's outcome decides.
 func (containerdRuntime *ContainerdRuntime) endTask(namespacedCtx context.Context, container containerd.Container,
-	task containerd.Task, gracePeriod time.Duration) (bool, error) {
+	task containerd.Task, gracePeriod time.Duration) error {
+	var gracefulError error
+	if gracePeriod > 0 {
+		stopSignal := containerdRuntime.imageStopSignal(namespacedCtx, container)
+		exited, attemptError := containerdRuntime.signalAndAwaitExit(namespacedCtx, task, stopSignal, gracePeriod)
+		if exited {
+			return nil
+		}
+		gracefulError = attemptError
+	}
+	exited, killError := containerdRuntime.signalAndAwaitExit(namespacedCtx, task, syscall.SIGKILL, containerdRuntime.killWaitTimeout)
+	if exited {
+		if gracefulError != nil {
+			logging.Default().Warn("the graceful stop failed, the container was killed",
+				"container", container.ID(), "error", gracefulError.Error())
+		}
+		return nil
+	}
+	if killError == nil {
+		killError = fmt.Errorf("process did not end within %s after SIGKILL", containerdRuntime.killWaitTimeout)
+	}
+	if gracefulError != nil {
+		return fmt.Errorf("%w; then %w", gracefulError, killError)
+	}
+	return killError
+}
+
+// signalAndAwaitExit sends the signal and waits up to timeout; true means containerd reported the exit, or has
+// no such task. Without a registered wait only SIGKILL is still sent, and the exit stays unconfirmed.
+func (containerdRuntime *ContainerdRuntime) signalAndAwaitExit(namespacedCtx context.Context, task containerd.Task,
+	stopSignal syscall.Signal, timeout time.Duration) (bool, error) {
 	// The wait lasts as long as this context, so only its registration gets the call limit.
 	waitContext, cancelWait := context.WithCancel(namespacedCtx)
 	defer cancelWait()
@@ -186,41 +207,25 @@ func (containerdRuntime *ContainerdRuntime) endTask(namespacedCtx context.Contex
 	exitChannel, waitError := task.Wait(waitContext)
 	unanswered.Stop()
 	if errdefs.IsNotFound(waitError) {
-		return false, nil
+		return true, nil
 	}
-	if waitError != nil {
-		return false, fmt.Errorf("wait for task: %w", waitError)
+	if waitError != nil && stopSignal != syscall.SIGKILL {
+		return false, fmt.Errorf("wait for task before signal %d: %w", stopSignal, waitError)
 	}
-	graceSpent := false
-	if gracePeriod > 0 {
-		stopSignal := containerdRuntime.imageStopSignal(namespacedCtx, container)
-		exited, signalError := containerdRuntime.signalAndAwaitExit(namespacedCtx, task, exitChannel, stopSignal, gracePeriod)
-		if signalError != nil || exited {
-			return false, signalError
-		}
-		graceSpent = true
-	}
-	exited, killError := containerdRuntime.signalAndAwaitExit(namespacedCtx, task, exitChannel, syscall.SIGKILL,
-		containerdRuntime.killWaitTimeout)
-	if killError == nil && !exited {
-		killError = fmt.Errorf("process did not end within %s after SIGKILL", containerdRuntime.killWaitTimeout)
-	}
-	if graceSpent {
-		return true, MarkGracePeriodSpent(killError)
-	}
-	return false, killError
-}
-
-// signalAndAwaitExit sends the signal and waits up to timeout; true means containerd reported the exit.
-// A "not found" signal error means the process has already ended, which the exit channel then reports.
-func (containerdRuntime *ContainerdRuntime) signalAndAwaitExit(namespacedCtx context.Context, task containerd.Task,
-	exitChannel <-chan containerd.ExitStatus, stopSignal syscall.Signal, timeout time.Duration) (bool, error) {
 	signalError := tellContainerd(namespacedCtx, containerdRuntime.callTimeout, func(callContext context.Context) error {
 		return task.Kill(callContext, stopSignal)
 	})
 	if signalError != nil && !errdefs.IsNotFound(signalError) {
 		return false, fmt.Errorf("kill task with signal %d: %w", stopSignal, signalError)
 	}
+	if waitError != nil {
+		return false, fmt.Errorf("wait for task after signal %d: %w", stopSignal, waitError)
+	}
+	return awaitExit(namespacedCtx, exitChannel, timeout)
+}
+
+// awaitExit waits up to timeout for the exit containerd reports.
+func awaitExit(namespacedCtx context.Context, exitChannel <-chan containerd.ExitStatus, timeout time.Duration) (bool, error) {
 	waitTimer := time.NewTimer(timeout)
 	defer waitTimer.Stop()
 	select {
@@ -252,7 +257,10 @@ func (containerdRuntime *ContainerdRuntime) imageStopSignal(namespacedCtx contex
 	return stopSignal
 }
 
-// readImageStopSignal reads and parses the image config's stop signal.
+// highestSignalNumber is the last signal Linux has; the realtime signals end there.
+const highestSignalNumber = 64
+
+// readImageStopSignal reads and parses the image config's stop signal; a number that is no signal is an error.
 func readImageStopSignal(namespacedCtx context.Context, container containerd.Container) (syscall.Signal, error) {
 	image, imageError := container.Image(namespacedCtx)
 	if imageError != nil {
@@ -262,7 +270,11 @@ func readImageStopSignal(namespacedCtx context.Context, container containerd.Con
 	if configError != nil {
 		return 0, fmt.Errorf("read image config: %w", configError)
 	}
-	return signal.ParseSignal(signalName)
+	stopSignal, parseError := signal.ParseSignal(signalName)
+	if parseError == nil && (stopSignal < 1 || stopSignal > highestSignalNumber) {
+		parseError = fmt.Errorf("invalid signal: %s", signalName)
+	}
+	return stopSignal, parseError
 }
 
 // ContainerMounts reports every container of the namespace with the host paths its own specification
