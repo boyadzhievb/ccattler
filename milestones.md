@@ -256,6 +256,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. **BREAKING:** several instances of one service, or several services, on one exclusive volume no longer run together on one machine: the second one waits (WordPress with 2 instances on a local volume). A rollout of a service with an exclusive volume stops the old instance before it starts the new one, so it has an interruption; with `max_unavailable 0` it does not proceed. An unreachable machine now keeps its exclusive volumes with every storage backend; a command to confirm that a machine is lost does not exist yet. See Upgrading. | 0S | in implementation; blocks the closing Deploy Testbed run |
 | M359 — A Setup Step Holds Up All Work on Its Machine | 359 | Product bug (found 2026-12-25): while a setup (`init`) step of one instance ran, the agent of that machine started, stopped and observed no other instance, in one case for 5 minutes. Other instances are now handled while a setup step runs. | 0S | open, no OpenSpec change yet, priority not set |
 | M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID | 360 | Product bug (found 2026-12-25): an agent that took over containers of a killed agent did not remove their network namespaces when it stopped them; the next start under the same ID failed with `create netns file: operation not permitted`, and the instance was replaced. The namespace and its address are now released for containers of an earlier agent too. | 0S | open, no OpenSpec change yet, priority not set |
+| M361 — A Service That Cannot Start Is Replaced About Once a Second | 361 | Product bug (found 2026-12-25): when a service's instance could not be started, it was replaced again and again without the growing wait and the circuit breaker that should slow this down, up to twice a second. The wait and the breaker now hold until an instance of the service runs. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -2947,6 +2948,22 @@ Filed on 2026-12-25, found during M358's checks on cca-iso. Not caused by M358: 
 - [ ] Decide how namespaces already left behind are removed on upgrade, without touching one in use.
 
 Related: M356 (an instance keeps its ID), M358 (its cluster checks kill the agent).
+
+### M361 — A Service That Cannot Start Is Replaced About Once a Second
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 361 — A Service That Cannot Start Is Replaced About Once a Second (M361, product bug)
+
+Filed on 2026-12-25 by the user's decision, found by a reviewer of M358. Not caused by M358 and not a violation of its ownership rule: a replacement with an exclusive volume still waits for it.
+- **Reproduced (2026-12-25, code of 33dccb68, core controllers and one agent, one service with one instance whose start always fails, 35 s each):** a start that fails at once: 3 replacements, the wait holds;
+  one that fails after 0.3 s: 70; after 1 s: 31. Each left an instance record in the store. Only a start error that is not a process error is replaced; a process that cannot start backs off in place (M238).
+- **Cause:** `FailureController.Reconcile` (controllers/failure.go, "Reset crash-loop counters") deletes the service's counter in every cycle without a failed instance. While the replacement is
+  still starting there is none, so the counter never passes 1: neither the growing wait (10 s to 5 min) nor the circuit breaker applies. `TestFailureCrashLoopCounterResetsOnRecovery` checks only a running instance.
+- [ ] A regression test first: the reproduction above, with a start that takes a moment.
+- [ ] Decide what counts as recovered (an instance that runs, or runs for some time), also for a service with several instances of which one runs.
+
+Related: M360 (its failed starts lead here), M358 (found there).
 
 ## Unscheduled work
 
