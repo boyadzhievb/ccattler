@@ -88,7 +88,7 @@ executeReconciliationCycle
 │       ├── instanceFactWriter.deleteUnlessPlacedElsewhere(pull-status)  (kept while placed on another node: keyed by ID, B2)
 │       ├── then remove (token, removeContainer = hook/stop, returns its error)
 │       ├── removalOutcome(id, removeContainer())  [agent/instance_stop.go, M358 D3: only runtime Status ErrNotFound = gone]
-│       │   └── noteStopOutcome: failedStops[id], retries 5 s doubling to 30 s; a retry kills at once unless every attempt so far was StopNotAttempted (containerd's two lookups, nerdctl not run); no pre_stop on retries
+│       │   └── noteStopOutcome: failedStops[id], retries 5 s doubling to 30 s; a retry gets the time left of the deadline set by the first attempt that was not StopNotAttempted (failed lookups, nerdctl not run); no pre_stop on retries
 │       ├── volume step B (finishVolumeReleases, after the removal): gone? (else markReleasePending) → exclusive: finishExclusiveRelease = fresh
 │       │   types.ReadExclusiveVolumeRecord (still detaching, this node, id) → isStillMounted (containersMounting: any container; fresh mount report; also before
 │       │   the detach of deleteSharedAttachment, via isLastAttachmentInUse, and of undoProviderAttach) → provider DetachVolume → types.BuildVolumeReleaseFinalizeTransaction
@@ -450,7 +450,10 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `checkVolumesFree` | `areVolumesFreeBeforeSetup`, `ensureVolumesAttachedForInstance` |
 | `exclusiveOwnershipReason` | `checkVolumesFree`, `ensureVolumeAttached` |
 | `volumeHolderReason` | `exclusiveOwnershipReason`, `attachExclusiveVolumeForInstance` (provider's path, before the claim), `repairRunningVolumeFacts` |
-| `readContainerMounts`, `invalidateContainerMounts` | holder, conflict and stop checks; a reading is dropped at each cycle, start and stop |
+| `readContainerMounts`, `invalidateContainerMounts` | holder, conflict and release checks; a reading is dropped at each cycle, start and stop. Not due after a slow scan: `errMountScanNotDue` (no older reading; callers wait, without a log or a new reason) |
+| `scanForOwnership` → `scanContainerMounts`, `mountScanPace.finished` | `readContainerMounts`; `scanAgainForRelease` (`isStillMounted` → `isMountedInReading`, `isSharedPathMounted`, only when the reading does not say mounted, in a cycle that scanned already) |
+| `scanContainerMounts` → `ContainerMounts` | `scanForOwnership`; `currentReadings` (grace periods: never paced, leaves the pace as it is) |
+| `mountScanPace.due` / `allowNow` (`agent/mount_scan_pace.go`) | `readContainerMounts`, `attachExclusiveVolumeForInstance` / `removalOutcome`, teardown with exclusive volumes, `startInstanceAndPublishState` |
 | `lookupStorageProvider` | ownership checks, `storageProviderForVolume` (a type read error is never taken as shared) |
 | `reconcileVolumeConflicts` | `executeReconciliationCycle` (before the start loop) → `reconcileVolumeConflict` → `recordVolumeConflict`, `publishConflictReasons`, `clearConflictReasons` |
 | `stopAndConfirm` | `replaceOutdatedContainer`, `detectConfigChange`, `volumeHolderReason`, `removeBeforeRestart` |
@@ -464,13 +467,13 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `reportUnreadableContainer` (state unknown), `clearUnreadableContainerReason` (running) → `hasUnreadableContainerReason` | `executeReconciliationCycle` |
 | `establishedInstance` → `buildContainerName` | `findInstanceContainers` (Status, Stop), `readListedContainer` (List), `readContainerdMounts` |
 | `containersUsing` (foreign as `container/NAMESPACE/NAME`, `ContainerMounts.DisplayName`), `otherUsers` | `volumeHolderReason`, `selectSuccession`, `unconfirmedStopReason`, conflict checks |
-| `ContainerRuntime.ContainerMounts` → `listEveryNamespace` (→ `listContainers` own, `listNamespaces`, `listContainers` per namespace → `decodeContainerList`), `inspectAll` (→ `containerExists`, list by ID in that namespace), `mountsOfInspection`, `unreadableWarnings.update` | agent mount readings |
+| `ContainerRuntime.ContainerMounts` → `listEveryNamespace` (→ `listContainers` own, `listNamespaces`, `listContainers` per namespace → `decodeContainerList`), `inspectAll` (per namespace `inspectNamespace` → `inspectBatch`, after a failure `listContainers` and one more batch; the rest `inspectNative` → `containerExists`), `mountsOfInspection` | agent mount readings |
 | `ContainerdRuntime.ContainerMounts` → `listNamespaces`, per namespace `readNamespaceMounts` (→ `listContainers`, `queryEachContainer(readContainerdMounts)`), `unreadableWarnings.update` | agent mount readings (read only, every namespace) |
 | `restoreExitReason` → `hasUnreadableContainerReason`, `describeCrashLoopWait` (also `beginCrashLoopWait`) | `isExitedInstanceDueForRestart` (back-off not over) |
 | `readVolumeMounts` → `readContainerMounts`, `pathResolver.matchDirectory` (→ `resolve` → `ask` → `lookupPathIdentity`; `matchMounts` → `sharesDirectory`) | `volumeHolderReason`, `isStillMounted`, `selectSuccession`, `unconfirmedStopReason`, `reconcileVolumeConflicts`; `usesExclusiveVolume` calls `matchDirectory` → `mayMount` |
 | `isSharedPathMounted` (text only) | `isLastAttachmentInUse` |
 | `ContainerRuntime.containerStatus` → `inspectContainer` (exact ID line), `isListedAsCreated` (empty status only), `outOfMemoryReason` | `Status`, `List`, `removeExitedContainer` |
-| `removeContainerConfirmed` → `containerExists` before stop and before rm (`notAttempted`), `confirmRemoval` | stops and removals (nerdctl) |
+| `removeContainerConfirmed` → `containerExists` before stop (failure = `MarkStopNotAttempted`) and before rm, `confirmRemoval` | stops and removals (nerdctl) |
 | `existingContainerID` → `containerExists` | nerdctl `Exec`, `ExecCapture` |
 | `unansweredContainers` | `selectSuccession` |
 | `ContainerRuntime.removeExitedContainer` → `containerStatus`; `ContainerdRuntime.removeExitedContainer` → `Status` → `statusOf` | `Start` (both); a state unknown (also an unknown process status) removes nothing |

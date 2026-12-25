@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -234,5 +235,69 @@ func TestUnknownObservationKeepsTheServingState(t *testing.T) {
 	node.cycles(t)
 	if after := node.instanceFacts(t, "web-aaaa"); !maps.Equal(before, after) {
 		t.Errorf("an unknown answer changed the facts: %v -> %v", before, after)
+	}
+}
+
+// firstStopFails is the nerdctl runtime whose lists fail during some stops: switchFiles are set while the stop
+// numbered by the key runs.
+type firstStopFails struct {
+	*runtime.ContainerRuntime
+	switchFiles map[int][]string // switchFiles are the fake's failure switches by stop number.
+	stops       int              // stops counts the graceful stops.
+}
+
+// StopWithGracePeriod stops with the call's failure switches set.
+func (failing *firstStopFails) StopWithGracePeriod(ctx context.Context, instanceID string, gracePeriod time.Duration) error {
+	failing.stops++
+	for _, switchFile := range failing.switchFiles[failing.stops] {
+		if writeError := os.WriteFile(switchFile, nil, 0o600); writeError != nil {
+			return writeError
+		}
+		defer func() { _ = os.Remove(switchFile) }()
+	}
+	return failing.ContainerRuntime.StopWithGracePeriod(ctx, instanceID, gracePeriod)
+}
+
+// TestGracePeriodAfterFailedLookup: look-ups that fail before `nerdctl stop`, once or twice, are no attempt:
+// the database still gets its whole grace period (M358).
+func TestGracePeriodAfterFailedLookup(t *testing.T) {
+	for _, failures := range []int{1, 2} {
+		node := newNerdctlNode(t)
+		node.place(t, "db-aaaa", exclusiveService)
+		node.cycles(t)
+		failing := &firstStopFails{ContainerRuntime: node.runtime, switchFiles: map[int][]string{}}
+		for stop := range failures {
+			failing.switchFiles[stop+1] = []string{filepath.Join(node.fake.state, "fail_ps_default")}
+		}
+		node.agent.runtime = failing
+		node.unplace(t, "db-aaaa")
+		node.cycles(t)
+		if periods := node.fake.gracePeriods(); len(periods) == 0 || periods[0] != "30" {
+			t.Errorf("%d failed look-ups: the container got grace %v, want 30", failures, periods)
+		}
+	}
+}
+
+// TestInterruptedStopKeepsItsDeadline: a `nerdctl stop` that fails early, followed by a failed list, was an
+// attempt: the retry gets the rest of the period, neither nothing nor the whole one (M358).
+func TestInterruptedStopKeepsItsDeadline(t *testing.T) {
+	node := newNerdctlNode(t)
+	node.place(t, "db-aaaa", exclusiveService)
+	node.cycles(t)
+	failing := &firstStopFails{ContainerRuntime: node.runtime, switchFiles: map[int][]string{
+		1: {filepath.Join(node.fake.state, "stop_interrupted")}}}
+	node.agent.runtime = failing
+	node.unplace(t, "db-aaaa")
+	node.cycles(t)
+	periods := node.fake.gracePeriods()
+	if len(periods) < 2 || periods[0] != "30" {
+		t.Fatalf("grace periods %v, want 30 and then the rest", periods)
+	}
+	if rest, parseError := strconv.Atoi(periods[1]); parseError != nil || rest < 1 || rest > 30 {
+		t.Errorf("the retry got %q, want the rest of the period", periods[1])
+	}
+	failed := node.agent.failedStops["db-aaaa"]
+	if failed != nil {
+		t.Errorf("the removal was not confirmed: %v", failed.failure)
 	}
 }

@@ -100,9 +100,10 @@ func TestUnwantedUnreadableContainerIsNotStopped(t *testing.T) {
 	}
 }
 
-// TestInspectionsPerCycle: a container that stays unreadable is asked about at most once per question and cycle:
-// the list and the mount report.
+// TestInspectionsPerCycle: a container that stays unreadable is asked about a bounded number of times per
+// question and cycle (the list and the mount report): in two calls for its whole namespace, then alone (M358).
 func TestInspectionsPerCycle(t *testing.T) {
+	const inspectionsPerQuestion = 3 // the batch, the batch after the new list, and the container alone
 	node := newNerdctlNode(t)
 	node.place(t, "db-aaaa", exclusiveService)
 	node.place(t, "web-aaaa", plainService)
@@ -117,7 +118,7 @@ func TestInspectionsPerCycle(t *testing.T) {
 	for cycle := range 5 {
 		before := inspections()
 		runVolumeGateCycles(t, node.agent, 1)
-		if count := inspections() - before; count > 2 {
+		if count := inspections() - before; count > 2*inspectionsPerQuestion {
 			t.Errorf("cycle %d: %d inspections", cycle, count)
 		} else {
 			t.Logf("cycle %d: %d inspections", cycle, count)

@@ -98,6 +98,37 @@ When the agent cannot establish that it sees all of them, the volume SHALL stay 
 - **THEN** it waits and its reason names the container
 - Test: `TestSameDirectoryUnderAnotherPathIsInUse`, `TestSecondBindMountIsTheSameDirectory`, `TestHangingDirectoryClosesTheVolume`
 
+### Requirement: One nerdctl call reads the containers of a namespace
+The nerdctl containers of one namespace SHALL be read with one call; those it does not answer about SHALL be asked alone, and none
+SHALL be left out without proof that it is gone. (M358.)
+
+#### Scenario: One call per namespace
+- **GIVEN** 200 containers in two namespaces, or one that is removed, unreadable or whose ID begins another one's
+- **WHEN** the mounts are reported
+- **THEN** each namespace takes one inspection, a removed one is left out, an unreadable one alone is unreadable, none twice
+- Test: `TestMountReportInspectsANamespaceInOneCall`, `TestBatchInspectionNeverShortensTheReportWithoutProof`,
+  `TestBatchInspectionKeepsPrefixIDsApart`, `TestSameIDInTwoNamespacesIsNeverMerged`
+
+### Requirement: Slow looks at the mounts are spaced
+After a look that took 0.5 s or more, failed or not, the next SHALL wait four times that long, at most 60 s. Until then nothing SHALL
+be decided from an older reading. The agent's own confirmed removal or start of a container with an exclusive volume allows a look at
+once. (M358.)
+
+#### Scenario: A slow runtime
+- **GIVEN** a waiting instance, looks that take 6 s, and an instance without volumes
+- **WHEN** the agent reconciles
+- **THEN** the second starts at once, looks are spaced, the reason does not change, and a freed volume is taken at the next look
+- Test: `TestSlowScansArePaced`, `TestFailedSlowScansArePaced`, `TestUnrelatedStartsDoNotLiftThePause`
+
+#### Scenario: Release, replacement and stop
+- **GIVEN** looks that are slow
+- **WHEN** an instance with an exclusive volume is replaced or leaves, or one without volumes is stopped
+- **THEN** the replacement starts without waiting, a release that cannot look finishes later, and the stop stays plain
+- **AND** a release that would find the volume free asks once more in the same cycle, "mounted" needs no second look, and a look made
+  only for a grace period neither waits nor puts off the next one
+- Test: `TestReplacementNeedsNoWaiting`, `TestReleaseStaysPendingUntilTheNextLook`, `TestGracePeriodIgnoresThePause`,
+  `TestStopsDoNotPutOffTheNextLook`, `TestForeignHolderTakesOneLookPerDueCycle`, `TestFreeVolumeIsLookedAtAgainBeforeARelease`
+
 ### Requirement: A waiting instance gets no traffic
 An instance that waits for its volume SHALL NOT be recorded as running or starting. (M358.)
 

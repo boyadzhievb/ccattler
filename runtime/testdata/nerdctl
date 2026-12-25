@@ -20,7 +20,7 @@ case "$command" in
 stop|rm|run|exec) [ -n "$flagged" ] && echo "foreign-write $command $selected" >> "$state/log" ;;
 esac
 
-namespace_of() { cat "$1/namespace" 2>/dev/null || echo default; }
+namespace_of() { read -r spaced 2>/dev/null < "$1/namespace" || spaced=default; echo "$spaced"; }
 identifier() { identified="${1##*/}"; echo "${identified%%@*}"; }
 
 value() { sed -n "s/^$2=//p" "$1/labels"; }
@@ -36,7 +36,10 @@ prefixed() { case "$1" in "$2"*) return 0 ;; *) return 1 ;; esac; }
 
 # matching prints the directories of the selected namespace that the reference matches.
 matching() {
-  for candidate in "$state"/c/*; do
+  # A full ID is looked up directly: a test with hundreds of containers must not take a scan per reference.
+  scope="$state/c/"
+  [ -d "$state/c/$1" ] && [ "${#1}" -ge 64 ] && scope="$state/c/$1"
+  for candidate in "$scope"*; do
     [ -d "$candidate" ] && [ -n "$1" ] && [ "$(namespace_of "$candidate")" = "$selected" ] || continue
     { prefixed "$(identifier "$candidate")" "$1" || [ "$(cat "$candidate/name")" = "$1" ]; } && echo "$candidate"
   done
@@ -113,6 +116,7 @@ ps)
     esac
     shift
   done
+  [ -f "$state/fail_ps_after_stop" ] && { rm "$state/fail_ps_after_stop"; echo "cannot list" >&2; exit 1; }
   [ -f "$state/fail_ps_$selected" ] && { echo "cannot list $selected" >&2; exit 1; }
   for directory in "$state"/c/*; do
     [ -d "$directory" ] && [ "$(namespace_of "$directory")" = "$selected" ] || continue
@@ -145,38 +149,48 @@ ps)
   done ;;
 inspect)
   format=""; mode=""
-  while [ $# -gt 1 ]; do
-    case "$1" in --format) format="$2"; shift ;; --mode) mode="$2"; shift ;; esac
-    shift
+  while [ $# -gt 0 ]; do
+    case "$1" in --format) format="$2"; shift 2 ;; --mode) mode="$2"; shift 2 ;; *) break ;; esac
   done
-  found_all=$(matching "$1")
-  [ -n "$found_all" ] || { echo "no such container: $1" >&2; exit 1; }
-  [ -f "$state/reverse_matches" ] && found_all=$(echo "$found_all" | sort -r)
-  if [ "$(echo "$found_all" | wc -l)" -gt 1 ]; then
-    separator="["
-    for directory in $found_all; do
-      id=$(identifier "$directory")
-      if [ "$mode" = native ]; then
-        printf '%s' "$separator"; native | sed 's/^\[//; s/\]$//'; separator=","
-      else compat "$format"; fi
-    done
-    [ "$mode" = native ] && echo "]"
-    exit 0
+  # vanishes: the containers named there are removed before they are inspected, once.
+  if [ -f "$state/vanishes" ]; then
+    while read -r gone; do rm -r "${state:?}/c/${gone:?}"; done < "$state/vanishes"; rm "$state/vanishes"
   fi
-  directory="$found_all"; id=$(identifier "$directory")
-  [ -f "$directory/broken" ] && { echo "$id" >> "$state/brokeninspects"; echo "1 errors: cannot read the container" >&2; exit 1; }
-  if [ "$mode" = native ] && [ -f "$directory/flaky" ]; then
-    left=$(cat "$directory/flaky")
-    [ "$left" -gt 0 ] && { echo $((left - 1)) > "$directory/flaky"; echo "1 errors: timed out" >&2; exit 1; }
-  fi
-  if [ -f "$directory/corrupt" ]; then
-    [ "$mode" = native ] || { echo "1 errors: cannot decode the specification" >&2; exit 1; }
-    printf '[{"ID":"%s","Labels":%s}]\n' "$id" "$(labels_json)"; exit 0
-  fi
-  if [ "$mode" = native ]; then native; else compat "$format"; fi ;;
+  # Like nerdctl with several references: one that is missing or cannot be read fails all, without any output.
+  found_all=""
+  for reference in "$@"; do
+    matched=$(matching "$reference")
+    [ -n "$matched" ] || { echo "no such container: $reference" >&2; exit 1; }
+    [ -f "$state/reverse_matches" ] && matched=$(echo "$matched" | sort -r)
+    found_all="$found_all $matched"
+  done
+  for directory in $found_all; do
+    id=$(identifier "$directory")
+    # then_list_fails: the list after the failed inspection fails once.
+    [ -f "$directory/then_list_fails" ] && [ -f "$directory/broken" ] && touch "$state/fail_ps_after_stop"
+    [ -f "$directory/broken" ] && { echo "$id" >> "$state/brokeninspects"; echo "1 errors: cannot read the container" >&2; exit 1; }
+    if [ "$mode" = native ] && [ -f "$directory/flaky" ]; then
+      left=$(cat "$directory/flaky")
+      [ "$left" -gt 0 ] && { echo $((left - 1)) > "$directory/flaky"; echo "1 errors: timed out" >&2; exit 1; }
+    fi
+    [ "$mode" != native ] && [ -f "$directory/corrupt" ] && { echo "1 errors: cannot decode the specification" >&2; exit 1; }
+  done
+  separator="["
+  for directory in $found_all; do
+    id=$(identifier "$directory")
+    if [ "$mode" != native ]; then compat "$format"; continue; fi
+    printf '%s' "$separator"; separator=","
+    if [ -f "$directory/corrupt" ]; then printf '{"ID":"%s","Labels":%s}' "$id" "$(labels_json)"
+    else native | sed 's/^\[//; s/\]$//'; fi
+  done
+  [ "$mode" = native ] && echo "]" ;;
 stop)
   grace="$2"
   resolve "$3" || exit 1
+  # stop_interrupted: the command ends early, after its signal, and the lists fail for a moment.
+  if [ -f "$state/stop_interrupted" ]; then
+    echo "$grace" >> "$state/graces"; touch "$state/fail_ps_after_stop"; echo "interrupted" >&2; exit 1
+  fi
   echo false > "$directory/running"
   [ -f "$directory/status" ] && echo stopped > "$directory/status"
   echo "stop$by $(shown)" >> "$state/log"; echo "$grace" >> "$state/graces" ;;

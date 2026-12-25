@@ -18,6 +18,9 @@ const (
 	// volumeWaitReasonPrefix starts every status reason of an instance waiting for its volumes (M316 D2).
 	volumeWaitReasonPrefix = "waiting for volumes: "
 
+	// mountScanWaitReason is the wait while a new look at the containers' mounts is not due yet (M358).
+	mountScanWaitReason = "the next look at the containers' mounts is not due yet"
+
 	// noStorageBackendReason is the status reason of an instance with volumes on an agent without a storage backend (M316 D2).
 	noStorageBackendReason = "waiting for storage: this node's agent has no storage backend " +
 		"(start cca agent with --storage-backend and --storage-dir)"
@@ -98,8 +101,24 @@ func (nodeAgent *Agent) reportVolumeWait(ctx context.Context, instanceInfo place
 	if notReadyReason == "" {
 		return true
 	}
+	if notReadyReason == mountScanWaitReason && nodeAgent.isAlreadyExplained(ctx, instanceInfo.id) {
+		return false // the reason it has says more, and nothing was looked at since
+	}
 	nodeAgent.publishRefusalReason(ctx, instanceInfo, volumeWaitReasonPrefix+notReadyReason)
 	return false
+}
+
+// isAlreadyExplained reports whether the instance is shown as not running, with a reason for it.
+func (nodeAgent *Agent) isAlreadyExplained(ctx context.Context, instanceID string) bool {
+	stateFact, stateError := nodeAgent.store.Get(ctx, types.KeyObservedInstanceState(instanceID))
+	if stateError == nil {
+		state := types.InstanceState(stateFact.Value)
+		if state == types.InstanceRunning || state == types.InstanceStarting {
+			return false
+		}
+	}
+	reasonFact, reasonError := nodeAgent.store.Get(ctx, types.KeyObservedInstanceStatusReason(instanceID))
+	return reasonError == nil && len(reasonFact.Value) > 0
 }
 
 // warnRunningInstanceWithoutStorage logs one warning for a running instance

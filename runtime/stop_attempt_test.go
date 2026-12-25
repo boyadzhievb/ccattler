@@ -4,6 +4,8 @@
 package runtime
 
 import (
+	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -43,11 +45,17 @@ func TestContainerdMarksAStopThatNeverReachedTheContainer(t *testing.T) {
 	}
 }
 
-// TestNerdctlMarksOnlyAStopItCouldNotRun: nerdctl's errors do not say whether a signal was sent, so only
-// commands that never ran count as no attempt.
+// TestNerdctlMarksOnlyAStopItCouldNotRun: a stop is no attempt when the question whether the container exists
+// fails, or nerdctl never ran; once `nerdctl stop` ran, its errors do not say whether a signal was sent.
 func TestNerdctlMarksOnlyAStopItCouldNotRun(t *testing.T) {
-	for command, notAttempted := range map[string]bool{"/nonexistent/nerdctl": true, "false": false} {
-		t.Run(command, func(t *testing.T) {
+	// listed answers every list with the container and fails every other command.
+	listed := filepath.Join(t.TempDir(), "nerdctl")
+	script := "#!/bin/sh\n[ \"$1\" = ps ] && printf 'container\\t\"\"\\t\"\"\\n' && exit 0\nexit 1\n"
+	if writeError := os.WriteFile(listed, []byte(script), 0o700); writeError != nil { //nolint:gosec // the test's own script
+		t.Fatal(writeError)
+	}
+	for command, notAttempted := range map[string]bool{"/nonexistent/nerdctl": true, "false": true, listed: false} {
+		t.Run(filepath.Base(command), func(t *testing.T) {
 			containerRuntime := &ContainerRuntime{containerCommand: command, containerIDs: map[string]string{"aaa": "container"}}
 			stopError := containerRuntime.StopWithGracePeriod(patientContext(t), "aaa", time.Second)
 			if stopError == nil || StopNotAttempted(stopError) != notAttempted {

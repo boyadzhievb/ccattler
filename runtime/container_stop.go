@@ -97,13 +97,21 @@ func (containerRuntime *ContainerRuntime) inspectContainer(ctx context.Context, 
 // would act on a container whose ID only starts with it.
 func (containerRuntime *ContainerRuntime) removeContainerConfirmed(ctx context.Context, containerID string,
 	stopTimeout time.Duration) error {
-	if exists, listError := containerRuntime.containerExists(ctx, "", containerID); listError != nil || !exists {
-		return notAttempted(containerID, listError)
-	}
-	stopError := containerRuntime.runRemovalStep(ctx, stopTimeout, "stop", "-t", strconv.Itoa(int(math.Ceil(stopTimeout.Seconds()))), containerID)
 	exists, listError := containerRuntime.containerExists(ctx, "", containerID)
 	if listError != nil {
-		return fmt.Errorf("remove %s: %w", containerID, errors.Join(listError, stopError))
+		return MarkStopNotAttempted(fmt.Errorf("remove %s: %w", containerID, listError))
+	}
+	if !exists {
+		return nil
+	}
+	stopError := containerRuntime.runRemovalStep(ctx, stopTimeout, "stop", "-t", strconv.Itoa(int(math.Ceil(stopTimeout.Seconds()))), containerID)
+	exists, listError = containerRuntime.containerExists(ctx, "", containerID)
+	if listError != nil {
+		failure := fmt.Errorf("remove %s: %w", containerID, errors.Join(listError, stopError))
+		if errors.Is(stopError, errNerdctlNotRun) {
+			return MarkStopNotAttempted(failure)
+		}
+		return failure
 	}
 	if !exists {
 		return nil
@@ -112,19 +120,6 @@ func (containerRuntime *ContainerRuntime) removeContainerConfirmed(ctx context.C
 	failure := containerRuntime.confirmRemoval(ctx, containerID, stopError, removeError)
 	// nerdctl's errors do not say whether a signal was sent: only commands that never ran are no attempt.
 	if errors.Is(stopError, errNerdctlNotRun) && errors.Is(removeError, errNerdctlNotRun) {
-		return MarkStopNotAttempted(failure)
-	}
-	return failure
-}
-
-// notAttempted is the outcome of a removal that sent no command: success for a container that is gone, else
-// the failed question about it. As for stop and rm, only a nerdctl that never ran counts as no attempt.
-func notAttempted(containerID string, listError error) error {
-	if listError == nil {
-		return nil
-	}
-	failure := fmt.Errorf("remove %s: %w", containerID, listError)
-	if errors.Is(listError, errNerdctlNotRun) {
 		return MarkStopNotAttempted(failure)
 	}
 	return failure

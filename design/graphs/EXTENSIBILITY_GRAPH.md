@@ -49,7 +49,7 @@ Stop / StopWithGracePeriod → containerID (tracked, else recoverOwnContainers) 
 Status → containerID → containerStatus → inspectContainer (on failure ps -a: only an unlisted ID is ErrNotFound)
 List → recoverOwnContainers → containerStatus per tracked (bounded parallel; unanswered = StateUnknown)
 Start → ensureNoStoppedContainer → runContainer (--cidfile) → discardFailedRun on failure
-ContainerMounts → listEveryNamespace (ps; namespace ls -q; --namespace NS ps) → inspectAll (inspect --mode native) → mountsOfInspection (failed = Unreadable)
+ContainerMounts → listEveryNamespace (ps; namespace ls -q; --namespace NS ps) → inspectAll (one inspect --mode native per namespace, then the unanswered alone) → mountsOfInspection (failed = Unreadable)
 
 process: Stop / StopWithGracePeriod → stopProcess → signalAndAwaitExit(SIGTERM, grace) → (SIGKILL, 10 s); forgets on success
 ContainerMounts (process, simulator): from the tracked specs

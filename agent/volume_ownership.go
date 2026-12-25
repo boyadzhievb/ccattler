@@ -20,8 +20,29 @@ import (
 )
 
 // readContainerMounts returns the runtime's mount report. One reading serves until a container is started or
-// stopped (invalidateContainerMounts), so no decision rests on a reading taken before either.
+// stopped (invalidateContainerMounts), so no decision rests on a reading taken before either. After a slow scan
+// a new one may not be due yet: errMountScanNotDue, never an older reading (M358).
 func (nodeAgent *Agent) readContainerMounts(ctx context.Context) ([]runtime.ContainerMounts, error) {
+	if !nodeAgent.mountReadingValid && !nodeAgent.mountPace.due() {
+		return nil, errMountScanNotDue
+	}
+	return nodeAgent.scanForOwnership(ctx)
+}
+
+// scanForOwnership is the scan the pace counts: it decides when the next one is due.
+func (nodeAgent *Agent) scanForOwnership(ctx context.Context) ([]runtime.ContainerMounts, error) {
+	if nodeAgent.mountReadingValid {
+		return nodeAgent.mountReading, nil
+	}
+	started := nodeAgent.mountPace.now()
+	reports, readError := nodeAgent.scanContainerMounts(ctx)
+	nodeAgent.mountPace.finished(nodeAgent.reconcileCycleCount, started)
+	return reports, readError
+}
+
+// scanContainerMounts reads the mounts whether a scan is due or not and leaves the pace as it is: for the grace
+// period of a stop, which must neither wait for a scan nor put off the next one of a waiting instance (M358).
+func (nodeAgent *Agent) scanContainerMounts(ctx context.Context) ([]runtime.ContainerMounts, error) {
 	if nodeAgent.mountReadingValid {
 		return nodeAgent.mountReading, nil
 	}
@@ -38,12 +59,33 @@ func (nodeAgent *Agent) invalidateContainerMounts() {
 	nodeAgent.mountReading, nodeAgent.mountReadingValid = nil, false
 }
 
-// isStillMounted reads the mounts anew and reports whether any container, with or without a process, has one
-// of the host paths: the last question before a detach or a release. An unreadable report counts as mounted.
-func (nodeAgent *Agent) isStillMounted(ctx context.Context, volumeName string, hostPaths ...string) bool {
+// scanAgainForRelease drops the reading before the last question of a release and, in a cycle that has scanned
+// already, takes the new one at once (M358).
+func (nodeAgent *Agent) scanAgainForRelease(ctx context.Context) {
 	nodeAgent.invalidateContainerMounts()
+	if nodeAgent.mountPace.scannedIn(nodeAgent.reconcileCycleCount) {
+		_, _ = nodeAgent.scanForOwnership(ctx) // a failure is read and reported by the caller
+	}
+}
+
+// isStillMounted reports whether any container, with or without a process, has one of the host paths: the last
+// question before a detach or a release. "Mounted" or unreadable may come from the cycle's reading; "free" only
+// from a new one (M358).
+func (nodeAgent *Agent) isStillMounted(ctx context.Context, volumeName string, hostPaths ...string) bool {
+	if nodeAgent.mountReadingValid && nodeAgent.isMountedInReading(ctx, volumeName, hostPaths) {
+		return true
+	}
+	nodeAgent.scanAgainForRelease(ctx)
+	return nodeAgent.isMountedInReading(ctx, volumeName, hostPaths)
+}
+
+// isMountedInReading answers isStillMounted from the current reading; a failed or not due one counts as mounted.
+func (nodeAgent *Agent) isMountedInReading(ctx context.Context, volumeName string, hostPaths []string) bool {
 	for _, hostPath := range hostPaths {
 		reports, readError := nodeAgent.readVolumeMounts(ctx, hostPath)
+		if errors.Is(readError, errMountScanNotDue) {
+			return true
+		}
 		if readError != nil {
 			logging.Default().Warn("cannot read the container mounts, the volume stays claimed and attached",
 				"agent", nodeAgent.nodeID, "volume", volumeName, "error", readError.Error())
@@ -61,8 +103,14 @@ func (nodeAgent *Agent) isStillMounted(ctx context.Context, volumeName string, h
 // isSharedPathMounted is isStillMounted for a shared volume: the paths are compared as text, so that no
 // directory of a shared volume is looked up.
 func (nodeAgent *Agent) isSharedPathMounted(ctx context.Context, volumeName string, hostPath string) bool {
-	nodeAgent.invalidateContainerMounts()
+	if nodeAgent.mountReadingValid && len(containersMounting(nodeAgent.mountReading, hostPath)) > 0 {
+		return true
+	}
+	nodeAgent.scanAgainForRelease(ctx)
 	reports, readError := nodeAgent.readContainerMounts(ctx)
+	if errors.Is(readError, errMountScanNotDue) {
+		return true
+	}
 	if readError != nil {
 		logging.Default().Warn("cannot read the container mounts, the volume stays attached",
 			"agent", nodeAgent.nodeID, "volume", volumeName, "error", readError.Error())
@@ -211,11 +259,15 @@ func (nodeAgent *Agent) exclusiveOwnershipReason(ctx context.Context, instanceIn
 	if readError != nil {
 		return fmt.Sprintf("volume %s: cannot read the recorded conflicts: %v", volumeName, readError)
 	}
-	if holderReason := nodeAgent.volumeHolderReason(ctx, instanceInfo, volumeName, record.MountPath()); holderReason != "" {
+	holderReason := nodeAgent.volumeHolderReason(ctx, instanceInfo, volumeName, record.MountPath())
+	if holderReason != "" && holderReason != mountScanWaitReason {
 		return holderReason
 	}
 	if conflict, conflicted := conflicts[volumeName]; conflicted {
 		return describeConflict(volumeName, conflict)
+	}
+	if holderReason != "" {
+		return holderReason
 	}
 	return nodeAgent.recordedOwnerReason(ctx, instanceInfo, record)
 }
@@ -228,6 +280,9 @@ func (nodeAgent *Agent) volumeHolderReason(ctx context.Context, instanceInfo pla
 		return ""
 	}
 	reports, readError := nodeAgent.readVolumeMounts(ctx, hostPath)
+	if errors.Is(readError, errMountScanNotDue) {
+		return mountScanWaitReason
+	}
 	if readError != nil {
 		return fmt.Sprintf("volume %s: cannot read which containers have it mounted: %v", volumeName, readError)
 	}

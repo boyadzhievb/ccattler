@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -857,14 +858,32 @@ func TestOwnContainerStaysInTheReport(t *testing.T) {
 	}
 }
 
-// TestMountReportCallsNerdctlOncePerQuestion: a report asks for the own list, the namespaces, one list per
-// namespace and one inspection per container, and nothing more: a long scan must not get longer (M358).
-func TestMountReportCallsNerdctlOncePerQuestion(t *testing.T) {
+// hundreds is how many containers the batch tests put into two namespaces.
+const hundreds = 200
+
+// TestMountReportInspectsANamespaceInOneCall: 200 containers in two namespaces take one inspection each (M358).
+func TestMountReportInspectsANamespaceInOneCall(t *testing.T) {
 	fixture := newNerdctlFixture(t)
-	fixture.put(t, "", "own", nil, "/a")
-	fixture.put(t, "k8s.io", "first", nil, "/b")
-	fixture.put(t, "k8s.io", "second", nil, "/c")
+	for number := range hundreds {
+		namespace := []string{"", "k8s.io"}[number%2]
+		fixture.put(t, namespace, fmt.Sprintf("c%03d", number), nil, fmt.Sprintf("/volumes/%d", number))
+	}
 	containerRuntime := fixture.adapter()
+	calls := countNerdctlCalls(t)
+	reports, reportError := containerRuntime.ContainerMounts(context.Background())
+	mustForeign(t, reportError)
+	if len(reports) != hundreds || slices.ContainsFunc(reports, func(report runtime.ContainerMounts) bool { return report.Unreadable }) {
+		t.Fatalf("%d reports, or an unreadable one", len(reports))
+	}
+	if made := calls(); made["inspect"] != 2 || made["all"] != 6 {
+		t.Errorf("calls %v, want 6 with 2 inspections", made)
+	}
+}
+
+// countNerdctlCalls puts a logging wrapper in front of the fake and returns the number of calls so far, all of
+// them and the inspections.
+func countNerdctlCalls(t *testing.T) func() map[string]int {
+	t.Helper()
 	binary, absoluteError := filepath.Abs("testdata/nerdctl")
 	mustForeign(t, absoluteError)
 	wrapper := t.TempDir()
@@ -872,13 +891,75 @@ func TestMountReportCallsNerdctlOncePerQuestion(t *testing.T) {
 	script := "#!/bin/sh\necho \"$*\" | head -n 1 >> " + calls + "\nexec " + binary + " \"$@\"\n"
 	mustForeign(t, os.WriteFile(filepath.Join(wrapper, "nerdctl"), []byte(script), 0o700)) //nolint:gosec // the test's own script
 	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
-	_, reportError := containerRuntime.ContainerMounts(context.Background())
+	return func() map[string]int {
+		logged, readError := os.ReadFile(calls) //nolint:gosec // the test's own file
+		mustForeign(t, readError)
+		return map[string]int{"all": strings.Count(string(logged), "\n"), "inspect": strings.Count(string(logged), "container inspect")}
+	}
+}
+
+// TestBatchInspectionNeverShortensTheReportWithoutProof: a container removed after the list is left out, the
+// others are read; one that cannot be read is alone unreadable, also when the new list fails (M358).
+func TestBatchInspectionNeverShortensTheReportWithoutProof(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		files map[string]string // files are written into the second container's directory.
+		gone  bool              // gone removes it between the list and the inspection.
+		want  []string          // want are the reported names with an asterisk when unreadable.
+	}{
+		"removed after the list":  {gone: true, want: []string{"first", "third"}},
+		"unreadable":              {files: map[string]string{"broken": ""}, want: []string{"first", "second*", "third"}},
+		"and then the list fails": {files: map[string]string{"broken": "", "then_list_fails": ""}, want: []string{"first", "second*", "third"}},
+		"nothing wrong":           {want: []string{"first", "second", "third"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newNerdctlFixture(t)
+			for _, container := range []string{"first", "second", "third"} {
+				fixture.put(t, "", container, nil, "/volumes/"+container)
+			}
+			second := fixture.directories("name", "second")[0]
+			for file, content := range testCase.files {
+				mustForeign(t, os.WriteFile(filepath.Join(second, file), []byte(content), 0o600))
+			}
+			if testCase.gone {
+				mustForeign(t, os.WriteFile(filepath.Join(fixture.state, "vanishes"), []byte(filepath.Base(second)+"\n"), 0o600))
+			}
+			reports, reportError := fixture.adapter().ContainerMounts(context.Background())
+			mustForeign(t, reportError)
+			var got []string
+			for _, report := range reports {
+				if report.Unreadable {
+					got = append(got, report.ContainerName+"*")
+				} else {
+					got = append(got, report.ContainerName)
+				}
+			}
+			if !slices.Equal(got, testCase.want) {
+				t.Errorf("reported %v, want %v", got, testCase.want)
+			}
+		})
+	}
+}
+
+// TestBatchInspectionKeepsPrefixIDsApart: nerdctl answers about every ID a reference begins, so one batch gets
+// duplicates; each container is reported once, with its own mounts (M358).
+func TestBatchInspectionKeepsPrefixIDsApart(t *testing.T) {
+	fixture := newNerdctlFixture(t)
+	for _, containerID := range []string{"etcd", "etcd-backup"} {
+		directory := filepath.Join(fixture.state, "c", containerID)
+		mustForeign(t, os.MkdirAll(directory, 0o750))
+		for file, content := range map[string]string{"name": containerID, "labels": "", "mounts": "/volumes/" + containerID + "\n",
+			"running": "true", "status": "running"} {
+			mustForeign(t, os.WriteFile(filepath.Join(directory, file), []byte(content), 0o600))
+		}
+	}
+	reports, reportError := fixture.adapter().ContainerMounts(context.Background())
 	mustForeign(t, reportError)
-	logged, readError := os.ReadFile(calls) //nolint:gosec // the test's own file
-	mustForeign(t, readError)
-	const ownList, namespaceList, namespaces, containers = 1, 1, 2, 3
-	want := ownList + namespaceList + namespaces + containers
-	if made := strings.Count(string(logged), "\n"); made != want {
-		t.Errorf("%d calls, want %d:\n%s", made, want, logged)
+	got := map[string]string{}
+	for _, report := range reports {
+		got[report.ContainerName] = strings.Join(report.HostPaths, ",")
+	}
+	want := map[string]string{"etcd": "/volumes/etcd", "etcd-backup": "/volumes/etcd-backup"}
+	if len(reports) != 2 || !maps.Equal(got, want) {
+		t.Errorf("reported %v (%d entries), want %v", got, len(reports), want)
 	}
 }

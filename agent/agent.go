@@ -152,6 +152,7 @@ type Agent struct {
 	bridgeRetryAttempted     bool                                 // bridgeRetryAttempted is true after the first deferred bridge attachment attempt, preventing repeated retries on every container start.
 	mountReading             []runtime.ContainerMounts            // mountReading is the runtime's mount report while mountReadingValid (M358).
 	hostPaths                *pathResolver                        // hostPaths compares mounted directories with a volume's (M358).
+	mountPace                *mountScanPace                       // mountPace spaces slow scans of the mounts (M358).
 	mountReadingValid        bool                                 // mountReadingValid is false after a start, a stop or a new cycle.
 	placedThisCycle          []placedInstanceInfo                 // placedThisCycle are the instances that should run here, as this cycle read them.
 	volumeConflicts          map[string]types.VolumeConflict      // volumeConflicts are this node's conflicts by volume; nil until read (M358 D7).
@@ -171,6 +172,7 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 		nodeID:                   nodeID,
 		store:                    stateStore,
 		hostPaths:                newPathResolver(),
+		mountPace:                newMountScanPace(),
 		instanceFacts:            instanceFactWriter{factStore: stateStore, nodeID: nodeID},
 		runtime:                  runtimeAdapter,
 		interval:                 defaultAgentReconcileInterval,
@@ -1046,6 +1048,9 @@ func (nodeAgent *Agent) buildRuntimeSpecForInstance(ctx context.Context, instanc
 func (nodeAgent *Agent) startInstanceAndPublishState(ctx context.Context, instanceInfo placedInstanceInfo, image string, configHashBeforeBuild string, runtimeSpec runtime.Spec) bool {
 	startError := nodeAgent.runtime.Start(ctx, runtimeSpec)
 	nodeAgent.invalidateContainerMounts()
+	if nodeAgent.declaresExclusiveVolume(ctx, instanceInfo.service) {
+		nodeAgent.mountPace.allowNow() // there is a new user to see
+	}
 	if startError != nil {
 		return nodeAgent.handleInstanceStartError(ctx, instanceInfo, image, configHashBeforeBuild, startError)
 	}
@@ -1221,6 +1226,10 @@ func (nodeAgent *Agent) teardownStaleInstance(ctx context.Context, instanceID st
 	}
 	removalError := nodeAgent.removalOutcome(ctx, instanceID, removeContainer()) // a success alone is not enough (M358 D3)
 	if nodeAgent.storageProvider != nil {
+		if removalError == nil && len(releasePlan.exclusiveVolumes) > 0 {
+			nodeAgent.mountPace.allowNow()       // the release asks the mounts
+			defer nodeAgent.mountPace.allowNow() // and so does the start that waits for it
+		}
 		nodeAgent.finishVolumeReleases(ctx, instanceID, releasePlan, removalError)
 	}
 	if removalError != nil {

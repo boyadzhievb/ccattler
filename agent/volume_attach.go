@@ -126,6 +126,9 @@ func (nodeAgent *Agent) attachExclusiveVolumeForInstance(ctx context.Context, in
 	if len(placementGuards) == 0 {
 		return fmt.Sprintf("the placement of the instance is not known, volume %s is not claimed", volumeName), nil
 	}
+	if !nodeAgent.mountReadingValid && !nodeAgent.mountPace.due() {
+		return mountScanWaitReason, nil // the claim asks the mounts: nothing is attached that could not be undone
+	}
 	dataRecordedHere := record.DataNode() == nodeAgent.nodeID
 	providerHeldBefore := nodeAgent.providerHoldsVolumeHere(ctx, volumeProvider, volumeName)
 	mountPath, waitReason, attachError := nodeAgent.attachAtProvider(ctx, volumeProvider, record, dataRecordedHere, providerHeldBefore)

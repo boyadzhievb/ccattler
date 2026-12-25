@@ -62,8 +62,7 @@ The agent SHALL stop such a container with the stop signal its image names, or S
 
 ### Requirement: A graceful stop that cannot be made still ends in the kill
 A stop signal that is not a signal SHALL be replaced by SIGTERM with the same grace period. A graceful attempt that fails for any
-cause SHALL be followed by the kill in the same attempt, and a retry after it SHALL kill at once. A stop that failed before any signal
-was sent or tried SHALL be retried with the signal and grace period. (M358.)
+cause SHALL be followed by the kill in the same attempt. (M358.)
 
 #### Scenario: The image names a signal that does not exist
 - **GIVEN** an image whose stop signal is 0, 999, -1 or 65
@@ -75,13 +74,25 @@ was sent or tried SHALL be retried with the signal and grace period. (M358.)
 - **GIVEN** a runtime that refuses the graceful signal, never delivers it, or cannot wait for the process
 - **WHEN** the container is stopped
 - **THEN** it is killed in the same attempt without the grace period; if the kill fails too, the error names both
-- Test: `TestContainerdFailedGracefulStopIsFollowedByTheKill`, `TestStopRetryKillsOnlyAfterAnAttempt`
+- Test: `TestContainerdFailedGracefulStopIsFollowedByTheKill`
+
+### Requirement: A retried stop keeps the first deadline
+A failed look-up is no stop attempt and no proof that the container is gone. The first attempt that reached the container SHALL set a
+deadline, its start plus the grace period; a retry SHALL get the time left until then, none once it has passed. An attempt that did
+not reach the container SHALL not move it. (M358.)
+
+#### Scenario: A retry gets the time left
+- **GIVEN** an attempt that reached the container and is not confirmed, also a `nerdctl stop` that ends early before a failed look-up
+- **WHEN** the stop is retried before and after the deadline
+- **THEN** it gets the rest of the grace period, then none
+- Test: `TestStopRetryKillsOnlyAfterAnAttempt`, `TestInterruptedStopKeepsItsDeadline`
 
 #### Scenario: The runtime does not answer before any signal
 - **GIVEN** a container or task lookup that fails or is never answered
 - **WHEN** the stop is retried
 - **THEN** the container gets its stop signal and whole grace period
-- Test: `TestContainerdMarksAStopThatNeverReachedTheContainer`, `TestStopRetryKillsOnlyAfterAnAttempt`
+- Test: `TestContainerdMarksAStopThatNeverReachedTheContainer`, `TestStopRetryKillsOnlyAfterAnAttempt`,
+  `TestNerdctlMarksOnlyAStopItCouldNotRun`, `TestGracePeriodAfterFailedLookup`
 
 ### Requirement: A negative grace period never reaches the runtime
 A negative or unreadable grace period SHALL be refused when a configuration is compiled, and one already stored SHALL count as

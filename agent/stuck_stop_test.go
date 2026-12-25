@@ -74,22 +74,30 @@ func TestStuckStopReportsTheReplacementAndSparesOthers(t *testing.T) {
 	}
 }
 
-// TestStopRetryKillsOnlyAfterAnAttempt: after a stop that sent, or tried to send, a signal every retry kills at
-// once; one that never reached the container is followed by a whole graceful stop again (user decisions
-// 2026-12-25). Once attempted, a later failure before any signal does not bring the grace period back.
+// TestStopRetryKillsOnlyAfterAnAttempt: an attempt that reached the container starts its grace period; a retry
+// gets the time left of it, none once it has passed. One that never reached the container changes nothing: not
+// attempted before, it is followed by a whole graceful stop again (user decisions 2026-12-25).
 func TestStopRetryKillsOnlyAfterAnAttempt(t *testing.T) {
 	unreached := runtime.MarkStopNotAttempted(errStopUnanswered)
+	const passed, left, whole = "none", "the time left", "the whole period" // what an attempt gets
 	tests := []struct {
-		name       string          // name of the case.
-		stopErrors []error         // stopErrors are what the attempts return.
-		periods    []time.Duration // periods are the grace periods of the attempts.
+		name       string   // name of the case.
+		stopErrors []error  // stopErrors are what the attempts return.
+		expire     bool     // expire lets the deadline pass after each attempt.
+		periods    []string // periods are what the attempts get.
 	}{
-		{name: "a signal was tried", stopErrors: []error{errStopUnanswered, errStopUnanswered, errStopUnanswered},
-			periods: []time.Duration{exclusiveStopGracePeriod, 0, 0}},
+		{name: "a signal was tried, its time passed", stopErrors: []error{errStopUnanswered, errStopUnanswered, errStopUnanswered},
+			expire: true, periods: []string{whole, passed, passed}},
+		{name: "a signal was tried, within its time", stopErrors: []error{errStopUnanswered, errStopUnanswered, errStopUnanswered},
+			periods: []string{whole, left, left}},
 		{name: "failed before any signal", stopErrors: []error{unreached, unreached, unreached},
-			periods: []time.Duration{exclusiveStopGracePeriod, exclusiveStopGracePeriod, exclusiveStopGracePeriod}},
+			expire: true, periods: []string{whole, whole, whole}},
+		{name: "not attempted twice, then attempted", stopErrors: []error{unreached, unreached, errStopUnanswered, errStopUnanswered},
+			periods: []string{whole, whole, whole, left}},
 		{name: "attempted, then unreached", stopErrors: []error{errStopUnanswered, unreached, unreached},
-			periods: []time.Duration{exclusiveStopGracePeriod, 0, 0}},
+			periods: []string{whole, left, left}},
+		{name: "attempted, then unreached, its time passed", stopErrors: []error{errStopUnanswered, unreached, unreached},
+			expire: true, periods: []string{whole, passed, passed}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -98,9 +106,26 @@ func TestStopRetryKillsOnlyAfterAnAttempt(t *testing.T) {
 				node.runtime.failStopOf("db-aaaa", stopError)
 				makeStopRetriesDue(node.nodeAgent)
 				runVolumeGateCycles(t, node.nodeAgent, 1)
+				if failed := node.nodeAgent.failedStops["db-aaaa"]; test.expire && failed != nil && !failed.killDeadline.IsZero() {
+					failed.killDeadline = time.Now().Add(-time.Second)
+				}
 			}
-			if periods, _ := node.runtime.stopsOf("db-aaaa"); !slices.Equal(periods, test.periods) {
-				t.Errorf("grace periods of the attempts = %v, want %v", periods, test.periods)
+			var got []string
+			periods, _ := node.runtime.stopsOf("db-aaaa")
+			for _, period := range periods {
+				switch {
+				case period == exclusiveStopGracePeriod:
+					got = append(got, whole)
+				case period == 0:
+					got = append(got, passed)
+				case period > exclusiveStopGracePeriod-10*time.Second:
+					got = append(got, left)
+				default:
+					got = append(got, period.String())
+				}
+			}
+			if !slices.Equal(got, test.periods) {
+				t.Errorf("the attempts got %v (%v), want %v", got, periods, test.periods)
 			}
 			cluster.assertNeverStarted(t, "db-bbbb", "db-aaaa", "not confirmed")
 		})

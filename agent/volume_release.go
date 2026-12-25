@@ -110,6 +110,9 @@ func (nodeAgent *Agent) selectSuccession(ctx context.Context, view cycleView, le
 		return successionKept, volumeConsumer{}, consumerError
 	}
 	reports, mountError := nodeAgent.readVolumeMounts(ctx, record.MountPath())
+	if errors.Is(mountError, errMountScanNotDue) {
+		return successionKept, volumeConsumer{}, nil // the release stays pending until a look is due
+	}
 	if mountError != nil {
 		return successionKept, volumeConsumer{}, fmt.Errorf("reading the container mounts: %w", mountError)
 	}

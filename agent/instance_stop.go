@@ -44,7 +44,7 @@ type stopReadings struct {
 
 // currentReadings reads the cycle's mount report and the volume records as they are now.
 func (nodeAgent *Agent) currentReadings() stopReadings {
-	return stopReadings{mounts: nodeAgent.readContainerMounts,
+	return stopReadings{mounts: nodeAgent.scanContainerMounts,
 		records: func(ctx context.Context) ([]*types.ExclusiveVolumeRecord, error) {
 			return types.ReadVolumeRecords(ctx, nodeAgent.store)
 		}}
@@ -166,16 +166,22 @@ func (nodeAgent *Agent) stopRuntimeContainer(ctx context.Context, instanceID str
 	return nodeAgent.runtime.Stop(ctx, instanceID)
 }
 
-// stopInstanceWithGracePeriod stops an instance with the grace period it is due (stopGracePeriod). A retry after
-// a signal was sent or tried kills at once; one that never reached the container starts over.
+// stopInstanceWithGracePeriod stops an instance with the grace period it is due (stopGracePeriod). The first
+// attempt that reaches the container sets its deadline; a later one gets the time left until then, none once it
+// has passed. One that does not reach the container changes nothing (M358).
 func (nodeAgent *Agent) stopInstanceWithGracePeriod(ctx context.Context, instanceID string, serviceName string) error {
-	if failed := nodeAgent.failedStops[instanceID]; failed != nil && failed.attempted {
+	if failed := nodeAgent.failedStops[instanceID]; failed != nil && !failed.killDeadline.IsZero() {
 		defer nodeAgent.invalidateContainerMounts()
-		return nodeAgent.stopRuntimeContainer(ctx, instanceID, 0, true)
+		return nodeAgent.stopRuntimeContainer(ctx, instanceID, max(0, time.Until(failed.killDeadline)), true)
 	}
 	gracePeriod, graceful := nodeAgent.stopGracePeriod(ctx, instanceID, serviceName, nodeAgent.currentReadings())
 	defer nodeAgent.invalidateContainerMounts()
-	return nodeAgent.stopRuntimeContainer(ctx, instanceID, gracePeriod, graceful)
+	started := time.Now()
+	stopError := nodeAgent.stopRuntimeContainer(ctx, instanceID, gracePeriod, graceful)
+	if !runtime.StopNotAttempted(stopError) {
+		nodeAgent.failedStop(instanceID).killDeadline = started.Add(gracePeriod) // forgotten once confirmed gone
+	}
+	return stopError
 }
 
 // confirmContainerRemoved looks at the runtime again: only "not found" says the container is gone.
@@ -199,6 +205,9 @@ func (nodeAgent *Agent) removalOutcome(ctx context.Context, instanceID string, s
 		outcome = stopError
 	}
 	nodeAgent.noteStopOutcome(instanceID, outcome)
+	if outcome == nil && nodeAgent.declaresExclusiveVolume(ctx, nodeAgent.lookupServiceNameForInstance(ctx, instanceID)) {
+		nodeAgent.mountPace.allowNow() // what held the volume is gone
+	}
 	return outcome
 }
 

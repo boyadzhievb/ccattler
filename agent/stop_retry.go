@@ -27,13 +27,24 @@ const (
 	failedStopMaximumDelay = 30 * time.Second
 )
 
-// failedStop is one container whose removal was asked for and is not confirmed. Once a signal was sent or tried,
-// its retries kill at once. An agent restart forgets it, so the grace period is given again.
+// failedStop is one container whose removal was asked for and is not confirmed. An agent restart forgets it,
+// so the grace period is given again.
 type failedStop struct {
 	attempts   int       // attempts counts the unconfirmed stops.
 	retryAfter time.Time // retryAfter is when the next attempt may run.
 	failure    error     // failure is the last attempt's error.
-	attempted  bool      // attempted is true once an attempt reached the container, so that a retry kills.
+	// killDeadline is when the grace period of the first attempt that reached the container ends; zero until one did.
+	killDeadline time.Time
+}
+
+// failedStop returns the instance's record, a new one when there is none.
+func (nodeAgent *Agent) failedStop(instanceID string) *failedStop {
+	failed := nodeAgent.failedStops[instanceID]
+	if failed == nil {
+		failed = &failedStop{}
+		nodeAgent.failedStops[instanceID] = failed
+	}
+	return failed
 }
 
 // noteStopOutcome remembers an unconfirmed stop, or forgets the instance once it is confirmed gone.
@@ -42,16 +53,11 @@ func (nodeAgent *Agent) noteStopOutcome(instanceID string, stopError error) {
 		delete(nodeAgent.failedStops, instanceID)
 		return
 	}
-	failed := nodeAgent.failedStops[instanceID]
-	if failed == nil {
-		failed = &failedStop{}
-		nodeAgent.failedStops[instanceID] = failed
-	}
+	failed := nodeAgent.failedStop(instanceID)
 	failed.attempts++
 	delay := backoff.Delay(nodeAgent.stopRetryBaseDelay, failedStopMaximumDelay, failed.attempts)
 	failed.retryAfter = time.Now().Add(delay)
 	failed.failure = stopError
-	failed.attempted = failed.attempted || !runtime.StopNotAttempted(stopError)
 	logging.Default().Warn("stop not confirmed, the container counts as running",
 		"agent", nodeAgent.nodeID, "instance", instanceID, "attempt", strconv.Itoa(failed.attempts),
 		"next_attempt_in", delay.String(), "error", stopError.Error())

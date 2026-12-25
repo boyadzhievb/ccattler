@@ -2335,8 +2335,9 @@ runtime confirms A gone → B claims → B starts. Same ID: stop, confirm, start
 
 Stop of a container with an exclusive volume (D3, D5):
   image's stop signal (SIGTERM if none or not a signal 1 to 64) → termination_grace_period (30 s if unset) → SIGKILL
-  a graceful attempt that fails for any cause → SIGKILL in the same attempt; a retry after an attempt kills at once, one
-  after a failure before any signal (a lookup that fails or is not answered) starts over with signal and grace period
+  a graceful attempt that fails for any cause → SIGKILL in the same attempt. The first attempt that reached the container
+  sets a deadline (its start + grace period); a retry gets the time left, none once it has passed. A lookup that fails or
+  is not answered is no attempt: it neither sets nor moves the deadline, and without one the whole period is given
   a negative or unreadable stored period counts as unset, one above 24 h is cut to 24 h (warned once); the compiler
   refuses all three; runtimes bound a period to 0..24 h, nerdctl rounds up to whole seconds
   success only when the runtime confirms container and process gone; anything else is a failed

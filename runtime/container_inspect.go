@@ -10,9 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/containerd/containerd/v2/pkg/identifiers"
 )
@@ -177,21 +179,101 @@ func forEachBounded(count int, work func(index int)) {
 	running.Wait()
 }
 
-// inspectAll inspects the listed containers. A failed one that is no longer listed is dropped; the others
-// that failed keep their error.
+// batchInspectAllowance is the time each further container adds to the limit of one inspection of many.
+const batchInspectAllowance = 100 * time.Millisecond
+
+// inspectBatch inspects the containers of one namespace with one call and fills those it answers about, matched
+// by exact ID. It returns those without an answer, and whether the call ran out of time.
+func (containerRuntime *ContainerRuntime) inspectBatch(ctx context.Context, namespace string,
+	listed []listedNerdctlContainer, indexes []int, inspected []nativeContainer) ([]int, bool) {
+	limit := nerdctlCommandTimeout + time.Duration(len(indexes))*batchInspectAllowance
+	batchContext, cancelBatch := context.WithTimeout(ctx, limit)
+	defer cancelBatch()
+	args := []string{"container", "inspect", "--mode", "native"}
+	for _, index := range indexes {
+		args = append(args, listed[index].id)
+	}
+	output, inspectError := containerRuntime.runNerdctl(batchContext, inNamespace(namespace, args...)...)
+	var found []nativeContainer
+	if inspectError != nil || json.Unmarshal([]byte(output), &found) != nil {
+		return indexes, errors.Is(batchContext.Err(), context.DeadlineExceeded)
+	}
+	byID := make(map[string]nativeContainer, len(found))
+	for _, container := range found {
+		byID[container.ID] = container
+	}
+	var unanswered []int
+	for _, index := range indexes {
+		if container, answered := byID[listed[index].id]; answered {
+			inspected[index] = container
+		} else {
+			unanswered = append(unanswered, index)
+		}
+	}
+	return unanswered, false
+}
+
+// inspectNamespace inspects the containers of one namespace together. After a failed or incomplete answer it
+// lists the namespace again, marks those that are gone and asks once more; it returns those still unanswered.
+func (containerRuntime *ContainerRuntime) inspectNamespace(ctx context.Context, listed []listedNerdctlContainer,
+	indexes []int, inspected []nativeContainer, gone []bool) []int {
+	namespace := listed[indexes[0]].namespace
+	unanswered, timedOut := containerRuntime.inspectBatch(ctx, namespace, listed, indexes, inspected)
+	if len(unanswered) == 0 || timedOut {
+		return unanswered
+	}
+	present, listError := containerRuntime.listContainers(ctx, namespace, "")
+	if listError != nil {
+		return unanswered // nothing is dropped on a failed list
+	}
+	stillListed := make(map[string]bool, len(present))
+	for _, container := range present {
+		stillListed[container.id] = true
+	}
+	var remaining []int
+	for _, index := range unanswered {
+		if stillListed[listed[index].id] {
+			remaining = append(remaining, index)
+		} else {
+			gone[index] = true
+		}
+	}
+	if len(remaining) == 0 {
+		return nil
+	}
+	unanswered, _ = containerRuntime.inspectBatch(ctx, namespace, listed, remaining, inspected)
+	return unanswered
+}
+
+// inspectAll inspects the listed containers, one call per namespace, then one by one those it got no answer
+// about. A failed one that is no longer listed is dropped; the others that failed keep their error.
 func (containerRuntime *ContainerRuntime) inspectAll(ctx context.Context, listed []listedNerdctlContainer) (
 	[]listedNerdctlContainer, []nativeContainer, []error) {
 	inspected := make([]nativeContainer, len(listed))
 	failures := make([]error, len(listed))
-	forEachBounded(len(listed), func(index int) {
+	gone := make([]bool, len(listed))
+	byNamespace := make(map[string][]int)
+	for index, container := range listed {
+		byNamespace[container.namespace] = append(byNamespace[container.namespace], index)
+	}
+	namespaces := slices.Sorted(maps.Keys(byNamespace))
+	unanswered := make([][]int, len(namespaces))
+	forEachBounded(len(namespaces), func(index int) {
+		unanswered[index] = containerRuntime.inspectNamespace(ctx, listed, byNamespace[namespaces[index]], inspected, gone)
+	})
+	single := slices.Concat(unanswered...)
+	forEachBounded(len(single), func(position int) {
+		index := single[position]
 		inspected[index], failures[index] = containerRuntime.inspectNative(ctx, listed[index].namespace, listed[index].id)
+		if failures[index] != nil {
+			exists, listError := containerRuntime.containerExists(ctx, listed[index].namespace, listed[index].id)
+			gone[index] = listError == nil && !exists // removed since the list
+		}
 	})
 	kept := 0
 	for index := range listed {
-		if failures[index] != nil {
-			if exists, listError := containerRuntime.containerExists(ctx, listed[index].namespace, listed[index].id); listError == nil && !exists {
-				continue // removed since the list
-			}
+		if gone[index] {
+			continue
 		}
 		listed[kept], inspected[kept], failures[kept] = listed[index], inspected[index], failures[index]
 		kept++

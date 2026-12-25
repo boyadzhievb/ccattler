@@ -7,6 +7,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -108,8 +109,10 @@ func (nodeAgent *Agent) reconcileVolumeConflicts(ctx context.Context) {
 	for _, volumeName := range slices.Sorted(maps.Keys(paths)) {
 		reports, mountError := nodeAgent.readVolumeMounts(ctx, paths[volumeName])
 		if mountError != nil {
-			logging.Default().Warn("cannot read the mounts, the conflict is left as it is",
-				"agent", nodeAgent.nodeID, "volume", volumeName, "error", mountError.Error())
+			if !errors.Is(mountError, errMountScanNotDue) {
+				logging.Default().Warn("cannot read the mounts, the conflict is left as it is",
+					"agent", nodeAgent.nodeID, "volume", volumeName, "error", mountError.Error())
+			}
 			nodeAgent.volumeOverlapChecked = false
 			continue
 		}
@@ -125,6 +128,9 @@ func (nodeAgent *Agent) reconcileVolumeConflicts(ctx context.Context) {
 // Fewer settles the check for this process; unreadable mounts leave it open.
 func (nodeAgent *Agent) hasTwoContainersWithMounts(ctx context.Context) bool {
 	reports, readError := nodeAgent.readContainerMounts(ctx)
+	if errors.Is(readError, errMountScanNotDue) {
+		return false
+	}
 	if readError != nil {
 		logging.Default().Warn("cannot read the mounts, looking for an overlap again next cycle", "agent", nodeAgent.nodeID, "error", readError.Error())
 		return false
