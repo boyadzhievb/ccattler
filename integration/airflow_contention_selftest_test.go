@@ -39,3 +39,13 @@ func TestE2EAirflowDagLoadJudgementReadsTheEvidence(testContext *testing.T) {
 	testContext.Parallel()
 	runShellSelfTest(testContext, airflowDagLoadSelfTestPath)
 }
+
+// exclusiveVolumeSelfTestPath is the self-test of the exclusive-volume checks' judgements, relative to the project root.
+const exclusiveVolumeSelfTestPath = "test/e2e/exclusive_volume_checks_selftest.sh"
+
+// TestE2EExclusiveVolumeJudgementReadsTheEvidence runs the self-test of the M358 checks: an overlap on one or two
+// machines, incomplete records, a missing control overlap and an unclean database shutdown each fail.
+func TestE2EExclusiveVolumeJudgementReadsTheEvidence(testContext *testing.T) {
+	testContext.Parallel()
+	runShellSelfTest(testContext, exclusiveVolumeSelfTestPath, "python3")
+}

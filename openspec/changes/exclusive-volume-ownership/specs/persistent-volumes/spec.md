@@ -20,9 +20,9 @@ replacement path. A volume whose storage supports concurrent access (shared) is 
 - Test: `TestExclusiveVolumeAcrossNodeLoss/containers_kept`, `/containers_stopped`
 
 #### Scenario: Measured on a real container runtime
-- **GIVEN** a random-ID Redis with an exclusive local volume on a real cluster
-- **WHEN** `cca restart` replaces it with `redis-0`
-- **THEN** the runtime's end time of the old container is before the start time of the new one, and a marker file is still there
+- **GIVEN** a real cluster whose container runtime is watched on every node, and a database with an exclusive local volume
+- **WHEN** it is replaced by a restart, a rollout, a rollback and after a kill, beside the testbed's other checks
+- **THEN** by the runtime's own times no exclusive volume ever had two running containers
 - Test: `deploy-run:exclusive-volume-no-overlap`
 
 #### Scenario: Shared storage

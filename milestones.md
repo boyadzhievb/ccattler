@@ -2873,7 +2873,7 @@ longer). Evidence: `~/ccattler-handoff/deploy-migration/`. To be proposed as an 
 
 ### M358 — Two Containers Can Use One Exclusive Volume
 
-**Tier:** 0S · **Status:** implementation complete 2026-12-25 with five accepted limits ([report](openspec/changes/exclusive-volume-ownership/implementation-report.md)); open until the full Deploy Testbed run, whose two M358 checks (task 1.5) are not written yet · **Change:** [exclusive-volume-ownership](openspec/changes/exclusive-volume-ownership/)
+**Tier:** 0S · **Status:** implementation complete 2026-12-25 with five accepted limits ([report](openspec/changes/exclusive-volume-ownership/implementation-report.md)); open until the full Deploy Testbed run; its two M358 checks (task 1.5) are written and shown on cca-iso to pass with the final program and to fail with the one from before M358 · **Change:** [exclusive-volume-ownership](openspec/changes/exclusive-volume-ownership/)
 
 #### Phase 358 — Two Containers Can Use One Exclusive Volume (M358, product bug)
 

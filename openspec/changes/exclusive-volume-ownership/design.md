@@ -198,6 +198,9 @@ R5-1 is verified against containerd 2.3 or newer, in a temporary installation be
 qualification: the grace period holds while a graceful stop is in progress. When the stop command itself fails, forced termination is permitted and the period is not started again:
 an intentional limitation, not a guarantee of 30 s under every runtime failure.
 
+2026-12-25: **the two testbed checks of task 1.5** (user): the overlap check observes the runtime, not CCattler's records, during rollout, rollback and replacement; the shutdown check uses a
+signal of the database itself; both fail the run and run the final implementation. The scenario "Measured on a real container runtime" is worded accordingly: a fresh testbed has no random-ID Redis to migrate.
+
 ## Failure cases
 
 | Case | What the system does |

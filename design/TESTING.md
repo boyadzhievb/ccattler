@@ -229,6 +229,22 @@ back; then the marker is removed. The decision logic has an offline self-test, `
 The record assertion runs before and after the restart; on a build without M326 it fails on `redisdata` (the record
 says `available` or names a replaced instance), which is the bug the check now sees.
 
+**Exclusive volumes and clean database shutdown (M358, Steps 3.7 and 5.20, `exclusive_volume_checks.sh`)** run under the same
+condition, so in every full run, and no form option skips them. Before anything is watched, every running agent and the server must
+be the program this run built (sha256 of the process's own file).
+- `deploy-run:exclusive-volume-no-overlap`: `exclusive_volume_watch.py` records from containerd's events and task lists, in every
+  namespace of every node, which containers ran with which host paths mounted, from before the first workload to the end. No two
+  may have run at the same time on one exclusive volume, on one node or on two. CCattler's own records are only used for the list
+  of exclusive volumes and their paths. Missing evidence fails too: a broken event stream, a pause, an unreadable container.
+- `deploy-run:database-clean-shutdown`: what PostgreSQL itself says at its next start, "database system was shut down at" or "was
+  interrupted" / "not properly shut down". A container restart alone says nothing about it.
+- The steps: a throwaway PostgreSQL (`workloads/exclusive-volume-check.cca`, not stateful, so replacements get new IDs) is restarted,
+  rolled out, given an image that is never ready until it is rolled back, and killed; then Airflow's `metadata-db` is restarted with
+  its clients connected. The node-failure group and the Redis restart happen under the watch as well.
+- Both prove in the same run that they can fail: two containers are started on one directory on purpose, and the kill must be seen
+  as unclean. On cca-iso the program from before M358 fails both. Self-test: `exclusive_volume_checks_selftest.sh`, in CI through
+  `TestE2EExclusiveVolumeJudgementReadsTheEvidence`.
+
 **Airflow startup contention check (M336, `test/e2e/airflow_startup_contention.sh`, by hand, never in CI).** Run it
 after any change to the Airflow workload's CPU, workers or timeouts. It restarts the webserver three times under a
 bounded CPU load on the new instance's node (idle at most 25%); a start passes when the Gunicorn workers boot within

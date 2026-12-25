@@ -749,6 +749,19 @@ for workload_name in "${WORKLOAD_NAMES[@]}"; do
 done
 log "Workloads need ${#UNIQUE_IMAGES[@]} images — cca agent will pull from local registry on demand"
 
+# ---- Step 3.7: Watch exclusive volumes from here to the end (M358) ----
+AIRFLOW_DEPLOYED=false
+for workload_name in "${WORKLOAD_NAMES[@]}"; do
+    [[ "$workload_name" == "airflow" ]] && AIRFLOW_DEPLOYED=true
+done
+if [[ "$AIRFLOW_DEPLOYED" == "true" ]]; then
+    # shellcheck source=test/e2e/exclusive_volume_checks.sh
+    source "$SCRIPT_DIR/exclusive_volume_checks.sh"
+    exclusive_watch_select_nodes
+    exclusive_check_same_program "$ANSIBLE_DIR/cca-linux-amd64"
+    exclusive_watch_start
+fi
+
 # ---- Step 4: Deploy selected workloads ----
 
 CUMULATIVE_EXPECTED_CONTAINERS=0
@@ -1823,14 +1836,17 @@ if [[ "$WORDPRESS_DEPLOYED" == "true" ]]; then
 fi
 
 # ---- Step 5.19: Volume survives recreation (M316 8.3.2) ----
-AIRFLOW_DEPLOYED=false
-for workload_name in "${WORKLOAD_NAMES[@]}"; do
-    [[ "$workload_name" == "airflow" ]] && AIRFLOW_DEPLOYED=true
-done
 if [[ "$AIRFLOW_DEPLOYED" == "true" ]]; then
     # shellcheck source=test/e2e/volume_recreation_checks.sh
     source "$SCRIPT_DIR/volume_recreation_checks.sh"
     run_volume_recreation_check
+
+    # ---- Step 5.20: Exclusive volumes and clean database shutdown (M358) ----
+    # Last, because the judgement covers every container run since Step 3.7.
+    run_exclusive_volume_steps
+    EXCLUSIVE_WATCH_RESULTS=$(mktemp -d)
+    exclusive_watch_judge "$EXCLUSIVE_WATCH_RESULTS"
+    exclusive_check_remove
 fi
 
 # ---- Step 6: Final status ----

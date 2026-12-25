@@ -18,8 +18,9 @@ machine's containerd are not covered.
 | Review | several rounds; the last, limited to the grace period and the nerdctl scan: APPROVE, no finding, invariant holds |
 | cca-iso, containerd 2.2.2, last build | foreign containers in `default`, a symlinked path, a frozen supervisor, restart of `pgs-0`: no overlap, endpoints kept, clean PostgreSQL shutdown |
 | cca-iso-worker-2, nerdctl 2.4.5 | foreign containers in two namespaces, one failed query at 8 positions, real PostgreSQL with failed look-ups, 200 more containers |
+| cca-iso, last build, the new testbed checks | restart, rollout, rollback, kill, restart of Airflow's database with clients: 0 overlaps, every planned shutdown clean |
 | containerd 2.4.2, temporary | frozen supervisor (empty status): containers kept, also after an agent restart |
-| cca-iso, earlier builds of this change | rollout and rollback, a machine cut off and back, orderly agent stop, upgrade with an existing overlap: 0 overlaps. Not repeated with the last build |
+| cca-iso, earlier builds of this change | a machine cut off and back, orderly agent stop, upgrade with an existing overlap: 0 overlaps. Not repeated with the last build |
 
 Old version for comparison: two PostgreSQL servers on one data directory for 36.2 s in a rollout.
 
@@ -49,5 +50,5 @@ restart during a database's shutdown can therefore shorten its time.
 ## Outstanding
 
 - **Deploy Testbed run** (tasks 5.4), full run, together with M356's naming part, started by the user. An unchanged Redis name in it is no evidence for M358.
-- **Its two M358 checks are not written yet** (task 1.5): `deploy-run:exclusive-volume-no-overlap` and `deploy-run:database-clean-shutdown`. Without them the
-  run would exercise the change but could not show an overlap or an unclean shutdown. They have to be there before the run starts.
+- Its two M358 checks exist since 2026-12-25 (task 1.5). On cca-iso they pass with the final program and fail with the one from before M358. Inside
+  `cluster_test.sh` they have not run yet.

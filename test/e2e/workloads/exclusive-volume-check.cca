@@ -1,0 +1,31 @@
+# Throwaway database of the exclusive-volume checks (M358, exclusive_volume_checks.sh). Not stateful on purpose: a
+# replacement gets a new ID and a rollout starts the new instance before it stops the old one, so only the volume keeps
+# the two apart. The checks replace the image to roll out and to provoke a rollback: an image that is never ready makes no
+# progress, and the short deadline then rolls it back.
+volume exclusive-check-data {
+    size 1Gi
+    persistent true
+    type local
+}
+
+service exclusive-check {
+    image "{{ .checkImage }}"
+    instances 1
+    expose 5432
+    readiness {
+        tcp
+        every 3s
+    }
+    update {
+        progress_deadline 1m
+    }
+    resources {
+        cpu 50m
+        memory 128Mi
+    }
+    config {
+        env POSTGRES_PASSWORD throwaway
+        env PGDATA "/data/pg"
+    }
+    volume exclusive-check-data /data
+}

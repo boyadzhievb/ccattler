@@ -82,9 +82,18 @@ to 4, the main session groups 0 and 5.
   and `TestAgentRefusedHandOverUndoesOnlyItsOwnAttach/not_held_before` now assert that the claim and the provider attach stay while
   the target's container has the volume mounted, then their original release and detach once it is gone. Reason: M326 released or
   detached under a running container, so another machine could claim a network volume.
-- [ ] 1.5 `deploy-run:exclusive-volume-no-overlap` and `deploy-run:database-clean-shutdown` in the volume checks of `test/e2e/`, reading end and start
+- [x] 1.5 `deploy-run:exclusive-volume-no-overlap` and `deploy-run:database-clean-shutdown` in the volume checks of `test/e2e/`, reading end and start
   times from containerd. Verify: on cca-iso with the old program the first fails.
-  Not written (found when the report was made, 2026-12-25). Needed before the run of 5.4, which cannot show an overlap without them.
+  Result (2026-12-25, main session): `exclusive_volume_checks.sh`, `exclusive_volume_watch.py`, Steps 3.7 and 5.20 of `cluster_test.sh`. The same functions run on cca-iso:
+
+  | Program | Overlap check | Shutdown check |
+  |---|---|---|
+  | final M358 code (585e3596, sha256 83b215b1) | passes: 6 runs on the test volume, none together | passes: clean after restart, rollout, rollback, and for `metadata-db` with its clients |
+  | before M358 (sha256 70f66ef3) | **fails**: 5 overlaps, 0.9 s to 60 s | **fails**: unclean after every planned replacement |
+
+  Two earlier attempts with the final program failed because of wrong assumptions in the check, not in the program: a failing `health` block never restarts a
+  container, and a liveness probe that fails after `min_healthy_time` does not stop a rollout from completing. Both are documented rollout rules; the check now uses a
+  readiness probe with `progress_deadline`. Not run yet as part of `cluster_test.sh`: that is the Deploy Testbed run (5.4).
 
 ## 2. Runtime
 
