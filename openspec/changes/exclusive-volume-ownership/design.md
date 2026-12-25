@@ -172,6 +172,8 @@ How (main session, same day):
 - The mount report lists the namespaces of the containerd first, then the containers of each. Own containers are established only as before, in the runtime's own namespace; all others are foreign, written `container/NAMESPACE/NAME`.
 - A failed list of namespaces or of one namespace's containers fails the report, so every exclusive volume waits; one unreadable container is reported as such, with the same effect. Work without exclusive volumes does not ask.
 - Only reading crosses namespaces. List, Status, Stop and recovery stay in the own namespace: the agent never acts on a container of another one.
+- *Same directory, other path* (found by the main session, seen on cca-iso: a container that mounted the volume through a symlink was no user, two ran). Two paths overlap when their text does, or when one directory is the
+  other or lies in it by device and inode: that covers a symlink and a second bind mount on the host. A directory that does not answer in time counts as unreadable, so the volume stays closed; one that no longer exists is compared by text.
 - A mount of a parent directory counts as before (D1), so a container of any namespace that mounts `/` or `/var/lib`, also read-only, keeps an exclusive volume below it closed; the reason names it.
 
 ## Failure cases
