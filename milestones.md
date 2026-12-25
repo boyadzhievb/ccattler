@@ -257,6 +257,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M359 — A Setup Step Holds Up All Work on Its Machine | 359 | Product bug (found 2026-12-25): while a setup (`init`) step of one instance ran, the agent of that machine started, stopped and observed no other instance, in one case for 5 minutes. Other instances are now handled while a setup step runs. | 0S | open, no OpenSpec change yet, priority not set |
 | M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID | 360 | Product bug (found 2026-12-25): an agent that took over containers of a killed agent did not remove their network namespaces when it stopped them; the next start under the same ID failed with `create netns file: operation not permitted`, and the instance was replaced. The namespace and its address are now released for containers of an earlier agent too. | 0S | open, no OpenSpec change yet, priority not set |
 | M361 — A Service That Cannot Start Is Replaced About Once a Second | 361 | Product bug (found 2026-12-25): when a service's instance could not be started, it was replaced again and again without the growing wait and the circuit breaker that should slow this down, up to twice a second. The wait and the breaker now hold until an instance of the service runs. | 0S | open, no OpenSpec change yet, priority not set |
+| M362 — With containerd, Two CCattler Processes on One Machine Remove Each Other's Containers | 362 | Product bug (found 2026-12-25): with the containerd runtime, an agent treated every container with CCattler's instance label as its own and removed those it did not know, for example the ones of `cca run-container --runtime containerd` on the same machine. An agent now acts only on containers proven to be its own. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -2964,6 +2965,23 @@ Filed on 2026-12-25 by the user's decision, found by a reviewer of M358. Not cau
 - [ ] Decide what counts as recovered (an instance that runs, or runs for some time), also for a service with several instances of which one runs.
 
 Related: M360 (its failed starts lead here), M358 (found there).
+
+### M362 — With containerd, Two CCattler Processes on One Machine Remove Each Other's Containers
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 362 — With containerd, Two CCattler Processes on One Machine Remove Each Other's Containers (M362, product bug)
+
+Filed on 2026-12-25 by the user's decision, found by the security review of M358. Older than M358, which gives only the nerdctl runtime an owner check.
+- **Seen (2026-12-25, cca-iso-ctrl, agent of 05ac7e7a's code):** a container made by hand in containerd's namespace `ccattler` with the label `ccattler.instance.id=other-agents-1` was running, and gone within 1.1 s.
+  A second one without the label ran on until it was removed by hand. The agent's log had no line about the removal.
+- **From the code:** `ContainerdRuntime.List` returns every container of the namespace that has the instance label, and the agent stops each one its store does not want. `cca run-container --runtime containerd`
+  uses the same namespace, so it and an agent would each remove the other's containers. This pair itself was not run.
+- [ ] A regression test first: two agents with different stores on one containerd; neither touches the other's containers.
+- [ ] Decide the owner evidence (M358's owner ID and lock are there for nerdctl) and how an upgraded agent keeps its containers, which have no owner label and hold running workloads.
+- [ ] The removal of a container that is not wanted is logged.
+
+Related: M358 (owner check for nerdctl; a foreign container on an exclusive volume makes an instance wait on both runtimes), M360 (containers of an earlier agent).
 
 ## Unscheduled work
 
