@@ -34,6 +34,40 @@ such leftovers. (M360.)
 - **THEN** it is restarted as before, and nothing of another instance is released
 - Test: `TestContainerRestartsUnderSameIDAfterAgentCrash/same_agent`
 
+### Requirement: An instance keeps its address on its node
+As long as an instance is placed on a node, it SHALL have the same IP address in every container that runs under its ID there: after a container restart, an agent restart or stop, a crash and a reboot. The address SHALL stay reserved while no container runs, and SHALL NOT be given to another
+instance. It is released when the instance is no longer placed there. A new instance gets a new address. When the address cannot be reclaimed safely, the instance SHALL wait as `pending` with the reason; it SHALL NOT get another address. (M360.)
+
+#### Scenario: Same address after every restart
+- **GIVEN** running instances, and in turn: a process exit, a removed container, a killed agent, a planned agent stop, a power loss
+- **WHEN** the instance runs again on this node
+- **THEN** it has the same ID and the same address, also when other instances started in between
+- Test: `TestInstanceKeepsAddress`, Check: `deploy-run:same-id-after-agent-crash`
+
+#### Scenario: The address is released with the instance
+- **GIVEN** an instance that is no longer placed on the node, and one that is placed and waits without a container
+- **WHEN** the agent reconciles
+- **THEN** the first one's address is free again and the second one's stays reserved; with an incomplete reading of the placements nothing is released
+- Test: `TestAddressIsReleasedWithTheInstance`
+
+#### Scenario: The address is taken
+- **GIVEN** an instance whose recorded address is reserved by another ID
+- **WHEN** it starts
+- **THEN** it waits, the reason names address and holder, and it runs with its address once that is free
+- Test: `TestStartWaitsForItsAddress`
+
+#### Scenario: Reservation lost or destroyed
+- **GIVEN** a recorded address whose reservation file is missing, or empty after a power loss
+- **WHEN** a new instance starts first, then the recorded one
+- **THEN** the new one gets another address and the recorded one its own
+- Test: `TestInstanceKeepsAddress/reservation_missing`, `TestInstanceKeepsAddress/reservation_destroyed`
+
+#### Scenario: A container of an earlier version
+- **GIVEN** a running container without a record, with the library's stored attachment and one reservation
+- **WHEN** it is restarted after the upgrade
+- **THEN** it keeps its address
+- Test: `TestInstanceKeepsAddress/earlier_version`
+
 ### Requirement: Stateful instances keep their name
 A stateful instance SHALL keep its instance ID, and with it its ordinal and DNS name, through every case of "An instance starts again under its own
 ID". (M360.)
@@ -45,13 +79,13 @@ ID". (M360.)
 - Test: `TestStatefulNameSurvivesAgentCrash`, Check: `deploy-run:same-id-after-agent-crash`
 
 ### Requirement: A confirmed removal releases the network
-When the removal of a container is confirmed, the agent SHALL release its namespace, interface, address and NAT rules, whichever agent process started it.
+When the removal of a container is confirmed, the agent SHALL release its namespace, interface and NAT rules, and its address when the instance is no longer placed on the node, whichever agent process started it.
 The release counts as done only when the machine shows that nothing is left, not when a plugin reports success. (M360.)
 
 #### Scenario: Container of an earlier agent process
 - **GIVEN** a container started by an earlier agent process
 - **WHEN** it is removed
-- **THEN** its namespace, reservation, interface and NAT rules are gone
+- **THEN** its namespace, interface and NAT rules are gone, and its reservation when the instance is not placed here
 - Test: `TestStopReleasesNetworkOfEarlierAgent`
 
 #### Scenario: The plugin's answer is wrong
@@ -65,6 +99,18 @@ The release counts as done only when the machine shows that nothing is left, not
 - **WHEN** its network is released
 - **THEN** exactly the rules and the chain of this ID are removed, all others are unchanged, and the ID starts again
 - Test: `TestReleaseRemovesSurvivingNATRules`
+
+#### Scenario: Either firewall tool
+- **GIVEN** a node with only `nftables`, one with only `iptables`, and one with both, each with rules of other containers and networks
+- **WHEN** a network is released
+- **THEN** exactly this ID's rules are gone in every tool that is installed, and all others are unchanged
+- Test: `TestReleaseWithEitherFirewallTool`, `TestNetworkPluginContract/real`; on cca-iso by hand (recorded in tasks.md)
+
+#### Scenario: A firewall that cannot be read
+- **GIVEN** an installed tool that fails or answers something unreadable, or no tool at all
+- **WHEN** a network is released
+- **THEN** it counts as not released, nothing else is removed, and it is tried again
+- Test: `TestReleaseWithEitherFirewallTool/unreadable`
 
 #### Scenario: The delete stops halfway
 - **GIVEN** a leftover of an earlier version whose release fails after the plugin removed the stored attachment
@@ -110,6 +156,18 @@ network namespace, and when no process lives in it. A container that exists, run
 - **WHEN** the agent looks for leftovers
 - **THEN** nothing of the three is released, and the running one keeps its address and its connections
 - Test: `TestSweepKeepsNetworkOfExistingContainers`
+
+#### Scenario: Another instance's container has a similar name
+- **GIVEN** service `web` with `web-0`, whose container is named `web-web-0`, and service `web-web` with `web-web-0` on one node
+- **WHEN** the instance `web-web-0` is restarted
+- **THEN** it runs again, and nothing of `web-0` is touched
+- Test: `TestSimilarContainerNameClaimsNothing`
+
+#### Scenario: The agent itself is in no container's namespace
+- **GIVEN** a namespace creation that begins on the agent's main thread
+- **WHEN** it has finished
+- **THEN** the main thread is in the machine's own namespace, and the network can be released
+- Test: `TestNamespaceIsNeverCreatedOnMainThread` (as root), and repeated agent starts on cca-iso (recorded in tasks.md)
 
 #### Scenario: Only a process is left
 - **GIVEN** a network namespace with a record and without a container, in which a process still lives
@@ -181,14 +239,26 @@ One resource that cannot be released SHALL NOT hold up the others or the reconci
 - **THEN** the fact is deleted
 - Test: `TestSweepIsBounded/recovers`
 
+#### Scenario: The cause of a report is gone
+- **GIVEN** a namespace and NAT rules reported without proof of ownership, both later removed by an administrator, and the instance of that name then started
+- **WHEN** the agent reconciles
+- **THEN** neither is reported any more, without an agent restart, and no resource of a running container is ever reported
+- Test: `TestReportFollowsTheMachine`
+
+#### Scenario: A namespace creation hangs
+- **GIVEN** a namespace creation that does not return, and another instance to start
+- **WHEN** the agent reconciles
+- **THEN** the other instance starts, and a second start of the first ID waits until the first operation has ended
+- Test: `TestHangingNamespaceHoldsOnlyItsInstance`
+
 ### Requirement: Failures do not use up the machine's network
-After any number of failed starts, container crashes and agent crashes, the machine SHALL hold namespaces, interfaces and addresses only for its existing containers,
+After any number of failed starts, container crashes and agent crashes, the machine SHALL hold namespaces and interfaces only for its existing containers, and addresses only for the instances placed on it,
 once the agent has released the leftovers. (M360.)
 
 #### Scenario: Start fails at every step
 - **GIVEN** starts that fail at the namespace, the container, the network setup, the task creation and the task start, 50 times each
 - **WHEN** the last one has failed
-- **THEN** no namespace, reservation or record is left
+- **THEN** no namespace is left, and no reservation or record once the instance is not placed here any more
 - Test: `TestFailedStartsLeaveNoNetwork`
 
 #### Scenario: The agent dies at every step
@@ -200,5 +270,5 @@ once the agent has released the leftovers. (M360.)
 #### Scenario: Repeated kills on a real machine
 - **GIVEN** a machine with running instances
 - **WHEN** the agent is killed 20 times, with one container's process killed after each
-- **THEN** every instance keeps its ID, and namespaces, interfaces, addresses and NAT rules equal the number of containers
+- **THEN** every instance keeps its ID, and its address, and namespaces, interfaces, addresses and NAT rules equal the number of containers
 - Test: on cca-iso by hand (recorded in tasks.md); Check: `deploy-run:same-id-after-agent-crash` (one kill)

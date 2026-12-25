@@ -74,7 +74,7 @@ attachment not on a list of live ones. That infers "stale" from "not listed", wh
 - A replacement that keeps its ordinal after a real loss or a real failed start, and scale-down of an instance without one: M356. The
   instance that lost its name on cca-iso also shows M356's bug 2: scaled to 0, it runs on, "scaling down" logged every 30 s.
 - The missing back-off when starts keep failing: M361. Two CCattler processes that remove each other's containers: M362.
-- Keeping the same IP address across a restart. It can change today, and still can.
+- Keeping the same IP address on **another** node. On the same node it is kept (user, 2026-12-26; design D12).
 - Names already lost on a running cluster are not given back.
 - A command by which an administrator confirms that an unproven resource may go (user, 2026-12-25: later, separately).
 

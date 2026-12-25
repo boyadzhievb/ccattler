@@ -90,4 +90,9 @@ Milestone M360. Requirements: `specs/`. Decisions: design.md D1 to D11. Implemen
   - R3 Medium (security review): `web-0`'s container is named `web-web-0`, the instance ID of service `web-web`: that instance cannot start beside it.
   - R4 Medium (patterns review): entries of `network_leftovers` kept without proof are not removed when the cause is gone, until the agent restarts.
   Rejected: Codex's finding that a failed container delete makes the start wait forever; the next cycle lists the container and removes it.
+- [ ] 4.4a Rework after round 1 (design D10, D12 to D15). Tests first, each recorded failing on 1ab2a0cf. Verify: the tests the spec names.
+- [ ] 4.4b Installation documents: which firewall tools a node needs. Verify: `TestDocCrossCheck`.
+- [ ] 4.4c Main-session check of the rework; findings recorded here.
+- [ ] 4.4d cca-iso on the final build: agent crash, power loss, upgrade with real leftovers, a node without `iptables`, repeated agent starts, same ID **and same IP**, reports that disappear. IDs, counts and times recorded here.
+- [ ] 4.4e Review round 2 (last), limited to R1 to R4, D12 and their interaction with ownership and cleanup. Then stop and report.
 - [ ] 4.5 The closing full Deploy Testbed run, started by the user. Verify: run ID and `full run` in its summary.

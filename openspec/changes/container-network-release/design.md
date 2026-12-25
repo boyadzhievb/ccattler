@@ -82,9 +82,37 @@ The bridge plugin removes the rules only when it finds the interface in the name
 address's rule still pointing to it. The agent then removes exactly the plugin's own entries for `X`: the `POSTROUTING` rules whose comment names network and `X` **and** that jump to the chain computed from both, then that chain. Same command and
 names as the plugin's `TeardownIPMasq`; never a flush of a table, a shared chain or a pattern. Only for an `X` with a record. Rules that cannot be read count as not released.
 
+**Both tools (user, 2026-12-26; review finding R2).** The plugin writes `iptables` rules, or, on a machine without `iptables`, rules in the nftables table `inet cni_plugins_masquerade`, chain `masq_checks`, one per address, with the comment
+`hash(network)-hash(eth0:X), net: ..., if: ..., id: X`. Every inspection reads **both** and every release cleans both, as the plugin's own teardown does. In nftables exactly the rules of that chain whose whole comment equals the computed one are deleted, by handle; the table, the
+chains and all other rules stay. A program that is not installed (`exec.ErrNotFound`, nothing else) or a table that a successful listing of the tables does not show means "no rules there". Any other error, output that cannot be parsed, or both programs missing means unknown: nothing counts as released.
+
 ### D11. Bounded and visible
 Each plugin, `iptables` and containerd call has a limit; a cycle spends at most a fixed time on the sweep; an ID whose release failed waits longer each time (to 5 minutes) and does not take the place of the others. What could not be released, and what is preserved for lack of
 proof, is in the fact `observed/node/{node}/network_leftovers`: counts and up to 10 entries with their reason. `cca describe node` shows it. It is written only when it changes and deleted when nothing is left.
+
+### D12. An instance keeps its address on its node (user, 2026-12-26)
+As long as an instance is placed on this node, its address belongs to it: across agent restart, container restart, `cca restart` under the same ID, planned agent stop, crash and reboot.
+- **Record:** D1's record gets `address`. After the network setup succeeded and before the task starts, the address is written to the record and the reservation file and its directory are synced: a power loss can then lose neither.
+- **Release has two extents.** *Network release* (container removed or replaced): namespace, interface, NAT rules, attachment; record and reservation stay. *Full release* (instance no longer placed here): the reservation and then the record too. The runtime's stop always does the
+  first. The agent passes the IDs placed on this node to the sweep, from a complete placement reading only; an ID with a record that is not placed, has no container and passes D3 and D4 gets the full release. Default on doubt: the address stays reserved.
+- **The plugins' delete also drops the reservation.** So under the exclusive lock the reservation is restored right after it, durably, with the content the plugin writes. Before **any** address allocation, reservations missing for recorded addresses are restored first: a recorded address is never given to another instance, also after a crash between two steps.
+- **Reclaim:** a start of `X` with a recorded address removes X's own reservation and asks the allocator for exactly this address (CNI argument `IP`), and checks that the result is that address. Both steps, and every other allocation, run under one exclusive machine-wide lock, so nobody can take the address between them. Allocation has a time limit.
+- **When it cannot be reclaimed:** the reservation names another holder, more than one address claims to be X's and the record names none, or the allocator refuses: the instance waits as `pending` with the address, the holder and the reason. Never another address.
+- **A reservation whose content was destroyed** (empty or unreadable text) at exactly the address X's record names, and that no other record names: the record is the authoritative proof, X reclaims it. Without such a record it is kept and reported as before.
+- **Containers of earlier versions:** no address in a record. Its one reservation, proven by D3, is taken over into the record before anything is released.
+- **The record's address is not in the node's current subnet** (the machine was set up again, or got another subnet): no reservation in this network can hold it and nobody owns it here; the instance gets a new address and a warning names both. *Main-session decision, to be confirmed by the user.*
+- Not covered: another node (no guarantee), a new instance ID (new allocation), and the stateful renaming at `cca restart` of a random ID (M356).
+- *Address from etcd:* the start would depend on a published fact that can be stale; the machine's own record is written before the container runs. *Own allocator:* more code, and the plugin's files would still have to agree.
+
+### D13. The agent's main thread never enters a container's namespace (R1)
+A thread that has unshared is never reused and ends. The main thread cannot end, so the namespace is never created on it: a locked goroutine that finds itself on the main thread hands the work to another one and returns its thread unchanged. The creation has a time limit. An operation that did not end stays noted for its ID: a later start of
+the same ID waits until it has ended, other IDs are not held up, and what it still creates late is not taken for a finished namespace. The process check of D4 stays as strict as it is and makes no exception for the agent.
+
+### D14. Whose container it is (R3)
+A container whose instance is established (M358) is only that instance's: its ID and its namespace path count, its name does not. The name forms count only for containers without an established instance.
+
+### D15. The report is what is true now (R4)
+Entries kept without proof are not remembered as judgements: they leave when a release or start of that ID succeeds or its record exists, and the rest is judged again by a complete reading at a slow fixed interval while there are any, NAT rules in both tools included. A resource of an existing container is never reported. A failed reading changes nothing.
 
 ## Failure cases
 
@@ -123,6 +151,9 @@ New: `observed/node/{node}/network_leftovers`, written and deleted only by that 
    Read as (main session): a running container keeps namespace and address across agent restarts; a new container of the same instance gets the same names, and its IP may differ, as the approved proposal says ("Out of scope").
 2. D3: without an authoritative record nothing is touched and it is reported. Never inferred from names, age, address patterns or similarity to an instance ID. A confirmation by an administrator is a separate, later question.
 3. D8: two complete readings at least 60 s apart, at most 5 removals per cycle.
+5. 2026-12-26, after review round 1: fix R1 to R4 in M360, support `iptables` and `nftables` (D10), and **the IP address belongs to the identity on the same node** (D12): "same instance ID, same network identity and same IP" after agent restart, container restart and
+   machine reboot; "reclaim its existing reservation, rather than allocate a different address"; a genuinely new instance gets a new allocation; "If the original reservation cannot safely be reclaimed, wait and report the reason. Never silently allocate a different IP to work
+   around an unresolved ownership conflict." No guarantee for another node. This replaces the reading in 1. Second and last review limited to these fixes and their interaction with ownership and cleanup.
 4. Safeguards: cleanup serialized against network creation and starts; ownership, container absence and process absence checked again immediately before removal; a failed or incomplete reading means no cleanup; the actual state decides (reservations **and NAT
    rules**), not exit codes; no broad flush; the result is verified, and what remains is a visible failure that is retried safely; one failing resource never blocks unrelated instances. This changed D1 (record before a legacy release), D5, D8, and added D10 and D11.
 5. Regression tests at least for: agent crash, process crash, power loss, repeated container IDs, partial cleanup, surviving NAT rules, unreadable runtime state, start against cleanup.
