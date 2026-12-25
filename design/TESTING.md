@@ -246,6 +246,13 @@ be the program this run built (sha256 of the process's own file).
   as unclean. On cca-iso the program from before M358 fails both. Self-test: `exclusive_volume_checks_selftest.sh`, in CI through
   `TestE2EExclusiveVolumeJudgementReadsTheEvidence`.
 
+**Same ID after an agent crash (M360, Step 5.21, `container_network_checks.sh`)** runs after them under the same condition.
+**Not yet validated there:** no Deploy Testbed run and no cluster run has executed it.
+- `deploy-run:same-id-after-agent-crash`: on a node that runs a stateful and a stateless instance, the agent is killed, then both
+  containers' processes, and the agent is started again. Both must run in new containers under their IDs, and the node's network
+  namespaces and addresses must equal its containers. Self-test: `container_network_checks_selftest.sh`, in CI through
+  `TestE2EContainerNetworkJudgementReadsTheEvidence`.
+
 **Airflow startup contention check (M336, `test/e2e/airflow_startup_contention.sh`, by hand, never in CI).** Run it
 after any change to the Airflow workload's CPU, workers or timeouts. It restarts the webserver three times under a
 bounded CPU load on the new instance's node (idle at most 25%); a start passes when the Gunicorn workers boot within

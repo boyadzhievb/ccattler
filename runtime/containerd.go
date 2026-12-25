@@ -63,34 +63,37 @@ const cniConfVersion = "1.0.0"
 // netnsBaseDirectory is the directory for named network namespaces.
 const netnsBaseDirectory = "/var/run/netns"
 
+// namespaceNamePrefix precedes the instance ID in the name of its network namespace.
+const namespaceNamePrefix = "cca-"
+
 // ErrNotImplemented is returned by stub methods that have not yet been
 // migrated from the nerdctl-based ContainerRuntime.
 var ErrNotImplemented = errors.New("not implemented in containerd runtime")
-
-// containerNetworkState tracks the CNI-assigned network state for a container.
-type containerNetworkState struct {
-	netnsPath string // netnsPath is the path to the named network namespace.
-	ipAddress string // ipAddress is the CNI-assigned IP address.
-}
 
 // ContainerdRuntime runs workloads as OCI containers via the containerd gRPC
 // API, bypassing the nerdctl CLI entirely. It implements the same Runtime
 // interface as ContainerRuntime but communicates with containerd directly.
 type ContainerdRuntime struct {
-	mutex              sync.Mutex                        // mutex guards concurrent access to state maps.
-	client             *containerd.Client                // client is the containerd gRPC client.
-	unreadableWarnings unreadableWarnings                // unreadableWarnings remembers the unreadable containers already logged.
-	trackedContainers  map[string]string                 // trackedContainers maps instance IDs to their containerd container name.
-	instanceHostPorts  map[string]map[int]int            // instanceHostPorts maps workload IDs to containerPort→hostPort mappings.
-	containerCNIStates map[string]*containerNetworkState // containerCNIStates tracks per-container CNI network state.
-	networkName        string                            // networkName is the CNI network for container IP assignment.
-	networkCIDR        string                            // networkCIDR is the subnet CIDR for the container network.
-	dnsAddress         string                            // dnsAddress is the DNS server address for containers.
-	dnsSearchDomain    string                            // dnsSearchDomain is the search domain for containers.
-	cniNetwork         gocni.CNI                         // cniNetwork is the lazily-initialized go-cni instance.
-	containerStore     containerdContainerStore          // containerStore is the client as stop, status and mount reports see it.
-	killWaitTimeout    time.Duration                     // killWaitTimeout bounds the wait for a killed process.
-	callTimeout        time.Duration                     // callTimeout bounds one containerd call.
+	mutex              sync.Mutex               // mutex guards concurrent access to state maps.
+	client             *containerd.Client       // client is the containerd gRPC client.
+	unreadableWarnings unreadableWarnings       // unreadableWarnings remembers the unreadable containers already logged.
+	trackedContainers  map[string]string        // trackedContainers maps instance IDs to their containerd container name.
+	instanceHostPorts  map[string]map[int]int   // instanceHostPorts maps workload IDs to containerPort→hostPort mappings.
+	containerAddresses map[string]string        // containerAddresses maps instance IDs to the address CNI gave them.
+	networkName        string                   // networkName is the CNI network for container IP assignment.
+	networkCIDR        string                   // networkCIDR is the subnet CIDR for the container network.
+	dnsAddress         string                   // dnsAddress is the DNS server address for containers.
+	dnsSearchDomain    string                   // dnsSearchDomain is the search domain for containers.
+	cniNetwork         gocni.CNI                // cniNetwork is the lazily-initialized go-cni instance.
+	containerStore     containerdContainerStore // containerStore is the client as stop, status and mount reports see it.
+	killWaitTimeout    time.Duration            // killWaitTimeout bounds the wait for a killed process.
+	callTimeout        time.Duration            // callTimeout bounds one containerd call.
+	host               networkHost              // host is the machine the containers' network lives on.
+	creator            containerCreator         // creator creates containers; the runtime itself in production.
+	releaseTimeout     time.Duration            // releaseTimeout bounds the release of one container's network.
+	logDirectory       string                   // logDirectory holds the instances' logs and config files.
+	releaseBudget      time.Duration            // releaseBudget is the time failing releases may take per cycle (M360).
+	sweeper            networkSweeper           // sweeper releases leftover networks and retries failures (M360).
 }
 
 // NewContainerdRuntime creates a ContainerdRuntime connected to the containerd
@@ -105,16 +108,22 @@ func NewContainerdRuntime(socketPath string) (*ContainerdRuntime, error) {
 		return nil, fmt.Errorf("connect to containerd at %s: %w", socketPath, connectError)
 	}
 
-	return &ContainerdRuntime{
+	containerdRuntime := &ContainerdRuntime{
+		host:               newMachineNetworkHost(),
+		releaseTimeout:     networkReleaseTimeout,
+		releaseBudget:      networkSweepCycleBudget,
+		logDirectory:       ContainerdLogBaseDir,
 		client:             containerdClient,
 		containerStore:     containerdClient,
 		killWaitTimeout:    containerdKillWaitTimeout,
 		callTimeout:        containerdCallTimeout,
 		trackedContainers:  make(map[string]string),
 		instanceHostPorts:  make(map[string]map[int]int),
-		containerCNIStates: make(map[string]*containerNetworkState),
+		containerAddresses: make(map[string]string),
 		dnsSearchDomain:    defaultDNSSearchDomain,
-	}, nil
+	}
+	containerdRuntime.creator = containerdRuntime
+	return containerdRuntime, nil
 }
 
 // containerdContext returns a context with the CCattler namespace set.
@@ -175,9 +184,7 @@ func (containerdRuntime *ContainerdRuntime) statusOf(instanceID string, state co
 	}
 	containerdRuntime.mutex.Lock()
 	defer containerdRuntime.mutex.Unlock()
-	if cniState, hasCNI := containerdRuntime.containerCNIStates[instanceID]; hasCNI {
-		status.IP = cniState.ipAddress
-	}
+	status.IP = containerdRuntime.containerAddresses[instanceID]
 	return status
 }
 
@@ -378,137 +385,6 @@ func safeUint64ToInt64(value uint64) int64 {
 		return int64(maxInt64)
 	}
 	return int64(value) // #nosec G115 — overflow prevented by the check above.
-}
-
-// --- Runtime interface: Phase D (lifecycle) ---
-
-// Start creates and starts a container from the given spec via the containerd
-// gRPC API. Creates the OCI spec, containerd container, snapshot, log file,
-// and task. Sets up CNI networking with an isolated network namespace when
-// networkCIDR is configured. Idempotent — returns nil if already running.
-func (containerdRuntime *ContainerdRuntime) Start(ctx context.Context, spec Spec) error {
-	if _, mountError := sortedSecretMountBindings(spec.SecretMounts); mountError != nil {
-		return &StartError{ID: spec.ID, Reason: mountError.Error()}
-	}
-	containerdRuntime.mutex.Lock()
-	if containerdRuntime.trackedContainers[spec.ID] != "" {
-		containerdRuntime.mutex.Unlock()
-		running, removeError := containerdRuntime.removeExitedContainer(ctx, spec.ID)
-		if removeError != nil {
-			return previousContainerStartError(spec.ID, removeError)
-		}
-		if running {
-			return nil
-		}
-	} else {
-		containerdRuntime.mutex.Unlock()
-	}
-
-	namespacedCtx := containerdRuntime.containerdContext(ctx)
-
-	image, getImageError := containerdRuntime.client.GetImage(namespacedCtx, spec.Image)
-	if getImageError != nil {
-		return &StartError{ID: spec.ID, Reason: fmt.Sprintf("image not found: %s", spec.Image)}
-	}
-
-	containerName := buildContainerName(spec.ServiceName, spec.ID)
-	logFilePath := instanceRunLogPath(ContainerdLogBaseDir, spec.ID)
-
-	if mkdirError := os.MkdirAll(filepath.Dir(logFilePath), 0750); mkdirError != nil {
-		return &StartError{ID: spec.ID, Reason: fmt.Sprintf("create log dir: %v", mkdirError)}
-	}
-	// The shim appends to the log file: keep the run before as the previous
-	// log and start this run with an empty one (M234).
-	if rotateError := rotateInstanceRunLog(ContainerdLogBaseDir, spec.ID); rotateError != nil {
-		logging.Default().Warn("previous run log not kept", "instance", spec.ID, "error", rotateError.Error())
-	}
-
-	netnsPath := ""
-	if containerdRuntime.networkCIDR != "" {
-		if initError := containerdRuntime.ensureCNIInitialized(); initError != nil {
-			return &StartError{ID: spec.ID, Reason: fmt.Sprintf("CNI init: %v", initError)}
-		}
-		createdNetnsPath, netnsError := createNetworkNamespace(spec.ID) //nolint:staticcheck // stub always errors on non-Linux
-		if netnsError != nil {                                          //nolint:staticcheck // stub always errors on non-Linux
-			return &StartError{ID: spec.ID, Reason: fmt.Sprintf("create netns: %v", netnsError)}
-		}
-		netnsPath = createdNetnsPath
-	}
-
-	// Image config first: the options after it override its args and add to its env.
-	ociSpecOptions := append([]oci.SpecOpts{oci.WithImageConfig(image)}, containerdRuntime.buildOCISpecOptions(spec, netnsPath)...)
-
-	newContainer, createError := containerdRuntime.client.NewContainer(
-		namespacedCtx,
-		containerName,
-		containerd.WithImage(image),
-		containerd.WithNewSnapshot(containerName+"-snap", image),
-		containerd.WithNewSpec(ociSpecOptions...),
-		containerd.WithContainerLabels(map[string]string{
-			containerLabelInstanceID:  spec.ID,
-			containerLabelServiceName: spec.ServiceName,
-			containerLabelLogPath:     logFilePath,
-		}),
-	)
-	if createError != nil {
-		if netnsPath != "" {
-			deleteNetworkNamespace(spec.ID)
-		}
-		return &StartError{ID: spec.ID, Reason: fmt.Sprintf("create container: %v", createError)}
-	}
-
-	assignedIP := ""
-	if netnsPath != "" {
-		cniResult, setupError := containerdRuntime.cniNetwork.Setup(ctx, spec.ID, netnsPath)
-		if setupError != nil {
-			_ = newContainer.Delete(namespacedCtx, containerd.WithSnapshotCleanup)
-			containerdRuntime.teardownCNINetwork(ctx, spec.ID, netnsPath)
-			return &StartError{ID: spec.ID, Reason: fmt.Sprintf("CNI setup: %v", setupError)}
-		}
-		assignedIP = extractIPFromCNIResult(cniResult)
-		if spec.ServiceName != "" && assignedIP != "" && assignedIP != spec.IP {
-			containerHostname := types.ContainerHostname(spec.ServiceName, spec.ID)
-			hostsContent := generateHostsFile(containerHostname, assignedIP)
-			hostsHostPath := filepath.Join(ContainerdLogBaseDir, spec.ID, "config", "hosts")
-			_ = os.WriteFile(hostsHostPath, []byte(hostsContent), 0644) // #nosec G306
-		}
-	}
-
-	task, taskError := newContainer.NewTask(namespacedCtx,
-		cio.LogFile(logFilePath))
-	if taskError != nil {
-		containerdRuntime.teardownCNINetwork(ctx, spec.ID, netnsPath)
-		_ = newContainer.Delete(namespacedCtx, containerd.WithSnapshotCleanup)
-		return newContainerdTaskStartError(spec.ID, containerdTaskPhaseCreate, taskError)
-	}
-
-	if startError := task.Start(namespacedCtx); startError != nil {
-		_, _ = task.Delete(namespacedCtx)
-		containerdRuntime.teardownCNINetwork(ctx, spec.ID, netnsPath)
-		_ = newContainer.Delete(namespacedCtx, containerd.WithSnapshotCleanup)
-		return newContainerdTaskStartError(spec.ID, containerdTaskPhaseStart, startError)
-	}
-
-	containerdRuntime.mutex.Lock()
-	containerdRuntime.trackedContainers[spec.ID] = containerName
-
-	if netnsPath != "" {
-		containerdRuntime.containerCNIStates[spec.ID] = &containerNetworkState{
-			netnsPath: netnsPath,
-			ipAddress: assignedIP,
-		}
-	}
-
-	portMappings := make(map[int]int, len(spec.Ports))
-	for _, containerPort := range spec.Ports {
-		portMappings[containerPort] = containerPort
-	}
-	if len(portMappings) > 0 {
-		containerdRuntime.instanceHostPorts[spec.ID] = portMappings
-	}
-	containerdRuntime.mutex.Unlock()
-
-	return nil
 }
 
 // removeExitedContainer removes a tracked container that does not run, with its snapshot, so NewContainer
@@ -796,13 +672,9 @@ func extractIPFromCNIResult(result *gocni.Result) string {
 	return ""
 }
 
-// teardownCNINetwork calls CNI Remove and deletes the network namespace.
-func (containerdRuntime *ContainerdRuntime) teardownCNINetwork(ctx context.Context, instanceID string, netnsPath string) {
-	if netnsPath == "" || containerdRuntime.cniNetwork == nil {
-		return
-	}
-	_ = containerdRuntime.cniNetwork.Remove(ctx, instanceID, netnsPath)
-	deleteNetworkNamespace(instanceID)
+// namespacePath is where the instance's network namespace is: the name is derived from its ID.
+func (containerdRuntime *ContainerdRuntime) namespacePath(instanceID string) string {
+	return filepath.Join(containerdRuntime.host.namespaceDirectory, namespaceNamePrefix+instanceID)
 }
 
 // generateResolvConf builds resolv.conf content from DNS config.
@@ -870,21 +742,6 @@ func extractContainerEnvVars(ctx context.Context, container containerd.Container
 	return result
 }
 
-// cleanupCNIState tears down the CNI network and deletes the network namespace
-// for a container. Atomically removes state to prevent double teardown. Safe
-// to call when no CNI state exists.
-func (containerdRuntime *ContainerdRuntime) cleanupCNIState(ctx context.Context, instanceID string) {
-	containerdRuntime.mutex.Lock()
-	cniState := containerdRuntime.containerCNIStates[instanceID]
-	delete(containerdRuntime.containerCNIStates, instanceID)
-	containerdRuntime.mutex.Unlock()
-
-	if cniState == nil {
-		return
-	}
-	containerdRuntime.teardownCNINetwork(ctx, instanceID, cniState.netnsPath)
-}
-
 // removeContainerResources forgets the tracking state of a stopped container.
 // Its log directory stays: a restart keeps the run before as the previous log;
 // RemoveInstanceData deletes it when the instance leaves the node (M234).
@@ -894,19 +751,19 @@ func (containerdRuntime *ContainerdRuntime) removeContainerResources(_ context.C
 
 	delete(containerdRuntime.trackedContainers, instanceID)
 	delete(containerdRuntime.instanceHostPorts, instanceID)
-	delete(containerdRuntime.containerCNIStates, instanceID)
+	delete(containerdRuntime.containerAddresses, instanceID)
 }
 
 // RemoveInstanceData deletes the instance's log directory (current and previous
 // run logs, config files) once the instance has left the node (M234).
 func (containerdRuntime *ContainerdRuntime) RemoveInstanceData(_ context.Context, instanceID string) error {
-	return removeInstanceLogDirectory(ContainerdLogBaseDir, instanceID)
+	return removeInstanceLogDirectory(containerdRuntime.logDirectory, instanceID)
 }
 
 // ListInstanceDataIDs returns the instances that have a log directory on the
 // node, for the agent's sweep of data left by instances it no longer knows.
 func (containerdRuntime *ContainerdRuntime) ListInstanceDataIDs(_ context.Context) ([]string, error) {
-	return listInstanceLogDirectories(ContainerdLogBaseDir)
+	return listInstanceLogDirectories(containerdRuntime.logDirectory)
 }
 
 // ContainerdRuntime keeps logs beyond its containers; the agent finds that

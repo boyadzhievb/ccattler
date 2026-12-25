@@ -55,9 +55,9 @@ func newFakeContainerd() (*fakeContainerd, *ContainerdRuntime) {
 	fake := &fakeContainerd{containers: make(map[string]*fakeContainer), failures: make(map[string]bool),
 		hanging: make(map[string]bool)}
 	return fake, &ContainerdRuntime{containerStore: fake, killWaitTimeout: 20 * time.Millisecond,
-		callTimeout:       100 * time.Millisecond,
+		callTimeout: 100 * time.Millisecond, releaseTimeout: time.Second, releaseBudget: time.Second, logDirectory: ContainerdLogBaseDir,
 		trackedContainers: make(map[string]string), instanceHostPorts: make(map[string]map[int]int),
-		containerCNIStates: make(map[string]*containerNetworkState)}
+		containerAddresses: map[string]string{}, host: networkHost{now: time.Now}}
 }
 
 // add puts a running container of an instance with the host paths mounted.
@@ -172,6 +172,8 @@ type fakeContainer struct {
 	labels     map[string]string // labels replaces the instance label alone when set
 	namespace  string            // namespace is the containerd namespace holding it
 	noSpec     bool              // noSpec makes its specification unreadable
+	netnsPath  string            // netnsPath is the network namespace its specification names
+	machine    *fakeMachine      // machine is set for a container that a start created on a fake machine
 	task       *fakeTask         // task is nil when the container has none
 	stopSignal string            // stopSignal is the image's stop signal
 	lingers    bool              // lingers makes a delete report success and keep the container
@@ -227,6 +229,10 @@ func (container *fakeContainer) Spec(context.Context) (*oci.Spec, error) {
 		return nil, errFakeContainerd
 	}
 	containerSpec := &oci.Spec{Mounts: []specs.Mount{{Type: "proc", Source: "proc", Destination: "/proc"}}}
+	if container.netnsPath != "" {
+		containerSpec.Linux = &specs.Linux{Namespaces: []specs.LinuxNamespace{
+			{Type: specs.NetworkNamespace, Path: container.netnsPath}}}
+	}
 	for _, hostPath := range container.hostPaths {
 		containerSpec.Mounts = append(containerSpec.Mounts,
 			specs.Mount{Type: "bind", Source: hostPath, Destination: "/data", Options: []string{"rbind", "rw"}})

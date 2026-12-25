@@ -49,3 +49,13 @@ func TestE2EExclusiveVolumeJudgementReadsTheEvidence(testContext *testing.T) {
 	testContext.Parallel()
 	runShellSelfTest(testContext, exclusiveVolumeSelfTestPath, "python3")
 }
+
+// containerNetworkSelfTestPath is the self-test of the container-network check's judgements (M360).
+const containerNetworkSelfTestPath = "test/e2e/container_network_checks_selftest.sh"
+
+// TestE2EContainerNetworkJudgementReadsTheEvidence runs the self-test of the M360 check: a leftover namespace,
+// a second address and an empty reading each fail.
+func TestE2EContainerNetworkJudgementReadsTheEvidence(testContext *testing.T) {
+	testContext.Parallel()
+	runShellSelfTest(testContext, containerNetworkSelfTestPath)
+}

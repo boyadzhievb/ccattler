@@ -299,6 +299,9 @@ reconcileDesiredInstance(instanceInfo)                        :752
 │
 └── startInstanceAndPublishState(ctx, instanceInfo, image, configHashBeforeBuild, spec) → attempted bool
     ├── runtime.Start(spec)
+    │   ├── [containerd] releaseNetwork before the namespace is created; fails → StartError{PreviousNetworkNotReleased}
+    │   │   → handleInstanceStartError → waitsForPreviousContainer → waitForNetworkRelease: pending, "the network
+    │   │   is not released: ...", never failed (M360, NETWORK_GRAPH)
     │   ├── [containerd] rotateInstanceRunLog: <id>-json.log → <id>-json.log.previous (M234)
     │   ├── [containerd] WithNewSpec(WithImageConfig, buildOCISpecOptions(spec, netns)...)
     │   │   └── containerBaseSpecOptions: WithoutRunMount (no tmpfs on /run, M232)

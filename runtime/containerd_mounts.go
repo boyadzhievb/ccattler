@@ -14,7 +14,9 @@ import (
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
+	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/errdefs"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 
 	"github.com/boyadzhievb/ccattler/logging"
 )
@@ -111,6 +113,19 @@ func (containerdRuntime *ContainerdRuntime) readNamespaceMounts(ctx context.Cont
 	return result
 }
 
+// networkNamespacePath returns the network namespace the specification joins, "" when it names none.
+func networkNamespacePath(containerSpec *oci.Spec) string {
+	if containerSpec.Linux == nil {
+		return ""
+	}
+	for _, namespace := range containerSpec.Linux.Namespaces {
+		if namespace.Type == specs.NetworkNamespace {
+			return namespace.Path
+		}
+	}
+	return ""
+}
+
 // readContainerdMounts reads one container's bind mount sources, identity and process state. The first
 // two come from containerd's metadata; a process state that cannot be read counts as alive.
 func readContainerdMounts(namespacedCtx context.Context, container containerd.Container) (ContainerMounts, error) {
@@ -131,6 +146,7 @@ func readContainerdMounts(namespacedCtx context.Context, container containerd.Co
 			"container", container.ID(), "error", stateError.Error())
 	}
 	report := ContainerMounts{InstanceID: establishedInstance(container.ID(), labels),
+		LabelledInstanceID: labels[containerLabelInstanceID], NetworkNamespacePath: networkNamespacePath(containerSpec),
 		ProcessGone: stateError == nil && state.processGone()}
 	for _, mount := range containerSpec.Mounts {
 		if mount.Type == "bind" || slices.Contains(mount.Options, "rbind") || slices.Contains(mount.Options, "bind") {

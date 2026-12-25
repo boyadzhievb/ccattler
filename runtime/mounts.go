@@ -21,7 +21,9 @@ type ContainerMounts struct {
 	Unreadable    bool     // Unreadable is true when the container cannot be read: it may mount any path.
 	// UnansweredMount is true for a container without a process with a mounted path that cannot be looked up:
 	// it may have any volume mounted, which keeps a release waiting and no start.
-	UnansweredMount bool
+	UnansweredMount      bool
+	LabelledInstanceID   string // LabelledInstanceID is the instance the label names, established or not (M360).
+	NetworkNamespacePath string // NetworkNamespacePath is the namespace the container joins, "" when unknown (M360).
 	// OtherNamespace is true for a container outside the namespace the runtime acts in: it is no instance's own.
 	OtherNamespace bool
 }

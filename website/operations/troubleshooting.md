@@ -154,6 +154,21 @@ The instance was created but not yet scheduled to a node.
 cca watch derived/scheduler/unplaced/
 ```
 
+### `pending`: "the network is not released"
+
+A network namespace, address reservation or NAT rules of an earlier container still exist under the instance's ID, for example after the agent or the machine crashed. CCattler releases them before it starts the container. It keeps them, and the instance waits, when it cannot do that safely. The reason says which case it is:
+
+| Reason contains | Meaning | What to do |
+|---|---|---|
+| `whether a container exists is unknown` | containerd did not answer, or a container cannot be read | restore containerd; the start is retried by itself |
+| `a container of this ID or using its network namespace exists` | something still uses the network, possibly a container made by hand | remove that container (`ctr --namespace <ns> containers ls`) |
+| `a process still lives in` | a process is in the network namespace | find it with `sudo ip netns pids cca-<id>` and end it |
+| `no record shows that CCattler created` | nothing proves that CCattler made the resource; it is never removed automatically | check the named path; if it is junk, remove it yourself |
+| `network not released: left` | the network plugin's delete left something behind | read the agent's log; the release is retried with growing pauses, at most 5 minutes |
+| `failing network releases have used the time of this cycle` | other releases are failing and took this cycle's time for them | nothing for this instance; look at the other entries under "Network leftovers" |
+
+`cca describe node <node>` lists under "Network leftovers" what the node could not release and what it keeps without proof of ownership (at most 10 entries, with the two totals). The agent looks for leftovers of earlier agent processes once after it starts, with two readings at least one minute apart, and removes at most five per cycle.
+
 ### Stuck in `pulling`
 
 The node is downloading the container image.

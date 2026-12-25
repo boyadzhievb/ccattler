@@ -38,11 +38,12 @@ Stop :93 / StopWithGracePeriod :99 → stopInstance :106
 │   ├── task.Delete
 │   └── container.Delete(WithSnapshotCleanup)
 ├── findInstanceContainers                    looks again; still there = failed stop
-└── cleanupCNIState + removeContainerResources   only after confirmation
+└── releaseNetworkOrLog (NETWORK_GRAPH) + removeContainerResources   only after confirmation; a failed release is no failed stop
 Status (containerd.go:143) → findInstanceContainers → readContainerTask → statusOf
 List (containerd.go:177) → containerStore.Containers → readContainerTask (a failed query stays listed, with Error)
-Start (containerd.go:354) → removeExitedContainer (:481) → Status → Stop; either fails → previousContainerStartError (not looked up / not removed)
-ContainerMounts (containerd_mounts.go) → NamespaceService().List → per namespace: Containers → readContainerdMounts (Spec bind sources, label, task state); unreadable = Unreadable entry
+Start (containerd_start.go) → removeExitedContainer → Status → Stop; either fails → previousContainerStartError (not looked up / not removed)
+    → releaseNetwork; fails → StartError{PreviousNetworkNotReleased}: the instance waits (NETWORK_GRAPH)
+ContainerMounts (containerd_mounts.go) → NamespaceService().List → per namespace: Containers → readContainerdMounts (Spec bind sources, network namespace path, label, task state); unreadable = Unreadable entry
 
 nerdctl (runtime/container_stop.go, container_recovery.go, container_inspect.go, container_owner.go)
 Stop / StopWithGracePeriod → containerID (tracked, else recoverOwnContainers) → removeContainerConfirmed (by ID) → forgetLocked

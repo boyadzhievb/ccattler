@@ -409,6 +409,46 @@ ContainerdRuntime.ensureCNIInitialized()                       [once, before the
 ```
 cca0 holds only the gateway of the node subnet; VIPs are on `cca-vip0`. A redeploy with a new `cluster_cidr` gives the node a new subnet, so the old gateway must go or the bridge plugin refuses every container (Flow 7).
 
+### Release of a container's network (runtime/network_*.go, containerd_start.go, M360, Flow 45)
+```
+ContainerdRuntime.Start(spec)                                  containerd_start.go
+├── [tracked] removeExitedContainer → Stop
+├── creator.findImage, prepareRunLog
+├── prepareNetwork → ensureCNIInitialized, releaseNetwork      error → StartError{PreviousNetworkNotReleased}
+├── createWithNamespace   [lockNetwork shared]
+│   ├── writeNetworkRecord → writeFileDurably                  network_record.go
+│   ├── host.createNamespace(namespacePath(id))
+│   └── creator.createContainer                                failure → releaseNetworkOrLog
+├── connectAndRun → cniNetwork.Setup, NewTask, task.Start      failure → container.Delete, releaseNetworkOrLog
+└── trackStarted
+
+releaseNetwork(id)                                             network_release.go
+├── readNetworkResources                                       network_resources.go: namespaces, records,
+│                                                              attachments, reservations; nothing of id → done
+├── sweeper.deferral(id)                                       failed removal in its pause → stored reason;
+│                                                              budget used up → queued, errNetworkBudgetSpent
+├── releaseUnderLock   [lockNetwork exclusive, network_lock.go]
+│   ├── readNetworkResources, owned()                          else unprovenNetworkError
+│   ├── proveAbsence → readEveryContainer → ContainerMounts; host.namespaceHasProcess
+│   ├── writeNetworkRecord (when only the attachment proves it)
+│   └── removeResources → deleteThroughPlugin → cniNetwork.Remove, host.removeNamespace,
+│       removeSurvivingNATRules (network_nat.go), confirmReleased → removes attachment, record
+├── sweeper.charge(time of a failed release)
+└── sweeper.note(id, outcome)                                  network_sweep.go; failedRemovalError marks a removal
+
+Stop → stopInstance → releaseNetworkOrLog                      after the removal is confirmed
+
+agent.executeReconciliationCycle
+└── sweepNetworkLeftovers                                      agent/network_leftovers.go
+    ├── NetworkSweeper.SweepNetworkLeftovers                   network_sweep.go
+    │   ├── advanceSweepReadings → readStaleNetworks           two readings >= 1 min apart
+    │   │   └── readNetworkResources, readEveryContainer, readOtherNetworks, unrecordedRules
+    │   └── due (max 5) → releaseNetwork; endCycle (budget refilled); report
+    └── publishNetworkLeftovers                                PUT / DELETE observed/node/{node}/network_leftovers
+api buildNodeDescribe → readNodeNetworkLeftovers → cca describe node (printNodeNetworkLeftovers)
+```
+Files: record `/var/lib/ccattler/network/{id}.json`, lock `/run/ccattler/container-network.lock`, read only: `/var/lib/cni/networks/{network}/{IP}`, `/var/lib/cni/results/cca-net-{id}-eth0`, `/var/run/netns/cca-{id}`.
+
 ### Store keys (VXLAN)
 
 | Key Pattern | Op | Purpose |

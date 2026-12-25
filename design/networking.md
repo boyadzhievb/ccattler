@@ -241,6 +241,10 @@ On agent shutdown: `ip link delete cca-vxlan0`. The kernel automatically removes
 
 ---
 
+## Release of a container's network (M360)
+
+A container's network outlives the agent process that made it, so its release does not depend on process memory. Before the namespace is created, the containerd runtime writes `/var/lib/ccattler/network/{id}.json` (root only, synced). A release needs both proofs: that record, or the CNI library's stored attachment for the network `cca-net` and the same ID, shows the resources to be CCattler's; and a complete reading of containerd plus the process list shows that no container and no process uses them. It runs the plugins' delete, removes the namespace and the instance's own NAT rules and chain, and is judged by what remains, not by the plugins' answer. A start holds a shared lock on `/run/ccattler/container-network.lock` until its container exists; a release holds it exclusively. Resources without a record are kept and reported. Flow 45 in [runtime-invariant-flows.md](runtime-invariant-flows.md) has the sequence.
+
 ## MTU Considerations
 
 VXLAN adds 50 bytes of overhead to every packet:

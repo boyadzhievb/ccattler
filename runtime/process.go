@@ -404,6 +404,9 @@ const (
 
 	// PreviousContainerNotRemoved means the earlier container is there and its removal is not confirmed.
 	PreviousContainerNotRemoved PreviousContainerProblem = "not removed"
+
+	// PreviousNetworkNotReleased means an earlier container's network is not released: the instance waits (M360).
+	PreviousNetworkNotReleased PreviousContainerProblem = "network not released"
 )
 
 // errPreviousNotRemoved marks the failed removal of an earlier container.

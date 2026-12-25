@@ -62,6 +62,7 @@ type NodeDescribe struct {
 	Restrictions      []string                  `json:"restrictions,omitempty"`
 	Instances         []DescribeInstanceSummary `json:"instances"`
 	Events            []DescribeEvent           `json:"events,omitempty"`
+	NetworkLeftovers  *types.NetworkLeftovers   `json:"network_leftovers,omitempty"` // NetworkLeftovers is what the node could not release or keeps (M360).
 }
 
 // InstanceDescribe is the detailed view of a single instance, aggregating all
@@ -270,8 +271,22 @@ func buildNodeDescribe(ctx context.Context, factStore store.StateStore, eventLog
 	describe.Restrictions = collectNodeRestrictionsFromStore(ctx, factStore, nodeID)
 	describe.Instances = collectInstancesPlacedOnNode(ctx, factStore, nodeID)
 	describe.Events = collectRecentEventsForDescribe(ctx, eventLog, nodeID, 10)
+	describe.NetworkLeftovers = readNodeNetworkLeftovers(ctx, factStore, nodeID)
 
 	return describe, nil
+}
+
+// readNodeNetworkLeftovers returns the node's network_leftovers fact, nil without one.
+func readNodeNetworkLeftovers(ctx context.Context, factStore store.StateStore, nodeID string) *types.NetworkLeftovers {
+	fact, readError := factStore.Get(ctx, types.KeyObservedNodeNetworkLeftovers(nodeID))
+	if readError != nil {
+		return nil
+	}
+	leftovers, decoded := types.DecodeNetworkLeftovers(fact.Value)
+	if !decoded {
+		return nil
+	}
+	return &leftovers
 }
 
 // buildInstanceDescribe aggregates all facts related to a single instance.

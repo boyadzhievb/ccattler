@@ -3,7 +3,11 @@
 
 package runtime
 
-import "slices"
+import (
+	"os"
+	"slices"
+	"time"
+)
 
 // The fake containerd store, for the tests in package runtime_test that drive it through the agent.
 
@@ -80,3 +84,74 @@ func (fake *fakeContainerd) Running(hostPath string) int {
 
 // FailTaskLookup makes looking up a container's task fail, or work again.
 func (fake *fakeContainerd) FailTaskLookup(failing bool) { fake.fail(failTaskLookup, failing) }
+
+// The fake machine of the network tests, for the tests in package runtime_test that drive it through the agent.
+
+// FakeMachine is the machine whose plugins behave as the real ones.
+type FakeMachine = fakeMachine
+
+// NewFakeMachine returns an empty machine.
+var NewFakeMachine = newFakeMachine
+
+// NewRuntime returns the runtime of a new agent process on the machine.
+func (machine *fakeMachine) NewRuntime() *ContainerdRuntime { return machine.newRuntime() }
+
+// Holds lists everything the machine has of the ID.
+func (machine *fakeMachine) Holds(instanceID string) []string { return machine.holds(instanceID) }
+
+// Address returns the addresses reserved for the ID.
+func (machine *fakeMachine) Address(instanceID string) []string {
+	return machine.reservations(instanceID)
+}
+
+// Exit ends the process of the instance's container.
+func (machine *fakeMachine) Exit(instanceID string) { machine.exit(instanceID) }
+
+// PowerOff is a hard power loss.
+func (machine *fakeMachine) PowerOff() { machine.powerOff() }
+
+// Leftover leaves what an earlier version left of a container that is gone.
+func (machine *fakeMachine) Leftover(instanceID string) { machine.leftover(instanceID) }
+
+// Stranger puts a namespace with the ID's name and no record on the machine.
+func (machine *fakeMachine) Stranger(instanceID string) string {
+	path := machine.namespace(instanceID)
+	if writeError := os.WriteFile(path, nil, 0o600); writeError != nil {
+		machine.t.Error(writeError)
+	}
+	return path
+}
+
+// Unstranger removes it again.
+func (machine *fakeMachine) Unstranger(instanceID string) {
+	_ = os.Remove(machine.namespace(instanceID))
+}
+
+// BreakPlugin makes the delete of one ID never return; false makes it work again.
+func (machine *fakeMachine) BreakPlugin(instanceID string, hangs bool) {
+	machine.mutex.Lock()
+	defer machine.mutex.Unlock()
+	delete(machine.plugin, instanceID)
+	if hangs {
+		machine.plugin[instanceID] = pluginHangs
+	}
+}
+
+// FailPlugin makes the delete of one ID fail without releasing, or work again.
+func (machine *fakeMachine) FailPlugin(instanceID string, fails bool) {
+	machine.mutex.Lock()
+	defer machine.mutex.Unlock()
+	delete(machine.plugin, instanceID)
+	if fails {
+		machine.plugin[instanceID] = pluginFails
+	}
+}
+
+// Advance moves the machine's time forward.
+func (machine *fakeMachine) Advance(duration time.Duration) { machine.advance(duration) }
+
+// Containerd returns the machine's containerd.
+func (machine *fakeMachine) Containerd() *FakeContainerd { return machine.store }
+
+// Deletes counts the plugin's delete calls for the ID.
+func (machine *fakeMachine) Deletes(instanceID string) int { return machine.deletes(instanceID) }

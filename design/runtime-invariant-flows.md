@@ -2594,3 +2594,45 @@ intent resolver, per-node service: effective instances and placement_mode in one
 - A failed or interrupted first apply leaves the service undeclared or without a count, so nothing starts; the next apply completes it.
 - Instances that already have a random ID keep it. `cca restart {id}` of such an instance of a stateful service gives `{service}-0`.
 - Apply never removes `stateful` or `placement/mode` (M244), so no activation fact is ever deleted by an apply.
+
+## Flow 45: A container's network is released (M360)
+
+**Problem**: The namespace, the address reservation and the NAT rules of a container outlive the agent process that made them. A release that depends on the process's memory is lost in a crash or a power loss, and the next start under the same ID fails on what is left.
+
+**Invariant**: An instance keeps its ID and can always get its network again, and nothing is removed without proof that CCattler made it and that nothing uses it. Unknown is never absent.
+
+```
+start (containerd runtime), with a network
+    release(id)                          nothing of the ID → nothing is read from containerd
+      failed or not proven → instance pending "the network is not released: ..."; never failed
+    shared lock /run/ccattler/container-network.lock
+      write /var/lib/ccattler/network/{id}.json   (durable, before the resources)
+      create namespace cca-{id}
+      create container
+    unlock
+    CNI ADD, create task, start task     any failure → delete task and container → release(id)
+
+release(id)  — from start, stop, failed start and the sweep
+    nothing named after the ID on the machine → done
+    removal of this ID failed and its pause is not over → the stored reason, no attempt (a failed proof: no pause)
+    failing releases have used 10 s of this cycle → queued for the sweep, no attempt
+    exclusive lock
+    ownership: record of the ID, or stored attachment of network cca-net with this ID and namespace path
+    absence:   complete containerd reading, all namespaces: no container of the ID, none joins the path
+               and no process in the namespace
+    write the record if there was none   (the plugins' delete removes the attachment)
+    CNI DEL while the namespace exists → unmount and remove the namespace
+    remove the instance's own POSTROUTING rules and chain
+    read again: namespace, reservation, rule or chain left → failed, record kept
+    remove attachment, then record
+
+sweep (once per agent cycle, after the starts)
+    reading 1, then reading 2 at least 1 minute later: owned, without a container in both → release
+    at most 5 releases per cycle; a failed one is retried after 5 s, doubling, at most 5 min
+    end of the sweep = end of the cycle: the 10 s for failing releases are whole again (also after 1 min)
+    without proof → kept, logged once
+    PUT or DELETE observed/node/{node}/network_leftovers when it changes
+```
+
+- A removal of a container that is confirmed is a successful stop, also when the network release fails: volumes are freed and the sweep retries.
+- The sweep ends when both readings are done and nothing releasable is left; later failures of stop or start are retried by the same pauses.

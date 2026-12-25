@@ -1036,6 +1036,18 @@ func printServiceDescribeInstances(serviceDetail api.ServiceDescribe) {
 	}
 }
 
+// printNodeNetworkLeftovers lists the container networks the node could not release or keeps (M360).
+func printNodeNetworkLeftovers(leftovers *types.NetworkLeftovers) {
+	if leftovers == nil {
+		return
+	}
+	fmt.Println()
+	fmt.Printf("Network leftovers: %d not released, %d kept without proof of ownership\n", leftovers.Failed, leftovers.Preserved)
+	for _, leftover := range leftovers.Entries {
+		fmt.Printf("  %s %s: %s\n", displayValueOrDash(leftover.Name), leftover.Path, leftover.Reason)
+	}
+}
+
 // printNodeDescribe renders a NodeDescribe as human-readable text output.
 func printNodeDescribe(nodeDetail api.NodeDescribe) {
 	fmt.Printf("ID:            %s\n", nodeDetail.ID)
@@ -1079,6 +1091,8 @@ func printNodeDescribe(nodeDetail api.NodeDescribe) {
 			fmt.Printf("  %s = %s\n", labelName, nodeDetail.Labels[labelName])
 		}
 	}
+
+	printNodeNetworkLeftovers(nodeDetail.NetworkLeftovers)
 
 	if len(nodeDetail.Restrictions) > 0 {
 		fmt.Println()

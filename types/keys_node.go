@@ -157,3 +157,10 @@ func KeyObservedNodeVolumeConflict(nodeID string, volumeName string) string {
 func KeyObservedNodeContainerOwner(nodeID string) string {
 	return KeyObservedNode(nodeID) + "/container_owner"
 }
+
+// KeyObservedNodeNetworkLeftovers returns what the node's agent could not release or keeps of container
+// networks (M360 D11). Written and deleted by that node's agent only.
+// Path: observed/node/{nodeID}/network_leftovers
+func KeyObservedNodeNetworkLeftovers(nodeID string) string {
+	return KeyObservedNode(nodeID) + "/network_leftovers"
+}

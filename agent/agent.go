@@ -160,6 +160,8 @@ type Agent struct {
 	unconfirmedRemovals      map[string]bool                      // unconfirmedRemovals marks instances that stay here and whose container removal is not confirmed.
 	failedStops              map[string]*failedStop               // failedStops holds the containers whose stop is not confirmed, by instance (M358).
 	stopRetryBaseDelay       time.Duration                        // stopRetryBaseDelay is the wait before the second attempt of such a stop.
+	networkLeftoversStored   []byte                               // networkLeftoversStored is this node's network_leftovers fact, nil without one.
+	networkLeftoversRead     bool                                 // networkLeftoversRead is set once that fact has been read from the store (M360).
 	testHookChannel          chan func()                          // testHookChannel lets tests inject closures that execute inside the agent goroutine, avoiding data races on agent-internal state.
 }
 
@@ -676,6 +678,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 		}
 	}
 	nodeAgent.finishPendingVolumeReleases(ctx, cycleVolumeView)
+	nodeAgent.sweepNetworkLeftovers(ctx) // after the starts: it delays none of them (M360)
 
 	nodeAgent.sweepSecretMaterial(ctx, desiredByID, running)
 

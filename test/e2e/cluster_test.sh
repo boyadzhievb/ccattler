@@ -1847,6 +1847,11 @@ if [[ "$AIRFLOW_DEPLOYED" == "true" ]]; then
     EXCLUSIVE_WATCH_RESULTS=$(mktemp -d)
     exclusive_watch_judge "$EXCLUSIVE_WATCH_RESULTS"
     exclusive_check_remove
+
+    # ---- Step 5.21: Same ID after an agent crash (M360) ----
+    # shellcheck source=test/e2e/container_network_checks.sh
+    source "$SCRIPT_DIR/container_network_checks.sh"
+    run_same_id_after_agent_crash_check
 fi
 
 # ---- Step 6: Final status ----

@@ -145,7 +145,8 @@ func (containerdRuntime *ContainerdRuntime) stopInstance(ctx context.Context, in
 			return fmt.Errorf("stop %s: container %s still exists after its removal", instanceID, remaining[0].ID())
 		}
 	}
-	containerdRuntime.cleanupCNIState(ctx, instanceID)
+	// The container is gone: a network that cannot be released now is no failed stop, the sweep tries again.
+	containerdRuntime.releaseNetworkOrLog(ctx, instanceID)
 	containerdRuntime.removeContainerResources(ctx, instanceID)
 	return nil
 }

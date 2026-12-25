@@ -5,18 +5,18 @@
 
 package runtime
 
-import (
-	"fmt"
-	"path/filepath"
-)
+import "fmt"
 
 // createNetworkNamespace is a stub for non-Linux platforms. Container
 // networking requires Linux kernel namespaces.
-func createNetworkNamespace(instanceID string) (string, error) {
-	return "", fmt.Errorf("network namespaces are only supported on Linux (instance %s)", instanceID)
+func createNetworkNamespace(netnsPath string) error {
+	return fmt.Errorf("network namespaces are only supported on Linux (%s)", netnsPath)
 }
 
 // deleteNetworkNamespace is a no-op stub for non-Linux platforms.
-func deleteNetworkNamespace(instanceID string) {
-	_ = filepath.Join(netnsBaseDirectory, "cca-"+instanceID)
+func deleteNetworkNamespace(string) error { return nil }
+
+// namespaceHasProcess cannot be answered on this platform.
+func namespaceHasProcess(netnsPath string) (bool, error) {
+	return false, fmt.Errorf("network namespaces are only supported on Linux (%s)", netnsPath)
 }
