@@ -176,6 +176,14 @@ How (main session, same day):
   other or lies in it by device and inode: that covers a symlink and a second bind mount on the host. A directory that does not answer in time counts as unreadable, so the volume stays closed; one that no longer exists is compared by text.
 - A mount of a parent directory counts as before (D1), so a container of any namespace that mounts `/` or `/var/lib`, also read-only, keeps an exclusive volume below it closed; the reason names it.
 
+2026-12-25, after the review of d6642dd0: **findings R5-1 to R5-4 approved**; the reviewer's four reproductions stay as regression tests, and the same reviewer confirms only these four. M358 stays open until the four regressions pass and
+R5-1 is verified against containerd 2.3 or newer, in a temporary installation beside the cluster's 2.2.2, which is not touched. The user's conditions:
+- *An empty or unavailable status is unknown*, never evidence of an exit. A healthy instance keeps its traffic and is not restarted after an agent restart.
+- *Container IDs are compared exactly*, never by their beginning.
+- *An exited container does not block a start for ever because its mount path does not answer*; before the volume is released, its mount is still accounted for.
+- *An unknown observation keeps the last recorded serving state*; it never moves a serving instance to `starting`.
+- The limit for a second mount of only a directory inside the volume stays documented and is not claimed to be solved. The time of a nerdctl report over many containers is recorded and must not get worse.
+
 ## Failure cases
 
 | Case | What the system does |
