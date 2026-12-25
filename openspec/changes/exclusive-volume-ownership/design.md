@@ -131,6 +131,21 @@ review. Local commits only; no push, no Deploy Testbed run; stop before M356; M3
 - Required regressions: a waiting instance gets no traffic; an invalid stop signal still ends in the kill; a shutdown over 30 s causes no machine-loss replacement; an orphaned nerdctl container
   is recovered; negative periods are rejected; a container without a process but with the mount prevents the release; several unowned containers name no owner.
 
+2026-12-25, after review round 2: **the five findings, the three must-fix pattern items and the volume-record snapshot approved**, with one extra correctness and security review limited to these changes and no third full
+round. Local commits only; no push, no Deploy Testbed run; stop before M356; M360 is investigated before M356. The user's conditions:
+- *Recovery (nerdctl):* metadata an image controls never leads to stopping or deleting an unrelated container; the complete identity is validated, not a prefix. Only a container that is demonstrably this agent's is
+  recovered; two CCattler processes never adopt or delete each other's. Recovery needs nerdctl 2.4.0. Unreadable metadata is an explicit unknown state: it blocks the affected volume, not unrelated work.
+- *Waiting for the old container's removal* is `pending`, with both runtimes. *Grace periods* are validated and bounded before any conversion or runtime call.
+- *The volume records are read once at the agent's stop*, and that snapshot decides no ownership.
+
+How (main session, same day; checked with nerdctl 1.7.7, 2.1.6 and 2.4.5 on a cca-iso VM):
+- *Owner ID.* A random ID per node, created once in the fact store (`observed/node/{node}/container_owner`), is a label of every nerdctl container. Another cluster, another node and every `cca run-container` have another
+  one. A lock file held for the life of the process keeps a second process with the same owner ID from running. A container without the label (an earlier version's) is left alone; its mount keeps the claim.
+- *Acting on the container ID.* The runtime stops, removes, inspects and enters only a container ID it got from its own `nerdctl run` or from a verified recovery, never a name.
+- *Mounts come from the container's specification* (`inspect --mode native`), which no label influences, and containers are listed by ID: one without a name was missing from the name list, and so was its mount.
+- *An unreadable container* counts as mounting every path for claim and release, and is never written into a stored conflict as a user.
+- *Bound of the grace period:* 24 h. The compiler refuses more; a stored longer one is cut to it, with one warning.
+
 ## Failure cases
 
 | Case | What the system does |
@@ -146,7 +161,7 @@ review. Local commits only; no push, no Deploy Testbed run; stop before M356; M3
 ## Store keys
 
 New: `observed/node/{node}/volume_conflict/{volume}`, written and deleted only by that node's agent; the value names the containers. An unreadable runtime
-leaves it as it is. `observed/instance/{id}/status_reason` (agent, guarded by placement and incarnation) carries the wait.
+leaves it as it is. `observed/node/{node}/container_owner`, created once by that node's agent when it uses nerdctl. `observed/instance/{id}/status_reason` (agent, guarded by placement and incarnation) carries the wait.
 `observed/volume/{name}/*` keeps its writers: the agent of its node with a compare over the whole record, and the storage controller,
 which now writes `migrating` only after a confirmed loss. Claim and release keep their transaction size.
 
