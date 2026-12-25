@@ -190,5 +190,12 @@ to 4, the main session groups 0 and 5.
   recorded owner started again (1.4 s), the other waited with the reason. Found meanwhile, not M358: M359 and one more case of M354.
 - [ ] 5.3 `code-reviewer` (correctness, then patterns with data structures and algorithms) and `security-audit`: at most two rounds, stopping after
   each for the user. Verify: each finding fixed or rejected here.
+  Round 1 (2026-12-25, on dcafc7b6): `code-reviewer` REQUEST CHANGES, `security-audit` NOT CLEAN, Codex approve without findings. No path found that starts a second container on
+  an exclusive volume. All five findings checked in the code by the main session and real; none fixed yet, waiting for the user's go:
+  C1 High: a waiting instance recorded `running` keeps that state and its endpoint (volume_gate.go, reportVolumeWait). C2 Medium: heartbeats end before the agent's graceful stop,
+  which can outlast the 30 s lease (command_agent.go). C3 Medium: nerdctl's List does not know containers of an earlier agent process, ContainerMounts does (container_stop.go).
+  S1 High: a stop signal that cannot be sent prevents the kill (containerd_stop.go). S2 Medium: a negative termination_grace_period prevents nerdctl's stop (container_stop.go).
+  The patterns review follows the fixes. One failure in the reviewer's loaded run, `TestE2EAirflowDagLoadJudgementReadsTheEvidence` (off by one second), passed 5 of 5
+  alone; not touched by this change, recorded as a timing-dependent test.
 - [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the
   container times and M357's recovery delays, not only with `ready`. Verify: run ID and `full run` in its summary.
