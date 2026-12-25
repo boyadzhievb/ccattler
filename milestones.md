@@ -254,6 +254,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One | 356 | Product bugs (found 2026-12-24): a stateful instance that failed for good or lost its machine was replaced by one with a random ID, and scaling down a service with such an instance stopped a correctly named one, or none. A replacement now keeps the ordinal ID, and scale-down removes the intended instance. | 0S | naming part approved, after M358; it blocks the closing Deploy Testbed run |
 | M357 — Connecting to a Service With No Running Instance Hangs | 357 | Product bug (found 2026-12-24): a program that connected to a service in the moment it had no running instance, for example during a restart of its only one, waited for the operating system's connection timeout (over two minutes), although the new instance was up within seconds. Such an attempt now fails promptly, and a retry reaches the new instance. | 0S | open, no OpenSpec change yet, priority not set |
 | M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. **BREAKING:** several instances of one service, or several services, on one exclusive volume no longer run together on one machine: the second one waits (WordPress with 2 instances on a local volume). A rollout of a service with an exclusive volume stops the old instance before it starts the new one, so it has an interruption; with `max_unavailable 0` it does not proceed. An unreachable machine now keeps its exclusive volumes with every storage backend; a command to confirm that a machine is lost does not exist yet. See Upgrading. | 0S | in implementation; blocks the closing Deploy Testbed run |
+| M359 — A Setup Step Holds Up All Work on Its Machine | 359 | Product bug (found 2026-12-25): while a setup (`init`) step of one instance ran, the agent of that machine started, stopped and observed no other instance, in one case for 5 minutes. Other instances are now handled while a setup step runs. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -2721,6 +2722,7 @@ Separate from M339 and M351 (user decision). To be proposed as an OpenSpec chang
 Filed on 2026-12-24 (user decision), found while checking M339 on cca-iso.
 - **Seen:** `cca get instances` lists the stateful instance `redis-0` as `redis-redis-0` (service name, then ID).
   `cca exec redis-redis-0 -- …` fails with `instance "redis-redis-0" has no placement — is it scheduled?`; `cca exec redis-0` works.
+- **Also seen (2026-12-25, cca-iso):** `cca restart pgs-pgs-0` fails with `instance "pgs-pgs-0" not found`; `cca restart pgs-0` works.
 - [ ] A regression test first that uses the displayed name: every name `cca get instances` prints, for a stateless and a stateful
   instance, is accepted by `cca exec`.
 - [ ] Check the other commands that take an instance name (`cca restart`, `cca logs --instance`, `cca describe instance`) the same way.
@@ -2745,6 +2747,8 @@ Filed on 2026-12-24 (user decision), found during M336's option G trial on cca-i
   three webserver starts; the second attempt took 24 s. The container records of both timed-out steps are still on the machine.
 - **Seen a third time (2026-12-24, 22:29, the repeated check):** the same step between the same machines, again in the first of three starts;
   it hung until its 300 s limit, the second attempt took 13 s. The steps and their limit were not changed.
+- **Seen a fourth time (2026-12-25, 01:58 to 02:03 UTC, during M358's checks):** the same step between the same machines, again until its 300 s limit. No packet
+  capture was taken, so it is the same picture, not a proven same cause. It held up the whole machine meanwhile (M359).
 - **Suspected, not proven:** init steps run in the host's network. There the service address is local, so the connection starts with
   the local interface's large packet size, and full-size packets are dropped at the tunnel. To be verified independently, with a
   packet capture.
@@ -2907,6 +2911,22 @@ Related: M356 (random IDs after a loss), M357 (the wait before the start makes t
 **Precision (user, 2026-12-25):** the replaced names are observed; the unsafe order is supported by reading the code; the exact time in which both
 had the volume mounted is not measured and needs a direct regression test; PostgreSQL's message proves no overlap. The change's proposal
 and tasks replace the checklist above.
+
+### M359 — A Setup Step Holds Up All Work on Its Machine
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 359 — A Setup Step Holds Up All Work on Its Machine (M359, product bug)
+
+Filed on 2026-12-25, found during M358's checks on cca-iso. Not caused by M358: setup steps ran inside the agent's loop before it.
+- **Seen:** on worker-1 the step `airflow db migrate` of a webserver ran from 01:58:24 to its 300 s limit at 02:03:24 UTC (the hang is M355). `pgs-0`, placed on the
+  same machine meanwhile, started 0.1 s after the step ended and showed no reason while it waited.
+- **From the code:** the agent waits for `ExecInit` inside its reconcile loop; the limit is the step's own `timeout`, so a longer one holds the machine up longer. Heartbeats, probes
+  and the network rules run separately. An image download in the same loop is limited too, but blocks in the same way.
+- [ ] A regression test first: while a setup step of one instance runs, another instance on the machine is started, a third is stopped, and the waiting ones show a reason.
+- [ ] Decide where long steps run. M358's rule stays: a waiting instance runs no setup step, and ownership is asked again right before the start.
+
+Related: M355 (why this step hung), M358 (a graceful stop holds up the loop for its grace period, up to 30 s by default).
 
 ## Unscheduled work
 

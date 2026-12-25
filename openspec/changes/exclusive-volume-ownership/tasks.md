@@ -174,7 +174,7 @@ to 4, the main session groups 0 and 5.
 ## 5. Verification and closing (main session)
 
 - [x] 5.1 Every requirement read against the code, tests rerun, broken versions fail their tests. Verify: findings here.
-- [ ] 5.2 cca-iso: replacement under a new ID, same-ID restart, rollout and rollback, a stop that does not finish, a machine lost and back, a
+- [x] 5.2 cca-iso: replacement under a new ID, same-ID restart, rollout and rollback, a stop that does not finish, a machine lost and back, a
   graceful agent stop, an upgrade with two instances on one volume. Record for each the old container's end, the new one's start, and how long the service was unavailable. Verify: script output.
   Result (2026-12-25, cca-iso, 3 VMs, containerd's own start and exit events; test PostgreSQL on a local volume; UTC as on the VMs). Old version: restart with a new
   ID: two containers for 0.6 s; rollout: two PostgreSQL servers on one data directory for 36.2 s, the new one accepted connections meanwhile. New version (builds of
@@ -186,7 +186,8 @@ to 4, the main session groups 0 and 5.
   the new container started 9.0 s after the confirmed end.
   worker-1 cut off for 4 minutes with Redis running: volume kept, replacement pending, started 2.6 s after the old one ended on the machine's return, no overlap on any node.
   Still open for M356: the new name (`redis-0` became `a5db3cfdb9`), and the pending instance showed no reason in `cca get instances` while the machine was away.
-  Not run here: same-ID restart of a stateful instance; the documented upgrade with two instances and an orderly stop (tests only).
+  Stateful `pgs-0` restarted under its own name: 1.9 s without a container, 0 overlaps. Two instances wanting one volume over an orderly agent stop and start: only the
+  recorded owner started again (1.4 s), the other waited with the reason. Found meanwhile, not M358: M359 and one more case of M354.
 - [ ] 5.3 `code-reviewer` (correctness, then patterns with data structures and algorithms) and `security-audit`: at most two rounds, stopping after
   each for the user. Verify: each finding fixed or rejected here.
 - [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the
