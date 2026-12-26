@@ -129,15 +129,15 @@ M358 exclusive-volume and M360 network-ownership rules" (D8). Stop after impleme
 is accepted; a returned node gets no new placement until it is enabled, and its agent may clean up. The garbage-collection rule stays. Result: D9.
 
 2026-12-26, night: **D9 approved, including the existing start order** ("Preserving ordered startup is more important than allowing later instances to bypass an unavailable predecessor"). Requirements of the user for the implementation:
+(1) the controller verifies the node's failure state and heartbeat inside the transaction, and a new heartbeat invalidates the confirmation; (2) a returning agent writes a heartbeat before it starts **or recovers** containers, so D9.6 also covers recovery and the agent's start; (3) the confirmation leads to a removed placement and a stopped instance, and only the
+normal naming logic re-creates the identity as waiting; (4) volumes on the lost machine stay claimed, addresses are released by M360's rules only; (5) `cca enable-node` refuses until the agent reports that the old containers are gone, and the cleanup report stays; (6) the confirmation is stated to be the administrator's assertion, not proof that the machine is off.
+M366 stays separate: D9 only makes `disable-node` and `drain` refuse on a node with a confirmation; what they do to any other dead node is not changed here. Order: naming finished, verified and reviewed, then D9; local commits only; then stop and report.
 
 2026-12-26, after the naming review: C1, C3, N2, P1 and P2 are fixed in this change, nothing else. N1 becomes M367 and C2 becomes M368, each its own milestone; both and the second (last) naming review come before D9 is built. After that review: stop and report. In the user's words: C1 "restore prompt client recovery for instances behind sticky gates without allowing duplicate stateful instances"; C3 "avoid restarting a healthy waiting container unnecessarily when its node returns". How:
 
 - C1: the data plane leaves instances on nodes without a heartbeat out of a sticky route, as it does for the service address. Endpoint facts stay as they are, nothing is replaced or moved.
 - C3: the agent no longer reads `node_failure` as "do not run" for a stateful instance that is placed on it. The instance is never replaced while it waits, so the placement says who runs it; `controller_stopped`, a removed placement and a drain mark count as before.
 - N2: the API says in a field of its own which node an instance waits for, and the command shows that first.
-(1) the controller verifies the node's failure state and heartbeat inside the transaction, and a new heartbeat invalidates the confirmation; (2) a returning agent writes a heartbeat before it starts **or recovers** containers, so D9.6 also covers recovery and the agent's start; (3) the confirmation leads to a removed placement and a stopped instance, and only the
-normal naming logic re-creates the identity as waiting; (4) volumes on the lost machine stay claimed, addresses are released by M360's rules only; (5) `cca enable-node` refuses until the agent reports that the old containers are gone, and the cleanup report stays; (6) the confirmation is stated to be the administrator's assertion, not proof that the machine is off.
-M366 stays separate: D9 only makes `disable-node` and `drain` refuse on a node with a confirmation; what they do to any other dead node is not changed here. Order: naming finished, verified and reviewed, then D9; local commits only; then stop and report.
 
 ## Failure cases
 
