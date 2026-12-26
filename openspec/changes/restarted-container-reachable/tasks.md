@@ -34,5 +34,8 @@ Milestone M367. Approved by the user on 2026-12-26: "preserve network identity, 
   - Testbed check with a killed agent and two killed containers: PASS (2.3).
   - **Seen, not fixed (for the user):** `cca get instances` shows how the previous container ended (`exit(137)`) while a `pending` instance waits; the true reason is in `cca describe instance`. The same for the waiting reasons of M358 and M360. The troubleshooting page says so.
   - Seen, as M360: during a pause the agent logs the refused start in every cycle, at level ERROR.
-- [ ] 3.3 `code-reviewer` (correctness, then patterns with data structures and algorithms). At most two rounds, stopping after each for the user. Verify: each finding fixed or rejected here.
+- [x] 3.3 `code-reviewer`, round 1 of 95d5f67c, 2026-12-26: **both reviews approve, no Critical, High or Medium finding.** Nothing was changed after them.
+  - Correctness: the new tests fail on the base for the stated reasons; `-race` for runtime and agent; the production connect and `ip neigh del` on a real kernel bridge; agent killed during the check and at the task's creation; 12 instances without an answer at once: all get their turn, a new instance is not held up. Codex ran once, its one finding was discarded in the code.
+  - Patterns, with data structures and algorithms: no finding.
+  - Known limit: starts are serial, a container without an answer costs up to 3 s of the 10 s that failing networks may take per cycle.
 - [ ] 3.4 Full Deploy Testbed run, started by the user. Verify: run ID and `full run`.
