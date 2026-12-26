@@ -5,6 +5,7 @@ package controllers
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -61,23 +62,13 @@ func (drainController *DrainController) evictFromDrainingNodes(facts []store.Fac
 	if len(drainingNodeSet) == 0 {
 		return nil
 	}
-	instancePlacementNode := parsePlacements(facts)
-	instanceStates := parseInstanceStates(facts)
-	instanceServices := parseInstanceServices(facts)
+	view := readDrainView(facts, aliveNodeSet)
 	drainCompleteMarkers := parseDrainCompleteMarkers(facts)
-	disruptionBudgets := parseDisruptionBudgets(facts)
-	desiredInstanceCounts := parseDesiredInstanceCounts(facts)
-	existingEvictions := parseDrainEvictionMarkers(facts, aliveNodeSet)
-	globalActiveCountByService := countGlobalActiveInstancesByService(instanceStates, instanceServices, existingEvictions)
 
 	var proposedChanges []Change
 
 	for _, drainingNodeID := range sortedKeys(drainingNodeSet) {
-		evictedPerService, activeCount := drainController.evictInstancesFromNode(
-			drainingNodeID, instancePlacementNode, instanceStates,
-			instanceServices, disruptionBudgets, desiredInstanceCounts,
-			globalActiveCountByService, existingEvictions,
-		)
+		evictedPerService, activeCount := view.evictInstancesFromNode(drainingNodeID)
 		proposedChanges = append(proposedChanges, evictedPerService...)
 
 		if activeCount == 0 && !drainCompleteMarkers[drainingNodeID] {
@@ -94,87 +85,119 @@ func (drainController *DrainController) evictFromDrainingNodes(facts []store.Fac
 	return proposedChanges
 }
 
+// drainView is what one cycle reads from the facts to choose its evictions.
+type drainView struct {
+	placements         map[string]string           // placements maps an instance to its node.
+	states             map[string]string           // states maps an instance to its effective state.
+	services           map[string]string           // services maps an instance to its service.
+	budgets            map[string]disruptionBudget // budgets are the services' disruption budgets.
+	desiredCounts      map[string]int              // desiredCounts are the services' desired instance counts.
+	evicted            map[string]bool             // evicted are marked on a node that is not alive (D5).
+	marked             map[string]bool             // marked are named by any mark: not available (D6).
+	availableByService map[string]int              // availableByService goes down as available ones are evicted.
+}
+
+// readDrainView reads the view and counts each service's available instances.
+func readDrainView(facts []store.Fact, aliveNodeSet map[string]bool) *drainView {
+	view := &drainView{
+		placements:         parsePlacements(facts),
+		states:             parseInstanceStates(facts),
+		services:           parseInstanceServices(facts),
+		budgets:            parseDisruptionBudgets(facts),
+		desiredCounts:      parseDesiredInstanceCounts(facts),
+		evicted:            parseDrainEvictionMarkers(facts, aliveNodeSet),
+		marked:             parseDrainEvictionMarkers(facts, nil),
+		availableByService: make(map[string]int),
+	}
+	for instanceID := range view.states {
+		if view.isAvailable(instanceID) {
+			view.availableByService[view.services[instanceID]]++
+		}
+	}
+	return view
+}
+
+// isRunning reports whether the instance's effective state is running.
+func (view *drainView) isRunning(instanceID string) bool {
+	return types.InstanceState(view.states[instanceID]) == types.InstanceRunning
+}
+
+// isAvailable reports whether the instance counts for a budget: running, and no
+// mark names it, as its agent may be stopping a marked one (M368 D6).
+func (view *drainView) isAvailable(instanceID string) bool {
+	return view.isRunning(instanceID) && !view.marked[instanceID]
+}
+
 // removeEndedDrainFacts deletes, in key order and at most room of them, the facts
-// below derived/node/{node}/drain/ of alive nodes: their drain is over (M368).
+// below derived/node/{node}/drain/ of alive nodes (M368). The mark of an instance
+// running on that node stays until it stopped: it may still be stopping (D8).
 func removeEndedDrainFacts(facts []store.Fact, aliveNodeSet map[string]bool, room int) []Change {
 	var removals []Change
+	instancePlacementNode, instanceStates := parsePlacements(facts), parseInstanceStates(facts)
 	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanDerivedNodes) {
 		if len(removals) >= room {
 			break
 		}
 		nodeID, suffix, hasSuffix := splitEntityFactKeyAtFirstSlash(factEntry.Key, types.ScanDerivedNodes)
 		if hasSuffix && aliveNodeSet[nodeID] && strings.HasPrefix(suffix, "drain/") {
+			instanceID, isMark := strings.CutPrefix(suffix, "drain/evict/")
+			if isMark && instancePlacementNode[instanceID] == nodeID &&
+				types.InstanceState(instanceStates[instanceID]) == types.InstanceRunning {
+				continue
+			}
 			removals = append(removals, Change{Type: store.OpDelete, Key: factEntry.Key})
 		}
 	}
 	return removals
 }
 
-// evictInstancesFromNode finds all active instances on the given draining node
-// and evicts at most one per service per call, respecting disruption budgets.
-// It writes eviction markers to derived/ rather than observed/ to avoid racing
-// with agent state writes. Returns the proposed changes and the count of
-// non-evicted active instances that remain.
-func (drainController *DrainController) evictInstancesFromNode(
-	drainingNodeID string,
-	instancePlacementNode map[string]string,
-	instanceStates map[string]string,
-	instanceServices map[string]string,
-	disruptionBudgets map[string]disruptionBudget,
-	desiredInstanceCounts map[string]int,
-	globalActiveCountByService map[string]int,
-	existingEvictions map[string]bool,
-) ([]Change, int) {
-	// Collect active instances on this node grouped by service, skipping
-	// instances that already have eviction markers.
+// evictInstancesFromNode marks at most one active instance per service on the
+// draining node; a running one only within its budget. It returns the marks and
+// how many active instances without a mark are on the node.
+func (view *drainView) evictInstancesFromNode(drainingNodeID string) ([]Change, int) {
 	activeInstancesByService := make(map[string][]string)
 	totalActiveCount := 0
-
-	sortedInstanceIDs := sortedKeys(instancePlacementNode)
-	for _, instanceID := range sortedInstanceIDs {
-		placedNodeID := instancePlacementNode[instanceID]
-		if placedNodeID != drainingNodeID {
-			continue
-		}
-		if existingEvictions[instanceID] {
-			continue
-		}
-		instanceState := types.InstanceState(instanceStates[instanceID])
-		if !isActiveInstanceState(instanceState) {
+	for _, instanceID := range sortedKeys(view.placements) {
+		if view.placements[instanceID] != drainingNodeID || view.evicted[instanceID] ||
+			!isActiveInstanceState(types.InstanceState(view.states[instanceID])) {
 			continue
 		}
 		totalActiveCount++
-		serviceName := instanceServices[instanceID]
+		serviceName := view.services[instanceID]
 		activeInstancesByService[serviceName] = append(activeInstancesByService[serviceName], instanceID)
 	}
 
-	// Evict at most one instance per service (rate-limiting), respecting
-	// disruption budgets.
+	// Markers go to derived/, not observed/, to not race the agent's state writes.
 	var evictionChanges []Change
-	sortedServiceNames := sortedKeys(activeInstancesByService)
-	for _, serviceName := range sortedServiceNames {
-		instanceIDs := activeInstancesByService[serviceName]
-		if len(instanceIDs) == 0 {
-			continue
-		}
-		if !canEvictUnderDisruptionBudget(serviceName, disruptionBudgets, desiredInstanceCounts, globalActiveCountByService) {
+	for _, serviceName := range sortedKeys(activeInstancesByService) {
+		instanceID := view.chooseEviction(activeInstancesByService[serviceName])
+		if view.isRunning(instanceID) && !canEvictUnderDisruptionBudget(serviceName, view.budgets, view.desiredCounts, view.availableByService) {
 			logging.Default().Info("drain eviction blocked by disruption budget",
 				"node", drainingNodeID, "service", serviceName,
-				"instance", instanceIDs[0])
+				"instance", instanceID)
 			continue
 		}
 		logging.Default().Info("evicting instance from draining node",
-			"node", drainingNodeID, "instance", instanceIDs[0],
+			"node", drainingNodeID, "instance", instanceID,
 			"service", serviceName)
 		evictionChanges = append(evictionChanges, Change{
 			Type:  store.OpPut,
-			Key:   types.KeyDerivedNodeDrainEvict(drainingNodeID, instanceIDs[0]),
+			Key:   types.KeyDerivedNodeDrainEvict(drainingNodeID, instanceID),
 			Value: []byte("true"),
 		})
-		globalActiveCountByService[serviceName]--
+		if view.isAvailable(instanceID) {
+			view.availableByService[serviceName]--
+		}
 	}
 
 	return evictionChanges, totalActiveCount
+}
+
+// chooseEviction returns the first instance that does not run, which needs no
+// budget, else the first one. The IDs are sorted and not empty.
+func (view *drainView) chooseEviction(instanceIDs []string) string {
+	notRunning := slices.IndexFunc(instanceIDs, func(instanceID string) bool { return !view.isRunning(instanceID) })
+	return instanceIDs[max(notRunning, 0)]
 }
 
 // parseNodesInState scans observed node facts and returns a set of the node IDs
@@ -261,30 +284,6 @@ func parseDisruptionBudgets(facts []store.Fact) map[string]disruptionBudget {
 	return budgetsByService
 }
 
-// countGlobalActiveInstancesByService counts all active instances per service
-// across all nodes in the cluster, using observed instance states and service
-// membership. Instances with existing eviction markers are excluded since they
-// are being drained and will be stopped by the agent.
-func countGlobalActiveInstancesByService(
-	instanceStates map[string]string,
-	instanceServices map[string]string,
-	evictedInstances map[string]bool,
-) map[string]int {
-	activeCountByService := make(map[string]int)
-	for instanceID, stateValue := range instanceStates {
-		if evictedInstances[instanceID] {
-			continue
-		}
-		if isActiveInstanceState(types.InstanceState(stateValue)) {
-			serviceName := instanceServices[instanceID]
-			if serviceName != "" {
-				activeCountByService[serviceName]++
-			}
-		}
-	}
-	return activeCountByService
-}
-
 // parseDesiredInstanceCounts scans desired service facts and returns the
 // desired instance count for each service.
 func parseDesiredInstanceCounts(facts []store.Fact) map[string]int {
@@ -298,36 +297,36 @@ func canEvictUnderDisruptionBudget(
 	serviceName string,
 	disruptionBudgets map[string]disruptionBudget,
 	desiredInstanceCounts map[string]int,
-	globalActiveCountByService map[string]int,
+	availableCountByService map[string]int,
 ) bool {
 	budget, hasBudget := disruptionBudgets[serviceName]
 	if !hasBudget {
 		return true
 	}
-	currentActiveCount := globalActiveCountByService[serviceName]
+	availableCount := availableCountByService[serviceName]
 	if budget.minAvailable > 0 {
-		return currentActiveCount-1 >= budget.minAvailable
+		return availableCount-1 >= budget.minAvailable
 	}
 	if budget.maxUnavailable > 0 {
 		desiredCount := desiredInstanceCounts[serviceName]
 		if desiredCount == 0 {
 			return true
 		}
-		currentlyUnavailable := desiredCount - currentActiveCount
+		currentlyUnavailable := desiredCount - availableCount
 		return currentlyUnavailable+1 <= budget.maxUnavailable
 	}
 	return true
 }
 
-// parseDrainEvictionMarkers scans derived node facts and returns a set of
-// instance IDs marked for eviction. A mark of an alive node is being removed and
-// does not count: it must not hide an instance that now drains elsewhere.
-func parseDrainEvictionMarkers(facts []store.Fact, aliveNodeSet map[string]bool) map[string]bool {
+// parseDrainEvictionMarkers returns the instance IDs marked on a node outside
+// ignoredNodes. Alive nodes are ignored for eviction and completion: their marks
+// are being removed and must not hide an instance that drains elsewhere (D5).
+func parseDrainEvictionMarkers(facts []store.Fact, ignoredNodes map[string]bool) map[string]bool {
 	evictedInstances := make(map[string]bool)
 	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanDerivedNodes) {
 		relativePath := strings.TrimPrefix(factEntry.Key, types.ScanDerivedNodes)
 		pathParts := strings.SplitN(relativePath, "/", 4)
-		if len(pathParts) == 4 && !aliveNodeSet[pathParts[0]] && pathParts[1] == "drain" && pathParts[2] == "evict" {
+		if len(pathParts) == 4 && !ignoredNodes[pathParts[0]] && pathParts[1] == "drain" && pathParts[2] == "evict" {
 			evictedInstances[pathParts[3]] = true
 		}
 	}

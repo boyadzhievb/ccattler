@@ -23,6 +23,14 @@ func statefulInstanceID(ordinal string) string {
 // newStatefulCluster returns a cluster of the nodes with a stateful service of the given size and no volume.
 func newStatefulCluster(t *testing.T, replicas string, nodeIDs ...string) *exclusiveCluster {
 	t.Helper()
+	cluster := newReplicatedCluster(t, replicas, nodeIDs...)
+	declareStateful(t, cluster)
+	return cluster
+}
+
+// newReplicatedCluster returns a cluster of the nodes with a stateless service of the given size and no volume.
+func newReplicatedCluster(t *testing.T, replicas string, nodeIDs ...string) *exclusiveCluster {
+	t.Helper()
 	cluster := &exclusiveCluster{store: store.NewMemoryStore(), recorder: &intervalRecorder{}, events: &ownershipEventLog{},
 		nodes: make(map[string]*exclusiveNode), nodeIDs: nodeIDs}
 	t.Cleanup(func() { _ = cluster.store.Close() })
@@ -30,7 +38,6 @@ func newStatefulCluster(t *testing.T, replicas string, nodeIDs ...string) *exclu
 	cluster.put(t, types.KeyDesiredServiceImage(exclusiveService), exclusiveImage)
 	cluster.put(t, types.KeyDesiredServiceUpdateMinHealthyTime(exclusiveService), "0s")
 	cluster.put(t, types.KeyEffectiveServiceInstances(exclusiveService), replicas)
-	declareStateful(t, cluster)
 	for _, nodeID := range nodeIDs {
 		cluster.addNode(t, nodeID)
 	}

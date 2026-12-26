@@ -107,7 +107,7 @@ The store schema for CCattler. Every key lives under a top-level prefix that sep
 │   ├── node/{nodeID}/drain/started           # Unix millis when node drain began
 │   ├── node/{nodeID}/drain/initiator         # who initiated the drain
 │   ├── node/{nodeID}/drain/complete          # drain completion marker
-│   ├── node/{nodeID}/drain/evict/{id}        # the agent runs no instance with a mark; drain/* is deleted by the drain controller once the node is alive (M368, Flow 47)
+│   ├── node/{nodeID}/drain/evict/{id}        # the agent runs no instance with a mark; drain/* is deleted by the drain controller once the node is alive, the mark of an instance running there once it stopped (M368, Flow 47)
 │   ├── node/{nodeID}/pressure                # node pressure state
 │   ├── scheduler/initial_placement_grace/started_at  # Unix millis the scheduler began holding the first placement; the hold ends at start + grace period (scheduler only, M330, Flow 42)
 │   └── credential/{instance-id}/{identity}/  # broker credential lifecycle

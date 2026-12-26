@@ -6,6 +6,7 @@
 package agent
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -172,4 +173,179 @@ func TestEnabledNodeDoesNotReviveReplacedInstance(t *testing.T) {
 		t.Errorf("%s was started %d more times", instanceID, got-starts)
 	}
 	cluster.recorder.assertNoOverlap(t)
+}
+
+// budgetCluster returns three nodes with three running instances under "min_available 2".
+func budgetCluster(t *testing.T, stateful bool) *exclusiveCluster {
+	t.Helper()
+	cluster := newReplicatedCluster(t, "3", "node-1", "node-2", "node-3")
+	if stateful {
+		declareStateful(t, cluster)
+	}
+	cluster.put(t, types.KeyDesiredServiceInstances(exclusiveService), "3")
+	cluster.put(t, types.KeyDesiredServiceDisruptionMinAvailable(exclusiveService), "2")
+	addDrainController(cluster)
+	cluster.settle(t)
+	if running := runningContainers(t, cluster); running != 3 {
+		t.Fatalf("setup: %d containers run, want 3", running)
+	}
+	return cluster
+}
+
+// runningContainers counts the running containers of all nodes.
+func runningContainers(t *testing.T, cluster *exclusiveCluster) int {
+	t.Helper()
+	running := 0
+	for _, node := range cluster.nodes {
+		statuses, listError := node.runtime.List(t.Context())
+		if listError != nil {
+			t.Fatal(listError)
+		}
+		for _, status := range statuses {
+			if status.Running {
+				running++
+			}
+		}
+	}
+	return running
+}
+
+// stepKeeping steps the controllers and then each given node's agent, and fails as soon as fewer than two
+// containers run.
+func stepKeeping(t *testing.T, cluster *exclusiveCluster, steps int, agentNodeIDs ...string) {
+	t.Helper()
+	for range steps {
+		cluster.reconcileControllers(t)
+		for _, nodeID := range agentNodeIDs {
+			runVolumeGateCycles(t, cluster.nodes[nodeID].nodeAgent, 1)
+			if running := runningContainers(t, cluster); running < 2 {
+				t.Fatalf("only %d containers run under min_available 2", running)
+			}
+		}
+	}
+}
+
+// assertDrainComplete fails unless the drain of the node is reported complete.
+func assertDrainComplete(t *testing.T, cluster *exclusiveCluster, nodeID string) {
+	t.Helper()
+	if cluster.value(types.KeyDerivedNodeDrainComplete(nodeID)) != "true" {
+		t.Errorf("the drain of %s is not complete", nodeID)
+	}
+}
+
+// nodesOfTwoInstances returns the first two nodes that have a container.
+func nodesOfTwoInstances(t *testing.T, cluster *exclusiveCluster) (string, string) {
+	t.Helper()
+	var occupied []string
+	for _, nodeID := range cluster.nodeIDs {
+		if statuses, listError := cluster.nodes[nodeID].runtime.List(t.Context()); listError == nil && len(statuses) > 0 {
+			occupied = append(occupied, nodeID)
+		}
+	}
+	if len(occupied) < 2 {
+		t.Fatalf("setup: the instances are on %v only", occupied)
+	}
+	return occupied[0], occupied[1]
+}
+
+// TestConsecutiveDrainsKeepMinAvailable: spec node-drain, "Two nodes drained one after the other" and "Two nodes
+// drained at the same time" (M368 D6). The running containers are counted after every agent cycle.
+func TestConsecutiveDrainsKeepMinAvailable(t *testing.T) {
+	for _, kind := range []string{"stateful", "stateless"} {
+		for name, controllerPassesBetween := range map[string]int{"enabled_at_once": 0, "enabled_cycles_before": 3} {
+			t.Run(kind+"_"+name, func(t *testing.T) {
+				cluster := budgetCluster(t, kind == "stateful")
+				first, second := nodesOfTwoInstances(t, cluster)
+				cluster.put(t, types.KeyObservedNodeState(first), string(types.NodeDraining))
+				stepKeeping(t, cluster, 2, first) // only its agent acts: the evicted instance does not run yet
+				cluster.put(t, types.KeyObservedNodeState(first), string(types.NodeAlive))
+				for range controllerPassesBetween {
+					cluster.reconcileControllers(t)
+				}
+				cluster.put(t, types.KeyObservedNodeState(second), string(types.NodeDraining))
+				others := slices.DeleteFunc(slices.Clone(cluster.nodeIDs), func(nodeID string) bool { return nodeID == first })
+				stepKeeping(t, cluster, 6, others...) // the first node's agent is slow
+
+				stepKeeping(t, cluster, exclusiveSettleSteps, cluster.nodeIDs...)
+
+				assertDrainComplete(t, cluster, second)
+			})
+		}
+		t.Run(kind+"_enabled_mid_stop", func(t *testing.T) {
+			checkStoppingInstanceAfterEnable(t, kind == "stateful")
+		})
+		t.Run("both_at_once/"+kind, func(t *testing.T) {
+			cluster := budgetCluster(t, kind == "stateful")
+			first, second := nodesOfTwoInstances(t, cluster)
+			cluster.put(t, types.KeyObservedNodeState(first), string(types.NodeDraining))
+			cluster.put(t, types.KeyObservedNodeState(second), string(types.NodeDraining))
+
+			stepKeeping(t, cluster, exclusiveSettleSteps, cluster.nodeIDs...)
+
+			if kind == "stateful" { // the evicted instance runs only on its own node: that node is enabled again
+				if cluster.value(types.KeyDerivedNodeDrainComplete(second)) != "" {
+					t.Error("the second drain is complete while the budget blocks it")
+				}
+				cluster.put(t, types.KeyObservedNodeState(first), string(types.NodeAlive))
+				stepKeeping(t, cluster, exclusiveSettleSteps, cluster.nodeIDs...)
+			} else {
+				assertDrainComplete(t, cluster, first)
+			}
+			assertDrainComplete(t, cluster, second)
+		})
+	}
+}
+
+// checkStoppingInstanceAfterEnable enables a drained node while its agent is inside the stop of the evicted
+// instance, drains a second node and counts the running containers after every agent cycle.
+func checkStoppingInstanceAfterEnable(t *testing.T, stateful bool) {
+	t.Helper()
+	cluster := budgetCluster(t, stateful)
+	first, second := nodesOfTwoInstances(t, cluster)
+	statuses, listError := cluster.nodes[first].runtime.List(t.Context())
+	if listError != nil || len(statuses) != 1 {
+		t.Fatalf("setup: %s has %v (%v), want one container", first, statuses, listError)
+	}
+	stopping := statuses[0].ID
+	entered, proceed, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	cluster.nodes[first].runtime.setOnStop(func(string) {
+		close(entered)
+		<-proceed
+	})
+	cluster.put(t, types.KeyObservedNodeState(first), string(types.NodeDraining))
+	cluster.reconcileControllers(t)
+	go func() { finished <- cluster.nodes[first].nodeAgent.executeReconciliationCycle(context.Background()) }()
+	<-entered
+
+	cluster.put(t, types.KeyObservedNodeState(first), string(types.NodeAlive))
+	cluster.put(t, types.KeyObservedNodeState(second), string(types.NodeDraining))
+	others := slices.DeleteFunc(slices.Clone(cluster.nodeIDs), func(nodeID string) bool { return nodeID == first })
+	stepKeeping(t, cluster, 6, others...)
+	if state := cluster.value(types.KeyObservedInstanceState(stopping)); state != string(types.InstanceRunning) {
+		t.Errorf("setup: the stopping instance is %q, want running", state)
+	}
+	if cluster.value(types.KeyDerivedNodeDrainEvict(first, stopping)) == "" {
+		t.Error("the mark of the instance that is being stopped is gone")
+	}
+
+	close(proceed)
+	if cycleError := <-finished; cycleError != nil {
+		t.Fatal(cycleError)
+	}
+	cluster.nodes[first].runtime.setOnStop(nil)
+	if running := runningContainers(t, cluster); running < 2 {
+		t.Fatalf("only %d containers run after the stop", running)
+	}
+	stepKeeping(t, cluster, exclusiveSettleSteps, cluster.nodeIDs...)
+
+	assertDrainComplete(t, cluster, second)
+	if cluster.value(types.KeyDerivedNodeDrainEvict(first, stopping)) != "" {
+		t.Error("the mark is still there")
+	}
+}
+
+// TestStoppingInstanceIsNotAvailableAfterEnable: spec node-drain, "Drain cancelled while an instance is being
+// stopped" (M368 D8).
+func TestStoppingInstanceIsNotAvailableAfterEnable(t *testing.T) {
+	checkStoppingInstanceAfterEnable(t, true)
 }

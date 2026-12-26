@@ -112,6 +112,14 @@ func TestDrainMarkWrittenAfterEnableIsRemoved(t *testing.T) {
 
 			runDrainCycle(t, factStore)
 
+			// db-0 is shown running, so its mark stays until its agent stopped it (D8).
+			mark := []string{types.KeyDerivedNodeDrainEvict("node-1", "db-0")}
+			if got := keysUnder(t, factStore, types.ScanDerivedNodes); !slices.Equal(got, mark) {
+				t.Errorf("drain facts are %v, want only %v", got, mark)
+			}
+			writeChanges(t, factStore, []Change{{Type: store.OpPut, Key: types.KeyObservedInstanceState("db-0"),
+				Value: []byte(types.InstancePending)}})
+			runDrainCycle(t, factStore)
 			if got := keysUnder(t, factStore, types.ScanDerivedNodes); len(got) != 0 {
 				t.Errorf("left: %v", got)
 			}

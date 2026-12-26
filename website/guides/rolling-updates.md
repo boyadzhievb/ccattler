@@ -219,6 +219,12 @@ The effective `max_unavailable` is the **minimum** of the update policy and the 
 
 The disruption budget always wins when it's more restrictive.
 
+### What a node drain counts as available
+
+In a drain, only an instance that is `running` and not already being evicted counts as available. A drain evicts an instance that does not run without using the budget, and a running one only when the budget is kept without it.
+
+So a drain waits, and the node stays `draining`, until replacements run. When they cannot, for example because no other node has room, or a stateful instance waits on a node that is still drained, see [Draining and enabling a node](../operations/troubleshooting.md#draining-and-enabling-a-node).
+
 ## Complete example
 
 A production service with health checks, update strategy, and disruption budget:

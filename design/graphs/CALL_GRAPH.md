@@ -38,10 +38,13 @@ executeReconciliationCycle
 │   │       ├── readPlacedServiceName, readOptionalFact(effective/service/{svc}/stateful)
 │   │       └── types.IsStatefulInstance; an unreadable fact → not skipped
 │   ├── store.Get(observed/instance/{id}/state)     [skip if stopped/failed]
-│   ├── store.Get(derived/drain/evict/{nodeID}/{id}) [skip if drain]
+│   ├── store.Get(derived/node/{nodeID}/drain/evict/{id}) [skip if drain; ID returned as evicted]
 │   └── readPlacedServiceName                       [observed/instance/{id}/service, else from the ID]
 │
 ├── runtime.List() → runningByID map
+├── publishStoppedWithoutContainer              (agent/evicted_instance.go, M368 D7)
+│   └── evicted ∧ not listed ∧ state running, or isKnownStateless ∧ state not stopped/failed
+│       └── isInstanceMovedToAnotherNode → publishRemovedInstanceState → PUT observed/instance/{id}/state = stopped
 │
 ├── sort(desired): no-init-step services first
 │

@@ -604,7 +604,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 		return claimError // without it no container is started, stopped or recovered
 	}
 	// Find instances placed on this node.
-	desired, incarnations, err := nodeAgent.scanPlacementsForThisNode(ctx)
+	desired, evictedIDs, incarnations, err := nodeAgent.scanPlacementsForThisNode(ctx)
 	if err != nil {
 		return err
 	}
@@ -634,6 +634,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 	}
 	cycleVolumeView := newCycleView(desired, running)
 	cycleVolumeView.incarnations = incarnations
+	nodeAgent.publishStoppedWithoutContainer(ctx, evictedIDs, cycleVolumeView)
 
 	// Sort instances: services without init steps first, so infrastructure
 	// services (databases, caches) start before dependent services that need
@@ -774,23 +775,24 @@ type appliedResourceAllocation struct {
 }
 
 // findInstancesPlacedOnThisNode returns the instances placed on this node that
-// should run (scanPlacementsForThisNode without the incarnations).
+// should run (scanPlacementsForThisNode's first result).
 func (nodeAgent *Agent) findInstancesPlacedOnThisNode(ctx context.Context) ([]placedInstanceInfo, error) {
-	placedInstances, _, scanError := nodeAgent.scanPlacementsForThisNode(ctx)
+	placedInstances, _, _, scanError := nodeAgent.scanPlacementsForThisNode(ctx)
 	return placedInstances, scanError
 }
 
 // scanPlacementsForThisNode scans the per-node placement index, returning the
-// instances to run (not stopped, failed or evicted) and the incarnation of
-// every placed one, each read before the instance's state (M339).
-func (nodeAgent *Agent) scanPlacementsForThisNode(ctx context.Context) ([]placedInstanceInfo, map[string]instanceIncarnation, error) {
+// instances to run (not stopped, failed or evicted), the evicted IDs and the
+// incarnation of every placed one, each read before the instance's state (M339).
+func (nodeAgent *Agent) scanPlacementsForThisNode(ctx context.Context) ([]placedInstanceInfo, []string, map[string]instanceIncarnation, error) {
 	scanPrefix := types.ScanPlacementsForNode(nodeAgent.nodeID)
 	placements, err := nodeAgent.store.Scan(ctx, scanPrefix)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	var result []placedInstanceInfo
+	var evictedIDs []string
 	incarnations := make(map[string]instanceIncarnation, len(placements))
 	for _, placementFact := range placements {
 		instanceID := strings.TrimPrefix(placementFact.Key, scanPrefix)
@@ -813,6 +815,7 @@ func (nodeAgent *Agent) scanPlacementsForThisNode(ctx context.Context) ([]placed
 		// Check for drain eviction marker written by the DrainController.
 		evictKey := types.KeyDerivedNodeDrainEvict(nodeAgent.nodeID, instanceID)
 		if _, evictError := nodeAgent.store.Get(ctx, evictKey); evictError == nil {
+			evictedIDs = append(evictedIDs, instanceID)
 			continue
 		}
 
@@ -833,7 +836,7 @@ func (nodeAgent *Agent) scanPlacementsForThisNode(ctx context.Context) ([]placed
 			incarnation:       incarnations[instanceID],
 		})
 	}
-	return result, incarnations, nil
+	return result, evictedIDs, incarnations, nil
 }
 
 // reconcileDesiredInstance brings up a single instance that should be running

@@ -318,9 +318,10 @@ gets its ordinal name when it fails for good.
 
 ## Draining and enabling a node
 
-- `cca drain <node>` evicts the node's instances, one per service at a time and within the disruption budgets. A stateless instance is replaced on another node. A stateful instance keeps its name and node, so it waits as `pending`.
+- `cca drain <node>` evicts the node's instances, one per service at a time and within the disruption budgets. A stateless instance is replaced on another node. A stateful instance keeps its name and node, so it waits as `pending`. An instance that had not started yet is handled the same way.
+- A budget counts running instances only, so a drain waits until replacements run. If it stays `draining`, `cca get instances` shows which instances do not run and why, and the server log names the blocked service. Then add capacity, lower the service's budget, or enable a node that waiting instances belong to. For stateful services, drain one node at a time and enable it again before draining the next.
 - `cca disable-node <node>` only stops new placements; what runs keeps running.
-- `cca enable-node <node>` returns a disabled or drained node to normal use. It ends the drain: the instances that waited for it start there again under their names, within a few seconds.
+- `cca enable-node <node>` returns a disabled or drained node to normal use. It ends the drain: the instances that waited for it start there again under their names, within a few seconds. One that is still being stopped finishes stopping first.
 - An instance still waits after that when its volume is in use elsewhere or its container network is not ready; `cca describe instance <id>` shows the reason.
 - Restarting the node's agent, for example by rebooting the machine, also records the node as alive and so ends a drain or a disable.
 

@@ -2719,17 +2719,28 @@ There is no way yet to say that a node is lost; until then such an instance wait
 ```
 cca drain {node}
     api: PUT observed/node/{node}/state = draining, derived/node/{node}/drain/started, drain/initiator
-    drain controller: per cycle at most one PUT drain/evict/{id} per service and node (disruption budgets),
+    drain controller: per cycle at most one PUT drain/evict/{id} per service and node (budget below),
          then PUT drain/complete when no instance on the node is active
     agent: runs no instance that has a mark, stops its container
+         marked, no container in the cycle's listing, and stateless (D7) or still shown running (D8):
+         PUT observed/instance/{id}/state = stopped (placement and incarnation compared), so that the
+         instance controller goes on with it
 
 cca enable-node {node}                      api: PUT observed/node/{node}/state = alive, nothing else
-    drain controller, next cycle: DELETE all facts below derived/node/{node}/drain/
-         with the room the evictions left of MaxTransactionChanges; the rest in later cycles
+    drain controller, next cycle: DELETE all facts below derived/node/{node}/drain/, except the mark of
+         an instance placed there whose effective state is still running (D8), with the room the evictions left of MaxTransactionChanges; the rest in later cycles
     agent: a placed instance without a mark gets the normal start: observed state, controller_stopped,
          volume ownership (Flow 41), network release and reachability (Flow 45)
 ```
 
+**Budget (`min_available`, `max_unavailable`)**: available is an instance whose effective state is `running` and that no mark on any node names; all draining nodes share one count per service.
+
+- An instance that does not run (`pending`, `starting`, `crash-loop-backoff`) is evicted first, needs no budget and takes nothing from it.
+- A running one is evicted only within the budget, also when a mark of an `alive` node names it.
+- A drain therefore waits, `draining`, until replacements run. The log names the blocked service.
+- The agent shows an instance `running` while it stops it. Its mark stays until it is `pending` or `stopped`, also after the node was enabled, so no other drain counts it (D8).
+- An instance evicted before its container existed is published `stopped` and replaced; a stateful one stays `pending` on its node (D7).
+- A stateful instance still shown `running` without a container, because the write after its removal failed or the agent crashed in between, is published `stopped` like after any eviction (D8).
 - Only exactly `alive` ends a drain. `draining`, `disabled`, `unreachable`, a missing or unknown state keep the facts.
 - Whatever records the node `alive` ends it: `cca enable-node`, the start of `cca agent` on that node, and a heartbeat after `unreachable`.
 - A mark the controller writes from an older view after the node was enabled is removed in its next cycle.

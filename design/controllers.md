@@ -169,8 +169,9 @@ RULE compile_network_policy(policy):
 ```
 RULE drain_node(node):
     when drain initiated: evict instances respecting termination grace period
+    a disruption budget counts running instances without an eviction mark; one that does not run is evicted first and needs none
     track drain progress via derived/node/{id}/drain/* facts
-    when the node is alive again: delete all of them (M368)
+    when the node is alive again: delete all of them (M368), the eviction mark of an instance running on it only once it stopped
 ```
 
 ## Job Controller

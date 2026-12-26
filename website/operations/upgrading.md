@@ -83,6 +83,10 @@ A restarted container's process starts only after its network answered the node.
 
 Before, `cca enable-node` left the eviction marks of an earlier drain, so a stateful instance on a drained node stayed `pending` for ever. The marks are now removed once the node is alive, also marks left by an earlier version: **after the upgrade, instances that were stuck since an old drain start** on alive nodes, and those of other nodes when their node is enabled. Restarting an agent records its node as alive, so this includes drained and disabled nodes whose agents the upgrade restarts. See [Draining and enabling a node](troubleshooting.md#draining-and-enabling-a-node).
 
+## Drains may wait longer
+
+**Changed behaviour** for services with a disruption budget: a drain now counts only running instances as available. Before, it also counted instances that were still waiting to start, and could leave fewer running than the budget asks for. A drain that now stays `draining` is explained in [Draining and enabling a node](troubleshooting.md#draining-and-enabling-a-node).
+
 ## Ansible upgrade
 
 If you deployed with Ansible, re-run the deployment script with the updated release:

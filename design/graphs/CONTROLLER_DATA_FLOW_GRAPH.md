@@ -480,35 +480,37 @@ ClusterAutoscaleController.Reconcile(ctx, facts)             :64
 ### drain (controllers/drain.go)
 
 ```
-DrainController.Reconcile(ctx, facts)                        :50
-├── parseNodesInState(facts, alive)                          :182
+DrainController.Reconcile(ctx, facts)                        :51
+├── parseNodesInState(facts, alive)                          :204
 │   └── reads observed/node/{id}/state (exactly "alive")
-├── evictFromDrainingNodes(facts, aliveNodes)                :59
+├── evictFromDrainingNodes(facts, aliveNodes)                :60
 │   ├── parseNodesInState(facts, draining); none → nothing to evict
-│   ├── parsePlacements(facts)                               [helpers.go]
-│   ├── parseInstanceStates(facts)                           :197
-│   ├── parseInstanceServices(facts)                         :208
-│   ├── parseDrainCompleteMarkers(facts)                     :214
-│   ├── parseDisruptionBudgets(facts)                        :235
-│   │   └── reads desired/service/{svc}/disruption/{minAvailable,maxUnavailable}
-│   ├── parseDesiredInstanceCounts(facts)                    :290
-│   ├── parseDrainEvictionMarkers(facts, aliveNodes)         :325  [marks of alive nodes do not count]
-│   ├── countGlobalActiveInstancesByService(...)             :268
+│   ├── readDrainView(facts, aliveNodes)                     :101
+│   │   ├── parsePlacements, parseInstanceStates, parseInstanceServices
+│   │   ├── parseDisruptionBudgets                           :257  desired/service/{svc}/disruption/*
+│   │   ├── parseDesiredInstanceCounts                       :288
+│   │   ├── parseDrainEvictionMarkers(facts, aliveNodes)     :323  → evicted (D5)
+│   │   ├── parseDrainEvictionMarkers(facts, nil)            → marked (all marks, D6)
+│   │   └── availableByService: isAvailable = running ∧ ¬marked   :127
+│   ├── parseDrainCompleteMarkers(facts)                     :236
 │   └── FOR EACH draining node (sorted):
-│       ├── evictInstancesFromNode(nodeID, ...)              :118
-│       │   └── FOR EACH instance on node (sorted):
-│       │       ├── canEvictUnderDisruptionBudget(...)       :297
-│       │       └── PUT derived/node/{nodeID}/drain/evict/{id}
+│       ├── view.evictInstancesFromNode(nodeID)              :156
+│       │   └── FOR EACH service with an active, not evicted instance on the node:
+│       │       ├── chooseEviction: first not running, else first by ID   :197
+│       │       ├── IF running: canEvictUnderDisruptionBudget(available)  :295
+│       │       ├── PUT derived/node/{nodeID}/drain/evict/{id}
+│       │       └── IF available: available--
 │       └── IF no active instance left and not complete:
 │           └── PUT derived/node/{nodeID}/drain/complete
-└── removeEndedDrainFacts(facts, aliveNodes, room)           :99  (M368)
+└── removeEndedDrainFacts(facts, aliveNodes, room)           :134  (M368)
     ├── room = MaxTransactionChanges - the changes above
-    └── DELETE derived/node/{nodeID}/drain/* of alive nodes, in key order
+    ├── parsePlacements(facts), parseInstanceStates(facts)
+    └── DELETE derived/node/{nodeID}/drain/* of alive nodes, in key order; an evict mark of an instance placed and running there stays (D8)
 ```
 
 **Watch:** `observed/node/`, `placement/instance/`, `observed/instance/`, `derived/instance/`, `desired/service/`, `derived/node/`
 **Writes:** `derived/node/{nodeID}/drain/evict/{id}`, `derived/node/{nodeID}/drain/complete`
-**Deletes:** everything below `derived/node/{nodeID}/drain/` of an alive node (also `started`, `initiator`, written by the API at `cca drain`)
+**Deletes:** everything below `derived/node/{nodeID}/drain/` of an alive node except marks of instances running on that node (also `started`, `initiator`, written by the API at `cca drain`)
 
 ---
 
