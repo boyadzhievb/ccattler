@@ -54,7 +54,7 @@ SHALL still be limited by the crash-loop back-off and the circuit breaker. (M356
 
 ### Requirement: An unreachable machine is not a permanent loss
 A stateful instance on a node that is only unreachable SHALL keep its ID, incarnation and placement, and SHALL NOT be created elsewhere, however
-long it lasts. It SHALL be shown as failed with a reason that names the node and the command that confirms the loss. (M356.)
+long it lasts. It SHALL be shown as failed with a reason that names the node and that it waits for it, and, once it exists, the command that confirms the loss. (M356.)
 
 #### Scenario: The machine returns
 - **GIVEN** `db-0` on node X, unreachable for longer than the limit and, in turn, its container kept running, was stopped with the agent, or the
@@ -82,6 +82,7 @@ long it lasts. It SHALL be shown as failed with a reason that names the node and
 - Test: `deploy-run:stateful-identity-after-node-loss`
 
 ### Requirement: An administrator can confirm that a machine is lost
+<!-- Not approved for implementation: revised with design D9 on 2026-12-26. -->
 `cca confirm-node-lost <node-id>` SHALL be accepted only for an unreachable node, from a caller with the cluster-wide capability to manage nodes. It
 SHALL first name the instances and volumes concerned, say that the machine must be off and stay off, and ask for the node's name. The
 confirmation SHALL be stored and audited with caller and time. (M356.)
@@ -114,7 +115,7 @@ confirmation SHALL be stored and audited with caller and time. (M356.)
 #### Scenario: A confirmed machine returns
 - **GIVEN** `db-0` re-created on Y after the loss of X was confirmed, and X returns with the old container
 - **WHEN** X's agent reconciles
-- **THEN** it removes the old container before X gets new instances, writes no fact of `db-0`, and the confirmation is cleared
+- **THEN** it removes the old container and writes no fact of `db-0`, and X gets no new instance, however long, until an administrator enables it
 - Test: `TestConfirmedNodeLoss/returns_later`
 
 #### Scenario: The confirmation itself changes nothing else
@@ -124,16 +125,23 @@ confirmation SHALL be stored and audited with caller and time. (M356.)
 - Test: `TestConfirmedNodeLoss/confirmation_only_records`
 
 #### Scenario: The node reported after it was confirmed
-- **GIVEN** a confirmed loss of X, and X reporting again before the stop, the deletion of the placement, the re-creation or the move of the volume is written
+- **GIVEN** a confirmed loss of X, and X reporting again before, in turn, the transition of `db-0` or the move of its volume is written
 - **WHEN** that write is tried
-- **THEN** it is refused, and `db-0` runs on X only
-- Test: `TestConfirmedNodeLoss/returns_between_steps`
+- **THEN** it is refused as a whole; before the transition `db-0` stays on X, after it the volume is moved only once X's agent has released it
+- Test: `TestConfirmedNodeLoss/returns_before_transition`, `/returns_before_volume_move`
 
-#### Scenario: The returned node still has the old container
-- **GIVEN** X back after a confirmed loss, and an old container whose removal is not confirmed
-- **WHEN** new instances have to be placed
-- **THEN** none is placed on X, `cca describe node` says why, and X gets instances again once the container is confirmed gone
-- Test: `TestConfirmedNodeLoss/returned_node_waits_for_cleanup`
+#### Scenario: Readmission by hand
+- **GIVEN** X back after a confirmed loss and, in turn, no new heartbeat, no cleanup report for this confirmation, an old container still there, and all of
+  it in order
+- **WHEN** an administrator runs `cca enable-node X`
+- **THEN** it is refused with the reason and the container's name, and only in the last case is the confirmation removed and X gets instances again
+- Test: `TestEnableNodeAfterConfirmedLoss/no_heartbeat`, `/no_report`, `/container_left`, `/accepted`
+
+#### Scenario: A node that is cut off cannot start from old facts
+- **GIVEN** an agent whose last successful heartbeat is older than the limit
+- **WHEN** it reaches the store again and its heartbeat write fails
+- **THEN** it starts no container until a heartbeat is written, and then reads its placements anew
+- Test: `TestReturningAgentReportsBeforeStarting`
 
 #### Scenario: Refused
 - **GIVEN** in turn a node that is alive, an unknown node, a caller without the capability, and a wrong name on the second question

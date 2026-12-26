@@ -261,6 +261,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M363 — A Node Whose Agent Ends before Its First Heartbeat Stays Alive | 363 | Product bug (found 2026-12-25): when an agent registered its machine and ended before its first heartbeat, the machine was shown as `alive` for good and received instances, which then stayed `pending`, also after `cca drain`. Such a machine is now marked unreachable like any other that stops reporting. | 0S | open, no OpenSpec change yet, priority not set |
 | M364 — One Coherent Owner for Each Instance's Lifecycle in the Agent | 364 | Architecture (proposal only): what the agent knows and decides about one instance has one owner, with explicit coordination for what the instances of a machine share. | - | proposal only; not before M358 is closed, implementation not approved |
 | M365 — The Delay between Replacements of a Failing Instance Never Grows | 365 | Product bug (found 2026-12-26): when the instances of a service kept failing to start, they were replaced at nearly full speed, because the growing delay between replacements was reset after each one. The delay now grows until an instance has run. | 0S | open, no OpenSpec change yet, priority not set |
+| M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -3070,6 +3071,14 @@ Filed on 2026-12-26 by the user's decision, found by M360's second review. Not c
 - [ ] Flow 15 and design/controllers.md say what the code does.
 
 Related: M360 (addresses of replaced instances), M233 and M238 (the agent's own back-off for containers that exit).
+
+### M366 — Disabling a Dead Node Hides Its Failure
+
+#### Phase 366 — Disabling a Dead Node Hides Its Failure (M366, product bug)
+
+Found while checking the node-loss design of M356 (D9). The node-failure controller treats only `alive` and `unreachable` nodes: for a dead node that is `disabled` or `draining` it deletes `node_failure` of its instances, and a node that dies in one of these states is never marked. Checked with a probe on the controller alone (2026-12-26), not on a cluster.
+
+- [ ] 366.1 Proposal through OpenSpec, when the user sets its priority.
 
 ## Unscheduled work
 

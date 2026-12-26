@@ -23,11 +23,18 @@ Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: desi
 
 - [ ] 2.1 D1 and D2. Verify: `TestPermanentLossKeepsOrdinal`, `TestPermanentLossIsReplacedOnce`, `TestStatefulReplacementRespectsBackoff`.
 - [ ] 2.2 D3. Verify: `TestUnreachableNodeKeepsStatefulInstance`.
-- [ ] 2.3 D4: key, API route, command, audit, scheduler. Verify: `TestConfirmedNodeLoss`, `TestConfirmNodeLostRefusals`,
-  `TestConfirmNodeLostIsAuditedAndVisible`, and M358's `TestReplacementNeverBypassesVolumeOwnership`, the route-authorization tests.
-- [ ] 2.3a D8: preconditions in the change groups, the order of the steps, node-local claims stay, the cleanup report, garbage collection. Verify: the tests of the scenarios added 2026-12-26, and M358's `TestUnreachableNodeKeepsExclusiveVolume/local`, `/loss_confirmed`, `/returns_before_move`.
+- [ ] 2.3 D8.7: garbage collection keeps a stateful instance placed on an unreachable node. Verify: `TestUnreachableNodeKeepsStatefulInstance/not_collected`.
 - [ ] 2.4 `deploy-run:stateful-identity-after-node-loss` in the node-failure test. Verify: it fails on cca-iso with the old program.
 - [ ] 2.5 etcd-schema.md, CLI reference, the call graphs. Verify: `TestDocCrossCheck*`.
+
+## 2b. Node loss (NOT APPROVED: waits for the user's decision on design D9)
+
+- [x] 2b.0 The design checked against the store, the runner, the controllers, the agent and `enable-node`. Result: design.md D9, 2026-12-26.
+- [ ] 2b.1 Preconditions in change groups, never dropped by the transaction limit. Verify: a heartbeat between scan and commit refuses the write.
+- [ ] 2b.2 The confirmation: key, route, command, audit. Verify: `TestConfirmNodeLostIsAuditedAndVisible`, `TestConfirmNodeLostRefusals`, the route-authorization tests.
+- [ ] 2b.3 The `node-loss` controller, the scheduler's exclusion, the storage controller's rule. Verify: `TestConfirmedNodeLoss/*`, `TestReplacementNeverBypassesVolumeOwnership`, M358's `TestUnreachableNodeKeepsExclusiveVolume/local`, `/loss_confirmed`, `/returns_before_move`.
+- [ ] 2b.4 The agent: heartbeat before placements, cleanup report. Verify: `TestReturningAgentReportsBeforeStarting`.
+- [ ] 2b.5 `enable-node`, `disable-node` and `drain`. Verify: `TestEnableNodeAfterConfirmedLoss/*`.
 
 ## 3. Scale-down
 

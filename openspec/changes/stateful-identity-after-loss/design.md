@@ -69,6 +69,52 @@ starts with that data (M358). A count of 0 must be the stored, explicit request.
    Such an instance is kept until X is back or confirmed.
 8. **What cannot be confirmed:** a node that is not `unreachable`. One that is lost while `draining` or `disabled`, or before its first heartbeat (M363), never becomes `unreachable` today; the refusal names its state. Not changed here.
 
+**D9. Node loss, revised (PROPOSAL, 2026-12-26, not approved; nothing of it is built).** Replaces the steps 1 to 3 of D4 and D8.1, .2 and .6. D8.3 to .5, .7 and .8 stay. The user asked for one atomic transition instead of four controllers in sequence, checked against the code first.
+
+*What the code says (read 2026-12-26):*
+
+| Question of the user | Result |
+|---|---|
+| Does the transaction cover every fact for the loss and the old placement? | The store can: compares on any key, together with the writes, at most 128 in total. **The controller runner cannot yet:** it compares only the changed keys and keys the controller itself writes, as many as fit. A probe with a placement deletion got one compare, on the placement, none on heartbeat or node state. It needs explicit preconditions. |
+| Can a returning node invalidate the confirmation concurrently? | Yes, by the revision of `lease/node/{id}`: every heartbeat changes it. etcd orders the two writes: heartbeat first, the transition is refused; transition first, X reads that nothing is placed there. The agent writes a heartbeat before its first cycle, but only logs it if that write fails. |
+| Can the identity be re-created as waiting without becoming eligible to start? | **Not in the same transaction as I had proposed.** `pending` without a placement is what the scheduler places at once. So the transition creates nothing: it leaves the ordinal stopped and without placement. |
+| Do volume claims and addresses stay until M358 and M360 permit? | Yes. No code releases either because a placement is missing, except X's own agent after removing the container. One gap: after a confirmation the storage controller would also clear the claim of a node-local volume. |
+| Is `cca enable-node` safe? | **No, as it is today:** it writes `alive` without looking at heartbeat or state and answers ok also when the write failed. |
+
+*Design:*
+
+1. **The confirmation** (API) writes `desired/node/{id}/confirmed_lost`: who, when, and the node's last heartbeat. Compares: state `unreachable`, the lease. It counts only while the state is `unreachable` and the heartbeat is the recorded one. Agents may not write `desired/`.
+2. **One new controller, `node-loss`, makes one transition per instance, in one transaction.** For each stateful instance placed on X whose data is not on X: delete `placement/instance/{id}` and `placement/node/X/{id}`, put `controller_stopped`. Preconditions in the same transaction: the revisions of the confirmation, of the
+   node's state and of its lease. Three writes per instance; a refused transaction changes nothing and is evaluated again from new facts. There is no state in between.
+3. **The rest is the naming part, unchanged.** The instance controller sees a stopped ordinal and creates its next incarnation, as after any failure (D1). It needs to know nothing about losses. The scheduler places it, not on X: a node with a confirmation is no candidate, in one place of the scheduler.
+4. **Volumes.** The storage controller stays the only one that moves a claim, in its own transaction with the same three preconditions. It never moves a volume whose data is on X. Until the claim has moved, `db-0` waits on its new node by M358's check. If X returns before that, its agent removes the container and releases the volume itself (M326).
+5. **Data on X.** Such an instance gets no transition: placement, claim and address stay, the reason says that its data is on X, and it goes on there if X returns. Not known to be on the network counts as on X.
+6. **An agent that was cut off** writes a heartbeat before it reads its placements when its last successful one is older than the lease limit, and starts nothing while that write fails. Without this, a machine that comes back could read its old placement just before the transition and start `db-0` just after it, with no heartbeat for the
+   transaction to see.
+7. **Readmission by hand.** X gets no instance while the confirmation exists, also when it reports again. Its agent works as always and removes what is not placed there. `cca enable-node` for such a node deletes the confirmation in one transaction, comparing it and the state `alive`, and refuses, with the reason, unless
+   (a) X has a fresh heartbeat newer than the recorded one, and (b) X's agent has reported in `observed/node/X/loss_cleanup` for **this** confirmation that it read the runtime completely and that no container is left that is not placed there; the report names those that are.
+   `disable-node` and `drain` refuse on a node with a confirmation. `enable-node` on any other node compares the state it read and never makes an `unreachable` one `alive`.
+
+*Why (b), although I had said the report would go:* the volume check (M358), the incarnation (M339) and the two readings (M360) already keep an old container from a double volume, a mixed-up `db-0` or a shared address, each at the agent. But the server cannot see containers, so without the report `enable-node` would accept on hope, and an agent from before
+M358 would pass. The report stays; what goes is the automatic decision made from it.
+
+*What no transaction can do.* The statement "the machine is off" is the administrator's. A machine that is only cut off, or was suspended between reading and starting, can run the old container beside the new one until its agent acts. Its writes are refused (placement and incarnation compares), its volume on the network is not fenced by CCattler. The command says so.
+
+*Compared:*
+
+| | Four controllers (D8) | One controller, creating in the same transaction | **One controller, transition only (D9)** |
+|---|---|---|---|
+| States in between | three, each with its own check | none | none |
+| Writers of ordinals | one | two | one |
+| Writes per instance | about 15 in three transactions | about 15 in one, some 3 instances per cycle | 3 in one |
+| Ordered start | kept | `db-1` and `db-2` appear at once | kept |
+
+*Price:* preconditions in the runner (also used by the storage controller); a second writer that deletes placements, beside the scheduler; readmission is a manual step; and by the ordered start, a `db-1` that could move waits while `db-0` waits for its data on X.
+
+*Tests beyond the scenarios:* a heartbeat between scan and commit, for the transition and the volume move; a server restart after the transition; preconditions that are never dropped by the 128 limit; X returning at each point; a failing heartbeat write; `enable-node` with no report, an old report, a leftover container and an old agent.
+
+*Open for the user:* the ordered start in the price above (proposed: keep it, it is the existing rule).
+
 ## Decisions of the user
 
 2026-12-25: D3, D4 and D5 approved with the conditions above; D7 required by the user. Approved for the proposal text only. 
@@ -78,6 +124,9 @@ Testbed run.
 
 2026-12-26: **start of the naming part and `cca confirm-node-lost` approved.** Excluded: scale-down behaviour and any broader lifecycle refactoring. "Preserve the existing M360 implementation and its review-approved state." "Before implementation, check the naming and confirmation paths against the
 M358 exclusive-volume and M360 network-ownership rules" (D8). Stop after implementation, verification and the agreed review. No push; the Deploy Testbed run is a separate later step.
+
+2026-12-26, later: **only the naming part is built now** (D1, D2, D3, D8.7), verified and reviewed separately. The node-loss part is redesigned first: one controller and one atomic transition, checked against the store and the controllers. "Do not build the new controller or `cca enable-node` until I approve that design." Manual readmission
+is accepted; a returned node gets no new placement until it is enabled, and its agent may clean up. The garbage-collection rule stays. Result: D9.
 
 ## Failure cases
 
@@ -91,6 +140,7 @@ M358 exclusive-volume and M360 network-ownership rules" (D8). Stop after impleme
 
 ## Store keys
 
+- With D9 (not approved): the `node-loss` controller deletes the two placement keys and puts `controller_stopped`; `confirmed_lost` is deleted by `cca enable-node` only. The lines below on their writers describe D4 and D8.
 - New: `observed/node/{id}/loss_cleanup`, written by the node's agent (D8.6).
 - New: `desired/node/{id}/confirmed_lost`. Written by the API with a compare on the node's state, deleted by the node-failure controller with a compare on its revision.
 - `derived/instance/{id}/controller_stopped`: the failure controller already writes it; now without a creation in the same group.
