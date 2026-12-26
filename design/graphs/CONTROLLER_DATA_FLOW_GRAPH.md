@@ -416,13 +416,15 @@ AutoscaleController.Reconcile(ctx, facts)                    :123
 
 ```
 cca server → startControllersWithLeaderElection (cmd/cca/command_server.go) builds the HA runner with
-NewHARunner(…, StartupConversionsPrecondition(store) [resource_migration.go:211], …) (required, R5-I1), then
-└── go RunControllersAfterStartupConversions(ctx, store, start)  :222  (returns at once to the server: API comes up)
-    └── runControllersAfterStartupConversions(ctx, store, backoff, start) :228
+NewHARunner(…, LeadershipConversionsPrecondition(store), …) (required, R5-I1), then
+└── go RunControllersAfterResourceMigration(ctx, store, start)  (returns at once to the server: API comes up)
+    └── runControllersAfterResourceMigration(ctx, store, backoff, start)
         └── runAfterPreconditionSucceeds(ctx, precondition, backoff, start)  [precondition_gate.go:64; generic gate,
-            │   P-N7; ControllerPrecondition{Name "startup conversion", Check} :21, the name in its log, R5-N7]
+            │   P-N7; ControllerPrecondition{Name, Check} :21, the name in its log, R5-N7]
+            │   At start: resource units only. On each leadership acquisition: resource units, then
+            │   ConvertNodeStates (M370 D12).
             ├── LOOP attempt = 1, 2, …:
-            │   ├── precondition.Check = MigrateUnitlessResourceRecommendations, then ConvertNodeStates(ctx, store)  (first: up to
+            │   ├── precondition.Check = MigrateUnitlessResourceRecommendations (as leader, then ConvertNodeStates)  (first: up to
             │   │   │   resourceMigrationMaxAttempts = 5; count = total over batches and attempts, N3)
             │   │   ├── planUnitlessResourceRewrites(ctx, store)     :68  (two explicit passes, P-N8)
             │   │   │   ├── scanMigrationLayer × 3 (desired/ for bounds only, never written; intent; effective) :104
@@ -842,12 +844,12 @@ The node agent is NOT a controller — it runs its own loop (1s ticker + watch e
 | `lookupVerticalResourceSpec` | buildVerticalScalingChanges, planLayerRewrites |
 | `extractVerticalBoundsByResource` | AutoscaleController.Reconcile, planUnitlessResourceRewrites |
 | `extractAutoscalerRecommendations` | IntentResolverController.Reconcile, AutoscaleController.Reconcile |
-| `MigrateUnitlessResourceRecommendations` | StartupConversionsPrecondition (retried until it succeeds) |
-| `StartupConversionsPrecondition` | runControllersAfterStartupConversions, startControllersWithLeaderElection → NewHARunner (required argument, R5-I1) |
+| `MigrateUnitlessResourceRecommendations` | ResourceMigrationPrecondition (retried until it succeeds) |
+| `LeadershipConversionsPrecondition` | startControllersWithLeaderElection → NewHARunner (required argument, R5-I1) |
 | `parseChosenResourceQuantities` | collectResourceQuantities, extractCurrentResources (effective-first map built once per cycle, R5-N5) |
-| `RunControllersAfterStartupConversions` | startControllersWithLeaderElection (cmd/cca/command_server.go), in a goroutine; starts the HA runner |
-| `runControllersAfterStartupConversions` | RunControllersAfterStartupConversions (server start) |
-| `runAfterPreconditionSucceeds` | runControllersAfterStartupConversions (server start), HARunner.startControllers goroutine (each leadership acquisition, D9, P-N7) |
+| `RunControllersAfterResourceMigration` | startControllersWithLeaderElection (cmd/cca/command_server.go), in a goroutine; starts the HA runner |
+| `runControllersAfterResourceMigration` | RunControllersAfterResourceMigration (server start) |
+| `runAfterPreconditionSucceeds` | runControllersAfterResourceMigration (server start), HARunner.startControllers goroutine (each leadership acquisition, D9, P-N7) |
 | `planLayerRewrites` / `collectRecommendedResources` / `scanMigrationLayer` | planUnitlessResourceRewrites (P-N8) |
 | `verticalResourceBounds.inWholeMebibytes` | verticalResourceSpecs (memory boundsInVerticalUnit: buildVerticalScalingChanges, formatLegacyQuantity; D7) |
 | `warnCorruptNodeMemoryOnce` | extractNodeMemoryMiB (eviction, review N2) |

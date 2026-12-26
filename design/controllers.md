@@ -52,6 +52,10 @@ RULE detect_node_failure(node):                       # every node, drained and 
     if node recovers (fresh heartbeat) and its cloud machine is not recorded terminated:
         PUT observed/node/{id}/state = "alive"
         DELETE derived/instance/{id}/node_failure
+
+# every instance on an unreachable node that is neither stopped nor failed is marked failed, also one that
+# is pulling or waiting for secrets (M370). Controllers lead only when no server of an earlier version
+# reports (M370 D12, Flow 48).
 ```
 
 ## Init Controller

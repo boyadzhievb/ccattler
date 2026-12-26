@@ -231,12 +231,8 @@ func TestDrainRemovesAnEarlierCompletion(t *testing.T) {
 	}
 }
 
-// TestNodeCommandsRunUnderTheAPIServerRole: the commands write through the api-server store role, as
-// "cca server" wires it, and status and describe show both facts (M370 D11).
-func TestNodeCommandsRunUnderTheAPIServerRole(t *testing.T) {
-	factStore := newMemoryNodeStore(t)
-	putNodeFact(t, factStore, types.KeyObservedNode("node-1"), "")
-	seedNodeCommandStore(t, factStore, types.NodeUnreachable, "")
+// apiServerRoleStore is factStore as the API server reads and writes it in production.
+func apiServerRoleStore(factStore store.StateStore) store.StateStore {
 	authorizer := security.NewRBACAuthorizer()
 	for _, builtinRole := range security.BuiltinRoles() {
 		authorizer.AddRole(builtinRole)
@@ -244,6 +240,16 @@ func TestNodeCommandsRunUnderTheAPIServerRole(t *testing.T) {
 	authorizer.BindRole(security.RoleBinding{Principal: security.APIServerPrincipal, RoleName: "api-server"})
 	authorizedStore := security.NewAuthorizedStore(factStore, authorizer, nil)
 	authorizedStore.SetServicePrincipal(security.APIServerPrincipal)
+	return authorizedStore
+}
+
+// TestNodeCommandsRunUnderTheAPIServerRole: the commands write through the api-server store role, as
+// "cca server" wires it, and status and describe show both facts (M370 D11).
+func TestNodeCommandsRunUnderTheAPIServerRole(t *testing.T) {
+	factStore := newMemoryNodeStore(t)
+	putNodeFact(t, factStore, types.KeyObservedNode("node-1"), "")
+	seedNodeCommandStore(t, factStore, types.NodeUnreachable, "")
+	authorizedStore := apiServerRoleStore(factStore)
 
 	for _, command := range []string{"drain", "enable", "disable"} {
 		if status, body := sendNodeCommand(t, authorizedStore, command); status != http.StatusOK {

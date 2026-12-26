@@ -151,7 +151,7 @@ func TestControllersWaitForNodeStateConversion(t *testing.T) {
 	defer cancel()
 	stateAtStart := ""
 
-	started := runControllersAfterStartupConversions(ctx, factStore, preconditionRetryBackoff{
+	started := runAfterPreconditionSucceeds(ctx, LeadershipConversionsPrecondition(factStore), preconditionRetryBackoff{
 		initialDelay: time.Millisecond, maximumDelay: 4 * time.Millisecond,
 	}, func() { stateAtStart = readValue(memory, types.KeyDesiredNodeAdministrativeState("node-1")) })
 

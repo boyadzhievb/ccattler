@@ -433,7 +433,7 @@ func initializeAuthorizationLayer(factStore store.StateStore) (*security.RBACAut
 // startControllersWithLeaderElection builds the leader-elected controllers
 // (serverControllers: core, HA-only and the optional route TLS and cloud ones)
 // and starts them in an HA runner. The runner goroutine waits for the startup
-// conversions (M243 D9, M370 D9) and then runs until the context is cancelled.
+// resource migration (M243 D9) and then runs until the context is cancelled.
 func startControllersWithLeaderElection(ctx context.Context, factStore store.StateStore, eventLog *types.EventLog, parsedConfig serverCommandConfig, clusterCertificateAuthority *security.CertificateAuthority, keyringCodec *security.KeyringEnvelopeCodec) {
 	var cloudProviderInstance cloud.CloudProvider
 	if parsedConfig.cloudProviderName != "" {
@@ -452,17 +452,17 @@ func startControllersWithLeaderElection(ctx context.Context, factStore store.Sta
 	})
 	metricsCollector := controllers.NewMetricsCollector()
 
-	// Each time this server becomes leader it converts again before its
-	// controllers start: an older leader may have written the old values.
+	// Each time this server becomes leader it converts before its controllers start: an older
+	// leader may have written the old values. Only a leader converts node states (M370 D12).
 	haControllerRunner := controllers.NewHARunner(factStore, parsedConfig.nodeID, metricsCollector,
-		controllers.StartupConversionsPrecondition(factStore), controllerList...)
+		controllers.LeadershipConversionsPrecondition(factStore), controllerList...)
 	haControllerRunner.SetEventLog(eventLog)
 
-	// The runner starts only after the startup conversions: legacy bare
-	// recommendations get units (M243 D9) and old node states become the
-	// administrator's decision (M370 D9). It retries with back-off; the API
-	// server and the rest come up meanwhile, only the controllers wait.
-	go controllers.RunControllersAfterStartupConversions(ctx, factStore, func() {
+	// The runner starts only after the startup migration gave legacy bare
+	// recommendations units, so no reader takes old millicores for cores (M243
+	// D9). It retries with back-off in the background; the API server and the
+	// rest of the server come up meanwhile, only the controllers wait.
+	go controllers.RunControllersAfterResourceMigration(ctx, factStore, func() {
 		fmt.Printf("Controllers started with leader election (node: %s)\n", parsedConfig.nodeID)
 		if runError := haControllerRunner.Run(ctx); runError != nil && ctx.Err() == nil {
 			fmt.Fprintf(os.Stderr, "controller runner error: %v\n", runError)
@@ -1225,6 +1225,7 @@ func (demoAuthenticator *demoAlwaysAdminAuthenticator) Authenticate(_ *http.Requ
 func buildClusterAPIServer(factStore store.StateStore, authenticatorChain *security.AuthenticatorChain, tokenSigningIdentity *security.TokenSigningIdentity, parsedConfig serverCommandConfig) *api.Server {
 	apiServer := newStatusAPIServer(factStore, authenticatorChain)
 	attachTokenSigningIdentity(apiServer, tokenSigningIdentity, parsedConfig)
+	apiServer.SetServerNodeID(parsedConfig.nodeID)
 	return apiServer
 }
 

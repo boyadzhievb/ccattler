@@ -223,8 +223,8 @@ func (nodeFailureController *NodeFailureController) identifyUnreachableNodes(
 	return unreachableNodeSet, nodeStateChanges
 }
 
-// markInstancesOnUnreachableNodesAsFailed emits derived/instance/{id}/node_failure
-// markers for running/pending/starting instances on unreachable nodes.
+// markInstancesOnUnreachableNodesAsFailed emits derived/instance/{id}/node_failure markers for every
+// instance on an unreachable node that is neither stopped nor failed, whatever it waits for (M370).
 // maxChanges caps the number of markers per cycle.
 func markInstancesOnUnreachableNodesAsFailed(facts []store.Fact, unreachableNodeSet map[string]bool, maxChanges int) []Change {
 	instancePlacementNode := parsePlacements(facts)
@@ -241,7 +241,7 @@ func markInstancesOnUnreachableNodesAsFailed(facts []store.Fact, unreachableNode
 			continue
 		}
 		instanceState := effectiveInstanceState(fields)
-		if isActiveInstanceState(instanceState) {
+		if instanceState != types.InstanceStopped && instanceState != types.InstanceFailed {
 			affectedInstanceIDs = append(affectedInstanceIDs, instanceID)
 		}
 	}

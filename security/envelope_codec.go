@@ -233,6 +233,8 @@ type keyringReplicaReport struct {
 	ActiveKEKVersion int            `json:"active_kek_version"` // ActiveKEKVersion is the KEK this replica seals with.
 	LegacyKeyState   LegacyKeyState `json:"legacy_key_state"`   // LegacyKeyState is the keyring state this replica acts on (v1 vs v2 writes).
 	RootCheck        string         `json:"root_check"`         // RootCheck is keyringReplicaReportRootCheckOK.
+	// NodeAdministrativeState says this server knows the node's administrative state (M370 D12).
+	NodeAdministrativeState bool `json:"node_administrative_state"`
 }
 
 // RunKeyringReplicaReporter publishes this replica's keyring report under a
@@ -278,7 +280,8 @@ func (keyringCodec *KeyringEnvelopeCodec) publishKeyringReplicaReport(ctx contex
 	}
 	snapshot := keyringCodec.currentSnapshot()
 	reportJSON, marshalError := json.Marshal(keyringReplicaReport{Version: buildVersion, ActiveKEKVersion: snapshot.activeKEKVersion,
-		LegacyKeyState: snapshot.legacyKeyState, RootCheck: keyringReplicaReportRootCheckOK})
+		LegacyKeyState: snapshot.legacyKeyState, RootCheck: keyringReplicaReportRootCheckOK,
+		NodeAdministrativeState: true})
 	if marshalError != nil {
 		logging.Default().Warn("keyring replica report: encode failed", "error", marshalError.Error())
 		return leaseID

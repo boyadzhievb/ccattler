@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/boyadzhievb/ccattler/logging"
@@ -36,6 +37,9 @@ const (
 	// enableUnreachableNodeMessage is the answer's note when the enabled node does not report.
 	enableUnreachableNodeMessage = "node is unreachable; it gets instances once it reports"
 )
+
+// errOlderServerRuns refuses node commands while a server of an earlier version runs (M370 D12).
+var errOlderServerRuns = errors.New("node commands wait until every server is upgraded; older servers")
 
 // errNodeCommandConflict is returned when every attempt of a node command lost against another writer.
 var errNodeCommandConflict = errors.New("the node was changed by another command each time; nothing was written")
@@ -155,9 +159,24 @@ func enableNodePlan(nodeID string) nodeCommandPlan {
 	}
 }
 
+// refuseBesideOlderServers is errOlderServerRuns naming the older servers, or the read's error.
+func (apiServer *Server) refuseBesideOlderServers(requestContext context.Context) error {
+	olderServerIDs, readError := security.OlderServers(requestContext, apiServer.factStore, apiServer.serverNodeID)
+	if readError != nil {
+		return readError
+	}
+	if len(olderServerIDs) > 0 {
+		return fmt.Errorf("%w: %s", errOlderServerRuns, strings.Join(olderServerIDs, ", "))
+	}
+	return nil
+}
+
 // commitNodeCommand converts an old node first, then writes the plan in one transaction that
 // compares the administrative state it read; it tries again when the node changed in between (D6, D9).
 func (apiServer *Server) commitNodeCommand(requestContext context.Context, nodeID string, plan nodeCommandPlan) error {
+	if refusal := apiServer.refuseBesideOlderServers(requestContext); refusal != nil {
+		return refusal
+	}
 	stateKey := types.KeyDesiredNodeAdministrativeState(nodeID)
 	for range nodeCommandAttempts {
 		conversionError := apiServer.convertOldNode(requestContext, nodeID)
@@ -223,7 +242,7 @@ func (apiServer *Server) failNodeCommand(responseWriter http.ResponseWriter, req
 // nothing was written.
 func (apiServer *Server) answerNodeCommand(responseWriter http.ResponseWriter, request *http.Request, action string, nodeID string, commandError error, note string) {
 	switch {
-	case errors.Is(commandError, errNodeCommandConflict):
+	case errors.Is(commandError, errNodeCommandConflict), errors.Is(commandError, errOlderServerRuns):
 		apiServer.failNodeCommand(responseWriter, request, action, nodeID, commandError.Error(), http.StatusConflict)
 	case commandError != nil:
 		logging.Default().Error("node command failed", "node", nodeID, "error", commandError.Error())

@@ -109,7 +109,7 @@ release(ctx)                                        [controllers/leader.go:259]
 ```
 NewHARunner(factStore, nodeID, metrics, leadershipPrecondition, controllers...) [controllers/ha_runner.go:66]
 ├── leadershipPrecondition.Check == nil → panic (required: a wiring error, R5-I1; cmd/cca passes
-│   controllers.StartupConversionsPrecondition, tests an explicit no-op)
+│   controllers.LeadershipConversionsPrecondition, tests an explicit no-op)
 ├── create HARunner{factStore, controllers, metrics, leadershipPrecondition, preconditionBackoff (1s doubling to 1min)}
 └── NewLeaderElection(factStore, LeaderElectionConfig{
         NodeID:     nodeID,
@@ -280,15 +280,16 @@ startControllersWithLeaderElection(ctx, factStore, eventLog, config) [cmd/cca/co
 │   ├── NewCloudLoadBalancerController(cloudProvider, factStore)
 │   └── NewCloudRouteController(cloudProvider, factStore)
 ├── NewHARunner(factStore, nodeID, metricsCollector,
-│       controllers.StartupConversionsPrecondition(factStore), controllerList...)  [:457, R5-I1]
+│       controllers.LeadershipConversionsPrecondition(factStore), controllerList...)  [:457, R5-I1]
 ├── haRunner.SetEventLog(eventLog)                                        [:459]
-└── go controllers.RunControllersAfterStartupConversions(ctx, factStore, start) [:465, goroutine; returns at once]
-    └── runControllersAfterStartupConversions        [controllers/resource_migration.go:228]
-        → runAfterPreconditionSucceeds(ctx, StartupConversionsPrecondition(store), …)
+└── go controllers.RunControllersAfterResourceMigration(ctx, factStore, start) [goroutine; returns at once]
+    └── runControllersAfterResourceMigration        [controllers/resource_migration.go]
+        → runAfterPreconditionSucceeds(ctx, ResourceMigrationPrecondition(store), …)
           [controllers/precondition_gate.go:64]
         ├── MigrateUnitlessResourceRecommendations, retried with back-off (1s doubling to 1min) until it
         │   succeeds or ctx ends (M243 D9, C2); the API server is not blocked
-        └── on success: start() → haRunner.Run(ctx)  [callback, cmd/cca/command_server.go:467]
+        └── on success: start() → haRunner.Run(ctx)  [callback, cmd/cca/command_server.go]
+            ├── election: a standby takes no leadership while security.OlderServers names one (M370 D12)
             └── each leadership acquisition → startControllers runs the precondition (the migration) before the runner
                 starts (see startControllers above; D9, review finding 3)
 ```
@@ -360,11 +361,13 @@ EventProjector.Run(ctx)                             [controllers/event_projector
 | `relinquishLeadership` | `renewLeaseWithCAS` (holder changed/CAS failed), `handleTransientRenewalFailure` (exceeded lease) |
 | `release` | `LeaderElection.Run` (on ctx.Done) |
 | `parseLeaseTimestamp` | `tryAcquireOrRenew` |
-| `HARunner.Run` | the start callback of `controllers.RunControllersAfterStartupConversions` (goroutine from `startControllersWithLeaderElection`), after the startup conversions succeed |
+| `HARunner.Run` | the start callback of `controllers.RunControllersAfterResourceMigration` (goroutine from `startControllersWithLeaderElection`), after the startup migration succeeds |
 | `startControllers` | `LeaderElection.onAcquired` callback |
-| `runControllersAfterStartupConversions` | `RunControllersAfterStartupConversions` (server start) |
-| `runAfterPreconditionSucceeds` | `runControllersAfterStartupConversions` (server start), `startControllers` goroutine (each leadership acquisition, M243 D9) |
-| `StartupConversionsPrecondition` | `startControllersWithLeaderElection` → `NewHARunner` (required argument, R5-I1), `runControllersAfterStartupConversions` |
+| `runControllersAfterResourceMigration` | `RunControllersAfterResourceMigration` (server start) |
+| `runAfterPreconditionSucceeds` | `runControllersAfterResourceMigration` (server start), `startControllers` goroutine (each leadership acquisition, M243 D9) |
+| `LeadershipConversionsPrecondition` | `startControllersWithLeaderElection` → `NewHARunner` (required argument, R5-I1) |
+| `ResourceMigrationPrecondition` | `runControllersAfterResourceMigration`, `LeadershipConversionsPrecondition` |
+| `security.OlderServers` | `LeaderElection.mayTakeLeadership` (wired by `NewHARunner`), `Server.refuseBesideOlderServers` |
 | `stopControllers` | `LeaderElection.onLost` callback (cancels a pending precondition retry too) |
 | `awaitPendingOperation` | `HARunner.Run` (before election start) |
 | `Runner.SetMetricsCollector` | `startControllers` (HARunner) |

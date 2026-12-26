@@ -3135,6 +3135,9 @@ Filed on 2026-12-26 by the user's decision: recorded only, no design or implemen
 
 ## Unscheduled work
 
+- [ ] Test bug: `TestScheduledScalingSetsMinimumDuringWindow` (`integration/phase10_test.go`) fails when it runs between 23:59 and midnight: its window ends at `23:59`, which `isWithinScheduleWindow` excludes. Seen 2026-12-26, 23:59:19.
+- [ ] `website/operations/disaster-recovery.md`, "Verifying the active leader", reads the key `/ccattler/leader`; the leader is in `/ccattler/leader/controlplane/holder`.
+
 - [ ] A CPU limit below `10m` is accepted by `cca apply`, but no container starts with it: the kernel refuses a quota under 1 ms ("write cpu.max: invalid argument"). Seen on cca-iso, 2026-12-26, with `cpu 5m`. Refuse it at apply or raise the quota to the minimum.
 
 ### Runner hardening (unscheduled; architecture review 2026-11-10)

@@ -88,3 +88,64 @@ func TestAgentRoleCannotChangeAdministrativeState(t *testing.T) {
 		}
 	}
 }
+
+// TestOldDisabledValueGetsNoSecrets: spec node-administration, "Secrets during the upgrade". A node an
+// older server disabled, not converted yet, gets neither secrets nor gate keys; a drained one does.
+func TestOldDisabledValueGetsNoSecrets(t *testing.T) {
+	for oldState, delivered := range map[string]bool{"disabled": false, "draining": true} {
+		fixture, gateKeyService := newGateKeyDeliveryTestFixture(t)
+		putTestFact(t, fixture.rawStore, types.KeyObservedNodeState("node-1"), oldState)
+
+		_, instanceError := fixture.deliveryService.DeliverInstanceSecrets(context.Background(), "node-1", "inst-1")
+		_, gateError := gateKeyService.DeliverGateKeys(context.Background(), "node-1")
+
+		for kind, deliveryError := range map[string]error{"secrets": instanceError, "gate keys": gateError} {
+			var refusal *SecretDeliveryRefusal
+			switch {
+			case delivered && deliveryError != nil:
+				t.Errorf("%s: %s refused: %v", oldState, kind, deliveryError)
+			case !delivered && (!errors.As(deliveryError, &refusal) || refusal.Detail != "node is disabled"):
+				t.Errorf("%s: %s: %v, want the refusal of a disabled node", oldState, kind, deliveryError)
+			}
+		}
+	}
+}
+
+// TestAPIAndControllerRolesReadServerReports: both may ask which servers are older (M370 D12).
+func TestAPIAndControllerRolesReadServerReports(t *testing.T) {
+	rawStore := store.NewMemoryStore()
+	defer func() { _ = rawStore.Close() }()
+	putTestFact(t, rawStore, types.KeyObservedKeyringReplica("cp-old"), "{}")
+	authorizer := NewRBACAuthorizer()
+	for _, builtinRole := range BuiltinRoles() {
+		authorizer.AddRole(builtinRole)
+	}
+	for principal, role := range map[string]string{APIServerPrincipal: "api-server", "service:controllers": "controller"} {
+		authorizer.BindRole(RoleBinding{Principal: principal, RoleName: role})
+		authorizedStore := NewAuthorizedStore(rawStore, authorizer, nil)
+		authorizedStore.SetServicePrincipal(principal)
+
+		older, readError := OlderServers(context.Background(), authorizedStore, "cp-new")
+
+		if readError != nil || len(older) != 1 || older[0] != "cp-old" {
+			t.Errorf("%s: %v, %v; want cp-old", role, older, readError)
+		}
+	}
+}
+
+// TestOwnReportIsNotOlder: the report a running server publishes holds no server back (M370 D12).
+func TestOwnReportIsNotOlder(t *testing.T) {
+	factStore := store.NewMemoryStore()
+	defer func() { _ = factStore.Close() }()
+	keyringCodec, codecError := NewKeyringEnvelopeCodec(context.Background(), factStore, newTestKeyProvider(t), nil)
+	if codecError != nil {
+		t.Fatal(codecError)
+	}
+	keyringCodec.publishKeyringReplicaReport(context.Background(), "cp-1", "v-test", 0)
+
+	older, readError := OlderServers(context.Background(), factStore, "cp-2")
+
+	if readError != nil || len(older) != 0 {
+		t.Errorf("older servers %v, %v; want none", older, readError)
+	}
+}

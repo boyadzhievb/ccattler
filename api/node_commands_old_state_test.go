@@ -25,7 +25,7 @@ func seedOldStateNode(t *testing.T, factStore store.StateStore, oldState string)
 	return factStore
 }
 
-// assertCommandResultStays runs the startup conversion and fails unless node-1 is alive with the decision.
+// assertCommandResultStays runs the conversion and fails unless node-1 is alive with the decision.
 func assertCommandResultStays(t *testing.T, factStore store.StateStore, decision types.NodeAdministrativeState) {
 	t.Helper()
 	if _, conversionError := controllers.ConvertNodeStates(context.Background(), factStore); conversionError != nil {

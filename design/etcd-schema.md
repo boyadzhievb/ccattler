@@ -39,6 +39,7 @@ The store schema for CCattler. Every key lives under a top-level prefix that sep
 │
 ├── observed/                       # what the world actually looks like (written by node agents)
 │   ├── node/{node-id}              # node registration
+│   ├── keyring/replica/{node-id}   # a server's report under a 30 s lease (M178); node_administrative_state says it knows that state (M370 D12)
 │   ├── node/{node-id}/state        # alive | unreachable: what the node reports; the administrator's decision is desired/node/{id}/administrative_state (M370, Flow 48)
 │   ├── node/{node-id}/volume_conflict/{volume}  # JSON {host_path, instances (a foreign one as container/NAMESPACE/NAME, without namespaces container/NAME), unknown_owner}: no further container gets the volume; written and deleted only by that node's agent (M358, Flow 41)
 │   ├── node/{node-id}/network_leftovers  # JSON {failed, preserved, waiting, entries[≤10]{name, path, reason}}: container networks not released, waiting for their turn, or kept without proof of ownership; written and deleted only by that node's agent (M360, Flow 45)

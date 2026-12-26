@@ -1281,16 +1281,19 @@ api/node_commands.go
 handleNodeDrain / handleNodeDisable / handleNodeEnable
 ├── decodeNodeCommand → requireCapability(node.manage), nodeExists (Get observed/node/{id}/state); refusals: failNodeCommand
 ├── commitNodeCommand(ctx, nodeID, drainNodePlan | disableNodePlan | enableNodePlan), 3 tries
+│   ├── refuseBesideOlderServers → security.OlderServers(ctx, store, serverNodeID) (409, once before the tries)
 │   ├── convertOldNode: Get observed/node/{id}/state → types.ConvertOldNodeState (a lost compare is a try)
 │   ├── Get desired/node/{id}/administrative_state
 │   └── Transaction(compare its revision): drain also PUT drain/started, drain/initiator, DELETE drain/complete
 ├── enableNote (node unreachable)
-└── answerNodeCommand (409 after 3 conflicts, 500 on a store error)
+└── answerNodeCommand (409 after 3 conflicts or beside an older server, 500 on a store error)
     └── recordOperationAudit(node-drain | node-disable | node-enable, nodeID, allow | deny http_N)  [api/server.go,
         shared with join tokens]
 
 controllers/node_state_conversion.go
-StartupConversionsPrecondition → ConvertNodeStates(ctx, store)
+LeaderElection.tryAcquireOrRenew (not leader) → mayTakeLeadership → security.OlderServers (scan
+    observed/keyring/replica/; wired in NewHARunner)
+LeadershipConversionsPrecondition (leaders only) → ResourceMigrationPrecondition, ConvertNodeStates(ctx, store)
 └── per observed node fact: types.ConvertOldNodeState(ctx, store, fact)  [types/node_state_conversion.go]
     ├── only state disabled|draining
     ├── Get desired/node/{id}/administrative_state, livenessByHeartbeat (lease/node/{id}, types.DefaultNodeLeaseTimeout)

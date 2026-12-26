@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 // node_state_conversion.go converts one node an earlier version left `disabled` or `draining` in
-// its observed state. The server's start and every node command use it (M370 D9).
+// its observed state. A new leader and every node command use it (M370 D9, D12).
 package types
 
 import (

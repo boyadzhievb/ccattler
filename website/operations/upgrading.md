@@ -83,8 +83,20 @@ A restarted container's process starts only after its network answered the node.
 
 Before, restarting a node's agent, for example by rebooting the machine, silently ended a drain or a disable, and a disabled node that died was never noticed. Now only `cca enable-node` ends them, and a dead node is `unreachable` whatever you decided about it.
 
-- **Upgrade the servers first**, then the agents. Each server moves existing `disabled` and `draining` nodes to the new form before its controllers start.
-- Do not run `cca drain`, `disable-node` or `enable-node` while servers of two versions are running.
+- **Upgrade the servers first**, then the agents. With several servers, **upgrade the standby servers first and the leader last**, `--api-only` servers before the leader too.
+- To see who leads, look for `acquired leadership` in `journalctl -u cca-server`, or read the holder from etcd:
+
+  ```bash
+  etcdctl get /ccattler/leader/controlplane/holder \
+    --endpoints=https://127.0.0.1:2379 \
+    --cert=/etc/ccattler/pki/cca-server-etcd-client-certificate.pem \
+    --key=/etc/ccattler/pki/cca-server-etcd-client-certificate-key.pem \
+    --cacert=/etc/ccattler/pki/etcd-access-ca.pem
+  ```
+
+- The servers enforce this order themselves. While a server of the earlier version runs, a new server does not take the leadership (it logs `not taking the leadership` with that server's name) and refuses `cca drain`, `disable-node` and `enable-node` with the same name. It also gives no secrets to a node the earlier version disabled.
+- When the last earlier server stops, a new one takes over within 30 seconds. No controller runs during that pause. It then moves the `disabled` and `draining` nodes to the new form, before its controllers start.
+- **Do not start a server of the earlier version again** after the upgrade: nothing prevents it, and it does not read the decisions.
 - **Rolling back loses the decisions**: the earlier version does not read them. Drain or disable those nodes again after a rollback.
 - `cca get nodes -o json` keeps `state` (now only `alive` or `unreachable`) and adds `administrative_state`. Scripts that looked for `disabled` or `draining` in `state` have to read the new field.
 

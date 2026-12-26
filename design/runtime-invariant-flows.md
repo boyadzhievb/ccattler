@@ -2766,7 +2766,7 @@ cca enable-node {node}                      api: DELETE desired/node/{node}/admi
 cca drain | disable-node | enable-node      api: read the state, one transaction comparing its revision;
     3 tries on a conflict, then an error. Every failed write is an error. enable-node without a state: ok, nothing written
     before each try a node still observed `disabled` or `draining` is converted (same function as below), so
-    nothing old is left that the startup conversion could write back over the command's result
+    nothing old is left that the leadership conversion could write back over the command's result
     audit: one entry per command, node-drain | node-disable | node-enable, target the node; allow, or deny http_N
 agent start          writes capacity and addresses, no state over a recorded one; never the administrative state
 node-failure         every node, whatever was decided: stale heartbeat -> unreachable + node_failure marks;
@@ -2778,9 +2778,15 @@ per-node service     count = nodes that may get instances + disabled alive ones 
 secrets, gate keys   refused unless the administrative state is missing or draining; unreadable = error
 server becomes leader, before controllers: every observed state `disabled` or `draining` becomes, in one
                      transaction per node, the administrative state (if missing) and alive (fresh heartbeat)
-                     or unreachable; compares both revisions; failure holds the controllers back and retries
+                     or unreachable; compares both revisions; failure holds the controllers back and retries.
+                     A server's start converts nothing
+older server         another server's live report (observed/keyring/replica/{id}, 30 s lease) without
+                     node_administrative_state, or undecodable. While one lives: a new server does not take the
+                     leadership (a leader goes on), node commands are refused with 409 and its name, and secret
+                     delivery refuses the old observed `disabled`. Unreadable reports: no leadership that round
+dead node            every instance on it not stopped or failed is marked, whatever it waits for
 ```
 
 - A disabled node keeps its containers, addresses, volume claims and cloud route; M358 and M360 alone release them.
 - A dead disabled node: stateless instances are replaced, stateful ones wait for it (Flow 46).
-- Upgrade servers first; do not use the node commands while servers of two versions run. A rollback loses the decisions.
+- Upgrade standby servers first and the leader last (enforced by the reports, D12); a pause of up to 30 s when the last older server stops. Starting an older server again is not prevented; a rollback loses the decisions.

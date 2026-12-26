@@ -6,6 +6,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,7 +35,11 @@ type LeaderElection struct {
 	onAcquired func()
 	// onLost is called when this node loses leadership.
 	onLost func()
-	mutex  sync.Mutex
+	// olderServers names the servers that hold this node back from taking the leadership.
+	olderServers func(ctx context.Context) ([]string, error)
+	// heldBackReason is why the leadership was last not taken, "" when nothing held it back.
+	heldBackReason string
+	mutex          sync.Mutex
 }
 
 // LeaderElectionConfig holds settings for leader election.
@@ -49,6 +54,9 @@ type LeaderElectionConfig struct {
 	OnAcquired func()
 	// OnLost is called when this node loses leadership.
 	OnLost func()
+	// OlderServers names the running servers of an earlier version; while there is one, or it cannot
+	// be read, this node does not take the leadership (M370 D12). Nil holds nothing back.
+	OlderServers func(ctx context.Context) ([]string, error)
 }
 
 const (
@@ -86,6 +94,7 @@ func NewLeaderElection(factStore store.StateStore, config LeaderElectionConfig) 
 		renewInterval: renewInterval,
 		onAcquired:    config.OnAcquired,
 		onLost:        config.OnLost,
+		olderServers:  config.OlderServers,
 	}
 }
 
@@ -138,6 +147,10 @@ func (election *LeaderElection) tryAcquireOrRenew(ctx context.Context) {
 		return
 	}
 
+	if !election.mayTakeLeadership(ctx) {
+		return
+	}
+
 	// Check if current lease has expired.
 	leaseFact, err := election.factStore.Get(ctx, leaderLeaseKey)
 	if err != nil {
@@ -171,6 +184,29 @@ func (election *LeaderElection) tryAcquireOrRenew(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// mayTakeLeadership reports whether no older server holds this node back, and logs each change
+// of the reason once. A leader that already leads is not asked.
+func (election *LeaderElection) mayTakeLeadership(ctx context.Context) bool {
+	if election.olderServers == nil {
+		return true
+	}
+	olderServerIDs, readError := election.olderServers(ctx)
+	reason := ""
+	switch {
+	case readError != nil:
+		reason = readError.Error()
+	case len(olderServerIDs) > 0:
+		reason = "servers of an earlier version run: " + strings.Join(olderServerIDs, ", ")
+	}
+	if reason != election.heldBackReason && reason != "" {
+		logging.Default().Warn("not taking the leadership", "node", election.nodeID, "reason", reason)
+	} else if reason != election.heldBackReason {
+		logging.Default().Info("nothing holds the leadership back any more", "node", election.nodeID)
+	}
+	election.heldBackReason = reason
+	return reason == ""
 }
 
 // acquireLease writes the initial lease when no lease exists.

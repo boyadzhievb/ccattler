@@ -402,7 +402,7 @@ startCCattlerServer()                                          :334
 │
 ├── startControllersWithLeaderElection(factStore, eventLog, config) :341
 │   └── HARunner.SetEventLog(eventLog)                         :398
-│   └── go RunControllersAfterStartupConversions → HARunner.Run only after the startup conversions succeed
+│   └── go RunControllersAfterResourceMigration → HARunner.Run only after the startup migration succeeds
 │       (retried with back-off; see CONTROLLER_DATA_FLOW_GRAPH "Startup migration")
 │       └── on leader acquire:
 │           └── Runner.SetEventLog(eventLog)

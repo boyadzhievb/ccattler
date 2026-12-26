@@ -96,6 +96,7 @@ const (
 // querying, and modifying the fact store.
 type Server struct {
 	factStore                     store.StateStore
+	serverNodeID                  string          // serverNodeID names this server's own report, which node commands skip.
 	eventLog                      *types.EventLog // eventLog is the optional event log for the /api/logs endpoint.
 	enrollmentService             *security.EnrollmentService
 	workloadTokenIssuer           *security.WorkloadTokenIssuer // workloadTokenIssuer signs workload identity JWTs and serves OIDC discovery.
@@ -195,6 +196,11 @@ func (apiServer *Server) SetMaxUserTokenTTL(maximumTTL time.Duration) {
 // behavior. API-only replicas skip the controller lease check.
 func (apiServer *Server) SetServerMode(mode ServerMode) {
 	apiServer.serverMode = mode
+}
+
+// SetServerNodeID names this server as its report in the store does (M370 D12).
+func (apiServer *Server) SetServerNodeID(serverNodeID string) {
+	apiServer.serverNodeID = serverNodeID
 }
 
 // SetWatchMultiplexer attaches a watch multiplexer to the server. When set,

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/boyadzhievb/ccattler/logging"
+	"github.com/boyadzhievb/ccattler/security"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
 )
@@ -85,6 +86,9 @@ func NewHARunner(
 		NodeID:     nodeID,
 		OnAcquired: haRunner.startControllers,
 		OnLost:     haRunner.stopControllers,
+		OlderServers: func(ctx context.Context) ([]string, error) {
+			return security.OlderServers(ctx, factStore, nodeID)
+		},
 	})
 
 	return haRunner
