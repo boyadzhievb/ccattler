@@ -25,6 +25,7 @@ Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: desi
 - [ ] 2.2 D3. Verify: `TestUnreachableNodeKeepsStatefulInstance`.
 - [ ] 2.3 D8.7: garbage collection keeps a stateful instance placed on an unreachable node. Verify: `TestUnreachableNodeKeepsStatefulInstance/not_collected`.
 - [ ] 2.4 `deploy-run:stateful-identity-after-node-loss` in the node-failure test. Verify: it fails on cca-iso with the old program.
+- [ ] 2.4a User documentation of the naming part: a stateful service waits for its unreachable node, keeps its name, and why (website/operations/disaster-recovery.md, which says today that every instance is replaced; troubleshooting.md; concepts/controllers.md; concepts/facts.md; reference/etcd-schema.md; operations/upgrading.md: changed behaviour). Verify: read against the code by the main session.
 - [ ] 2.5 etcd-schema.md, CLI reference, the call graphs. Verify: `TestDocCrossCheck*`.
 
 ## 2b. Node loss (design D9, approved 2026-12-26; starts after the naming part is reviewed)
@@ -35,6 +36,9 @@ Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: desi
 - [ ] 2b.3 The `node-loss` controller, the scheduler's exclusion, the storage controller's rule. Verify: `TestConfirmedNodeLoss/*`, `TestReplacementNeverBypassesVolumeOwnership`, M358's `TestUnreachableNodeKeepsExclusiveVolume/local`, `/loss_confirmed`, `/returns_before_move`.
 - [ ] 2b.4 The agent: heartbeat before placements, cleanup report. Verify: `TestReturningAgentReportsBeforeStarting`.
 - [ ] 2b.5 `enable-node`, `disable-node` and `drain`. Verify: `TestEnableNodeAfterConfirmedLoss/*`.
+
+- [ ] 2b.6 User documentation of the node loss: one procedure in website/operations/disaster-recovery.md from the dead node to its readmission, and reference/cli.md, troubleshooting.md, upgrading.md. It says in plain words: the confirmation is the administrator's statement and no proof, and what happens if the machine still runs; data on the lost machine
+  is not moved; later instances wait for earlier ones; a returned node gets nothing until `cca enable-node`, and why that can be refused; what confirming does not do. Also the flow in design/runtime-invariant-flows.md, design/controllers.md, storage.md and the graphs. Verify: the procedure followed word for word on cca-iso.
 
 ## 3. Scale-down
 
