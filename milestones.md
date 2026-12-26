@@ -3119,6 +3119,8 @@ Found on 2026-12-26 while M368 was checked; older than M368. **Seen on cca-iso:*
 
 ## Unscheduled work
 
+- [ ] A CPU limit below `10m` is accepted by `cca apply`, but no container starts with it: the kernel refuses a quota under 1 ms ("write cpu.max: invalid argument"). Seen on cca-iso, 2026-12-26, with `cpu 5m`. Refuse it at apply or raise the quota to the minimum.
+
 ### Runner hardening (unscheduled; architecture review 2026-11-10)
 
 - [ ] Keyring watch has no backoff when `Watch` keeps returning a closed channel (M215 review SA3): `RunKeyringWatch` re-subscribes and refreshes in a hot loop; add a short delay before re-subscribing
