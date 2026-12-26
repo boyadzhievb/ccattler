@@ -2709,3 +2709,31 @@ node unreachable (observed/node/{node}/state, or derived/instance/{id}/node_fail
 ```
 
 There is no way yet to say that a node is lost; until then such an instance waits without limit.
+
+## Flow 47: A node is drained and enabled again (M368)
+
+**Problem**: The eviction marks of a drain were never removed. A stateful instance keeps its name and node, so it stayed `pending` there also after the node was enabled, and `drain/complete` made the next drain count as finished.
+
+**Invariant**: The drain facts of a node live only as long as the node is not `alive`. The drain controller writes and deletes the marks; no one else does.
+
+```
+cca drain {node}
+    api: PUT observed/node/{node}/state = draining, derived/node/{node}/drain/started, drain/initiator
+    drain controller: per cycle at most one PUT drain/evict/{id} per service and node (disruption budgets),
+         then PUT drain/complete when no instance on the node is active
+    agent: runs no instance that has a mark, stops its container
+
+cca enable-node {node}                      api: PUT observed/node/{node}/state = alive, nothing else
+    drain controller, next cycle: DELETE all facts below derived/node/{node}/drain/
+         with the room the evictions left of MaxTransactionChanges; the rest in later cycles
+    agent: a placed instance without a mark gets the normal start: observed state, controller_stopped,
+         volume ownership (Flow 41), network release and reachability (Flow 45)
+```
+
+- Only exactly `alive` ends a drain. `draining`, `disabled`, `unreachable`, a missing or unknown state keep the facts.
+- Whatever records the node `alive` ends it: `cca enable-node`, the start of `cca agent` on that node, and a heartbeat after `unreachable`.
+- A mark the controller writes from an older view after the node was enabled is removed in its next cycle.
+- A mark of an `alive` node does not count as an eviction, so it cannot make another node's drain look complete.
+- A new `cca drain` at the same moment wins: the delete of each key compares its revision. Marks removed from an older view are written again by the next cycle.
+- Removing a mark starts nothing by itself. A stopped stateless instance that was replaced elsewhere stays stopped.
+- A node drained again before the cleanup ran keeps its marks; their instances stay evicted.

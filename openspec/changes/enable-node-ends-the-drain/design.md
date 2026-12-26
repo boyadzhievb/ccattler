@@ -26,3 +26,7 @@ Flow: the drain in design/runtime-invariant-flows.md gets its end.
 ## Store keys
 
 `derived/node/{node}/drain/evict/{id}` and `drain/complete`: written and now deleted only by the drain controller. `drain/started` and `drain/initiator`: written by the API at `cca drain`, now deleted by the controller; the runner's compare on each deleted key makes a new drain at the same moment win. Worst case per cycle: `MaxTransactionChanges`.
+
+**D5 (recorded during apply, 2026-12-26, main session). A mark on an `alive` node does not count as an eviction.** The marks were read as one set of instance IDs over all nodes. A leftover mark of an enabled node could hide the same ID on a node that drains now, whose drain then counted as complete while the instance was active, and nothing took that back. Such marks are being deleted anyway, so they are left out (`TestMarkOfEnabledNodeDoesNotCompleteAnotherDrain`).
+
+**Limit (M370).** Any writer of `alive` ends the drain, also the start of the agent. Whether a drained or disabled node may become `alive` by a restart is M370, not this change.

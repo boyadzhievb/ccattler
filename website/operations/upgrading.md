@@ -79,6 +79,10 @@ An instance now keeps its MAC address with its IP address. A container started b
 
 A restarted container's process starts only after its network answered the node. When it does not, the instance stays `pending` with the reason; see [Troubleshooting](troubleshooting.md). Rolling back needs no step: the earlier version ignores the new field.
 
+## Enabling a node ends its drain
+
+Before, `cca enable-node` left the eviction marks of an earlier drain, so a stateful instance on a drained node stayed `pending` for ever. The marks are now removed once the node is alive, also marks left by an earlier version: **after the upgrade, instances that were stuck since an old drain start** on alive nodes, and those of other nodes when their node is enabled. Restarting an agent records its node as alive, so this includes drained and disabled nodes whose agents the upgrade restarts. See [Draining and enabling a node](troubleshooting.md#draining-and-enabling-a-node).
+
 ## Ansible upgrade
 
 If you deployed with Ansible, re-run the deployment script with the updated release:

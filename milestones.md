@@ -265,6 +265,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M367 — A Restarted Container Cannot Be Reached for Half a Minute | 367 | Product bug (found 2026-12-26): a container that was restarted kept its IP address but got a new hardware address, so its machine could not reach it for up to about 40 seconds and its probes failed. It now keeps both, and it starts only after its network answered. | 0S | proposal approved in principle 2026-12-26, before M356's node-loss part ([change](openspec/changes/restarted-container-reachable/)) |
 | M368 — A Drained Stateful Instance Never Comes Back | 368 | Product bug (found 2026-12-26): `cca enable-node` left the marks of an earlier drain, so a drained stateful instance stayed pending for ever. Enabling a node now ends its drain. | 0S | proposal approved in principle 2026-12-26, before M356's node-loss part ([change](openspec/changes/enable-node-ends-the-drain/)) |
 | M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone | 369 | Suspected product bug (found 2026-12-26 by reading the code, not reproduced): with the eBPF data plane, a client pinned by `sticky source-ip` may be sent to its earlier backend for up to 5 minutes after that backend is gone. | 0S | open, **not reproduced**, no OpenSpec change yet, priority not set |
+| M370 — A Restarted Agent Ends a Drain or a Disable | 370 | Bug (found 2026-12-26 with M368, seen on cca-iso): when the agent of a drained or disabled node restarts, for example by a reboot, the node becomes `alive` and gets instances again, without `cca enable-node`. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -3105,6 +3106,15 @@ Filed on 2026-12-26 by the user's decision, separate from M356, M367 and M368. *
 - **From the code:** `network/ebpf/cca_helpers.h` returns the backend cached in `cca_affinity` until it expires (`ebpfDefaultAffinityTimeoutSeconds`, 300 s), without a look whether the service still has that backend.
 - [ ] Reproduce it on a machine with the eBPF data plane: a pinned client, its backend replaced or its node silent. If it does not happen, close this with the evidence.
 - [ ] Only then a proposal through OpenSpec, when the user sets its priority.
+
+### M370 — A Restarted Agent Ends a Drain or a Disable
+
+#### Phase 370 — A Restarted Agent Ends a Drain or a Disable (M370, product bug)
+
+Found on 2026-12-26 while M368 was checked; older than M368. **Seen on cca-iso:** a disabled node was `alive` 6 s after its agent restarted. For a drained node known from the same code.
+- **Cause:** `registerAgentNode` (`cmd/cca/command_agent.go`) writes the state `alive` without looking. The heartbeat (`PublishAliveState`) keeps `draining` and `disabled`.
+- **Since M368** the evicted stateful instances of a drained node start again then too; before, their marks kept them stopped for ever.
+- [ ] Proposal through OpenSpec when the user sets its priority. To decide: a restarted agent keeps `draining` and `disabled`.
 
 ## Unscheduled work
 

@@ -534,7 +534,7 @@ implicit coupling between server-side controllers and node agents.
 | `observed/instance/{id}/service` | **InstanceController**.Reconcile | `findInstancesPlacedOnThisNode` (get service name) |
 | `derived/instance/{id}/node_failure` | **NodeFailureController**.Reconcile | `isInstanceMarkedForSkip` |
 | `derived/instance/{id}/controller_stopped` | **FailureController**.Reconcile | `isInstanceMarkedForSkip` |
-| `derived/node/{nodeID}/drain/evict/{id}` | **DrainController**.Reconcile | `findInstancesPlacedOnThisNode` (skip if drain) |
+| `derived/node/{nodeID}/drain/evict/{id}` | **DrainController**.Reconcile (deleted by it once the node is `alive`, M368) | `findInstancesPlacedOnThisNode` (skip if drain) |
 | `derived/instance/{id}/init_phase` | **InitController**.Reconcile | `readCurrentInitPhase` |
 | `desired/service/{name}/*` | User via `cca apply` | multiple agent functions |
 | `desired/connection/{name}` | User via `cca apply` | `runConnectionProbe` |

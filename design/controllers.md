@@ -170,6 +170,7 @@ RULE compile_network_policy(policy):
 RULE drain_node(node):
     when drain initiated: evict instances respecting termination grace period
     track drain progress via derived/node/{id}/drain/* facts
+    when the node is alive again: delete all of them (M368)
 ```
 
 ## Job Controller

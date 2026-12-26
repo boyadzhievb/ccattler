@@ -18,7 +18,7 @@ import (
 // evicts instances placed on those nodes. It rate-limits evictions to at most
 // one instance per service per reconciliation cycle, preventing a thundering
 // herd of replacements. When zero active instances remain on a draining node,
-// it writes a drain-complete marker fact.
+// it writes a drain-complete marker fact. Once a node is alive it removes them.
 type DrainController struct{}
 
 // NewDrainController returns a DrainController ready for use with the
@@ -45,23 +45,29 @@ func (drainController *DrainController) Watch() []string {
 	}
 }
 
-// Reconcile examines node states to find draining nodes, then evicts at most
-// one instance per service per reconciliation cycle from each draining node.
-// When all active instances have been evicted, it writes a drain-complete
-// marker. Returns the list of proposed fact store changes.
+// Reconcile evicts from draining nodes, then removes the drain facts of alive
+// nodes (M368) with what the evictions left of the transaction's room.
 func (drainController *DrainController) Reconcile(_ context.Context, facts []store.Fact) ([]Change, error) {
-	drainingNodeSet := parseDrainingNodes(facts)
-	if len(drainingNodeSet) == 0 {
-		return nil, nil
-	}
+	aliveNodeSet := parseNodesInState(facts, types.NodeAlive)
+	proposedChanges := drainController.evictFromDrainingNodes(facts, aliveNodeSet)
+	removals := removeEndedDrainFacts(facts, aliveNodeSet, MaxTransactionChanges-len(proposedChanges))
+	return append(proposedChanges, removals...), nil
+}
 
+// evictFromDrainingNodes proposes this cycle's eviction marks and the
+// drain-complete markers of the draining nodes without an active instance.
+func (drainController *DrainController) evictFromDrainingNodes(facts []store.Fact, aliveNodeSet map[string]bool) []Change {
+	drainingNodeSet := parseNodesInState(facts, types.NodeDraining)
+	if len(drainingNodeSet) == 0 {
+		return nil
+	}
 	instancePlacementNode := parsePlacements(facts)
 	instanceStates := parseInstanceStates(facts)
 	instanceServices := parseInstanceServices(facts)
 	drainCompleteMarkers := parseDrainCompleteMarkers(facts)
 	disruptionBudgets := parseDisruptionBudgets(facts)
 	desiredInstanceCounts := parseDesiredInstanceCounts(facts)
-	existingEvictions := parseDrainEvictionMarkers(facts)
+	existingEvictions := parseDrainEvictionMarkers(facts, aliveNodeSet)
 	globalActiveCountByService := countGlobalActiveInstancesByService(instanceStates, instanceServices, existingEvictions)
 
 	var proposedChanges []Change
@@ -85,7 +91,23 @@ func (drainController *DrainController) Reconcile(_ context.Context, facts []sto
 		}
 	}
 
-	return proposedChanges, nil
+	return proposedChanges
+}
+
+// removeEndedDrainFacts deletes, in key order and at most room of them, the facts
+// below derived/node/{node}/drain/ of alive nodes: their drain is over (M368).
+func removeEndedDrainFacts(facts []store.Fact, aliveNodeSet map[string]bool, room int) []Change {
+	var removals []Change
+	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanDerivedNodes) {
+		if len(removals) >= room {
+			break
+		}
+		nodeID, suffix, hasSuffix := splitEntityFactKeyAtFirstSlash(factEntry.Key, types.ScanDerivedNodes)
+		if hasSuffix && aliveNodeSet[nodeID] && strings.HasPrefix(suffix, "drain/") {
+			removals = append(removals, Change{Type: store.OpDelete, Key: factEntry.Key})
+		}
+	}
+	return removals
 }
 
 // evictInstancesFromNode finds all active instances on the given draining node
@@ -155,19 +177,19 @@ func (drainController *DrainController) evictInstancesFromNode(
 	return evictionChanges, totalActiveCount
 }
 
-// parseDrainingNodes scans observed node facts and returns a set of node IDs
-// that are currently in the NodeDraining state.
-func parseDrainingNodes(facts []store.Fact) map[string]bool {
-	drainingNodeSet := make(map[string]bool)
+// parseNodesInState scans observed node facts and returns a set of the node IDs
+// that are exactly in the given state.
+func parseNodesInState(facts []store.Fact, state types.NodeState) map[string]bool {
+	nodeSet := make(map[string]bool)
 	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanObservedNodes) {
 		nodeID, suffix, hasSuffix := splitEntityFactKeyAtFirstSlash(factEntry.Key, types.ScanObservedNodes)
 		if hasSuffix && suffix == "state" {
-			if string(factEntry.Value) == string(types.NodeDraining) {
-				drainingNodeSet[nodeID] = true
+			if string(factEntry.Value) == string(state) {
+				nodeSet[nodeID] = true
 			}
 		}
 	}
-	return drainingNodeSet
+	return nodeSet
 }
 
 // parseInstanceStates returns a map from instance ID to effective state string,
@@ -298,13 +320,14 @@ func canEvictUnderDisruptionBudget(
 }
 
 // parseDrainEvictionMarkers scans derived node facts and returns a set of
-// instance IDs that have already been marked for eviction by a prior cycle.
-func parseDrainEvictionMarkers(facts []store.Fact) map[string]bool {
+// instance IDs marked for eviction. A mark of an alive node is being removed and
+// does not count: it must not hide an instance that now drains elsewhere.
+func parseDrainEvictionMarkers(facts []store.Fact, aliveNodeSet map[string]bool) map[string]bool {
 	evictedInstances := make(map[string]bool)
 	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanDerivedNodes) {
 		relativePath := strings.TrimPrefix(factEntry.Key, types.ScanDerivedNodes)
 		pathParts := strings.SplitN(relativePath, "/", 4)
-		if len(pathParts) == 4 && pathParts[1] == "drain" && pathParts[2] == "evict" {
+		if len(pathParts) == 4 && !aliveNodeSet[pathParts[0]] && pathParts[1] == "drain" && pathParts[2] == "evict" {
 			evictedInstances[pathParts[3]] = true
 		}
 	}

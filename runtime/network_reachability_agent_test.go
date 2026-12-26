@@ -70,3 +70,50 @@ func TestUnreachableRestartIsNotReplaced(t *testing.T) {
 		t.Errorf("db-0 has %v, was %v", cluster.machine.Address("db-0"), address)
 	}
 }
+
+// TestEnabledNodeRespectsNetworkSafeguards: spec node-drain with M367: after a drain the enabled node's instance
+// waits while its network does not answer, keeps its ID and address, and is not replaced (M368 D3).
+func TestEnabledNodeRespectsNetworkSafeguards(t *testing.T) {
+	cluster := newNetworkCluster(t)
+	cluster.controllers = append(cluster.controllers, controllers.NewDrainController())
+	cluster.deploy(t, "db", "1", true)
+	cluster.until(t, "it runs", func() bool { return cluster.running("db-0") })
+	address := cluster.machine.Address("db-0")
+	placement := cluster.value(types.KeyPlacementInstance("db-0"))
+	mark := types.KeyDerivedNodeDrainEvict(networkNodeID, "db-0")
+	cluster.put(t, types.KeyObservedNodeState(networkNodeID), string(types.NodeDraining))
+	cluster.until(t, "db-0 is evicted", func() bool {
+		return cluster.value(mark) != "" && !cluster.running("db-0") &&
+			cluster.value(types.KeyObservedInstanceState("db-0")) == string(types.InstancePending)
+	})
+	cluster.steps(t)
+	cluster.machine.Silence(true)
+	adds := cluster.machine.Adds("db-0")
+
+	cluster.put(t, types.KeyObservedNodeState(networkNodeID), string(types.NodeAlive))
+
+	reason := func() string { return cluster.value(types.KeyObservedInstanceStatusReason("db-0")) }
+	cluster.until(t, "db-0 says why it waits", func() bool { return strings.Contains(reason(), "does not answer") })
+	cluster.steps(t)
+	if cluster.value(mark) != "" {
+		t.Error("the mark is still there")
+	}
+	if state := cluster.value(types.KeyObservedInstanceState("db-0")); state != string(types.InstancePending) {
+		t.Errorf("db-0 is %q", state)
+	}
+	if instances := cluster.instances(t); !slices.Equal(instances, []string{"db-0=pending"}) || len(cluster.failed) > 0 {
+		t.Errorf("instances %v, ever failed %v", instances, cluster.failed)
+	}
+	if cluster.machine.Adds("db-0") <= adds || !strings.Contains(reason(), address[0]) ||
+		cluster.value(types.KeyPlacementInstance("db-0")) != placement {
+		t.Errorf("db-0 was not tried at its address again: reason %q", reason())
+	}
+	cluster.machine.Silence(false)
+	cluster.until(t, "db-0 runs again", func() bool {
+		cluster.machine.Advance(time.Minute)
+		return cluster.running("db-0")
+	})
+	if !slices.Equal(cluster.machine.Address("db-0"), address) {
+		t.Errorf("db-0 has %v, was %v", cluster.machine.Address("db-0"), address)
+	}
+}

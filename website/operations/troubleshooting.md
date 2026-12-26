@@ -316,6 +316,14 @@ gets its ordinal name when it fails for good.
 >
 > This page will describe a procedure once both problems are fixed and verified (M356 and M358).
 
+## Draining and enabling a node
+
+- `cca drain <node>` evicts the node's instances, one per service at a time and within the disruption budgets. A stateless instance is replaced on another node. A stateful instance keeps its name and node, so it waits as `pending`.
+- `cca disable-node <node>` only stops new placements; what runs keeps running.
+- `cca enable-node <node>` returns a disabled or drained node to normal use. It ends the drain: the instances that waited for it start there again under their names, within a few seconds.
+- An instance still waits after that when its volume is in use elsewhere or its container network is not ready; `cca describe instance <id>` shows the reason.
+- Restarting the node's agent, for example by rebooting the machine, also records the node as alive and so ends a drain or a disable.
+
 ## Low-level inspection
 
 When `cca` commands aren't enough, inspect the container runtime and etcd directly. Run these commands on the node where the instance is placed.

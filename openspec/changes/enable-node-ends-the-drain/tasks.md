@@ -4,17 +4,23 @@ Milestone M368. Approved by the user on 2026-12-26: "Enabling a node must remove
 
 ## 1. Tests first
 
-- [ ] 1.1 The tests of the spec with the real controllers, scheduler, agent and store. Verify: recorded failing on the base commit; the guards pass there and fail with a broken version.
+- [x] 1.1 The tests of the spec with the real controllers, scheduler, agent and store. Verify: recorded failing on the base commit; the guards pass there and fail with a broken version.
 
 ## 2. Implementation
 
-- [ ] 2.1 D1 to D4. Verify: the tests of the spec.
-- [ ] 2.2 Flow, call graphs, etcd-schema.md, design/controllers.md, website (drain and enable a node; upgrading.md). Verify: `TestDocCrossCheck*`, read against the code.
+- [x] 2.1 D1 to D4. Verify: the tests of the spec.
+- [x] 2.2 Flow, call graphs, etcd-schema.md, design/controllers.md, website (drain and enable a node; upgrading.md). Verify: `TestDocCrossCheck*`, read against the code.
 
 ## 3. Verification and closing (main session)
 
-- [ ] 3.1 Lint, `-race` tests, every requirement read against the code, broken versions fail their tests. Verify: output and findings here.
+- [x] 3.1 Main session, 2026-12-26: `-race` controllers and agent, `-race` runtime (EnabledNode, Unreachable), lint of the whole repository, DocCross: pass. Every requirement read against the code, one deviation (D5 of the design). The developer's tests failed first (the guard `draining` passes there); 9 broken versions are each caught.
 - [x] 3.2a Baseline without this change, 2026-12-26 (build 3838fc713f37): cca-iso-worker-2 drained and enabled. `m368-0` (stateful, local volume) and `m356-new-0` stay `pending` on the enabled node, without a reason in the list, still so minutes later. Left as they are: the new build has to release them.
-- [ ] 3.2 cca-iso: drain and enable with a stateful instance on a local volume. Verify: ID, address and data here; the instance also waits when its volume is in use elsewhere or its network is not confirmed (M358, M360, M367), and the mark is gone all the same.
+- [x] 3.2 cca-iso, build 566d7625b18d, 2026-12-26 (`m356/m368.sh`, `m368guard.sh` of the VM host):
+  - The two instances left stuck by 3.2a ran within 30 s of the installation, nobody ran a command.
+  - Drain, then enable, stateful with a local volume: `pending` while drained; running within 5 s of `cca enable-node`, same ID, IP 10.71.223.2, MAC 16:72:48:0c:a1:2a and database row.
+  - Network not confirmed (own firewall rule): `pending`, the agent tried the start (so the mark was gone) and did not run it; it ran 3 s after the rule was removed.
+  - Volume claimed by another service during the drain: "waiting for volumes: volume m368data is in use by a4b19739c1", one user of the volume in all 5 looks.
+  - Not valid and repeated: the first three runs. The agent was blocked by an Airflow init step (M359), so `m368-0` was never stopped before the node was enabled. The script now stops without a result in that case.
+  - **Found, older than this change:** the start of `cca agent` records its node `alive` whatever it was; seen with a disabled node. So a reboot also ends a drain, and since this change its evicted instances then start again. Filed as M370.
 - [ ] 3.3 `code-reviewer` (correctness, then patterns with data structures and algorithms). At most two rounds, stopping after each for the user. Verify: each finding fixed or rejected here.
 - [ ] 3.4 Full Deploy Testbed run, started by the user. Verify: run ID and `full run`.
