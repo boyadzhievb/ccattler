@@ -130,7 +130,7 @@ stateful_dns.go, rollout.go, failure.go (scan-prefix lists).
 | collectServiceStatusEntries (cmd/cca/command_server.go) | 1287 | desired | SplitServiceFactKey | any | buildClusterStatusJSON |
 | collectNetworkingStatusEntries (cmd/cca/command_server.go) | 1356 | network/vip | SplitServiceVIPKey | — | buildClusterStatusJSON |
 | buildServiceVIPConfigs (agent/dataplane.go) | 93 | network/vip | SplitServiceVIPKey | — | DataPlaneReconciler.Reconcile |
-| resolveServiceBackends (agent/dataplane.go) | 366 | endpoint (by name) | SplitServiceEndpointKey, name filter | — | buildServiceVIPConfigs |
+| scanServiceEndpoints (agent/dataplane.go) | 404 | endpoint (by name) | SplitServiceEndpointKey, name filter | — | resolveServiceBackends, withoutStaleBackends |
 | ResolveEndpoints (network/resolver.go) | 50 | endpoint (by name) | SplitServiceEndpointKey, name filter | — | RouteRequest, ServeHTTP, handleColdActivation |
 | ServiceFromFacts (types/codec.go) | 85 | desired (by name) | SplitServiceFactKey, name filter | image, command, instances, resources/*, expose/* | ReadService, collectServiceStatus |
 | CollectEffectiveFirstResourceValues (types/resource_kind.go) | 120 | effective, desired | SplitServiceResourceKey | resources/* | collectResourceQuantities, extractCurrentResources, extractServiceResourcesFromFacts |

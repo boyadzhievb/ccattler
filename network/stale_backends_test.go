@@ -26,7 +26,7 @@ const gateHostName = "db.home.arpa"
 // nodeReadStore counts the reads of node facts and fails those under failPrefix.
 type nodeReadStore struct {
 	store.StateStore
-	reads      atomic.Int64 // reads counts Get and Scan calls on lease/ and observed/instance/
+	reads      atomic.Int64 // reads counts read calls on lease/ and observed/instance/
 	failPrefix string       // failPrefix fails such reads; "" fails none
 }
 
@@ -55,6 +55,14 @@ func (counting *nodeReadStore) Scan(ctx context.Context, prefix string) ([]store
 		return nil, readError
 	}
 	return counting.StateStore.Scan(ctx, prefix)
+}
+
+// ScanPrefixesAtOneRevision reads through observe, one read for all its prefixes.
+func (counting *nodeReadStore) ScanPrefixesAtOneRevision(ctx context.Context, prefixes []string) (*store.ScanResult, error) {
+	if readError := counting.observe(prefixes[0]); readError != nil {
+		return nil, readError
+	}
+	return counting.StateStore.ScanPrefixesAtOneRevision(ctx, prefixes)
 }
 
 // silentFixture is a proxy on node-1 with a cookie-sticky gate and two backends: db-0 on node-2, db-1 on node-3.
@@ -230,8 +238,8 @@ func TestGateProxyReadsNodeFactsOncePerSecond(t *testing.T) {
 		}()
 	}
 	waitGroup.Wait()
-	// One scan of the heartbeats and one read of the node of each of the two instances.
-	if reads := fixture.counting.reads.Load(); reads != 3 {
-		t.Errorf("%d reads for 100 requests, want 3", reads)
+	// One scan of the heartbeats and one read of the nodes of the two instances.
+	if reads := fixture.counting.reads.Load(); reads != 2 {
+		t.Errorf("%d reads for 100 requests, want 2", reads)
 	}
 }

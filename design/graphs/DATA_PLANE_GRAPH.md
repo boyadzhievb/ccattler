@@ -70,11 +70,12 @@ Registered providers:
 ```
 DataPlaneReconciler.Reconcile(ctx)                   [agent/dataplane.go:55]
 ├── identifyStaleNodes(ctx) → network.StaleNodes     [once, passed to both builders, M356]
-├── buildServiceVIPConfigs(ctx, staleNodeSet)        [agent/dataplane.go:92]
+├── reading := &instanceNodeReading{}                [node of each instance, kept for this cycle only]
+├── buildServiceVIPConfigs(ctx, staleNodeSet, reading)
 │   └── → []ServiceVIPConfig (see below)
 ├── dataPlaneProvider.ReconcileVIPDataPlane(ctx, serviceVIPConfigs)
 │   └── dispatches to nftables/iptables/eBPF provider
-├── buildRouteDataPlaneConfigs(ctx, serviceVIPConfigs, staleNodeSet)
+├── buildRouteDataPlaneConfigs(ctx, serviceVIPConfigs, staleNodeSet, reading)
 │                                                    [withoutStaleBackends per route, M356]
 │   └── → []RouteDataPlaneConfig (see below)
 ├── dataPlaneProvider.ReconcileRouteDataPlane(ctx, routeConfigs)
@@ -87,7 +88,7 @@ DataPlaneReconciler.Reconcile(ctx)                   [agent/dataplane.go:55]
 ### buildServiceVIPConfigs → fact scan + backend resolution
 
 ```
-buildServiceVIPConfigs(ctx, staleNodeSet)            [agent/dataplane.go:92]
+buildServiceVIPConfigs(ctx, staleNodeSet, reading)   [agent/dataplane.go]
 ├── factStore.Scan(ScanNetworkVIPs)                  [derived/vip/]
 │   └── types.SplitServiceVIPKey → serviceName, port key or VIP address (M230)
 │   └── factStore.Get(KeyNetworkVIPServicePort(name))
@@ -98,13 +99,15 @@ buildServiceVIPConfigs(ctx, staleNodeSet)            [agent/dataplane.go:92]
 │   └── IF now - heartbeat > 30s → staleNodeSet[nodeID] = true
 ├── sort serviceNames                                [deterministic order]
 └── FOR EACH service:
-    └── resolveServiceBackends(ctx, name, vipPort, staleNodeSet)
-                                                     [agent/dataplane.go:366]
-        ├── factStore.Scan(PrefixEndpoint + "/service/" + name + "/")
+    └── resolveServiceBackends(ctx, name, vipPort, staleNodeSet, reading)
+        ├── scanServiceEndpoints → factStore.Scan(ScanEndpoints + name + "/")
         │   └── types.SplitServiceEndpointKey → skip other (nested) services; instanceID, containerPort (M230)
+        ├── drop containerPort != vipPort and addresses without ":"  [multi-port: VIP = first exposed port]
+        ├── readInstanceNodes(ctx, reading, ids)     [only instances not asked this cycle]
+        │   └── network.ObservedInstanceNodes        [network/instance_nodes.go]
+        │       └── factStore.ScanPrefixesAtOneRevision(exact node keys), MaxPrefixesPerSnapshotRead each
         ├── FOR EACH endpoint:
-        │   ├── IF containerPort != vipPort → SKIP   [multi-port: VIP = first exposed port]
-        │   ├── factStore.Get(KeyObservedInstanceNode(id)) → nodeID
+        │   ├── IF node unknown (no fact or failed read) → keep endpoint address
         │   ├── IF staleNodeSet[nodeID] → SKIP
         │   ├── IF nodeID == local:
         │   │   └── resolveLocalBackend(ctx, id, containerPort, ...)
@@ -130,7 +133,7 @@ buildServiceVIPConfigs(ctx, staleNodeSet)            [agent/dataplane.go:92]
 ### buildRouteDataPlaneConfigs → route fact parsing
 
 ```
-buildRouteDataPlaneConfigs(ctx, serviceVIPConfigs)   [agent/dataplane.go:190]
+buildRouteDataPlaneConfigs(ctx, serviceVIPConfigs, staleNodeSet, reading)
 ├── factStore.Scan(ScanDesiredRoutes)                [desired/route/]
 ├── factStore.Scan(ScanDerivedRoutes)                [derived/route/]
 ├── build serviceVIPLookup map
@@ -370,8 +373,8 @@ ShadowDataPlane.ReconcileVIPDataPlane(ctx, configs)  [shadow_dataplane.go:50]
 |---|---|
 | `derived/vip/{service}` | `buildServiceVIPConfigs` (VIP address) |
 | `derived/vip/{service}/port` | `buildServiceVIPConfigs` (VIP port) |
-| `derived/endpoint/service/{service}/{instance}/{port}` | `resolveServiceBackends` (endpoint IP:port) |
-| `observed/instance/{id}/node` | `resolveServiceBackends` (which node) |
+| `derived/endpoint/service/{service}/{instance}/{port}` | `scanServiceEndpoints` (endpoint IP:port) |
+| `observed/instance/{id}/node` | `network.ObservedInstanceNodes` (which node; data plane and gate proxy) |
 | `observed/instance/{id}/ip` | `resolveLocalBackend`, `resolveRemoteBackend` (container IP) |
 | `observed/instance/{id}/host_port/{port}` | `resolveHostPort` (per-port mapping) |
 | `observed/instance/{id}/host_port` | `resolveHostPort` (legacy fallback) |
@@ -393,8 +396,8 @@ ShadowDataPlane.ReconcileVIPDataPlane(ctx, configs)  [shadow_dataplane.go:50]
 |---|---|---|
 | `derived/vip/{service}` | **VIPController**.Reconcile | `buildServiceVIPConfigs` |
 | `derived/vip/{service}/port` | **VIPController**.Reconcile | `buildServiceVIPConfigs` |
-| `derived/endpoint/service/{svc}/{id}/{port}` | **EndpointController**.Reconcile | `resolveServiceBackends` |
-| `observed/instance/{id}/node` | Agent `publishInstanceStateToStore` | `resolveServiceBackends` |
+| `derived/endpoint/service/{svc}/{id}/{port}` | **EndpointController**.Reconcile | `scanServiceEndpoints` |
+| `observed/instance/{id}/node` | Agent `publishInstanceStateToStore` | `network.ObservedInstanceNodes` |
 | `observed/instance/{id}/ip` | Agent `publishInstanceStateToStore` | `resolveLocalBackend`, `resolveRemoteBackend` |
 | `observed/node/{nodeID}/address` | Agent `PublishAdvertiseAddress` | `resolveRemoteBackend` (other nodes) |
 | `lease/node/{nodeID}` | Agent heartbeat loop | `identifyStaleNodes` |
@@ -410,6 +413,10 @@ ShadowDataPlane.ReconcileVIPDataPlane(ctx, configs)  [shadow_dataplane.go:50]
 | `buildServiceVIPConfigs` | `Reconcile` |
 | `identifyStaleNodes` | `buildServiceVIPConfigs` |
 | `resolveServiceBackends` | `buildServiceVIPConfigs` (for each service) |
+| `scanServiceEndpoints` | `resolveServiceBackends`, `withoutStaleBackends` |
+| `endpointInstanceIDs` | `resolveServiceBackends`, `withoutStaleBackends` |
+| `readInstanceNodes` | `resolveServiceBackends`, `withoutStaleBackends` |
+| `network.ObservedInstanceNodes` | `readInstanceNodes`, `staleBackendFilter.readMissingNodes` |
 | `resolveLocalBackend` | `resolveServiceBackends` (if nodeID == local) |
 | `resolveRemoteBackend` | `resolveServiceBackends` (if nodeID != local) |
 | `resolveHostPort` | `resolveRemoteBackend` |

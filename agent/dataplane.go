@@ -54,7 +54,8 @@ func (dataPlaneReconciler *DataPlaneReconciler) Reconcile(ctx context.Context) {
 	}
 
 	staleNodeSet := dataPlaneReconciler.identifyStaleNodes(ctx)
-	serviceVIPConfigs, err := dataPlaneReconciler.buildServiceVIPConfigs(ctx, staleNodeSet)
+	reading := &instanceNodeReading{asked: make(map[string]bool), nodes: make(map[string]string)}
+	serviceVIPConfigs, err := dataPlaneReconciler.buildServiceVIPConfigs(ctx, staleNodeSet, reading)
 	if err != nil {
 		logging.Default().Error("dataplane: failed to build VIP configs", "agent", dataPlaneReconciler.nodeID, "error", err.Error())
 		return
@@ -64,7 +65,7 @@ func (dataPlaneReconciler *DataPlaneReconciler) Reconcile(ctx context.Context) {
 		logging.Default().Error("dataplane: reconcile error", "agent", dataPlaneReconciler.nodeID, "error", vipReconcileError.Error())
 	}
 
-	routeConfigs, err := dataPlaneReconciler.buildRouteDataPlaneConfigs(ctx, serviceVIPConfigs, staleNodeSet)
+	routeConfigs, err := dataPlaneReconciler.buildRouteDataPlaneConfigs(ctx, serviceVIPConfigs, staleNodeSet, reading)
 	if err != nil {
 		logging.Default().Error("dataplane: failed to build route configs", "agent", dataPlaneReconciler.nodeID, "error", err.Error())
 		return
@@ -84,10 +85,35 @@ func (dataPlaneReconciler *DataPlaneReconciler) Reconcile(ctx context.Context) {
 	}
 }
 
+// instanceNodeReading is one cycle's reading of the observed nodes of instances.
+type instanceNodeReading struct {
+	asked map[string]bool   // asked holds the instances already read, also without a result
+	nodes map[string]string // nodes holds the node of each instance that has a readable node fact
+}
+
+// readInstanceNodes reads, all at once, the nodes of the instances the cycle has not asked for yet. After a
+// failed read its instances stay unknown for the cycle, which keeps their backends.
+func (dataPlaneReconciler *DataPlaneReconciler) readInstanceNodes(ctx context.Context, reading *instanceNodeReading, instanceIDs []string) {
+	var missingIDs []string
+	for _, instanceID := range instanceIDs {
+		if !reading.asked[instanceID] {
+			reading.asked[instanceID] = true
+			missingIDs = append(missingIDs, instanceID)
+		}
+	}
+	instanceNodes, readError := network.ObservedInstanceNodes(ctx, dataPlaneReconciler.factStore, missingIDs)
+	if readError != nil {
+		logging.Default().Warn("dataplane: keeping backends with unread nodes", "agent", dataPlaneReconciler.nodeID,
+			"error", readError.Error())
+	}
+	maps.Copy(reading.nodes, instanceNodes)
+}
+
 // buildServiceVIPConfigs scans VIP facts and endpoint facts to construct
 // the complete set of service VIP configurations for the data plane.
 // Backends on nodes with stale heartbeats are excluded.
-func (dataPlaneReconciler *DataPlaneReconciler) buildServiceVIPConfigs(ctx context.Context, staleNodeSet map[string]bool) ([]network.ServiceVIPConfig, error) {
+func (dataPlaneReconciler *DataPlaneReconciler) buildServiceVIPConfigs(ctx context.Context, staleNodeSet map[string]bool,
+	reading *instanceNodeReading) ([]network.ServiceVIPConfig, error) {
 	vipFacts, err := dataPlaneReconciler.factStore.Scan(ctx, types.ScanNetworkVIPs)
 	if err != nil {
 		return nil, fmt.Errorf("scanning VIP facts: %w", err)
@@ -135,7 +161,7 @@ func (dataPlaneReconciler *DataPlaneReconciler) buildServiceVIPConfigs(ctx conte
 	for _, serviceName := range sortedServiceNames {
 		vipConfig := serviceVIPMap[serviceName]
 
-		backends, resolveError := dataPlaneReconciler.resolveServiceBackends(ctx, serviceName, vipConfig.Port, staleNodeSet)
+		backends, resolveError := dataPlaneReconciler.resolveServiceBackends(ctx, serviceName, vipConfig.Port, staleNodeSet, reading)
 		if resolveError != nil {
 			logging.Default().Error("dataplane: failed to resolve backends", "agent", dataPlaneReconciler.nodeID, "service", serviceName, "error", resolveError.Error())
 		}
@@ -167,7 +193,8 @@ func (dataPlaneReconciler *DataPlaneReconciler) identifyStaleNodes(ctx context.C
 // facts to construct route configurations for the data plane. It resolves
 // each route's target service to its VIP (from the already-built VIP configs)
 // and parses sticky session settings.
-func (dataPlaneReconciler *DataPlaneReconciler) buildRouteDataPlaneConfigs(ctx context.Context, serviceVIPConfigs []network.ServiceVIPConfig, staleNodeSet map[string]bool) ([]network.RouteDataPlaneConfig, error) {
+func (dataPlaneReconciler *DataPlaneReconciler) buildRouteDataPlaneConfigs(ctx context.Context, serviceVIPConfigs []network.ServiceVIPConfig,
+	staleNodeSet map[string]bool, reading *instanceNodeReading) ([]network.RouteDataPlaneConfig, error) {
 	desiredRouteFacts, err := dataPlaneReconciler.factStore.Scan(ctx, types.ScanDesiredRoutes)
 	if err != nil {
 		return nil, fmt.Errorf("scanning desired routes: %w", err)
@@ -194,7 +221,7 @@ func (dataPlaneReconciler *DataPlaneReconciler) buildRouteDataPlaneConfigs(ctx c
 		if !hasVIP || vipConfig.VirtualIP == "" {
 			continue
 		}
-		parsedRoute.backendAddresses = dataPlaneReconciler.withoutStaleBackends(ctx, parsedRoute, staleNodeSet)
+		parsedRoute.backendAddresses = dataPlaneReconciler.withoutStaleBackends(ctx, parsedRoute, staleNodeSet, reading)
 		routeConfig := buildRouteConfigFromEntry(parsedRoute, vipConfig)
 		routeConfigs = append(routeConfigs, routeConfig)
 	}
@@ -204,27 +231,24 @@ func (dataPlaneReconciler *DataPlaneReconciler) buildRouteDataPlaneConfigs(ctx c
 
 // withoutStaleBackends drops the route's addresses that only instances on stale nodes have, as the VIP path
 // drops those instances (M356). An address with no known instance or node, or also a live one's, stays.
-func (dataPlaneReconciler *DataPlaneReconciler) withoutStaleBackends(ctx context.Context, route dataPlaneRouteEntry, staleNodeSet map[string]bool) []string {
+func (dataPlaneReconciler *DataPlaneReconciler) withoutStaleBackends(ctx context.Context, route dataPlaneRouteEntry,
+	staleNodeSet map[string]bool, reading *instanceNodeReading) []string {
 	if len(staleNodeSet) == 0 {
 		return route.backendAddresses
 	}
-	endpointFacts, scanError := dataPlaneReconciler.factStore.Scan(ctx, fmt.Sprintf("%s%s/", types.ScanEndpoints, route.serviceName))
+	endpoints, scanError := dataPlaneReconciler.scanServiceEndpoints(ctx, route.serviceName)
 	if scanError != nil {
 		logging.Default().Error("dataplane: failed to read route endpoints", "agent", dataPlaneReconciler.nodeID,
 			"service", route.serviceName, "error", scanError.Error())
 		return route.backendAddresses
 	}
+	dataPlaneReconciler.readInstanceNodes(ctx, reading, endpointInstanceIDs(endpoints))
 	staleAddresses, liveAddresses := make(map[string]bool), make(map[string]bool)
-	for _, endpointFact := range endpointFacts {
-		serviceName, instanceID, _, isEndpointKey := types.SplitServiceEndpointKey(endpointFact.Key)
-		if !isEndpointKey || serviceName != route.serviceName {
-			continue
-		}
-		nodeFact, nodeError := dataPlaneReconciler.factStore.Get(ctx, types.KeyObservedInstanceNode(instanceID))
-		if nodeError == nil && staleNodeSet[string(nodeFact.Value)] {
-			staleAddresses[string(endpointFact.Value)] = true
+	for _, endpoint := range endpoints {
+		if nodeID, known := reading.nodes[endpoint.instanceID]; known && staleNodeSet[nodeID] {
+			staleAddresses[endpoint.address] = true
 		} else {
-			liveAddresses[string(endpointFact.Value)] = true
+			liveAddresses[endpoint.address] = true
 		}
 	}
 	return slices.DeleteFunc(slices.Clone(route.backendAddresses), func(address string) bool {
@@ -369,18 +393,20 @@ func parseRouteFactsForDataPlane(desiredFacts []store.Fact, derivedFacts []store
 	return sortedEntries
 }
 
-// resolveServiceBackends resolves a service's endpoints for the VIP's container
-// port (multi-port services have one endpoint per instance per port) to routable
-// backends: local via container IP, remote via overlay IP or node host port.
-// Backends on stale-heartbeat nodes are excluded so traffic shifts quickly.
-func (dataPlaneReconciler *DataPlaneReconciler) resolveServiceBackends(ctx context.Context, serviceName string, vipPort int, staleNodeSet map[string]bool) ([]network.DataPlaneBackend, error) {
-	endpointPrefix := fmt.Sprintf("%s/service/%s/", types.PrefixEndpoint, serviceName)
-	endpointFacts, err := dataPlaneReconciler.factStore.Scan(ctx, endpointPrefix)
-	if err != nil {
-		return nil, fmt.Errorf("scanning endpoints for %s: %w", serviceName, err)
-	}
+// serviceEndpoint is one endpoint fact of a service.
+type serviceEndpoint struct {
+	instanceID    string // instanceID is the instance serving the endpoint
+	containerPort int    // containerPort is the port in the key, 0 when it is not a number
+	address       string // address is the fact's host:port
+}
 
-	var backends []network.DataPlaneBackend
+// scanServiceEndpoints returns the service's endpoints in key order.
+func (dataPlaneReconciler *DataPlaneReconciler) scanServiceEndpoints(ctx context.Context, serviceName string) ([]serviceEndpoint, error) {
+	endpointFacts, scanError := dataPlaneReconciler.factStore.Scan(ctx, fmt.Sprintf("%s%s/", types.ScanEndpoints, serviceName))
+	if scanError != nil {
+		return nil, fmt.Errorf("scanning endpoints for %s: %w", serviceName, scanError)
+	}
+	endpoints := make([]serviceEndpoint, 0, len(endpointFacts))
 	for _, endpointFact := range endpointFacts {
 		// The prefix scan also returns nested services' endpoints
 		// (payments/checkout under payments); split from the end (M230).
@@ -389,38 +415,52 @@ func (dataPlaneReconciler *DataPlaneReconciler) resolveServiceBackends(ctx conte
 			continue
 		}
 		containerPort, _ := strconv.Atoi(portText)
-		if vipPort > 0 && containerPort > 0 && containerPort != vipPort {
-			continue
-		}
-		endpointValue := string(endpointFact.Value)
+		endpoints = append(endpoints, serviceEndpoint{instanceID: instanceID, containerPort: containerPort, address: string(endpointFact.Value)})
+	}
+	return endpoints, nil
+}
 
-		colonIndex := strings.LastIndex(endpointValue, ":")
-		if colonIndex < 0 {
-			continue
-		}
-		endpointIP := endpointValue[:colonIndex]
-		endpointPort, _ := strconv.Atoi(endpointValue[colonIndex+1:])
+// endpointInstanceIDs returns the instance of each endpoint, in order.
+func endpointInstanceIDs(endpoints []serviceEndpoint) []string {
+	instanceIDs := make([]string, 0, len(endpoints))
+	for _, endpoint := range endpoints {
+		instanceIDs = append(instanceIDs, endpoint.instanceID)
+	}
+	return instanceIDs
+}
 
-		instanceNodeFact, err := dataPlaneReconciler.factStore.Get(ctx, types.KeyObservedInstanceNode(instanceID))
-		if err != nil {
-			backends = append(backends, network.DataPlaneBackend{
-				Address: endpointIP,
-				Port:    endpointPort,
-			})
-			continue
-		}
+// resolveServiceBackends resolves a service's endpoints for the VIP's container
+// port (multi-port services have one endpoint per instance per port) to routable
+// backends: local via container IP, remote via overlay IP or node host port.
+// Backends on stale-heartbeat nodes are excluded so traffic shifts quickly.
+func (dataPlaneReconciler *DataPlaneReconciler) resolveServiceBackends(ctx context.Context, serviceName string, vipPort int,
+	staleNodeSet map[string]bool, reading *instanceNodeReading) ([]network.DataPlaneBackend, error) {
+	endpoints, scanError := dataPlaneReconciler.scanServiceEndpoints(ctx, serviceName)
+	if scanError != nil {
+		return nil, scanError
+	}
+	endpoints = slices.DeleteFunc(endpoints, func(endpoint serviceEndpoint) bool {
+		otherPort := vipPort > 0 && endpoint.containerPort > 0 && endpoint.containerPort != vipPort
+		return otherPort || !strings.Contains(endpoint.address, ":")
+	})
+	dataPlaneReconciler.readInstanceNodes(ctx, reading, endpointInstanceIDs(endpoints))
 
-		instanceNodeID := string(instanceNodeFact.Value)
+	var backends []network.DataPlaneBackend
+	for _, endpoint := range endpoints {
+		colonIndex := strings.LastIndex(endpoint.address, ":")
+		endpointIP := endpoint.address[:colonIndex]
+		endpointPort, _ := strconv.Atoi(endpoint.address[colonIndex+1:])
 
-		if staleNodeSet[instanceNodeID] {
-			continue
-		}
-
-		if instanceNodeID == dataPlaneReconciler.nodeID {
-			localBackend := dataPlaneReconciler.resolveLocalBackend(ctx, instanceID, containerPort, endpointIP, endpointPort)
-			backends = append(backends, localBackend)
-		} else {
-			remoteBackend := dataPlaneReconciler.resolveRemoteBackend(ctx, instanceID, instanceNodeID, containerPort)
+		instanceNodeID, known := reading.nodes[endpoint.instanceID]
+		switch {
+		case !known:
+			backends = append(backends, network.DataPlaneBackend{Address: endpointIP, Port: endpointPort})
+		case staleNodeSet[instanceNodeID]:
+		case instanceNodeID == dataPlaneReconciler.nodeID:
+			backends = append(backends,
+				dataPlaneReconciler.resolveLocalBackend(ctx, endpoint.instanceID, endpoint.containerPort, endpointIP, endpointPort))
+		default:
+			remoteBackend := dataPlaneReconciler.resolveRemoteBackend(ctx, endpoint.instanceID, instanceNodeID, endpoint.containerPort)
 			if remoteBackend.Port > 0 {
 				backends = append(backends, remoteBackend)
 			}

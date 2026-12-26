@@ -16,7 +16,7 @@ import (
 // staleBackendCacheTTL is how long the gate proxy uses one reading of the node facts.
 const staleBackendCacheTTL = time.Second
 
-// staleBackendReadTimeout bounds a read of the node facts, which other requests wait for.
+// staleBackendReadTimeout bounds one request's reads of the node facts, which other requests wait for.
 const staleBackendReadTimeout = 2 * time.Second
 
 // staleBackendFilter leaves out endpoints of instances on stale nodes. It reads the node facts at most once
@@ -35,12 +35,12 @@ func (filter *staleBackendFilter) reachableEndpoints(ctx context.Context, factSt
 	if factStore == nil {
 		return endpoints
 	}
-	// The reading serves other requests too, so one that is cancelled must not spoil it.
-	readContext, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), staleBackendReadTimeout)
-	defer cancelRead()
-
 	filter.mutex.Lock()
 	defer filter.mutex.Unlock()
+	// The reading serves other requests too, so one that is cancelled must not spoil it. The timeout starts
+	// after the lock, so that waiting for another request does not use it up.
+	readContext, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), staleBackendReadTimeout)
+	defer cancelRead()
 	if !now.Before(filter.expiresAt) {
 		staleNodes, readError := StaleNodes(readContext, factStore, localNodeID, now)
 		if readError != nil {
@@ -53,18 +53,30 @@ func (filter *staleBackendFilter) reachableEndpoints(ctx context.Context, factSt
 		return endpoints
 	}
 
+	filter.readMissingNodes(readContext, factStore, endpoints)
 	reachable := make([]types.Endpoint, 0, len(endpoints))
 	for _, endpoint := range endpoints {
-		nodeID, known := filter.instanceNodes[endpoint.InstanceID]
-		if !known {
-			if nodeFact, getError := factStore.Get(readContext, types.KeyObservedInstanceNode(endpoint.InstanceID)); getError == nil {
-				nodeID = string(nodeFact.Value)
-			}
-			filter.instanceNodes[endpoint.InstanceID] = nodeID
-		}
-		if _, stale := filter.staleNodes[nodeID]; !stale {
+		if _, stale := filter.staleNodes[filter.instanceNodes[endpoint.InstanceID]]; !stale {
 			reachable = append(reachable, endpoint)
 		}
 	}
 	return reachable
+}
+
+// readMissingNodes reads, all at once, the nodes of the endpoints' instances not read yet. One with no
+// node fact, or whose read failed, is cached as unknown. The caller holds the mutex.
+func (filter *staleBackendFilter) readMissingNodes(ctx context.Context, factStore store.StateStore, endpoints []types.Endpoint) {
+	var missingIDs []string
+	for _, endpoint := range endpoints {
+		if _, known := filter.instanceNodes[endpoint.InstanceID]; !known {
+			missingIDs = append(missingIDs, endpoint.InstanceID)
+		}
+	}
+	instanceNodes, readError := ObservedInstanceNodes(ctx, factStore, missingIDs)
+	if readError != nil {
+		logging.Default().Warn("gate proxy: keeping backends with unread nodes", "error", readError.Error())
+	}
+	for _, instanceID := range missingIDs {
+		filter.instanceNodes[instanceID] = instanceNodes[instanceID]
+	}
 }

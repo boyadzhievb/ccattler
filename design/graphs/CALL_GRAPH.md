@@ -821,7 +821,9 @@ DataPlaneReconciler.Reconcile
 │   ├── store.Scan(desired/service/*/ports)   [exposed ports]
 │   ├── store.Scan(desired/service/*/expose/)
 │   ├── resolveServiceBackends               [for each service, skips stale nodes]
-│   │   ├── store.Scan(observed/instance/)    [find instances for service]
+│   │   ├── scanServiceEndpoints → store.Scan(endpoint/service/{svc}/)
+│   │   ├── readInstanceNodes                [once per instance and cycle]
+│   │   │   └── network.ObservedInstanceNodes → store.ScanPrefixesAtOneRevision(observed/instance/{id}/node ...)
 │   │   ├── resolveLocalBackend              [if instance on this node]
 │   │   │   └── resolveHostPort
 │   │   │       └── store.Get(observed/instance/{id}/host_port/{port})
@@ -837,8 +839,8 @@ DataPlaneReconciler.Reconcile
 │   ├── store.Scan(derived/route/)
 │   ├── parseRouteFactsForDataPlane
 │   ├── withoutStaleBackends                  [M356; only with a stale node]
-│   │   ├── store.Scan(endpoint/service/{svc}/)
-│   │   └── store.Get(observed/instance/{id}/node); shared with a live instance or unknown → stays
+│   │   ├── scanServiceEndpoints → store.Scan(endpoint/service/{svc}/)
+│   │   └── readInstanceNodes (cycle's reading); shared with a live instance or unknown → stays
 │   ├── buildRouteConfigFromEntry
 │   │   └── parseBackendAddressList
 │   └── → []RouteDataPlaneConfig

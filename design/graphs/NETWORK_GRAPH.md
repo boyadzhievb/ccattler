@@ -763,7 +763,10 @@ UserSpaceProxy.ServeHTTP(w, r)                                 :176
 └── forwardToBackend(w, r, serviceName, endpoints)             (HTTP and HTTPS, activation too)
     ├── staleBackends.reachableEndpoints   stale_backend_filter.go   (M356; 1s cache, one reader at a time)
     │   ├── StaleNodes(store, localNodeID, now)   node_staleness.go  store.Scan(lease/node/)
-    │   ├── store.Get(observed/instance/{id}/node) once per instance, only with a stale node
+    │   ├── readMissingNodes, only with a stale node: all instances of the request not read yet, at once
+    │   │   └── ObservedInstanceNodes          instance_nodes.go  store.ScanPrefixesAtOneRevision(exact
+    │   │       observed/instance/{id}/node keys), MaxPrefixesPerSnapshotRead each, only the exact key counts
+    │   ├── read timeout (2s) starts after the filter's lock is taken
     │   └── unknown node or read error → kept; none left → 503 "without a heartbeat", nothing written
     ├── recordLastRequestTime(ctx, serviceName)
     ├── circuitBreaker.AllowRequest → healthy candidates (none → 503)
