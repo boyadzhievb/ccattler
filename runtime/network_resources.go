@@ -35,6 +35,7 @@ type networkResources struct {
 	namespacePath  string   // namespacePath is its network namespace, "" without one.
 	reservations   []string // reservations are the address reservation files it holds, sorted.
 	address        string   // address is the one its record keeps, "" without.
+	neverRan       bool     // neverRan is true when its record proves that no container ever had that address.
 	damagedRecord  string   // damagedRecord is its record file that cannot be understood, "" without.
 }
 
@@ -161,7 +162,7 @@ func (containerdRuntime *ContainerdRuntime) readRecords(inventory *networkInvent
 			return readError
 		case recorded:
 			resources := inventory.of(instanceID)
-			resources.recorded, resources.address = true, record.Address
+			resources.recorded, resources.address, resources.neverRan = true, record.Address, record.NeverRan
 		}
 	}
 	return listError

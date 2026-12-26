@@ -40,7 +40,7 @@ The store schema for CCattler. Every key lives under a top-level prefix that sep
 │   ├── node/{node-id}              # node registration
 │   ├── node/{node-id}/state        # alive | unreachable | draining
 │   ├── node/{node-id}/volume_conflict/{volume}  # JSON {host_path, instances (a foreign one as container/NAMESPACE/NAME, without namespaces container/NAME), unknown_owner}: no further container gets the volume; written and deleted only by that node's agent (M358, Flow 41)
-│   ├── node/{node-id}/network_leftovers  # JSON {failed, preserved, entries[≤10]{name, path, reason}}: container networks not released, or kept without proof of ownership; written and deleted only by that node's agent (M360, Flow 45)
+│   ├── node/{node-id}/network_leftovers  # JSON {failed, preserved, waiting, entries[≤10]{name, path, reason}}: container networks not released, waiting for their turn, or kept without proof of ownership; written and deleted only by that node's agent (M360, Flow 45)
 │   ├── node/{node-id}/container_owner  # 32 hex digits, created once (create-only compare) by that node's agent with the nerdctl runtime; label ccattler.agent.owner of its containers (M358)
 │   ├── node/{node-id}/capacity/cpu
 │   ├── node/{node-id}/capacity/memory

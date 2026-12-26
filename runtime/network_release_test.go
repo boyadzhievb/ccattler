@@ -59,15 +59,31 @@ func (machine *fakeMachine) orphan(t *testing.T, instanceID string) {
 	machine.removeContainerOf(instanceID)
 }
 
-// sweep runs the sweep of one agent process until a second reading and every release has had its turn.
-func (machine *fakeMachine) sweep(containerdRuntime *ContainerdRuntime, placed ...string) types.NetworkLeftovers {
+// placedOnly judges these instances as ones that may run here, and every other as finished.
+func placedOnly(placed ...string) InstanceJudge {
 	placedInstances := map[string]bool{}
 	for _, instanceID := range placed {
 		placedInstances[instanceID] = true
 	}
+	return func(_ context.Context, instanceID string) InstanceJudgement {
+		if placedInstances[instanceID] {
+			return InstanceJudgement{Verdict: InstanceMayRun}
+		}
+		return InstanceJudgement{Verdict: InstanceFinished}
+	}
+}
+
+// sweepOnce runs one sweep of the agent process, with only these instances placed here.
+func (machine *fakeMachine) sweepOnce(containerdRuntime *ContainerdRuntime, placed ...string) types.NetworkLeftovers {
+	leftovers, _ := containerdRuntime.SweepNetworkLeftovers(context.Background(), placedOnly(placed...))
+	return leftovers
+}
+
+// sweep runs the sweep of one agent process until a second reading and every release has had its turn.
+func (machine *fakeMachine) sweep(containerdRuntime *ContainerdRuntime, placed ...string) types.NetworkLeftovers {
 	var leftovers types.NetworkLeftovers
 	for range 12 {
-		leftovers, _ = containerdRuntime.SweepNetworkLeftovers(context.Background(), placedInstances)
+		leftovers = machine.sweepOnce(containerdRuntime, placed...)
 		machine.advance(time.Minute + time.Second)
 	}
 	return leftovers
@@ -373,9 +389,9 @@ func sweepInCycles(t *testing.T, machine *fakeMachine, leftoverCount int) int {
 		}
 		return count
 	}
-	containerdRuntime.SweepNetworkLeftovers(context.Background(), map[string]bool{})
+	containerdRuntime.SweepNetworkLeftovers(context.Background(), placedOnly())
 	machine.advance(59 * time.Second)
-	containerdRuntime.SweepNetworkLeftovers(context.Background(), map[string]bool{})
+	containerdRuntime.SweepNetworkLeftovers(context.Background(), placedOnly())
 	if released() != 0 {
 		t.Errorf("%d released before the second reading", released())
 	}
@@ -383,7 +399,7 @@ func sweepInCycles(t *testing.T, machine *fakeMachine, leftoverCount int) int {
 	cycles := 0
 	for range 20 {
 		before := released()
-		containerdRuntime.SweepNetworkLeftovers(context.Background(), map[string]bool{})
+		containerdRuntime.SweepNetworkLeftovers(context.Background(), placedOnly())
 		if step := released() - before; step > 5 {
 			t.Errorf("%d released in one cycle", step)
 		} else if step > 0 {
@@ -421,7 +437,7 @@ func TestSweepKeepsNetworkOfExistingContainers(t *testing.T) {
 		machine := newFakeMachine(t)
 		machine.leftover("web-a")
 		containerdRuntime := machine.newRuntime()
-		containerdRuntime.SweepNetworkLeftovers(context.Background(), map[string]bool{})
+		containerdRuntime.SweepNetworkLeftovers(context.Background(), placedOnly())
 		machine.store.Put("web-web-a", map[string]string{containerLabelInstanceID: "web-a"})
 		machine.sweep(containerdRuntime)
 		assertHolds(t, machine, "web-a", "namespace", "reservation", "rules", "attachment")
@@ -517,10 +533,10 @@ func startAgainstSweep(t *testing.T, step string) {
 	machine := newFakeMachine(t)
 	machine.orphan(t, "web-a")
 	sweeper, starter := machine.newRuntime(), machine.newRuntime()
-	sweeper.SweepNetworkLeftovers(context.Background(), map[string]bool{})
+	sweeper.SweepNetworkLeftovers(context.Background(), placedOnly())
 	machine.advance(2 * time.Minute)
 	start := func() { _ = starter.Start(context.Background(), networkTestSpec("web-a")) }
-	sweep := func() { sweeper.SweepNetworkLeftovers(context.Background(), map[string]bool{}) }
+	sweep := func() { sweeper.SweepNetworkLeftovers(context.Background(), placedOnly()) }
 	switch step {
 	case "delete", "remove-namespace": // the cleanup is first, the start comes at its step
 		other := atStep(machine, step, start)
@@ -566,8 +582,8 @@ func TestFailedStartsLeaveNoNetwork(t *testing.T) {
 					t.Fatal("the start did not fail")
 				}
 			}
-			// The address of a start that got one is kept while the instance stays placed here (D12).
-			if step == "setup" || step == "task" || step == "task-start" {
+			// Once the task's start was called, the address stays while the instance may run (D16).
+			if step == "task-start" {
 				assertHolds(t, machine, "web-a", keptAddress...)
 				machine.sweep(containerdRuntime)
 			}

@@ -417,9 +417,11 @@ ContainerdRuntime.Start(spec)                                  containerd_start.
 │   ├── writeNetworkRecord → writeFileDurably                  network_record.go
 │   ├── createNamespaceWithin → runNamespaceCreation → host.createNamespace     network_namespace.go
 │   │       (createNetworkNamespace → createOnLockedThread → unshareAndMount)
-│   └── creator.createContainer                                failure → releaseNetworkOrLog
-├── attachNetwork → setUpNetwork, then runTask                 failure → container.Delete, releaseNetworkOrLog,
-│                                                              sweeper.charge
+│   └── creator.createContainer                                failure → releaseOrLog(failedStartExtent)
+├── attachNetwork → setUpNetwork, then runTask                 failure → container.Delete,
+│   │                                                          releaseOrLog(failedStartExtent), sweeper.charge
+│   └── NewTask → withdrawNeverRan → task.Start                network_record.go; full extent while never_ran
+│       (not withdrawn → killUnstartedTask: task.Delete WithProcessKill)
 └── trackStarted
 
 setUpNetwork(id, netns) → sweeper.noteAllocation               network_address.go
@@ -428,7 +430,7 @@ allocateAddress   [lockAddresses]
 ├── readRecord
 ├── address in range  → reclaimAddress → cniNetwork.Setup(IgnoreUnknown, IP)
 ├── address outside   → readdress → cniNetwork.Setup, warning
-├── no address        → cniNetwork.Setup
+├── no address        → firstAllocation → cniNetwork.Setup (record never_ran; failed: rememberLeftAllocation)
 └── rememberAddress → writeNetworkRecord, syncPath
 
 releaseNetwork(id) → releaseExtentOf(id, releaseNetworkOnly)   network_release.go
@@ -440,24 +442,29 @@ releaseNetwork(id) → releaseExtentOf(id, releaseNetworkOnly)   network_release
 │   ├── proveAbsence → readEveryContainer → ContainerMounts, holderNames; host.namespaceHasProcess
 │   ├── owned()                                                else unprovenNetworkError
 │   ├── keepProof → writeNetworkRecord (takes over an earlier version's address)
+│   ├── [full extent, no never_ran] stillFinished → judge      network_judgement.go; else errStillNeeded
 │   └── removeResources → deleteThroughPlugin, host.removeNamespace, removeSurvivingNATRules
 │       (network_nat.go: readFirewalls → readNATTable, readNftRules; deleteNftRule, network_nft.go),
 │       restoreReservations (network extent), confirmReleased
-├── sweeper.charge(time of a failed release)
+├── sweeper.startOver (errStillNeeded), sweeper.charge (time of a failed release)
 └── sweeper.note(id, outcome)                                  network_sweep.go
 
 Stop → stopInstance → releaseNetworkOrLog                      after the removal is confirmed
 
 agent.executeReconciliationCycle
-└── sweepNetworkLeftovers(incarnations)                        agent/network_leftovers.go
-    ├── NetworkSweeper.SweepNetworkLeftovers(placed)           network_sweep.go
-    │   ├── advanceSweepReadings → readStaleNetworks           every minute; two in a row release
-    │   │   └── readNetworkResources, readExistingHolders, readOtherNetworks, natRuleHolders, unrecordedRules
-    │   └── due (max 5) → releaseExtentOf (full when not placed); endCycle; report
+└── sweepNetworkLeftovers                                      agent/network_leftovers.go
+    ├── NetworkSweeper.SweepNetworkLeftovers(judgeInstance)    network_sweep.go
+    │   │   judgeInstance → judgeReturn → judgeStatefulReturn → readFact
+    │   ├── advanceSweepReadings → forgetFinished, readStaleNetworks, compareReadings   every minute
+    │   │   └── readNetworkResources, readExistingHolders, judgeWithin, readOtherNetworks, natRuleHolders,
+    │   │       unrecordedRules
+    │   ├── due (max 5, by rank) → sweepExtent → releaseExtentOf; endCycle
+    │   └── waitingLeftovers → waitingReleases; report
     └── publishNetworkLeftovers                                PUT / DELETE observed/node/{node}/network_leftovers
 agent.New → NodeNamed.SetNodeName
 api buildNodeDescribe → readNodeNetworkLeftovers → cca describe node (printNodeNetworkLeftovers)
 ```
+Judge reads: `placement/node/{node}/{id}`, `derived/instance/{id}/incarnation`, `.../controller_stopped`, `observed/instance/{id}/ordinal`, `.../service`, `effective/service/{svc}/instances`, `desired/service/{svc}/image`.
 Files: record `/var/lib/ccattler/network/{id}.json`, locks `/run/ccattler/container-network.lock` and `container-address.lock`, reservations `/var/lib/cni/networks/{network}/{IP}`, `/var/lib/cni/results/cca-net-{id}-eth0`, `/var/run/netns/cca-{id}`.
 
 ### Store keys (VXLAN)

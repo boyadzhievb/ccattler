@@ -35,6 +35,7 @@ type recordedAddress struct {
 	AddressRange    string `json:"address_range,omitempty"`    // AddressRange is the node's range it came from.
 	PreviousAddress string `json:"previous_address,omitempty"` // PreviousAddress is the one a changed range ended.
 	ReaddressReason string `json:"readdress_reason,omitempty"` // ReaddressReason says why it ended.
+	NeverRan        bool   `json:"never_ran,omitempty"`        // NeverRan proves that no container ever had Address (D16).
 }
 
 // recordPath is the record file of the instance.
@@ -99,6 +100,18 @@ func (containerdRuntime *ContainerdRuntime) writeNetworkRecord(instanceID string
 		return fmt.Errorf("network record of %s: %w", instanceID, writeError)
 	}
 	return nil
+}
+
+// withdrawNeverRan removes the proof that no container had the address, durably. The caller starts no task
+// when it fails.
+func (containerdRuntime *ContainerdRuntime) withdrawNeverRan(instanceID string) error {
+	record, recorded, readError := containerdRuntime.readRecord(instanceID)
+	if readError != nil || !recorded || !record.NeverRan {
+		return readError
+	}
+	addressing := record.recordedAddress
+	addressing.NeverRan = false
+	return containerdRuntime.writeNetworkRecord(instanceID, addressing)
 }
 
 // writeFileDurably replaces the file atomically with content that has reached the disk, mode 0600.

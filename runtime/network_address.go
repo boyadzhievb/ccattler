@@ -193,21 +193,53 @@ func (containerdRuntime *ContainerdRuntime) allocateAddress(ctx context.Context,
 			return "", networkWaitError(instanceID, reclaimError)
 		}
 		kept := record.recordedAddress
-		kept.AddressRange = containerdRuntime.networkCIDR
+		kept.AddressRange, kept.NeverRan = containerdRuntime.networkCIDR, false
 		return record.Address, containerdRuntime.rememberAddress(instanceID, kept)
 	case recorded && record.Address != "":
 		return containerdRuntime.readdress(allocationContext, instanceID, netnsPath, record.recordedAddress)
 	}
-	result, setupError := containerdRuntime.cniNetwork.Setup(allocationContext, instanceID, netnsPath)
-	if setupError != nil && allocationContext.Err() != nil {
-		return "", networkWaitError(instanceID, fmt.Errorf("the address allocation did not end: %w", setupError))
+	return containerdRuntime.firstAllocation(allocationContext, instanceID, netnsPath)
+}
+
+// firstAllocation allocates for an ID without a recorded address, and records with it that no container has had
+// it (D16), also for what a failed allocation left reserved. The caller holds the address lock.
+func (containerdRuntime *ContainerdRuntime) firstAllocation(ctx context.Context, instanceID string,
+	netnsPath string) (string, error) {
+	inventory, readError := containerdRuntime.readNetworkResources()
+	if readError != nil {
+		return "", networkWaitError(instanceID, readError)
 	}
+	heldBefore := len(inventory.of(instanceID).reservations)
+	result, setupError := containerdRuntime.cniNetwork.Setup(ctx, instanceID, netnsPath)
 	if setupError != nil {
+		if heldBefore == 0 {
+			containerdRuntime.rememberLeftAllocation(instanceID)
+		}
+		if ctx.Err() != nil {
+			return "", networkWaitError(instanceID, fmt.Errorf("the address allocation did not end: %w", setupError))
+		}
 		return "", &StartError{ID: instanceID, Reason: fmt.Sprintf("CNI setup: %v", setupError)}
 	}
 	assigned := extractIPFromCNIResult(result)
 	return assigned, containerdRuntime.rememberAddress(instanceID,
-		recordedAddress{Address: assigned, AddressRange: containerdRuntime.networkCIDR})
+		recordedAddress{Address: assigned, AddressRange: containerdRuntime.networkCIDR, NeverRan: true})
+}
+
+// rememberLeftAllocation records the one address a failed first allocation left reserved, as never used. Without
+// that record it stays reserved until the instance is finished.
+func (containerdRuntime *ContainerdRuntime) rememberLeftAllocation(instanceID string) {
+	inventory, readError := containerdRuntime.readNetworkResources()
+	if readError == nil {
+		left := inventory.of(instanceID).reservations
+		if len(left) != 1 {
+			return
+		}
+		readError = containerdRuntime.rememberAddress(instanceID, recordedAddress{Address: filepath.Base(left[0]),
+			AddressRange: containerdRuntime.networkCIDR, NeverRan: true})
+	}
+	if readError != nil {
+		logging.Default().Warn("an allocated address is not recorded", "instance", instanceID, "error", readError.Error())
+	}
 }
 
 // readdress gives an instance whose address the node's range no longer contains a new one, records why, and

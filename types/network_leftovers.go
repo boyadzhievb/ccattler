@@ -19,12 +19,13 @@ type NetworkLeftover struct {
 type NetworkLeftovers struct {
 	Failed    int               `json:"failed"`            // Failed counts releases that failed and are retried.
 	Preserved int               `json:"preserved"`         // Preserved counts what is kept without proof of ownership.
+	Waiting   int               `json:"waiting,omitempty"` // Waiting counts releases that wait for their turn.
 	Entries   []NetworkLeftover `json:"entries,omitempty"` // Entries names up to NetworkLeftoverEntryLimit of them.
 }
 
 // Empty reports whether nothing is left.
 func (leftovers NetworkLeftovers) Empty() bool {
-	return leftovers.Failed == 0 && leftovers.Preserved == 0
+	return leftovers.Failed == 0 && leftovers.Preserved == 0 && leftovers.Waiting == 0
 }
 
 // Encode returns the stored form.

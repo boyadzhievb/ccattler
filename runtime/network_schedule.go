@@ -6,6 +6,7 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -28,6 +29,7 @@ type attemptState struct {
 	reason    string    // reason is why it failed.
 	removal   bool      // removal is set when the removal failed, not the proof: releases wait out the pause.
 	askedIn   int       // askedIn is one more than the cycle it last asked for its turn in, 0 never.
+	waiting   bool      // waiting is set while a queued release has not had its turn.
 }
 
 // fail counts one more failure and starts the pause after it, from now.
@@ -74,7 +76,7 @@ func (schedule *networkSchedule) admitRelease(instanceID string, now time.Time, 
 	}
 	refusal := schedule.admit(instanceID, now, budget)
 	if refusal != nil {
-		schedule.queue(instanceID)
+		schedule.queue(instanceID).waiting = true
 	}
 	return refusal
 }
@@ -122,12 +124,22 @@ func (schedule *networkSchedule) failedState(instanceID string) *attemptState {
 	return failed
 }
 
+// rank is what orders the turns of a queued release, for the sweep's choice as for admit: the worse of its
+// release and allocation history (D17). The caller holds the mutex.
+func (schedule *networkSchedule) rank(instanceID string) *attemptState {
+	if failed := schedule.failedState(instanceID); failed != nil {
+		return failed
+	}
+	return schedule.releases[instanceID]
+}
+
 // anotherComesFirst reports whether a failed instance whose pause is over, and that still asks, ranks before.
 // The caller holds the mutex.
 func (schedule *networkSchedule) anotherComesFirst(instanceID string, own *attemptState, now time.Time) bool {
 	for _, states := range []map[string]*attemptState{schedule.releases, schedule.allocations} {
-		for otherID, other := range states {
-			if otherID != instanceID && other.attempts > 0 && !now.Before(other.notBefore) &&
+		for otherID := range states {
+			other := schedule.failedState(otherID)
+			if otherID != instanceID && other != nil && !now.Before(other.notBefore) &&
 				schedule.recent(other.askedIn) && other.comesBefore(otherID, own, instanceID) {
 				return true
 			}
@@ -192,6 +204,7 @@ func (schedule *networkSchedule) noteFailedRelease(instanceID string, reason str
 	if removal != state.removal {
 		state.removal, state.attempts = removal, 0
 	}
+	state.waiting = false
 	state.fail(reason, now)
 }
 
@@ -212,16 +225,24 @@ func (schedule *networkSchedule) noteAllocation(instanceID string, allocationErr
 	schedule.allocations[instanceID].fail(allocationError.Error(), now)
 }
 
-// forgetUnplaced drops the allocations of instances that are not placed here any more.
-func (schedule *networkSchedule) forgetUnplaced(placedInstances map[string]bool) {
+// forgetFinished drops the allocation histories of instances that will not run here again.
+func (schedule *networkSchedule) forgetFinished(ctx context.Context, judge InstanceJudge) {
 	schedule.scheduleMutex.Lock()
-	defer schedule.scheduleMutex.Unlock()
-	if placedInstances != nil {
-		maps.DeleteFunc(schedule.allocations, func(instanceID string, _ *attemptState) bool { return !placedInstances[instanceID] })
+	allocating := slices.Sorted(maps.Keys(schedule.allocations))
+	schedule.scheduleMutex.Unlock()
+	judging, cancel := context.WithTimeout(ctx, networkSweepCycleBudget)
+	defer cancel()
+	for _, instanceID := range allocating {
+		if judgeWithin(judging, judge, instanceID).Verdict == InstanceFinished {
+			schedule.scheduleMutex.Lock()
+			delete(schedule.allocations, instanceID)
+			schedule.scheduleMutex.Unlock()
+		}
 	}
 }
 
-// due returns the releases to run now: at most the limit, in the order of their turns.
+// due returns the releases to run now: at most the limit, in the order of their turns. All of them wait until
+// theirs has come.
 func (schedule *networkSchedule) due(now time.Time) []string {
 	schedule.scheduleMutex.Lock()
 	defer schedule.scheduleMutex.Unlock()
@@ -229,15 +250,29 @@ func (schedule *networkSchedule) due(now time.Time) []string {
 	for instanceID, state := range schedule.releases {
 		if !now.Before(state.notBefore) {
 			due = append(due, instanceID)
+			state.waiting = true
 		}
 	}
 	slices.SortFunc(due, func(left, right string) int {
-		if schedule.releases[left].comesBefore(left, schedule.releases[right], right) {
+		if schedule.rank(left).comesBefore(left, schedule.rank(right), right) {
 			return -1
 		}
 		return 1 // no two entries share an ID
 	})
 	return due[:min(len(due), networkSweepReleaseLimit)]
+}
+
+// waitingReleases returns the IDs whose queued release has not had its turn and never failed, sorted.
+func (schedule *networkSchedule) waitingReleases() []string {
+	schedule.scheduleMutex.Lock()
+	defer schedule.scheduleMutex.Unlock()
+	var waiting []string
+	for _, instanceID := range slices.Sorted(maps.Keys(schedule.releases)) {
+		if state := schedule.releases[instanceID]; state.waiting && state.attempts == 0 {
+			waiting = append(waiting, instanceID)
+		}
+	}
+	return waiting
 }
 
 // failedReleases describes the releases that failed, by ID.

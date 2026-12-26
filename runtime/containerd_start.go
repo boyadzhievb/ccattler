@@ -58,19 +58,19 @@ func (containerdRuntime *ContainerdRuntime) Start(ctx context.Context, spec Spec
 
 	newContainer, netnsPath, createError := containerdRuntime.createWithNamespace(namespacedCtx, spec, image, logFilePath)
 	if createError != nil {
-		containerdRuntime.releaseNetworkOrLog(ctx, spec.ID)
+		containerdRuntime.releaseOrLog(ctx, spec.ID, containerdRuntime.failedStartExtent(spec.ID))
 		return createError
 	}
 	started := time.Now()
 	assignedIP, runError := containerdRuntime.attachNetwork(ctx, spec, netnsPath)
 	allocationFailed := runError != nil
 	if !allocationFailed {
-		runError = containerdRuntime.runTask(ctx, spec.ID, newContainer, logFilePath)
+		runError = containerdRuntime.runTask(ctx, spec.ID, newContainer, netnsPath, logFilePath)
 	}
 	if runError != nil {
 		// The container goes first: a network is never released while its container exists.
 		_ = newContainer.Delete(namespacedCtx, containerd.WithSnapshotCleanup)
-		containerdRuntime.releaseNetworkOrLog(ctx, spec.ID)
+		containerdRuntime.releaseOrLog(ctx, spec.ID, containerdRuntime.failedStartExtent(spec.ID))
 		if allocationFailed { // after the cleanup, which is not to be held up by the time just used
 			containerdRuntime.sweeper.charge(time.Since(started), containerdRuntime.host.now())
 		}
@@ -117,9 +117,14 @@ func networkWaitError(instanceID string, cause error) *StartError {
 	return &StartError{ID: instanceID, Reason: cause.Error(), PreviousContainer: PreviousNetworkNotReleased}
 }
 
-// releaseNetworkOrLog releases the instance's network; a failure is logged and tried again by the sweep.
+// releaseNetworkOrLog releases the instance's network and keeps its address.
 func (containerdRuntime *ContainerdRuntime) releaseNetworkOrLog(ctx context.Context, instanceID string) {
-	if releaseError := containerdRuntime.releaseNetwork(ctx, instanceID); releaseError != nil {
+	containerdRuntime.releaseOrLog(ctx, instanceID, releaseNetworkOnly)
+}
+
+// releaseOrLog releases to the extent; a failure is logged and tried again by the sweep.
+func (containerdRuntime *ContainerdRuntime) releaseOrLog(ctx context.Context, instanceID string, extent releaseExtent) {
+	if releaseError := containerdRuntime.releaseExtentOf(ctx, instanceID, extent); releaseError != nil {
 		logging.Default().Warn("the network is not released", "instance", instanceID, "error", releaseError.Error())
 	}
 }
@@ -172,19 +177,37 @@ func (containerdRuntime *ContainerdRuntime) attachNetwork(ctx context.Context, s
 	return address, nil
 }
 
-// runTask creates and starts the container's task. After an error no task is left.
+// runTask creates and starts the container's task, withdrawing the never-ran proof just before the start. After
+// an error no task is left.
 func (containerdRuntime *ContainerdRuntime) runTask(ctx context.Context, instanceID string, newContainer containerd.Container,
-	logFilePath string) error {
+	netnsPath string, logFilePath string) error {
 	namespacedCtx := containerdRuntime.containerdContext(ctx)
 	task, taskError := newContainer.NewTask(namespacedCtx, cio.LogFile(logFilePath))
 	if taskError != nil {
 		return newContainerdTaskStartError(instanceID, containerdTaskPhaseCreate, taskError)
+	}
+	if netnsPath != "" {
+		if withdrawError := containerdRuntime.withdrawNeverRan(instanceID); withdrawError != nil {
+			containerdRuntime.killUnstartedTask(namespacedCtx, instanceID, task)
+			return networkWaitError(instanceID, withdrawError)
+		}
 	}
 	if startError := task.Start(namespacedCtx); startError != nil {
 		_, _ = task.Delete(namespacedCtx)
 		return newContainerdTaskStartError(instanceID, containerdTaskPhaseStart, startError)
 	}
 	return nil
+}
+
+// killUnstartedTask removes a task that was created and will not be started: containerd deletes such a task,
+// and then its container, only once its process is killed.
+func (containerdRuntime *ContainerdRuntime) killUnstartedTask(namespacedCtx context.Context, instanceID string,
+	task containerd.Task) {
+	limited, cancel := context.WithTimeout(namespacedCtx, containerdRuntime.callTimeout)
+	defer cancel()
+	if _, deleteError := task.Delete(limited, containerd.WithProcessKill); deleteError != nil {
+		logging.Default().Warn("the unstarted task is not deleted", "instance", instanceID, "error", deleteError.Error())
+	}
 }
 
 // writeAssignedHosts rewrites the container's hosts file when CNI gave another address than the spec names.

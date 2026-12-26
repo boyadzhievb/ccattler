@@ -3064,6 +3064,7 @@ Filed on 2026-12-26 by the user's decision, found by M360's second review. Not c
 - **Seen:** a service whose container cannot be created (a config `file` path that is a directory in the image) got about 200 instances in under 5 minutes (correctness review, real containerd and plugins).
 - **From the code:** `FailureController.Reconcile` (controllers/failure.go) deletes `derived/crash-loop/{service}` when the service has no `failed` instance. Right after a replacement that is so: the old one counts as stopped, the new one is `pending`. The next failure therefore starts
   without a counter. Flow 15 asks for more: "no failed instances, **all running**". An instance replaced after a failed startup probe does not look at the counter at all.
+- **On cca-iso (2026-12-26):** one failing instance was replaced every 3 to 4 s for over 10 minutes. With three failing instances one was always `failed`, the counter stayed, and the circuit breaker stopped the replacements after a few minutes.
 - [ ] A regression test first: a service whose instances always fail is replaced after 10 s, 20 s, 40 s and so on up to the limit, and the circuit breaker opens.
 - [ ] Decide what counts as recovery (for example: running for a minimum time), and whether a failed startup or liveness probe takes the same delay.
 - [ ] Flow 15 and design/controllers.md say what the code does.

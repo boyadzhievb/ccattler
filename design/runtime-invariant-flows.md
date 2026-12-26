@@ -2620,15 +2620,21 @@ start (containerd runtime), with a network
       recorded address in the node's range  → remove own reservation, CNI ADD with IP=address
                                               not possible → pending with address, holder, reason
       recorded address outside it           → CNI ADD; record new, range, previous, reason; warn
-      no recorded address                   → CNI ADD
+      no recorded address                   → CNI ADD; record never_ran: true with the address (also the
+                                              address a failed ADD left reserved)
       write the address to the record, sync the reservation
+      (a reclaimed or renewed address never gets never_ran)
     unlock
     a reclaim that fails or does not end → pause 5 s, doubling to 5 min; time charged to the cycle
     turns (releases and allocations): unfailed first; a failed one only when no unfailed one was turned
     away in this or the previous cycle; then fewest attempts, longest waiting
-    create task, start task              any failure → delete task and container → network release(id)
+    create task
+    remove never_ran from the record, synced; not possible → no start, created task killed and deleted, pending
+    start task                           any failure → delete task and container → release(id): full
+                                         extent while never_ran is there, else network extent
 
-release(id, extent)  — network extent: start, stop, failed start, StopAll; full extent: the sweep
+release(id, extent)  — network extent: start, stop, failed start, StopAll; full extent: the sweep, and a
+                       failed start whose record says never_ran
     nothing named after the ID → done
     removal of this ID failed and its pause is not over → the stored reason, no attempt
     failing releases have used 10 s of this cycle → queued for the sweep, no attempt
@@ -2637,19 +2643,32 @@ release(id, extent)  — network extent: start, stop, failed start, StopAll; ful
                none joins the path, and no process in the namespace
     ownership: record of the ID, or stored attachment of network cca-net with this ID and namespace path
     write the record; an earlier version's one address is taken over into it
+    full extent without never_ran: judge the instance again (2 s limit, charged to the cycle); not
+      finished, unreadable or another incarnation → nothing is released, two new readings are needed
     CNI DEL while the namespace exists → unmount and remove the namespace
     remove the instance's own rules: iptables rules and chain, nftables rules with its comment
     network extent: restore the reservation
     read again: namespace, other reservation or rule left → failed, record kept
     remove attachment; full extent: record too
 
-sweep (once per agent cycle, after the starts, given the IDs placed here)
-    a reading every minute; releasable in two readings in a row → release
-    not placed → full extent, else network extent
-    at most 5 releases per cycle; a failed one is retried after 5 s, doubling, at most 5 min
+judge(id), from the store, each time anew   agent/network_leftovers.go
+    incarnation (derived/instance/{id}/incarnation) or placement unreadable → unknown
+    not in placement/node/{node}/                                          → finished
+    controller_stopped missing or not "true"                               → may run
+    no ordinal                                                             → finished
+    ordinal below effective/service/{svc}/instances                        → may run
+    count missing while desired/service/{svc}/image exists, or unreadable  → unknown
+    else                                                                   → finished
+
+sweep (once per agent cycle, after the starts, given the judge)
+    a reading a minute after the previous one ended judges every recorded ID without a container
+    releasable in two readings in a row → queued; finished in both, same incarnation → full extent
+    at most 5 releases per cycle, chosen by the rank admit uses (the worse of release and allocation
+    history); a failed one is retried after 5 s, doubling, at most 5 min
+    a queued release that waits is reported as waiting, unless the instance may run
     without proof → the report is what the last reading found
     PUT or DELETE observed/node/{node}/network_leftovers when it changes
 ```
 
 - A removal of a container that is confirmed is a successful stop, also when the network release fails: volumes are freed and the sweep retries.
-- A kept address is freed 1 to 2 minutes after the instance is no longer placed here; at 5 releases per cycle this does not limit churn.
+- A kept address is freed 1 to 2 minutes after the instance will not run here again (replaced or not placed), at most 5 per cycle. Until then it is held, so addresses in use grow with the replacement rate, and a service replaced fast enough can still fill the range (the replacement delay is M365).

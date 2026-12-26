@@ -214,6 +214,9 @@ func (container *fakeContainer) Delete(ctx context.Context, _ ...containerd.Dele
 	if deleteError := container.owner.failure(failContainerDelete); deleteError != nil {
 		return deleteError
 	}
+	if container.task != nil && container.task.status == containerd.Created {
+		return errors.New("cannot delete running task: failed precondition")
+	}
 	if container.lingers {
 		return nil
 	}
@@ -332,9 +335,14 @@ func (task *fakeTask) Kill(ctx context.Context, sent syscall.Signal, _ ...contai
 	return nil
 }
 
-// Delete removes the task of an ended process.
-func (task *fakeTask) Delete(ctx context.Context, _ ...containerd.ProcessDeleteOpts) (*containerd.ExitStatus, error) {
+// Delete removes the task of an ended process, after running the options as containerd does.
+func (task *fakeTask) Delete(ctx context.Context, options ...containerd.ProcessDeleteOpts) (*containerd.ExitStatus, error) {
 	task.container.owner.noteWrite(ctx)
+	for _, option := range options {
+		if optionError := option(ctx, task); optionError != nil {
+			return nil, optionError
+		}
+	}
 	if hangError := task.container.shimCall(ctx, failTaskDelete); hangError != nil {
 		return nil, hangError
 	}

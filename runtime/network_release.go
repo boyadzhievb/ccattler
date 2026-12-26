@@ -30,6 +30,9 @@ const (
 // errContainerExists means a container of the ID, or one using its namespace, exists: nothing is a leftover.
 var errContainerExists = errors.New("a container of this ID or using its network namespace exists")
 
+// errStillNeeded means the facts no longer show that the instance will not run again.
+var errStillNeeded = errors.New("the instance may run again: its network and address are kept")
+
 // unprovenNetworkError means that no record shows the resources to be CCattler's.
 type unprovenNetworkError struct {
 	leftovers []types.NetworkLeftover // leftovers are the resources that are kept.
@@ -80,7 +83,10 @@ func (containerdRuntime *ContainerdRuntime) releaseExtentOf(ctx context.Context,
 		if deferred := sweeper.admitRelease(instanceID, containerdRuntime.host.now(), containerdRuntime.releaseBudget); deferred != nil {
 			return deferred
 		}
-		if releaseError = containerdRuntime.releaseUnderLock(releaseContext, instanceID, extent); releaseError != nil {
+		switch releaseError = containerdRuntime.releaseUnderLock(releaseContext, instanceID, extent); {
+		case errors.Is(releaseError, errStillNeeded):
+			sweeper.startOver(instanceID)
+		case releaseError != nil:
 			sweeper.charge(time.Since(started), containerdRuntime.host.now())
 		}
 	}
@@ -138,6 +144,10 @@ func (containerdRuntime *ContainerdRuntime) releaseUnderLock(ctx context.Context
 	}
 	if recordError := containerdRuntime.keepProof(instanceID, resources, extent); recordError != nil {
 		return recordError
+	}
+	// Last before anything that drops the reservation: no lock is waited for after this.
+	if extent == releaseEverything && !resources.neverRan && !containerdRuntime.stillFinished(ctx, instanceID) {
+		return errStillNeeded
 	}
 	if removalError := containerdRuntime.removeResources(ctx, instanceID, resources, extent); removalError != nil {
 		return &failedRemovalError{cause: removalError}
@@ -242,7 +252,7 @@ func (containerdRuntime *ContainerdRuntime) removeResources(ctx context.Context,
 	}
 	verifyError := errors.Join(reservationError, containerdRuntime.confirmReleased(ctx, instanceID, extent))
 	if verifyError != nil {
-		return fmt.Errorf("network not released: %w (%w)", verifyError, errors.Join(pluginError, namespaceError, natError))
+		return fmt.Errorf("network not released: %w", errors.Join(verifyError, pluginError, namespaceError, natError))
 	}
 	return nil
 }

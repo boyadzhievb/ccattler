@@ -93,7 +93,7 @@ func TestHealthyInstancesAreNotStarved(t *testing.T) {
 			machine.BreakPlugin(instanceID, true)
 		}
 		cycle := func() {
-			containerdRuntime.SweepNetworkLeftovers(context.Background(), map[string]bool{})
+			containerdRuntime.SweepNetworkLeftovers(context.Background(), placedOnly())
 			machine.advance(turnCycle)
 		}
 		for range 3 { // two readings a minute apart, then the queue is worked

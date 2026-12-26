@@ -160,6 +160,13 @@ func (machine *fakeMachine) FailPlugin(instanceID string, fails bool) {
 	}
 }
 
+// LimitAddresses gives the allocator a smaller range.
+func (machine *fakeMachine) LimitAddresses(count int) {
+	machine.mutex.Lock()
+	defer machine.mutex.Unlock()
+	machine.rangeSize = count
+}
+
 // Advance moves the machine's time forward.
 func (machine *fakeMachine) Advance(duration time.Duration) { machine.advance(duration) }
 

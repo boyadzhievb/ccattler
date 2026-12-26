@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,11 +35,12 @@ func (machine *fakeMachine) reservationFile(address string) string {
 	return machine.newRuntime().reservationPath(address)
 }
 
-// startsNext makes the fake's allocator try its first address next, as one that wrapped around does.
-func (machine *fakeMachine) startsNext() {
+// startsNext makes the allocator try the address first, as host-local does once it has forgotten its last one.
+func (machine *fakeMachine) startsNext(address string) {
+	lastOctet, _ := strconv.Atoi(address[strings.LastIndex(address, ".")+1:])
 	machine.mutex.Lock()
 	defer machine.mutex.Unlock()
-	machine.next = 0
+	machine.next = lastOctet - 2 // reserve gives next+1 after counting it up
 }
 
 // TestInstanceKeepsAddress: after every way an instance's container ends, it has its address again, also when
@@ -60,7 +62,7 @@ func TestInstanceKeepsAddress(t *testing.T) {
 	}
 	for index, subject := range ends {
 		subject.end()
-		machine.startsNext()
+		machine.startsNext(address)
 		other := "web-other" + string(rune('a'+index))
 		mustStart(t, containerdRuntime, other)
 		if machine.addressOf(t, other) == address {
@@ -93,7 +95,7 @@ func TestInstanceKeepsAddress(t *testing.T) {
 			address := machine.addressOf(t, "web-a")
 			machine.removeContainerOf("web-a")
 			damage(t, machine, address)
-			machine.startsNext()
+			machine.startsNext(address)
 			if name != "earlier_version" { // an earlier version's address is known from its reservation only
 				mustStart(t, machine.newRuntime(), "web-b")
 				if machine.addressOf(t, "web-b") == address {
@@ -295,7 +297,7 @@ func TestReportFollowsTheMachine(t *testing.T) {
 	mustStart(t, containerdRuntime, "web-a")
 	mustStart(t, containerdRuntime, "web-b")
 	machine.advance(networkSweepReadingGap + time.Second)
-	if leftovers, _ = containerdRuntime.SweepNetworkLeftovers(context.Background(), map[string]bool{}); !leftovers.Empty() {
+	if leftovers, _ = containerdRuntime.SweepNetworkLeftovers(context.Background(), placedOnly()); !leftovers.Empty() {
 		t.Errorf("leftovers %+v, want none", leftovers)
 	}
 }

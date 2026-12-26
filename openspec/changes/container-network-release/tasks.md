@@ -124,9 +124,22 @@ Milestone M360. Requirements: `specs/`. Decisions: design.md D1 to D11. Implemen
     (simulated clock) and is missing from the report meanwhile. runtime/network_schedule.go:225.
   - S3 test gap, no product defect: `TestInstanceKeepsAddress/reservation_missing` passes without `restoreReservations`.
   Seen beside it, older than M360: the crash-loop counter is deleted as soon as no instance is `failed`, which is right after each replacement, so the back-off does not grow (controllers/failure.go:210).
-- [ ] 4.4f Fix S1 (D16), S2 (D17), S3. Tests first, each recorded failing on 872190c8; S3 fails with `restoreReservations` removed. Verify: the tests the spec names.
-- [ ] 4.4g Main-session check of the fixes; findings recorded here.
-- [ ] 4.4h cca-iso: a service that keeps failing beside a healthy one, `cca restart` and scale-down of a stateful service, agent crash and power loss inside the 60 s, a store that cannot be reached, 6 or more hanging allocations beside a removed instance, `deploy-run:same-id-after-agent-crash`.
+- [x] 4.4f Fix S1 (D16), S2 (D17), S3. Tests first, each recorded failing on 872190c8; S3 fails with `restoreReservations` removed. Verify: the tests the spec names. Result 2026-12-26: D16 and D17 implemented; runtime and agent pass with and without -race, other packages, lint and darwin build pass; 21 protections each broken once and caught.
+- [x] 4.4g Main-session check of the fixes; findings recorded here.
+  2026-12-26: read against D16, D17 and every scenario; -race runtime and agent, all other packages, lint 0, darwin build. Two findings, fixed with tests that failed before:
+  - W1: the 60 s were counted from the start of a reading; a judgement made late in a slow one could be less than 60 s before the next. Now from its end.
+  - W2: when `never_ran` could not be withdrawn, the created task and its container stayed, because containerd deletes a created task only when it is killed.
+  And a log text (`%!w(<nil>)`), seen in 4.4h. Older than M360, not changed and not checked on real containerd: whether a task whose start failed is left `created`.
+- [x] 4.4h cca-iso: a service that keeps failing beside a healthy one, `cca restart` and scale-down of a stateful service, agent crash and power loss inside the 60 s, a store that cannot be reached, 6 or more hanging allocations beside a removed instance, `deploy-run:same-id-after-agent-crash`.
   Address reuse, a premature release or a race: stop and investigate before the review.
+  Result, 2026-12-26, build dd34c0ee85fa. A watch on every node compared running containers with reservations every 2 s: no shared address, no container on an address reserved for another, no ID with a second address.
+  - Before (dfa021f11445): 3 failing instances and 6 with a failing startup probe: 27 to 119 addresses for 27 to 32 containers in about 5 minutes, then the circuit breaker stopped the replacements. After the upgrade all but one per container were free within 3 minutes.
+  - One instance replaced every 3 to 4 s for over 10 minutes (container cannot be created): its address was free at once each time, at most 1 `never_ran` record at a look.
+  - `cca restart` of a stateful instance, the server down for 135 s: address kept, the instance back with it. Scaled down for 30 s and up: same IDs and IPs.
+  - Stopped for good, then: agent killed after 45 s: free 126 s after the kill; power cut after 40 s: free 75 s after the agent's start; store unreachable for 141 s: kept meanwhile, free 87 s after its return.
+  - 7 hanging allocations beside 3 finished instances: free after 172 s, when each hanging one had had one turn; `cca describe node` named them as waiting; the 7 came back with their IPs.
+  - Record directory made read-only when `never_ran` appeared: the task was not started, no task, container or address was left, and the instance ran afterwards.
+  - 4 more agent starts with all containers killed: same IDs and IPs. `deploy-run:same-id-after-agent-crash`: pass. Its first run failed with my limit of 60 s: a replaced instance's address needs two new readings after each agent start (free 78 s after it); the check's own limit is 300 s.
+  Seen beside it: M359 (a setup step held up cca-iso-worker-1 for over 5 minutes).
 - [ ] 4.4i One additional correctness review (user's exception), narrowly on 4.4f. Then stop and report.
 - [ ] 4.5 The closing full Deploy Testbed run, started by the user. Verify: run ID and `full run` in its summary.

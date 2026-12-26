@@ -1042,7 +1042,8 @@ func printNodeNetworkLeftovers(leftovers *types.NetworkLeftovers) {
 		return
 	}
 	fmt.Println()
-	fmt.Printf("Network leftovers: %d not released, %d kept without proof of ownership\n", leftovers.Failed, leftovers.Preserved)
+	fmt.Printf("Network leftovers: %d not released, %d waiting, %d kept without proof of ownership\n",
+		leftovers.Failed, leftovers.Waiting, leftovers.Preserved)
 	for _, leftover := range leftovers.Entries {
 		fmt.Printf("  %s %s: %s\n", displayValueOrDash(leftover.Name), leftover.Path, leftover.Reason)
 	}

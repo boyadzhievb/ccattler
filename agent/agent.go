@@ -684,7 +684,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 		}
 	}
 	nodeAgent.finishPendingVolumeReleases(ctx, cycleVolumeView)
-	nodeAgent.sweepNetworkLeftovers(ctx, incarnations) // after the starts: it delays none of them (M360)
+	nodeAgent.sweepNetworkLeftovers(ctx) // after the starts: it delays none of them (M360)
 
 	nodeAgent.sweepSecretMaterial(ctx, desiredByID, running)
 

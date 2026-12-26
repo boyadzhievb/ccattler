@@ -73,6 +73,7 @@ type fakeMachine struct {
 	log       []string                // log records the plugin's calls and rule changes.
 	onStep    func(step string)       // onStep runs at every step of a start and a release.
 	next      int                     // next numbers the addresses.
+	rangeSize int                     // rangeSize is how many addresses the allocator has.
 }
 
 // newFakeMachine returns an empty machine.
@@ -82,7 +83,7 @@ func newFakeMachine(t testing.TB) *fakeMachine {
 	machine := &fakeMachine{t: t, root: t.TempDir(), store: fake, chains: map[string]bool{}, addresses: map[string]string{},
 		processes: map[string]bool{}, plugin: map[string]string{}, refuses: map[string]bool{}, next: 1,
 		clock: time.Unix(1_800_000_000, 0), installed: map[firewallTool]bool{iptablesTool: true, nftablesTool: true},
-		broken: map[firewallTool]string{}, nftRules: map[int]string{}, prefix: "10.100.1.", setupHang: map[string]bool{}, setups: map[string]int{}}
+		broken: map[firewallTool]string{}, nftRules: map[int]string{}, rangeSize: 250, prefix: "10.100.1.", setupHang: map[string]bool{}, setups: map[string]int{}}
 	for _, directory := range []string{"netns", "networks/" + fakeNetworkName, "results", "logs"} {
 		if makeError := os.MkdirAll(filepath.Join(machine.root, directory), 0o700); makeError != nil {
 			t.Fatal(makeError)
@@ -286,8 +287,11 @@ func (machine *fakeMachine) reserve(network string, content string, requested st
 	for {
 		address := requested
 		if address == "" {
+			if held, _ := filepath.Glob(filepath.Join(directory, machine.prefix+"*")); len(held) >= machine.rangeSize {
+				return "", errors.New("no IP addresses available in range set")
+			}
 			machine.mutex.Lock()
-			machine.next = machine.next%250 + 1
+			machine.next = machine.next%machine.rangeSize + 1
 			address = machine.prefix + strconv.Itoa(machine.next+1)
 			machine.mutex.Unlock()
 		}
@@ -669,6 +673,10 @@ func (container *fakeContainer) NewTask(context.Context, cio.Creator, ...contain
 func (task *fakeTask) Start(context.Context) error {
 	machine := task.container.machine
 	if refusal := machine.refused("task-start"); refusal != nil {
+		// Assumed, not verified on a real node: the failed start has ended the process, so the task can be deleted.
+		task.container.owner.mutex.Lock()
+		task.status = containerd.Stopped
+		task.container.owner.mutex.Unlock()
 		return refusal
 	}
 	task.container.owner.mutex.Lock()

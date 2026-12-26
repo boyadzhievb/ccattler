@@ -174,11 +174,11 @@ A network namespace, interface or NAT rules of an earlier container still exist 
 | `cannot be understood; it is kept` | the instance's network record is damaged; it is never overwritten | check the named file; remove it only if the instance may get a new address |
 | `read the network record` or `read the address reservation` | a file cannot be read, so nothing is decided | fix the disk or the file's permissions; the start is retried |
 
-`cca describe node <node>` lists under "Network leftovers" what the node could not release and what it keeps without proof of ownership (at most 10 entries, with the two totals). The agent looks for leftovers once a minute; what two readings in a row show is removed, at most five per cycle.
+`cca describe node <node>` lists under "Network leftovers" what the node could not release, what waits for its turn to be released and what it keeps without proof of ownership (at most 10 entries, with the three totals). The agent looks for leftovers once a minute; what two readings in a row show is removed, at most five per cycle.
 
 ### Instance addresses
 
-An instance keeps its IP address while it is placed on a node: across container restarts, agent restarts and reboots. Its address is released when it is no longer placed there. It changes only when the node's address range changes (for example a redeploy with another `--cluster-cidr`): the agent then logs `the instance has a new address` with the instance, node, previous and new address and the reason.
+An instance keeps its IP address while it may run again on its node: across container restarts, `cca restart`, agent restarts and reboots. The address is released when the instance is no longer placed there, or when it was stopped for good (replaced after failing, or scaled down), one to two minutes later. A stateful instance that is scaled down and back after that may get another address. The address of an instance whose container never ran is released at once. While a service is replaced quickly, each replaced instance still holds its address for those minutes, so a very fast crash loop can fill the node's range; fix or stop the failing service. It changes only when the node's address range changes (for example a redeploy with another `--cluster-cidr`): the agent then logs `the instance has a new address` with the instance, node, previous and new address and the reason.
 
 While an agent in VXLAN mode cannot read its node's subnet it logs `waiting until this node's subnet is known` and starts and stops no container. It retries by itself.
 
