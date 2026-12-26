@@ -10,6 +10,8 @@ without reading scheduler source files.
 ```
 Scheduler.Reconcile(ctx, facts)                                  :123
 ├── extractNodeInfoFromFacts(facts)                              :127/:1703  → map[nodeID]*schedulerNodeInfo
+│   └── types.ParseNodeAvailability(facts) [types/node_availability.go] → liveness (observed/node/{id}/state) +
+│       desired/node/{id}/administrative_state; every candidate, count and move uses MayGetInstances() (M370 D4)
 ├── extractInstanceInfoFromFacts(facts)                          :128/:1669  → map[instanceID]*schedulerInstanceInfo
 │   └── derived/instance/{id}/controller_stopped = true → state stopped: never placed, no
 │       load, resources, spread or per-node slot (a surplus the instance controller marked;
@@ -92,12 +94,25 @@ Scheduler.Reconcile(ctx, facts)                                  :123
         └── >= 80% → log WARN "node under allocation pressure"
 ```
 
+### Placement preconditions (scheduler/target_nodes.go, M370 D5)
+```
+Reconcile, last step
+└── requireAvailableTargetNodes(changes, placements)
+    └── targetNodeOfChange(change, placements)
+        ├── placedInstanceOfChange → a placement or move: the node written
+        │   (also used by mergeThisCyclePlacements and collectPlacedInstanceIDs)
+        └── controller_stopped put (preemption) → the victim's node
+    change.Preconditions = [desired/node/{node}/administrative_state at revision 0 (missing)]
+    → a drain or disable committed first: the runner's transaction is refused, the retry plans anew
+```
+
 ### Watch Prefixes
 ```
 Scheduler.Watch()                                                :90
 └── returns:
     ├── placement/instance/          [own placements]
     ├── observed/node/               [node state, resources, labels]
+    ├── desired/node/                [administrative state: no placement, move or preemption there (M370)]
     ├── observed/instance/           [instance state, service]
     ├── desired/service/             [resources, constraints, groups, volumes]
     ├── desired/group/               [service group memberships]
@@ -210,7 +225,9 @@ placeGroupedInstances(groupedUnplaced, svcToGroup, state)        :2203
     └── placeOneGroup(groupName, instanceIDs, state)             :2216/:2226
         ├── findExistingGroupNode(groupName, state)              :2231/:2269
         │   └── scan placements for instances whose service is in this group
-        │       └── first node in sorted order (deterministic)
+        │       └── first node in sorted order that may get instances, else the first (M370)
+        │
+        ├── [chosen node may not get instances] → nothing placed, the group waits (M370)
         │
         ├── [no existing node] computeGroupResourceTotal(instanceIDs, state) :2238/:2289
         │   └── sum CPU + memory across all unplaced members
@@ -496,7 +513,8 @@ RemoveNode(nodeID)                                               [cache.go:94]
 | Key Pattern | Source | Extracted By |
 |---|---|---|
 | `placement/instance/{id}` | self | `extractPlacementsFromFacts` :1761 |
-| `observed/node/{id}/state` | agent | `extractNodeInfoFromFacts` :1703 |
+| `observed/node/{id}/state` | agent, node-failure | `types.ParseNodeAvailability` via `extractNodeInfoFromFacts` |
+| `desired/node/{id}/administrative_state` | API (M370) | `types.ParseNodeAvailability` via `extractNodeInfoFromFacts`; a commit precondition of every change naming a target node |
 | `observed/node/{id}/available_cpu` | agent | `extractNodeInfoFromFacts` :1703 |
 | `observed/node/{id}/available_memory` | agent | `extractNodeInfoFromFacts` :1703 |
 | `observed/node/{id}/architecture` | agent | `extractNodeInfoFromFacts` :1703 |

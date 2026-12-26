@@ -394,7 +394,7 @@ func TestTakeWholeGroupsPreservesAtomicGroups(t *testing.T) {
 		{Type: store.OpPut, Key: "b/2", Value: []byte("v"), Group: "g2"},
 	}
 
-	selected, deferred, groupErr := takeWholeGroups(changes, 4)
+	selected, deferred, groupErr := takeWholeGroups(changes, 4, nil)
 	if groupErr != nil {
 		t.Fatalf("unexpected error: %v", groupErr)
 	}
@@ -419,7 +419,7 @@ func TestTakeWholeGroupsHandlesUngroupedChanges(t *testing.T) {
 		}
 	}
 
-	selected, deferred, groupErr := takeWholeGroups(changes, 7)
+	selected, deferred, groupErr := takeWholeGroups(changes, 7, nil)
 	if groupErr != nil {
 		t.Fatalf("unexpected error: %v", groupErr)
 	}
@@ -439,7 +439,7 @@ func TestTakeWholeGroupsRejectsOversizedGroup(t *testing.T) {
 		{Type: store.OpPut, Key: "small/1", Value: []byte("v"), Group: "fits"},
 	}
 
-	_, _, groupErr := takeWholeGroups(changes, 2)
+	_, _, groupErr := takeWholeGroups(changes, 2, nil)
 	if groupErr == nil {
 		t.Fatal("expected error for oversized atomic group, got nil")
 	}

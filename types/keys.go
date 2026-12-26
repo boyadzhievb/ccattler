@@ -105,6 +105,9 @@ const (
 	// ScanObservedServices scans all observed service-level facts (rollout state, etc).
 	ScanObservedServices = PrefixObserved + "/service/"
 
+	// ScanDesiredNodes scans what the administrator decided about each node.
+	ScanDesiredNodes = PrefixDesired + "/node/"
+
 	// ScanPlacements scans all scheduler placement decisions.
 	ScanPlacements = PrefixPlacement + "/instance/"
 

@@ -34,6 +34,10 @@ type Change struct {
 	// non-empty Group value must be committed together — the runner will never
 	// split a group during budget truncation. Empty means standalone.
 	Group string
+	// Preconditions are revisions that must still hold when the change, and with
+	// it its whole group, is committed; revision 0 means the key is missing.
+	// The runner never commits the group without them (M370 D5).
+	Preconditions []store.Compare
 }
 
 // groupedChanges assigns the same group identifier to all provided changes,

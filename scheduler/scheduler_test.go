@@ -992,9 +992,10 @@ func TestControllerInterface(t *testing.T) {
 	// derived/instance/ for controller_stopped (M241 2i.2); effective/service/ and
 	// the invalid-request facts (M243 D4, D5); derived/node/ for the pressure
 	// marker (M267 D1); derived/scheduler/rebalanced/ for the move cooldown (M267 D4);
-	// derived/scheduler/initial_placement_grace/ for the persisted hold start (M330 D3).
-	if len(placementScheduler.Watch()) != 13 {
-		t.Fatalf("expected 13 watch prefixes, got %d", len(placementScheduler.Watch()))
+	// derived/scheduler/initial_placement_grace/ for the persisted hold start (M330 D3);
+	// desired/node/ for the administrative state (M370 D4).
+	if len(placementScheduler.Watch()) != 14 {
+		t.Fatalf("expected 14 watch prefixes, got %d", len(placementScheduler.Watch()))
 	}
 }
 

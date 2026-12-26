@@ -17,6 +17,13 @@ func KeyObservedNodeState(nodeID string) string {
 	return fmt.Sprintf("%s/node/%s/state", PrefixObserved, nodeID)
 }
 
+// KeyDesiredNodeAdministrativeState returns the key of the administrator's decision about a node; a
+// missing key means the node is available. Only the API writes it (M370 D1).
+// Path: desired/node/{nodeID}/administrative_state
+func KeyDesiredNodeAdministrativeState(nodeID string) string {
+	return ScanDesiredNodes + nodeID + "/" + nodeAdministrativeStateField
+}
+
 // KeyObservedNodeCapacityCPU returns the store path for a node's total CPU capacity.
 // Path: observed/node/{nodeID}/capacity/cpu
 func KeyObservedNodeCapacityCPU(nodeID string) string {

@@ -391,7 +391,7 @@ func (failureController *FailureController) capOutputChanges(changes []Change) (
 	if len(changes) > maxFailureControllerChangesPerCycle {
 		var deferredCount int
 		var groupError error
-		changes, deferredCount, groupError = takeWholeGroups(changes, maxFailureControllerChangesPerCycle)
+		changes, deferredCount, groupError = takeWholeGroups(changes, maxFailureControllerChangesPerCycle, nil)
 		if groupError != nil {
 			return nil, groupError
 		}

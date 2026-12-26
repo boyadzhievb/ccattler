@@ -11,7 +11,7 @@ Approved by the user on 2026-12-26 with all four proposals (design, "Decisions o
 ## 2. Implementation
 
 - [ ] 2.1 The new fact, the one rule in `types`, the test that finds other comparisons (D1, D4).
-- [ ] 2.2 Preconditions in the controller runner; used by the placements (D5).
+- [x] 2.2 Preconditions in the controller runner; used by the placements (D5). Checked by the main session, 2026-12-26: diff read; `-race` controllers, scheduler, types, store, tenant; the refusal for a first placement, a group, a move and a preemption on real etcd; lint: pass. Per report: 12 refusal cases fail on the base, 14 protections broken one at a time and caught. Open: stopped members of a group, with part 2.
 - [ ] 2.3 Commands in the API (D6); agent start (D2).
 - [ ] 2.4 Node-failure, drain, per-node count, storage, cloud and autoscale controllers (D3, D4, D7, D10).
 - [ ] 2.5 Secret delivery and node reports (D8); output (D11).

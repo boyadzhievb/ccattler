@@ -248,4 +248,10 @@ type Controller interface {
 }
 ```
 
+A change may carry preconditions (M370): keys and revisions, 0 for a missing key, that must still hold when
+its group is committed. The runner puts them into the same transaction, also when the change that carries one is
+filtered out, and counts them against the 128 operations: a group without room waits for the next cycle. An unmet
+precondition is a conflict, and the cycle is planned again. The scheduler uses them so that no placement, move or
+preemption passes a drain or disable committed after its snapshot.
+
 When a node dies, the fact `node(node-a).state = dead` invalidates all dependent facts. Controllers converge the system without explicit notification to every object.

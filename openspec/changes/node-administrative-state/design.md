@@ -97,3 +97,11 @@ revision. It can run any number of times. If it fails, the controllers do not st
 
 The central invariant: "**Liveness describes what the machine reports. Administrative state describes what the administrator permits. Neither can overwrite the other.**" Agent heartbeats and restarts never re-enable a node. M358 volume ownership and M360 network ownership are preserved throughout disable, reboot and readmission.
 Limits: after B2 of M368; local commits only; no D9; no expansion into the CPU minimum, evictions of instances that are still pulling, or running jobs that count as succeeded. Stop and report before D9. A pass on cca-iso does not close the Deploy Testbed run.
+
+## Decisions during the implementation (main session, 2026-12-26; reported to the user)
+
+- **D5, revision:** a placement always requires that the target has *no* administrative state (revision 0), instead of the revision in the snapshot. The same for a node that was chosen correctly, and closed for one that was not. A preemption requires it for the node on which it makes room.
+- **D5, groups:** the services of a `group` share one node. A new member followed the group's other members even to a disabled, draining or dead node, which breaks the invariant. It now joins a member on a node that may get instances. If members still run only on nodes that may not, it **waits**: placed elsewhere, the group would be split.
+  Members that are stopped or failed hold the group nowhere: once none runs, the whole group is placed on another node. Consequence: with a budget that needs the replacement first, the drain of a node with such a group waits until the budget is lowered or the node is enabled.
+  The waiting member shows `insufficient_capacity`, which is not the real reason; recorded, not changed.
+- With more than 8 target nodes a cycle commits less than 60 changes (30 nodes: 25 placements); the rest follows in the next one.

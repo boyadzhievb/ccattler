@@ -27,6 +27,7 @@ The store schema for CCattler. Every key lives under a top-level prefix that sep
 │   ├── service/{name}/update/progress_deadline  # Go duration; no progress this long → rollback (default 10m, M241)
 │   ├── service/{name}/update/min_healthy_time   # Go duration ≥ 0; a new instance counts for a rollout once it ran this long since its last start (and is ready, when probed; default 10s, M241 D10)
 │   ├── service/{name}/rollout/paused         # "true" pauses the stops of a rollout
+│   ├── node/{id}/administrative_state        # "disabled" | "draining"; missing = available; only the API writes it (M370)
 │   ├── secret_generation/{name}    # secret value generation (decimal): 1 on create, +1 only when `cca secret set` stores a different value; read by agents into the config hash (M236, Flow 16)
 │   ├── volume/{name}               # volume definition
 │   ├── volume/{name}/size
@@ -261,7 +262,7 @@ Each controller watches only the prefixes it cares about:
 | Controller | Watches |
 |------------|---------|
 | Instance controller | `desired/service/`, `effective/service/`, `observed/instance/`, `derived/instance/`, `placement/` |
-| Scheduler | `placement/`, `observed/node/`, `observed/instance/`, `desired/service/`, `effective/service/` (resources, M243), `derived/scheduler/invalid_resource_request/`, `derived/node/` (pressure, M267), `derived/scheduler/rebalanced/` (own move times, the 10 min move cooldown, M267 D4), `derived/scheduler/initial_placement_grace/` (own start of the initial placement hold, M330) |
+| Scheduler | `placement/`, `observed/node/`, `desired/node/` (administrative state, M370), `observed/instance/`, `desired/service/`, `effective/service/` (resources, M243), `derived/scheduler/invalid_resource_request/`, `derived/node/` (pressure, M267), `derived/scheduler/rebalanced/` (own move times, the 10 min move cooldown, M267 D4), `derived/scheduler/initial_placement_grace/` (own start of the initial placement hold, M330) |
 | Network controller | `observed/instance/`, `placement/`, `desired/service/` |
 | Storage controller | `desired/volume/`, `observed/volume/`, `placement/` |
 | Autoscaler | `observed/telemetry/`, `desired/service/`, `effective/service/` |

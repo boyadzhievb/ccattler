@@ -55,11 +55,14 @@ func TestReCreationIsCountedOnce(t *testing.T) {
 				if reconcileError != nil {
 					t.Fatal(reconcileError)
 				}
-				changes, capError := controllerRunner.validateAndCapChanges(instanceController.Name(), changes)
+				changes, capError := controllerRunner.validateAndCapChanges(instanceController.Name(), changes, nil)
 				if capError != nil {
 					t.Fatal(capError)
 				}
-				compares, operations := controllerRunner.buildReconciliationTransaction(instanceController.Name(), changes, scannedFacts)
+				compares, operations, buildError := controllerRunner.buildReconciliationTransaction(instanceController.Name(), changes, nil, scannedFacts)
+				if buildError != nil {
+					t.Fatal(buildError)
+				}
 				succeeded, transactionError := factStore.Transaction(ctx, compares, operations, nil)
 				if transactionError != nil {
 					t.Fatal(transactionError)

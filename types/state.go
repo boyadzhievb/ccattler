@@ -89,6 +89,20 @@ const (
 	NodeDisabled NodeState = "disabled"
 )
 
+// NodeAdministrativeState is what the administrator decided about a node,
+// apart from what the node reports (NodeState). A missing fact means available.
+type NodeAdministrativeState string
+
+// Administrative states. A value unknown to this version also takes the node
+// out of use (M370 D1).
+const (
+	// NodeAdministrativeDisabled keeps what runs on the node and adds nothing.
+	NodeAdministrativeDisabled NodeAdministrativeState = "disabled"
+
+	// NodeAdministrativeDraining evicts what runs on the node and adds nothing.
+	NodeAdministrativeDraining NodeAdministrativeState = "draining"
+)
+
 // RouteTLSMode describes how a gate obtains its TLS certificate.
 type RouteTLSMode string
 

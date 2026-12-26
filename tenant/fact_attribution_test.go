@@ -75,7 +75,7 @@ var readableRootPrefixes = []string{
 // service-ownership, "Facts no owned service accounts for are hidden").
 var hiddenKeyFamilyPrefixes = []string{
 	"desired/cloud/", "desired/cloud_identity/", "desired/cluster/", "desired/connection/", "desired/credential_broker/",
-	"desired/cronjob/", "desired/group/", "desired/job/", "desired/route/", "desired/secret_generation/",
+	"desired/cronjob/", "desired/group/", "desired/job/", "desired/node/", "desired/route/", "desired/secret_generation/",
 	"desired/tenant/", "desired/volume/",
 	"derived/capacity/", "derived/cloud/", "derived/credential/", "derived/crash-loop/", "derived/cronjob/",
 	"derived/job/", "derived/network/", "derived/node/", "derived/route/", "derived/scheduler/", "derived/volume/",

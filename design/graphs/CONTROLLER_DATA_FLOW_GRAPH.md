@@ -66,6 +66,10 @@ executeReconciliationCycle(ctx, controller, deltaEvents)     :506
         │   │   └── ctrl.Reconcile(ctx, facts)
         │   └── metricsCollector.RecordReconciliation(...)   [if collector set]
         │
+        ├── collectPreconditions(changes)                    [controllers/preconditions.go, M370 D5]
+        │   └── Change.Preconditions by group (or ungrouped key), before any change is filtered out;
+        │       two revisions for one key → errContradictingPreconditions
+        │
         ├── enforceWriteDomain(ctrlName, changes)            :783
         │   └── drop changes outside controllerOutputPrefixes
         │
@@ -76,11 +80,13 @@ executeReconciliationCycle(ctx, controller, deltaEvents)     :506
         ├── validateAndCapChanges(ctrlName, changes)         :649
         │   ├── sortChangesByGroupAndKey(changes)            :838
         │   ├── findDuplicateChangeKey(changes)              :892
-        │   └── IF > 60 changes:
-        │       └── takeWholeGroups(changes, 60)             :854
+        │   └── IF NOT fitsTransaction (> 60 changes, or 2 per change + precondition keys > 128):
+        │       └── takeWholeGroups(changes, 60, preconditions) :854
         │
         ├── buildReconciliationTransaction(...)              :708
         │   ├── per-change revision guards (CAS)
+        │   ├── appendPreconditions(compares, preconditions.mergedFor(changes), guardedKeys)
+        │   │       one compare per key, never dropped; a different revision for a written key → error
         │   └── appendInputKeyGuards(...)                    :746
         │       └── guards input keys within write domain
         │
@@ -176,7 +182,7 @@ See INSTANCE_LIFECYCLE_GRAPH.md §1 for full call tree.
 
 See SCHEDULING_GRAPH.md for full call tree.
 
-**Watch:** `placement/instance/`, `observed/node/`, `observed/instance/`, `desired/service/`, `desired/group/`, `derived/scheduler/unplaced/`, `observed/volume/`, `derived/instance/`, `effective/service/` (M243), `derived/scheduler/invalid_resource_request/` (M243), `derived/scheduler/initial_placement_grace/` (M330)
+**Watch:** `placement/instance/`, `observed/node/`, `desired/node/` (M370), `observed/instance/`, `desired/service/`, `desired/group/`, `derived/scheduler/unplaced/`, `observed/volume/`, `derived/instance/`, `effective/service/` (M243), `derived/scheduler/invalid_resource_request/` (M243), `derived/scheduler/initial_placement_grace/` (M330)
 **Writes:** `placement/instance/{id}`, `placement/node/{nodeID}/{id}`, `derived/scheduler/unplaced/{id}/*`, `derived/scheduler/invalid_resource_request/{svc}` (M243), `derived/scheduler/initial_placement_grace/started_at` (M330), `derived/instance/{id}/*`
 
 ---

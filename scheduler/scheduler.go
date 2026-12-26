@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 // Package scheduler implements the CCattler placement scheduler. It assigns
-// pending service instances to alive nodes using a least-loaded, resource-aware
+// pending service instances to alive nodes without an administrative state using a least-loaded, resource-aware
 // scoring strategy. The scheduler is a pure function of facts: given the current
 // set of nodes, instances, placements, and service resource requirements, it
 // produces placement changes without side effects.
@@ -91,6 +91,7 @@ func (placementScheduler *Scheduler) Watch() []string {
 	return []string{
 		types.ScanPlacements,
 		types.ScanObservedNodes,
+		types.ScanDesiredNodes, // administrative state: a drained or disabled node is no target (M370 D4)
 		types.ScanObservedInstances,
 		types.ScanDesiredServices,
 		types.ScanDesiredGroups,
@@ -206,6 +207,7 @@ func (placementScheduler *Scheduler) Reconcile(_ context.Context, facts []store.
 		bookkeepingBudget-len(unplacedChanges)-len(unplacedCleanupChanges))...)
 
 	detectAndLogNodePressure(nodes, placements, instances, serviceResources)
+	requireAvailableTargetNodes(changes, placements)
 
 	return changes, nil
 }
@@ -523,10 +525,7 @@ func mergeThisCyclePlacements(placements map[string]string, changes []controller
 		merged[instanceID] = nodeID
 	}
 	for _, change := range changes {
-		if change.Type != store.OpPut || !strings.HasPrefix(change.Key, types.ScanPlacements) {
-			continue
-		}
-		if instanceID := strings.TrimPrefix(change.Key, types.ScanPlacements); !strings.Contains(instanceID, "/") {
+		if instanceID, isPlacement := placedInstanceOfChange(change); isPlacement {
 			merged[instanceID] = string(change.Value)
 		}
 	}
@@ -784,11 +783,11 @@ func transferRemainingCapacity(
 	}
 }
 
-// collectAliveNodeIDs returns a sorted list of node IDs in the alive state.
+// collectAliveNodeIDs returns a sorted list of the IDs of the nodes that may get instances.
 func collectAliveNodeIDs(nodes map[string]*schedulerNodeInfo) []string {
 	var alive []string
 	for _, node := range nodes {
-		if node.state == types.NodeAlive {
+		if node.availability.MayGetInstances() {
 			alive = append(alive, node.id)
 		}
 	}
@@ -955,7 +954,7 @@ func detectAndLogNodePressure(
 ) {
 	_, usedCPU, usedMemory := computeNodeLoadAndResourceUsage(placements, instances, serviceResources)
 	for _, node := range nodes {
-		if node.state != types.NodeAlive || node.availCPU <= 0 {
+		if !node.availability.MayGetInstances() || node.availCPU <= 0 {
 			continue
 		}
 		cpuPercent := (usedCPU[node.id] * 100) / node.availCPU
@@ -1023,11 +1022,8 @@ type unplacedDemandRequirements struct {
 func collectPlacedInstanceIDs(changes []controllers.Change) map[string]bool {
 	placed := make(map[string]bool)
 	for _, change := range changes {
-		if change.Type == store.OpPut && strings.HasPrefix(change.Key, types.ScanPlacements) {
-			instanceID := strings.TrimPrefix(change.Key, types.ScanPlacements)
-			if !strings.Contains(instanceID, "/") {
-				placed[instanceID] = true
-			}
+		if instanceID, isPlacement := placedInstanceOfChange(change); isPlacement {
+			placed[instanceID] = true
 		}
 	}
 	return placed
@@ -1092,11 +1088,11 @@ func extractStoredUnplacedValues(facts []store.Fact) map[string]string {
 	return storedValues
 }
 
-// countAliveNodes returns the number of nodes in alive state.
+// countAliveNodes returns the number of nodes that may get instances.
 func countAliveNodes(nodes map[string]*schedulerNodeInfo) int {
 	count := 0
 	for _, node := range nodes {
-		if node.state == types.NodeAlive {
+		if node.availability.MayGetInstances() {
 			count++
 		}
 	}
@@ -1143,7 +1139,7 @@ func classifyUnplacedReason(
 	return types.UnplacedInsufficientCapacity
 }
 
-// countConstraintMatchingNodes counts alive nodes that match a service's
+// countConstraintMatchingNodes counts nodes that may get instances and match a service's
 // architecture, require, and restrict/accept constraints.
 func countConstraintMatchingNodes(
 	nodes map[string]*schedulerNodeInfo,
@@ -1151,7 +1147,7 @@ func countConstraintMatchingNodes(
 ) int {
 	matchCount := 0
 	for _, node := range nodes {
-		if node.state != types.NodeAlive {
+		if !node.availability.MayGetInstances() {
 			continue
 		}
 		if constraint.architecture != "" && node.architecture != "" && node.architecture != constraint.architecture {
@@ -1521,13 +1517,13 @@ func computeNodeLoadAndResourceUsage(
 	return loadPerNode, usedCPU, usedMemory
 }
 
-// buildAliveCandidateNodes filters the node map to only alive nodes and computes
+// buildAliveCandidateNodes keeps the nodes that may get instances and computes
 // each node's remaining CPU and memory after subtracting already-consumed
 // resources. The result is sorted by node ID for deterministic scheduling.
 func buildAliveCandidateNodes(nodes map[string]*schedulerNodeInfo, usedCPU map[string]int64, usedMemory map[string]int64) []candidateNode {
 	var alive []candidateNode
 	for _, node := range nodes {
-		if node.state != types.NodeAlive {
+		if !node.availability.MayGetInstances() {
 			continue
 		}
 		alive = append(alive, candidateNode{
@@ -1684,8 +1680,8 @@ type schedulerInstanceInfo struct {
 type schedulerNodeInfo struct {
 	// id is the unique identifier of this node.
 	id string
-	// state is the node's health state (e.g. alive, unreachable).
-	state types.NodeState
+	// availability is what the node reports and what the administrator decided.
+	availability types.NodeAvailability
 	// availCPU is the total available CPU in millicores as reported by the node.
 	availCPU int64
 	// availMemory is the total available memory in MiB as reported by the node.
@@ -1726,7 +1722,7 @@ func extractInstanceInfoFromFacts(facts []store.Fact) map[string]*schedulerInsta
 		}
 	}
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDerivedInstances) {
-		instanceID, isStopMarker := strings.CutSuffix(strings.TrimPrefix(fact.Key, types.ScanDerivedInstances), "/controller_stopped")
+		instanceID, isStopMarker := strings.CutSuffix(strings.TrimPrefix(fact.Key, types.ScanDerivedInstances), controllerStoppedKeySuffix)
 		if instanceInfo := instances[instanceID]; isStopMarker && instanceInfo != nil && string(fact.Value) == "true" {
 			instanceInfo.state = types.InstanceStopped
 		}
@@ -1735,11 +1731,12 @@ func extractInstanceInfoFromFacts(facts []store.Fact) map[string]*schedulerInsta
 }
 
 // extractNodeInfoFromFacts parses the flat list of store facts and returns a
-// map of node ID to schedulerNodeInfo, extracting each node's state and
-// available CPU/memory from the observed-nodes key prefix. Uses pointer values
+// map of node ID to schedulerNodeInfo, extracting each observed node's
+// availability and available CPU/memory. Uses pointer values
 // to avoid copying the struct back into the map on every fact iteration.
 func extractNodeInfoFromFacts(facts []store.Fact) map[string]*schedulerNodeInfo {
 	nodes := make(map[string]*schedulerNodeInfo)
+	availabilities := types.ParseNodeAvailability(facts)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanObservedNodes) {
 		relativePath := strings.TrimPrefix(fact.Key, types.ScanObservedNodes)
 		parts := strings.SplitN(relativePath, "/", 2)
@@ -1749,14 +1746,12 @@ func extractNodeInfoFromFacts(facts []store.Fact) map[string]*schedulerNodeInfo 
 		nodeID := parts[0]
 		node := nodes[nodeID]
 		if node == nil {
-			node = &schedulerNodeInfo{id: nodeID}
+			node = &schedulerNodeInfo{id: nodeID, availability: availabilities[nodeID]}
 			nodes[nodeID] = node
 		}
 		if len(parts) == 2 {
 			fieldValue := string(fact.Value)
 			switch {
-			case parts[1] == "state":
-				node.state = types.NodeState(fieldValue)
 			case parts[1] == "available/cpu":
 				parsedCPU, parseError := strconv.ParseInt(fieldValue, 10, 64)
 				if parseError != nil {
@@ -2325,7 +2320,9 @@ func placeOneGroup(
 		totalCPU, totalMemory := computeGroupResourceTotal(instanceIDs, state)
 		targetNode = selectLeastLoadedNode(state.alive, state.loadPerNode, totalCPU, totalMemory)
 	}
-	if targetNode == "" || (len(groupHomeNodes) > 0 && !isHomeOfAllVolumes(targetNode, groupHomeNodes)) {
+	// A node where a member already is may no longer take one: the group waits.
+	if _, mayGetInstances := state.nodeIndexMap[targetNode]; !mayGetInstances ||
+		(len(groupHomeNodes) > 0 && !isHomeOfAllVolumes(targetNode, groupHomeNodes)) {
 		return nil
 	}
 
@@ -2350,9 +2347,9 @@ func placeOneGroup(
 
 // findExistingGroupNode looks through already-placed instances to see if any
 // instance whose service belongs to the given group is already placed on a node.
-// Returns the node ID or empty string if no group member is placed yet. When
-// multiple nodes host group members (split state), the first node in sorted
-// order is returned for determinism.
+// Returns the node ID or empty string if no group member is placed yet. Of
+// several (split state), the first in sorted order that may get instances, else
+// the first.
 func findExistingGroupNode(groupName string, state *placementState) string {
 	var candidateNodeIDs []string
 	for instanceID, nodeID := range state.placements {
@@ -2368,6 +2365,11 @@ func findExistingGroupNode(groupName string, state *placementState) string {
 		return ""
 	}
 	sort.Strings(candidateNodeIDs)
+	for _, nodeID := range candidateNodeIDs {
+		if _, mayGetInstances := state.nodeIndexMap[nodeID]; mayGetInstances {
+			return nodeID
+		}
+	}
 	return candidateNodeIDs[0]
 }
 

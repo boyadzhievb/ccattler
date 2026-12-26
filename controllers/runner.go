@@ -580,6 +580,12 @@ func (controllerRunner *Runner) attemptSingleReconciliation(ctx context.Context,
 		return false, nil
 	}
 
+	// Collected before any change is filtered out, so none is lost with it.
+	preconditions, preconditionError := collectPreconditions(changes)
+	if preconditionError != nil {
+		return false, fmt.Errorf("controller %s: %w", controller.Name(), preconditionError)
+	}
+
 	changes, domainError := enforceWriteDomain(controller.Name(), changes)
 	if domainError != nil {
 		return false, domainError
@@ -592,12 +598,15 @@ func (controllerRunner *Runner) attemptSingleReconciliation(ctx context.Context,
 		return false, nil
 	}
 
-	changes, validationError := controllerRunner.validateAndCapChanges(controller.Name(), changes)
+	changes, validationError := controllerRunner.validateAndCapChanges(controller.Name(), changes, preconditions)
 	if validationError != nil {
 		return false, validationError
 	}
 
-	transactionCompares, transactionOperations := controllerRunner.buildReconciliationTransaction(controller.Name(), changes, allFacts)
+	transactionCompares, transactionOperations, buildError := controllerRunner.buildReconciliationTransaction(controller.Name(), changes, preconditions, allFacts)
+	if buildError != nil {
+		return false, fmt.Errorf("controller %s: %w", controller.Name(), buildError)
+	}
 
 	transactionSucceeded, transactionError := controllerRunner.store.Transaction(
 		ctx, transactionCompares, transactionOperations, nil,
@@ -645,8 +654,8 @@ func (controllerRunner *Runner) invokeControllerReconcile(ctx context.Context, c
 }
 
 // validateAndCapChanges sorts changes, checks for duplicates, and caps the
-// change set to fit within the etcd transaction budget.
-func (controllerRunner *Runner) validateAndCapChanges(controllerName string, changes []Change) ([]Change, error) {
+// change set, with its preconditions, to fit within the etcd transaction budget.
+func (controllerRunner *Runner) validateAndCapChanges(controllerName string, changes []Change, preconditions changePreconditions) ([]Change, error) {
 	sortChangesByGroupAndKey(changes)
 
 	if duplicateKey := findDuplicateChangeKey(changes); duplicateKey != "" {
@@ -654,10 +663,10 @@ func (controllerRunner *Runner) validateAndCapChanges(controllerName string, cha
 			controllerName, duplicateKey)
 	}
 
-	if len(changes) > MaxTransactionChanges {
+	if !fitsTransaction(len(changes), len(preconditions.mergedFor(changes)), MaxTransactionChanges) {
 		var deferredChangeCount int
 		var groupError error
-		changes, deferredChangeCount, groupError = takeWholeGroups(changes, MaxTransactionChanges)
+		changes, deferredChangeCount, groupError = takeWholeGroups(changes, MaxTransactionChanges, preconditions)
 		if groupError != nil {
 			return nil, fmt.Errorf("controller %s: %w", controllerName, groupError)
 		}
@@ -705,7 +714,7 @@ func (controllerRunner *Runner) scanFactsForController(ctx context.Context, cont
 // gets a revision guard (or a create-only guard for new keys). Input keys that
 // were read but not written are also guarded up to the etcd transaction
 // operation limit and the configured maxInputKeyGuards cap.
-func (controllerRunner *Runner) buildReconciliationTransaction(controllerName string, changes []Change, allFacts []store.Fact) ([]store.Compare, []store.Op) {
+func (controllerRunner *Runner) buildReconciliationTransaction(controllerName string, changes []Change, preconditions changePreconditions, allFacts []store.Fact) ([]store.Compare, []store.Op, error) {
 	scannedFactRevisions := make(map[string]int64, len(allFacts))
 	for _, scannedFact := range allFacts {
 		scannedFactRevisions[scannedFact.Key] = scannedFact.Revision
@@ -734,9 +743,14 @@ func (controllerRunner *Runner) buildReconciliationTransaction(controllerName st
 		}
 	}
 
+	transactionCompares, preconditionError := appendPreconditions(transactionCompares, preconditions.mergedFor(changes), changeKeySet)
+	if preconditionError != nil {
+		return nil, nil, preconditionError
+	}
+
 	controllerRunner.appendInputKeyGuards(controllerName, &transactionCompares, transactionOperations, changeKeySet, allFacts)
 
-	return transactionCompares, transactionOperations
+	return transactionCompares, transactionOperations, nil
 }
 
 // appendInputKeyGuards adds revision guards for input keys within the
@@ -847,11 +861,10 @@ func sortChangesByGroupAndKey(changes []Change) {
 	})
 }
 
-// takeWholeGroups selects complete atomic groups from a sorted change list
-// up to the given limit. Returns an error if any single group exceeds the
-// limit, since such a group can never be committed. Returns the selected
-// changes and the number of changes deferred to the next cycle.
-func takeWholeGroups(changes []Change, limit int) ([]Change, int, error) {
+// takeWholeGroups selects complete atomic groups from a sorted change list up
+// to limit changes and, with their preconditions, the transaction limit. A group
+// that can never fit is an error. Returns the selected and the deferred count.
+func takeWholeGroups(changes []Change, limit int, preconditions changePreconditions) ([]Change, int, error) {
 	selected := make([]Change, 0, min(len(changes), limit))
 	deferred := 0
 
@@ -867,18 +880,20 @@ func takeWholeGroups(changes []Change, limit int) ([]Change, int, error) {
 
 		groupSize := groupEnd - scanIndex
 
-		if groupSize > limit {
+		group := changes[scanIndex:groupEnd]
+		if !fitsTransaction(groupSize, len(preconditions.mergedFor(group)), limit) {
 			return nil, 0, fmt.Errorf(
-				"atomic change group %q has %d changes, exceeds transaction budget %d",
-				groupID, groupSize, limit)
+				"atomic change group %q has %d changes and %d preconditions, exceeds transaction budget %d",
+				groupID, groupSize, len(preconditions.mergedFor(group)), limit)
 		}
 
-		if len(selected)+groupSize > limit {
+		withGroup := changes[:groupEnd] // the groups before this one are all selected
+		if !fitsTransaction(len(withGroup), len(preconditions.mergedFor(withGroup)), limit) {
 			deferred += len(changes) - scanIndex
 			break
 		}
 
-		selected = append(selected, changes[scanIndex:groupEnd]...)
+		selected = append(selected, group...)
 		scanIndex = groupEnd
 	}
 
