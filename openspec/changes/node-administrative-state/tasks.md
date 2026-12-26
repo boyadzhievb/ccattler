@@ -43,4 +43,7 @@ Approved by the user on 2026-12-26 with all four proposals (design, "Decisions o
   - Several servers were tested with two servers on one real etcd in the tests, **not on a cluster** (HA only in its own sessions).
   - `TestScheduledScalingSetsMinimumDuringWindow` failed once at 23:59:19 in the developer's run: a test bug (its window ends at 23:59), filed under "Unscheduled work".
 - [ ] 3.3b Round 2 and last, limited to 3.3a.
+  - Security, 2026-12-27 (`b14fd04b..d2e0d9c9`): no Critical, High or Medium; round 1's SEC-1 closed for the documented order. **SEC-2, Low, confirmed by the main session in the code, OPEN, waits for the user:** `checkDeliveryNode` (`security/secret_delivery.go`) reads the administrative state before the observed one; a conversion committed between the two reads lets a disabled node get its secrets once. Fix: read the observed state first, with a test for the order.
+  - Upgrade page, OPEN, waits for the user: an old server that was cut off for over 30 s and returns has to be stopped or upgraded at once; do not reboot disabled nodes or restart their agents until every server is upgraded; an `--api-only` and a `--controllers-only` server on one host need different `--node-id`s; "Rolling back" still says that state in etcd is not version-dependent.
+  - Correctness: **not finished**, stopped at the user's request on 2026-12-27. Its Codex run had ended with "approve", no findings; the reviewer's own verdict is missing.
 - [ ] 3.4 Full Deploy Testbed run, started by the user. Verify: run ID and `full run`.
