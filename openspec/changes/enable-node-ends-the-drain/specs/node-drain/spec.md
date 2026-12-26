@@ -6,7 +6,7 @@ States what the drain of a node leaves behind and what ends it.
 ## ADDED Requirements
 
 ### Requirement: Enabling a node ends its drain
-Once a node is `alive`, the facts of its earlier drain SHALL be removed: the eviction mark of every instance and the drain's start, initiator and completion. On a node in any other state they SHALL stay. An instance that was held back only by its mark SHALL start again on its node under its ID, by the agent's
+Once a node is `alive`, the facts of its earlier drain SHALL be removed: the eviction mark of every instance and the drain's start, initiator and completion. The mark of an instance that is still shown `running` SHALL be removed once it has stopped. On a node in any other state they SHALL stay. An instance that was held back only by its mark SHALL start again on its node under its ID, by the agent's
 normal start with the rules for exclusive volumes (M358) and for addresses (M360). (M368.)
 
 #### Scenario: Stateful instance after a drain
@@ -75,3 +75,15 @@ available SHALL need no budget. The rule SHALL be the same for stateful and stat
 - **WHEN** the same facts are given with any mix of states, marks and budgets
 - **THEN** a running instance is evicted only if the budget is kept counting running instances alone
 - Test: `TestDrainNeverEvictsRunningBelowBudget`
+
+#### Scenario: Drain cancelled while an instance is being stopped
+- **GIVEN** an instance that its agent is stopping for a drain, still shown `running`, and `min_available 2` of 3
+- **WHEN** its node is enabled and another node is drained
+- **THEN** no further running instance is evicted until the first one runs again or is replaced, and its mark is gone in the end
+- Test: `TestStoppingInstanceIsNotAvailableAfterEnable`
+
+#### Scenario: Evicted before its container existed
+- **GIVEN** a stateless instance that is evicted while it is `pending` and has no container
+- **WHEN** its agent sees the mark
+- **THEN** it becomes `stopped` and is replaced on another node; a stateful one stays `pending` on its node
+- Test: `TestEvictedBeforeStartIsReplaced/*` (also: container state not readable, stateful fact not readable: nothing is written)
