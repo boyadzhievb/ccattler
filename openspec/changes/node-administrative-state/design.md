@@ -1,0 +1,95 @@
+# Design
+
+Flow: 47 (drain) changes, and a new flow for the node's two states. Read in the code and measured on cca-iso, 2026-12-26.
+
+## Decisions
+
+**D1. Two facts.**
+
+| | Fact | Values | Who writes |
+|---|---|---|---|
+| Does it report? | `observed/node/{id}/state` | `alive`, `unreachable` | the agent (first registration only), the node-failure controller, the cloud node controller |
+| May it be used? | `desired/node/{id}/administrative_state` | `disabled`, `draining`; missing = available | the API only: `cca drain`, `disable-node`, `enable-node` |
+
+Agents have no right to write `desired/`, so a machine cannot make itself available. A value nobody knows counts as not available.
+*Rejected, the smallest fix:* the agent's start leaves `disabled` and `draining` alone. It would stop the case found, but one fact would still hold both answers: a dead disabled node stays hidden, `disable-node` on a dead node removes its failure (M366), and the cloud controller still turns `draining` into `unreachable` and then `alive`.
+
+**D2. The agent reports, it does not decide.** Its start writes capacity and addresses, but no state (`registerAgentNode` writes `alive` today). `PublishAliveState` creates `alive` only when there is none. An `unreachable` node becomes `alive` through the node-failure controller when it sees a fresh heartbeat, as today.
+
+**D3. The node-failure controller looks at every node**, whatever the administrator decided. A dead disabled or draining node becomes `unreachable`, its instances get their failure marks, stateless ones are replaced elsewhere, stateful ones wait for it (M356). When it reports again it is `alive` and still `disabled` or `draining`. With this, M366 is fixed.
+
+**D4. One rule for "may get instances", in `types`: `alive` and no administrative state.** Used by everything that chooses a node. What each reader uses:
+
+| Reader | Uses |
+|---|---|
+| scheduler: candidates, rebalancing, counts; cluster autoscaler: capacity, idle nodes | may get instances |
+| storage controller (move or release a claim), instance GC, waiting reason | `unreachable` only, as today |
+| cloud routes | `alive`: a disabled node keeps the route its containers need (today it loses it) |
+| secret and gate-key delivery | the administrative state (D8) |
+| drain controller | administrative state `draining`; ends the drain when the node is `alive` and has none |
+| key migrations that wait for every node (`NodesNotReporting`) | not `disabled`, as today |
+
+**D5. A placement cannot slip past the command.** The scheduler decides from a snapshot, and its transaction compares only the keys it changes. A node disabled in between would get one more instance. So the runner gets explicit preconditions: a group of changes can name keys and revisions that must still hold, and they are never left out for lack of room. A placement compares the
+target's administrative state (revision 0 when missing). M356 D9 needs the same thing.
+
+**D6. The commands.** One transaction each, compared with the state that was read; three tries on a conflict, then an error. A failed write is an error to the user (today the answer is ok).
+- `drain`: writes `draining`, start and initiator, removes an old `drain/complete`.
+- `disable-node`: writes `disabled`. On a draining node it ends the evictions; the marks stay (M368 D2).
+- `enable-node`: deletes the administrative state, nothing else. It never writes `alive`. On an unreachable node it says that the node gets instances once it reports. It is the only thing that deletes the fact. Without one it answers ok and changes nothing.
+
+**D7. Existing containers.** The administrative state is no proof that a container ended, and nothing is released because of it.
+
+| | `disabled` | `draining` |
+|---|---|---|
+| running containers | go on; probes, restarts and logs as always | are evicted within the budget (M368 D6) |
+| after an agent restart or reboot | the placed ones start again on this node, by the normal start | evicted ones stay stopped, the others start and are evicted in their turn |
+| containers no longer placed there | removed by the agent as always | same |
+| volume claims, addresses | M358 and M360 decide, unchanged | same |
+| an instance that fails there | stateless: replaced on another node. Stateful: waits, also when its volume is on this node | not started again there |
+| per-node services | the instance on it stays and is counted; none is added | it is evicted, and not counted |
+
+The last row is new. Today the count goes down by one when a node is disabled, and the instance stopped for it is the first by ID, on whatever node (probe on the controller: `n3` disabled, the instance on `n1` stopped). The count becomes: nodes that may get instances, plus disabled ones that are `alive` and have one. The instances to stop are first those on nodes that are not counted.
+
+**D8. Secrets stay refused for a disabled node.** That is a security rule of its own (config-secrets.md): `disable-node` also cuts off a machine that is no longer trusted. Consequence: after a reboot, instances with secrets on a disabled node show `waiting-for-secrets` with "node is disabled" until it is enabled, and gates there have no certificate. The website says so under `disable-node`, and recommends `drain`
+before a planned reboot. `draining` nodes get secrets as today. An unreadable state is an error, never a delivery.
+
+**D9. Conversion at the upgrade.** Each time a server becomes leader, before its controllers start (the place of the resource migration of M243): for every node whose observed state is `disabled` or `draining`, one transaction writes the administrative state if there is none, and sets the observed state to `alive` with a fresh heartbeat, else `unreachable`; it compares the observed state's
+revision. It can run any number of times. If it fails, the controllers do not start; it is tried again with growing pauses.
+
+**D10. A terminated cloud machine.** The cloud node controller wrote `draining`, then `unreachable`. It now writes `unreachable` at once, and the node-failure controller does not make a node `alive` whose cloud machine is recorded as terminated.
+
+**D11. Output.** The API keeps `state` (now only `alive` or `unreachable`) and adds `administrative_state`. `cca get nodes` and `describe node` print `alive`, `alive, disabled`, `unreachable, draining` and so on.
+
+## Failure cases
+
+| Case | What the system does |
+|---|---|
+| agent restart, reboot, new agent version | the administrative state is not touched |
+| heartbeat lost and back | `unreachable`, then `alive`; still drained or disabled |
+| store not readable while scheduling | the cycle fails as a whole, nothing is placed |
+| `disable-node` and a placement at the same moment | one wins; the placement is refused if the node was disabled first, and planned again |
+| `drain` and `enable-node` at the same moment | the later one reads again and applies; the result is one of the two, never a mix |
+| old agent, new server | its `alive` changes nothing |
+| new agent, old server | as before this change: the old server knows one fact. Hence servers first |
+| two servers of different versions | a command sent to the old one writes the old fact; converted at the next leader start. The upgrade page says not to use these commands in between |
+| node enrolled again under the same ID | stays disabled until it is enabled |
+
+## Store keys
+
+- `desired/node/{id}/administrative_state` (new): API, compared with the revision read; the conversion, only when missing. Read by the controllers, the scheduler and the secret delivery.
+- `observed/node/{id}/state`: writers as in D1. The API no longer writes it.
+- `derived/node/{id}/drain/*`: unchanged (M368), except that `drain` removes `complete`.
+- Per cycle: no more writes than today. Preconditions: one compare per target node of a placement, within the 128 operations of a transaction.
+
+## Risks
+
+- **A disabled node now stays disabled.** Whoever relied on a reboot to end a drain must run `cca enable-node`. → Release notes, upgrade page, and the state is shown in `cca get nodes`.
+- **A dead disabled node now causes replacements.** Before, its instances were silently missing. → Same rules as for any dead node.
+- **Many readers change.** → One rule in one place (D4), and a test that finds any other comparison with the node states outside a short list.
+
+## Questions for the user
+
+1. **Secrets on a disabled node (D8):** keep refusing (proposed), or deliver them to instances that are already placed there? Refusing keeps `disable-node` usable against a machine that is not trusted; delivering would let all instances come back after a reboot.
+2. **M366 (D3):** close it with this change (proposed)? The two facts fix it; leaving it out would need extra code to keep the bug.
+3. **Preconditions in the runner (D5):** build them here (proposed), or accept that one instance can still be placed in the moment of the command?
+4. **Per-node services (D7, last row):** fix here (proposed), or as an own milestone?
