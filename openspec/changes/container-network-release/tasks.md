@@ -116,4 +116,12 @@ Milestone M360. Requirements: `specs/`. Decisions: design.md D1 to D11. Implemen
   container's namespace (1bf56575aa50: 32 more, 0 and 0); power cut: 8 instances with the same IDs and IPs; `deploy-run:same-id-after-agent-crash` with IPs: pass.
   Plugin hanging for 3 instances: with ADD the 7 healthy ones ran after 65 s, with DEL the 5 healthy ones after 42 s, all with their IPs (1bf56575aa50: not in 68 s).
 - [ ] 4.4e Review round 2 (last), limited to R1 to R4, D12 and their interaction with ownership and cleanup. Then stop and report.
+  Round 2, 2026-12-26, on 2ffc814c (correctness with one Codex run: approve; security; patterns). R1 to R4 closed. Three findings confirmed in the code, NOT fixed; the user decides:
+  - S1 High (correctness and security, independently; caused by D12): an instance that was stopped and replaced for good keeps its address until instance-gc deletes its placement, never while its service
+    has fewer running instances than desired. One service that keeps failing uses up the node's /24, and new instances of every service fail there. Real plugins in private namespaces: 253 of 253 in about
+    5.5 minutes, no recovery 45 s after the configuration was corrected; 1ab2a0cf: 3 to 4 addresses. agent/network_leftovers.go:25, runtime/network_sweep.go:247.
+  - S2 Medium (patterns): `due` ranks by release history only, `admit` also by allocation history; with 6 or more hanging allocations the release of an unplaced instance waits 10 minutes or longer
+    (simulated clock) and is missing from the report meanwhile. runtime/network_schedule.go:225.
+  - S3 test gap, no product defect: `TestInstanceKeepsAddress/reservation_missing` passes without `restoreReservations`.
+  Seen beside it, older than M360: the crash-loop counter is deleted as soon as no instance is `failed`, which is right after each replacement, so the back-off does not grow (controllers/failure.go:210).
 - [ ] 4.5 The closing full Deploy Testbed run, started by the user. Verify: run ID and `full run` in its summary.
