@@ -49,7 +49,7 @@ SHALL still be limited by the crash-loop back-off and the circuit breaker. (M356
 #### Scenario: A replacement that keeps failing
 - **GIVEN** a `db-0` that fails for good each time it is created
 - **WHEN** the controllers run for the time of several back-off steps
-- **THEN** the times between its incarnations grow as for a stateless service, up to the circuit breaker
+- **THEN** the times between its incarnations grow as for a stateless service, up to the circuit breaker (both only with M365; until then the test asserts that both are limited alike)
 - Test: `TestStatefulReplacementRespectsBackoff`
 
 ### Requirement: An unreachable machine is not a permanent loss
@@ -68,6 +68,12 @@ long it lasts. It SHALL be shown as failed with a reason that names the node and
 - **WHEN** the controllers and the scheduler run for much longer than the limit
 - **THEN** no other instance of the service is created, the incarnation does not grow, and the reason is shown
 - Test: `TestUnreachableNodeKeepsStatefulInstance/never_returns`
+
+#### Scenario: Garbage collection is no way around
+- **GIVEN** `db-1` stopped by a scale-down, or its service deleted, while its node X is unreachable and not confirmed as lost
+- **WHEN** the garbage collection runs, also by `cca gc instances`, and the service wants `db-1` again
+- **THEN** `db-1` is created on X only
+- Test: `TestUnreachableNodeKeepsStatefulInstance/not_collected`
 
 #### Scenario: The deploy cluster's node-failure test
 - **GIVEN** `redis-0` on the machine whose agent the test stops for more than the limit
@@ -110,6 +116,24 @@ confirmation SHALL be stored and audited with caller and time. (M356.)
 - **WHEN** X's agent reconciles
 - **THEN** it removes the old container before X gets new instances, writes no fact of `db-0`, and the confirmation is cleared
 - Test: `TestConfirmedNodeLoss/returns_later`
+
+#### Scenario: The confirmation itself changes nothing else
+- **GIVEN** an unreachable node X with stateful instances, exclusive and node-local volumes
+- **WHEN** its loss is confirmed and no controller has run yet
+- **THEN** only the confirmation and its audit entry were written; every placement, volume record, instance and address is as before
+- Test: `TestConfirmedNodeLoss/confirmation_only_records`
+
+#### Scenario: The node reported after it was confirmed
+- **GIVEN** a confirmed loss of X, and X reporting again before the stop, the deletion of the placement, the re-creation or the move of the volume is written
+- **WHEN** that write is tried
+- **THEN** it is refused, and `db-0` runs on X only
+- Test: `TestConfirmedNodeLoss/returns_between_steps`
+
+#### Scenario: The returned node still has the old container
+- **GIVEN** X back after a confirmed loss, and an old container whose removal is not confirmed
+- **WHEN** new instances have to be placed
+- **THEN** none is placed on X, `cca describe node` says why, and X gets instances again once the container is confirmed gone
+- Test: `TestConfirmedNodeLoss/returned_node_waits_for_cleanup`
 
 #### Scenario: Refused
 - **GIVEN** in turn a node that is alive, an unknown node, a caller without the capability, and a wrong name on the second question

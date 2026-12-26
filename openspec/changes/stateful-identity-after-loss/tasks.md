@@ -8,13 +8,15 @@ Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: desi
 - [x] 0.1 The user's decisions on D3, D4 and D5 recorded. Result: design.md "Decisions of the user", 2026-12-25.
 - [x] 0.2 The user's go for the naming part. Result: design.md "Decisions of the user", 2026-12-25; group 3 has no go.
 
+- [x] 0.3 The paths checked against M358 and M360 before the implementation (user, 2026-12-26). Result: design.md D8.
+
 ## 1. Tests first
 
 - [ ] 1.1 A new flow for losses of stateful instances in design/runtime-invariant-flows.md. Verify: `go test ./integration/ -run TestDocCrossCheck`.
 - [ ] 1.2 The naming tests with the real controllers, scheduler and agents. Verify: recorded failing on the base commit; the guards
   (`TestExitedStatefulContainerIsNotReplaced`, `TestStatelessReplacementUnchanged`) pass there and fail with a broken version.
-- [ ] 1.3 How the back-off grows for a stateless service today. Verify: the times here; if it resets, a finding for the user.
-- [ ] 1.4 The scale-down tests, which create the random IDs directly. Verify: `only_random` and the `mixed` cases fail on the base
+- [x] 1.3 Result 2026-12-26: it resets after each replacement, found in M360 and filed as M365. How the back-off grows for a stateless service today. Verify: the times here; if it resets, a finding for the user.
+- [ ] 1.4 (belongs to group 3, not approved) The scale-down tests, which create the random IDs directly. Verify: `only_random` and the `mixed` cases fail on the base
   commit, `only_ordinals` passes; how a missing or unreadable count behaves today is recorded.
 
 ## 2. Naming after a loss
@@ -23,6 +25,7 @@ Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: desi
 - [ ] 2.2 D3. Verify: `TestUnreachableNodeKeepsStatefulInstance`.
 - [ ] 2.3 D4: key, API route, command, audit, scheduler. Verify: `TestConfirmedNodeLoss`, `TestConfirmNodeLostRefusals`,
   `TestConfirmNodeLostIsAuditedAndVisible`, and M358's `TestReplacementNeverBypassesVolumeOwnership`, the route-authorization tests.
+- [ ] 2.3a D8: preconditions in the change groups, the order of the steps, node-local claims stay, the cleanup report, garbage collection. Verify: the tests of the scenarios added 2026-12-26, and M358's `TestUnreachableNodeKeepsExclusiveVolume/local`, `/loss_confirmed`, `/returns_before_move`.
 - [ ] 2.4 `deploy-run:stateful-identity-after-node-loss` in the node-failure test. Verify: it fails on cca-iso with the old program.
 - [ ] 2.5 etcd-schema.md, CLI reference, the call graphs. Verify: `TestDocCrossCheck*`.
 
