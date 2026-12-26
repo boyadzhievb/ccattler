@@ -262,6 +262,8 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M364 — One Coherent Owner for Each Instance's Lifecycle in the Agent | 364 | Architecture (proposal only): what the agent knows and decides about one instance has one owner, with explicit coordination for what the instances of a machine share. | - | proposal only; not before M358 is closed, implementation not approved |
 | M365 — The Delay between Replacements of a Failing Instance Never Grows | 365 | Product bug (found 2026-12-26): when the instances of a service kept failing to start, they were replaced at nearly full speed, because the growing delay between replacements was reset after each one. The delay now grows until an instance has run. | 0S | open, no OpenSpec change yet, priority not set |
 | M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | open, no OpenSpec change yet, priority not set |
+| M367 — A Restarted Container Cannot Be Reached for Half a Minute | 367 | Product bug (found 2026-12-26): a container that was restarted kept its IP address but got a new hardware address, so its machine could not reach it for up to about 40 seconds and its probes failed. It now keeps both, and it starts only after its network answered. | 0S | proposal approved in principle 2026-12-26, before M356's node-loss part ([change](openspec/changes/restarted-container-reachable/)) |
+| M368 — A Drained Stateful Instance Never Comes Back | 368 | Product bug (found 2026-12-26): `cca enable-node` left the marks of an earlier drain, so a drained stateful instance stayed pending for ever. Enabling a node now ends its drain. | 0S | proposal approved in principle 2026-12-26, before M356's node-loss part ([change](openspec/changes/enable-node-ends-the-drain/)) |
 
 ### Future (unscheduled)
 
@@ -3079,6 +3081,18 @@ Related: M360 (addresses of replaced instances), M233 and M238 (the agent's own 
 Found while checking the node-loss design of M356 (D9). The node-failure controller treats only `alive` and `unreachable` nodes: for a dead node that is `disabled` or `draining` it deletes `node_failure` of its instances, and a node that dies in one of these states is never marked. Checked with a probe on the controller alone (2026-12-26), not on a cluster.
 
 - [ ] 366.1 Proposal through OpenSpec, when the user sets its priority.
+
+### M367 — A Restarted Container Cannot Be Reached for Half a Minute
+
+#### Phase 367 — A Restarted Container Cannot Be Reached for Half a Minute (M367, product bug)
+
+Finding N1 of M356. Checklist: [tasks.md](openspec/changes/restarted-container-reachable/tasks.md). User, 2026-12-26: own milestone, fixed before M356's node-loss part (D9).
+
+### M368 — A Drained Stateful Instance Never Comes Back
+
+#### Phase 368 — A Drained Stateful Instance Never Comes Back (M368, product bug)
+
+Finding C2 of M356. Checklist: [tasks.md](openspec/changes/enable-node-ends-the-drain/tasks.md). User, 2026-12-26: own milestone, fixed before M356's node-loss part (D9).
 
 ## Unscheduled work
 
