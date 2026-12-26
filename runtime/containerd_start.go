@@ -114,7 +114,12 @@ func (containerdRuntime *ContainerdRuntime) prepareNetwork(ctx context.Context, 
 
 // networkWaitError is the start that waits for its network.
 func networkWaitError(instanceID string, cause error) *StartError {
-	return &StartError{ID: instanceID, Reason: cause.Error(), PreviousContainer: PreviousNetworkNotReleased}
+	startError := &StartError{ID: instanceID, Reason: cause.Error(), PreviousContainer: PreviousNetworkNotReleased}
+	var unanswered *unansweredAddressError
+	if errors.As(cause, &unanswered) {
+		startError.UnansweredAddress = unanswered.address
+	}
+	return startError
 }
 
 // releaseNetworkOrLog releases the instance's network and keeps its address.

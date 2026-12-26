@@ -61,4 +61,38 @@ expect "a stateful and a stateless instance of one node" "n2 cache cache-0 web w
     "$(targets "db db-0 n1 running" "cache cache-0 n2 running" "web w2 n2 running")"
 expect "an instance that does not run is not chosen" "" "$(targets "db db-0 n1 running" "web w1 n1 pending")"
 
+expect "the MAC of an interface" "02:42:0a:64:01:05" "$(echo '2: eth0@if7: <UP> mtu 1500 state UP \    link/ether 02:42:0a:64:01:05 brd ff:ff:ff:ff:ff:ff link-netnsid 0' | network_crash_mac)"
+expect "no interface, no MAC" "" "$(echo 'Device "eth0" does not exist.' | network_crash_mac)"
+
+# answered prints whether the output of a connect is an answer.
+answered() {
+    if printf '%s\n' "$@" | network_crash_answered; then echo answered; else echo silent; fi
+}
+
+expect "a refused connect is an answer" answered \
+    "$(answered "bash: connect: Connection refused" "bash: /dev/tcp/10.1.0.2/1: Connection refused" "exit 1")"
+expect "an accepted connect is an answer" answered "$(answered "exit 0")"
+expect "a timeout is no answer" silent "$(answered "exit 124")"
+expect "no route is no answer" silent "$(answered "bash: connect: No route to host" "exit 1")"
+expect "a failed ssh is no answer" silent "$(answered "")"
+
+# answers runs the wait against a stand-in for ssh_vm that gives the output, and notes the commands.
+# shellcheck disable=SC2317 # the stand-ins are called by network_crash_answers
+answers() {
+    (
+        ssh_vm() { echo "$1: $2" >&2; echo "$STAND_IN"; }
+        sleep() { :; }
+        # shellcheck disable=SC2034 # read by network_crash_answers
+        NETWORK_CRASH_ANSWER_LIMIT=0
+        network_crash_answers node-1 "$1" 10.1.0.2 && echo answered || echo silent
+    )
+}
+
+expect "an address that answers" answered "$(STAND_IN="exit 0" answers "" 2>/dev/null)"
+expect "an address that does not answer in time" silent "$(STAND_IN="exit 124" answers "" 2>/dev/null)"
+expect "a connect from a container is made in its namespace" 1 \
+    "$(STAND_IN="exit 0" answers web-a 2>&1 >/dev/null | grep -c 'ip netns exec cca-web-a .*/dev/tcp/10.1.0.2/1')"
+expect "the observer is a third container" "c" \
+    "$(printf '%s\n' "container a" "namespace c" "container b" "container c" | network_crash_observer a b)"
+
 [[ $FAILURES -eq 0 ]] || { echo "$FAILURES case(s) failed"; exit 1; }

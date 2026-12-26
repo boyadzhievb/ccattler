@@ -2618,15 +2618,23 @@ start (containerd runtime), with a network
     unlock
     exclusive lock /run/ccattler/container-address.lock
       restore every missing reservation of a recorded address
-      recorded address in the node's range  → remove own reservation, CNI ADD with IP=address
+      recorded address in the node's range  → remove own reservation, CNI ADD with IP=address and, when the
+                                              record has a usable one, MAC=hardware address
                                               not possible → pending with address, holder, reason
+                                              another MAC given → it is recorded, one warning
       recorded address outside it           → CNI ADD; record new, range, previous, reason; warn
       no recorded address                   → CNI ADD; record never_ran: true with the address (also the
                                               address a failed ADD left reserved)
-      write the address to the record, sync the reservation
+      write the address and the MAC of the interface inside the namespace to the record, sync the reservation
       (a reclaimed or renewed address never gets never_ran)
     unlock
-    a reclaim that fails or does not end → pause 5 s, doubling to 5 min; time charged to the cycle
+    after a reclaim only (M367, no lock held): delete the node's neighbour entry of that address on cca0,
+      then TCP connects from the node to port 1 of it, at most 3 s together
+        connected or refused → go on
+        anything else, also a cancelled context → no process; container deleted, network extent released,
+                                         record and reservation kept, pending "the container's network does
+                                         not answer at {address} from this node"; never failed
+    a reclaim or check that fails or does not end → pause 5 s, doubling to 5 min; time charged to the cycle
     turns (releases and allocations): unfailed first; a failed one only when no unfailed one was turned
     away in this or the previous cycle; then fewest attempts, longest waiting
     create task
@@ -2671,6 +2679,7 @@ sweep (once per agent cycle, after the starts, given the judge)
     PUT or DELETE observed/node/{node}/network_leftovers when it changes
 ```
 
+- The check proves that the container's network answers its node at that address. It does not say that the application works, nor that other machines reach it; a firewall that answers in the container's place would count.
 - A removal of a container that is confirmed is a successful stop, also when the network release fails: volumes are freed and the sweep retries.
 - A kept address is freed 1 to 2 minutes after the instance will not run here again (replaced or not placed), at most 5 per cycle. Until then it is held, so addresses in use grow with the replacement rate, and a service replaced fast enough can still fill the range (the replacement delay is M365).
 

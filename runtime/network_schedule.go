@@ -27,9 +27,11 @@ type attemptState struct {
 	notBefore time.Time // notBefore is when the pause after the last failure ends.
 	failedAt  time.Time // failedAt is when the last failed attempt ended.
 	reason    string    // reason is why it failed.
-	removal   bool      // removal is set when the removal failed, not the proof: releases wait out the pause.
-	askedIn   int       // askedIn is one more than the cycle it last asked for its turn in, 0 never.
-	waiting   bool      // waiting is set while a queued release has not had its turn.
+	// unanswered is the address that did not answer when that is why an allocation failed (M367).
+	unanswered string
+	removal    bool // removal is set when the removal failed, not the proof: releases wait out the pause.
+	askedIn    int  // askedIn is one more than the cycle it last asked for its turn in, 0 never.
+	waiting    bool // waiting is set while a queued release has not had its turn.
 }
 
 // fail counts one more failure and starts the pause after it, from now.
@@ -81,14 +83,22 @@ func (schedule *networkSchedule) admitRelease(instanceID string, now time.Time, 
 	return refusal
 }
 
-// admitAllocation says why the ID's address is not to be allocated now, nil when it is.
+// admitAllocation says why the ID's address is not to be allocated now, nil when it is. Whatever holds back an
+// instance whose address did not answer, that stays its reason.
 func (schedule *networkSchedule) admitAllocation(instanceID string, now time.Time, budget time.Duration) error {
 	schedule.scheduleMutex.Lock()
 	defer schedule.scheduleMutex.Unlock()
-	if state := schedule.allocations[instanceID]; state != nil && now.Before(state.notBefore) {
-		return errors.New(state.reason)
+	state := schedule.allocations[instanceID]
+	var refusal error
+	if state != nil && now.Before(state.notBefore) {
+		refusal = errors.New(state.reason)
+	} else {
+		refusal = schedule.admit(instanceID, now, budget)
 	}
-	return schedule.admit(instanceID, now, budget)
+	if refusal != nil && state != nil && state.unanswered != "" {
+		return &unansweredAddressError{address: state.unanswered}
+	}
+	return refusal
 }
 
 // admit refuses when the cycle's time is used up, and refuses a failed instance while others are to come first.
@@ -222,7 +232,13 @@ func (schedule *networkSchedule) noteAllocation(instanceID string, allocationErr
 	if schedule.allocations[instanceID] == nil {
 		schedule.allocations[instanceID] = &attemptState{}
 	}
-	schedule.allocations[instanceID].fail(allocationError.Error(), now)
+	state := schedule.allocations[instanceID]
+	state.fail(allocationError.Error(), now)
+	var startError *StartError
+	state.unanswered = ""
+	if errors.As(allocationError, &startError) {
+		state.unanswered = startError.UnansweredAddress
+	}
 }
 
 // forgetFinished drops the allocation histories of instances that will not run here again.

@@ -424,11 +424,15 @@ ContainerdRuntime.Start(spec)                                  containerd_start.
 │       (not withdrawn → killUnstartedTask: task.Delete WithProcessKill)
 └── trackStarted
 
-setUpNetwork(id, netns) → sweeper.noteAllocation               network_address.go
-allocateAddress   [lockAddresses]
+setUpNetwork(id, netns) → allocateAddress, confirmReachable (only after a reclaim), sweeper.noteAllocation
+confirmReachable → host.deleteNeighbour (deleteBridgeNeighbour, cni_bridge.go: ip neigh del),     network_reachability.go
+│   host.dialContainer (dialContainerAddress, TCP port 1) → addressAnswered; no answer →
+│   networkWaitError(unansweredAddressError) → StartError{PreviousNetworkNotReleased, UnansweredAddress}
+allocateAddress   [lockAddresses]                              network_address.go
 ├── restoreReservations → createFileDurably / writeFileDurably
 ├── readRecord
-├── address in range  → reclaimAddress → cniNetwork.Setup(IgnoreUnknown, IP)
+├── address in range  → giveBackAddress → usableHardwareAddress, reclaimAddress →
+│                       cniNetwork.Setup(IgnoreUnknown, IP, MAC) → hardwareAddressFromCNIResult
 ├── address outside   → readdress → cniNetwork.Setup, warning
 ├── no address        → firstAllocation → cniNetwork.Setup (record never_ran; failed: rememberLeftAllocation)
 └── rememberAddress → writeNetworkRecord, syncPath
@@ -451,6 +455,10 @@ releaseNetwork(id) → releaseExtentOf(id, releaseNetworkOnly)   network_release
 
 Stop → stopInstance → releaseNetworkOrLog                      after the removal is confirmed
 
+agent handleInstanceStartError → waitsForPreviousContainer → waitForContainerNetwork   agent/instance_stop.go
+    (pending; "the network is not released: " only without UnansweredAddress)
+sweeper.admitAllocation keeps an unanswered address as the reason while the pause or a turn holds it back
+
 agent.executeReconciliationCycle
 └── sweepNetworkLeftovers                                      agent/network_leftovers.go
     ├── NetworkSweeper.SweepNetworkLeftovers(judgeInstance)    network_sweep.go
@@ -465,7 +473,7 @@ agent.New → NodeNamed.SetNodeName
 api buildNodeDescribe → readNodeNetworkLeftovers → cca describe node (printNodeNetworkLeftovers)
 ```
 Judge reads: `placement/node/{node}/{id}`, `derived/instance/{id}/incarnation`, `.../controller_stopped`, `observed/instance/{id}/ordinal`, `.../service`, `effective/service/{svc}/instances`, `desired/service/{svc}/image`.
-Files: record `/var/lib/ccattler/network/{id}.json`, locks `/run/ccattler/container-network.lock` and `container-address.lock`, reservations `/var/lib/cni/networks/{network}/{IP}`, `/var/lib/cni/results/cca-net-{id}-eth0`, `/var/run/netns/cca-{id}`.
+Files: record `/var/lib/ccattler/network/{id}.json` (`address`, `hardware_address`), locks `/run/ccattler/container-network.lock` and `container-address.lock`, reservations `/var/lib/cni/networks/{network}/{IP}`, `/var/lib/cni/results/cca-net-{id}-eth0`, `/var/run/netns/cca-{id}`.
 
 ### Store keys (VXLAN)
 

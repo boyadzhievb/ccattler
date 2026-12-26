@@ -36,6 +36,7 @@ type recordedAddress struct {
 	PreviousAddress string `json:"previous_address,omitempty"` // PreviousAddress is the one a changed range ended.
 	ReaddressReason string `json:"readdress_reason,omitempty"` // ReaddressReason says why it ended.
 	NeverRan        bool   `json:"never_ran,omitempty"`        // NeverRan proves that no container ever had Address (D16).
+	HardwareAddress string `json:"hardware_address,omitempty"` // HardwareAddress is the MAC that goes with Address.
 }
 
 // recordPath is the record file of the instance.

@@ -392,6 +392,8 @@ type StartError struct {
 	ProcessError  string // ProcessError is the runtime's short description of why the process could not start (runc's `exec: "…": …`), shown as the exit reason; may be empty.
 	// PreviousContainer says why the instance's earlier container stops the start, "" when it does not (M358).
 	PreviousContainer PreviousContainerProblem
+	// UnansweredAddress is the container's address when nothing answered there; the Reason says so (M367).
+	UnansweredAddress string
 }
 
 // PreviousContainerProblem is why an earlier container of the instance stops a start.

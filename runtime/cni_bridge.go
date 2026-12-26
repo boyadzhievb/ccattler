@@ -18,8 +18,11 @@ import (
 	"github.com/boyadzhievb/ccattler/logging"
 )
 
-// bridgeAddressCommandTimeout bounds one "ip addr del" on the container bridge.
+// bridgeAddressCommandTimeout bounds one "ip" command on the container bridge.
 const bridgeAddressCommandTimeout = 5 * time.Second
+
+// noNeighbourEntryMessage is what "ip neigh del" prints when there is no entry to delete.
+const noNeighbourEntryMessage = "No such file or directory"
 
 // ensureBridgeAddressMatchesSubnet removes every IPv4 address from an existing
 // bridge except the gateway the CNI bridge plugin assigns for subnetCIDR, so
@@ -58,6 +61,23 @@ func deleteBridgeAddress(bridgeName string, address string) error {
 	deleteCommand := exec.CommandContext(commandContext, "ip", "addr", "del", address, "dev", bridgeName) //nolint:gosec // address parsed by net.ParseCIDR, bridge name is a constant
 	if output, runError := deleteCommand.CombinedOutput(); runError != nil {
 		return fmt.Errorf("ip addr del %s dev %s: %w: %s", address, bridgeName, runError, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+// deleteBridgeNeighbour runs "ip neigh del address dev cca0": only that entry, never a flush. No entry is
+// no error.
+func deleteBridgeNeighbour(ctx context.Context, address string) error {
+	parsed := net.ParseIP(address)
+	if parsed == nil {
+		return fmt.Errorf("ip neigh del: %q is not an IP address", address)
+	}
+	commandContext, cancelCommand := context.WithTimeout(ctx, bridgeAddressCommandTimeout)
+	defer cancelCommand()
+	deleteCommand := exec.CommandContext(commandContext, "ip", "neigh", "del", parsed.String(), "dev", cniBridgeName) //nolint:gosec // address parsed by net.ParseIP, bridge name is a constant
+	output, runError := deleteCommand.CombinedOutput()
+	if runError != nil && !strings.Contains(string(output), noNeighbourEntryMessage) {
+		return fmt.Errorf("ip neigh del %s dev %s: %w: %s", parsed, cniBridgeName, runError, strings.TrimSpace(string(output)))
 	}
 	return nil
 }

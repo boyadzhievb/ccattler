@@ -5,13 +5,16 @@
 #   deploy-run:same-id-after-agent-crash  the agent of one node is killed, then the process of a stateless and of a
 #       stateful container: both run again under their ID and with their IP address, the node's network namespaces are
 #       exactly those of its containers, and every address is a container's or an instance's that is placed there. The
-#       namespaces cluster_test.sh deletes between runs are not deleted within one.
+#       namespaces cluster_test.sh deletes between runs are not deleted within one. Both also have their MAC address
+#       again (M367) and answer, soon after they run, a connect from their node and from another container there.
 
 NETWORK_CRASH_CHECK_ID="deploy-run:same-id-after-agent-crash"
 NETWORK_CRASH_STATEFUL_SERVICES="metadata-db redis"                      # stateful services to choose from
 NETWORK_CRASH_STATELESS_SERVICES="whoami webserver scheduler worker"     # stateless services to choose from
 NETWORK_CRASH_TIMEOUT=300                                                # seconds until both run and the node is tidy
 NETWORK_CRASH_POLL=5                                                     # seconds between two looks
+NETWORK_CRASH_ANSWER_LIMIT=10                                            # seconds a restarted container may take to answer
+NETWORK_CRASH_PROBE_PORT=1                                               # a port nobody listens on
 
 # network_crash_targets reads /api/status (stdin) and prints "<node> <stateful service> <id> <stateless service> <id>" for
 # the first node that runs one of each, or nothing. Arguments: stateful services, stateless services.
@@ -50,6 +53,54 @@ network_inventory_verdict() {
 # network_crash_address prints the addresses the inventory (stdin) shows for the instance, sorted, in one line.
 network_crash_address() {
     awk -v id="$1" '$1 == "address" && $2 == id { print $3 }' | sort | paste -sd ' ' -
+}
+
+# network_crash_mac prints the MAC address in "ip -o link show" output (stdin), nothing without one.
+network_crash_mac() {
+    sed -n 's|.*link/ether \([0-9a-f:]\{17\}\) .*|\1|p'
+}
+
+# network_crash_hardware_address prints the MAC of the instance's container. Arguments: node, id.
+network_crash_hardware_address() {
+    ssh_vm "$1" "sudo ip -n cca-$2 -o link show eth0" | network_crash_mac
+}
+
+# network_crash_answered succeeds when a connect's output (stdin), ending in "exit <status>", shows an answer:
+# connected, or refused by the other kernel. A timeout or "no route" is none.
+network_crash_answered() {
+    local output
+    output=$(tr -d '\r')
+    [[ "$output" == *"Connection refused"* || "${output##*$'\n'}" == "exit 0" ]]
+}
+
+# network_crash_answers waits at most NETWORK_CRASH_ANSWER_LIMIT seconds until the address answers. Arguments:
+# node, the instance whose container connects ("" for the node itself), address.
+network_crash_answers() {
+    local node_name="$1" from="$2" address="$3" enter="" deadline=$((SECONDS + NETWORK_CRASH_ANSWER_LIMIT))
+    [[ -z "$from" ]] || enter="ip netns exec cca-$from "
+    while true; do
+        ssh_vm "$node_name" "sudo ${enter}env LC_ALL=C timeout 1 bash -c 'exec 3<>/dev/tcp/$address/$NETWORK_CRASH_PROBE_PORT' 2>&1; echo exit \$?" \
+            | network_crash_answered && return 0
+        [[ $SECONDS -lt $deadline ]] || return 1
+        sleep 1
+    done
+}
+
+# network_crash_observer prints a container of the inventory (stdin) that is neither of the two instances.
+network_crash_observer() {
+    awk -v first="$1" -v second="$2" '$1 == "container" && $2 != first && $2 != second { print $2; exit }'
+}
+
+# network_crash_require_answers fails unless the address answers the node and the observer. Arguments: node,
+# observer, id, address.
+network_crash_require_answers() {
+    local node_name="$1" observer="$2" instance_id="$3" address="$4"
+    network_crash_answers "$node_name" "" "$address" \
+        || fail "$NETWORK_CRASH_CHECK_ID FAILED: $instance_id at $address does not answer $node_name" \
+            "within ${NETWORK_CRASH_ANSWER_LIMIT}s"
+    network_crash_answers "$node_name" "$observer" "$address" \
+        || fail "$NETWORK_CRASH_CHECK_ID FAILED: $instance_id at $address does not answer the container of $observer" \
+            "within ${NETWORK_CRASH_ANSWER_LIMIT}s"
 }
 
 # network_crash_inventory prints the node's network namespaces, address holders, containers and placed instances.
@@ -103,6 +154,16 @@ run_same_id_after_agent_crash_check() {
     stateless_address=$(network_crash_address "$stateless_id" <<< "$inventory")
     [[ -n "$stateful_address" && -n "$stateless_address" ]] \
         || fail "$NETWORK_CRASH_CHECK_ID: $node_name shows no address of $stateful_id or $stateless_id"
+    local observer stateful_mac stateless_mac
+    observer=$(network_crash_observer "$stateful_id" "$stateless_id" <<< "$inventory")
+    [[ -n "$observer" ]] || fail "$NETWORK_CRASH_CHECK_ID: $node_name has no third container to connect from"
+    stateful_mac=$(network_crash_hardware_address "$node_name" "$stateful_id")
+    stateless_mac=$(network_crash_hardware_address "$node_name" "$stateless_id")
+    [[ -n "$stateful_mac" && -n "$stateless_mac" ]] \
+        || fail "$NETWORK_CRASH_CHECK_ID: cannot read the MAC addresses of $stateful_id and $stateless_id"
+    # Before the kill, so that the node and the observer know the MAC addresses of now.
+    network_crash_require_answers "$node_name" "$observer" "$stateful_id" "$stateful_address"
+    network_crash_require_answers "$node_name" "$observer" "$stateless_id" "$stateless_address"
 
     ssh_vm "$node_name" "sudo systemctl kill -s SIGKILL cca-agent && sudo systemctl stop cca-agent" \
         || fail "$NETWORK_CRASH_CHECK_ID: cannot kill the agent on $node_name"
@@ -124,7 +185,12 @@ run_same_id_after_agent_crash_check() {
         [[ "$(network_crash_address "$stateful_id" <<< "$inventory")" == "$stateful_address" \
             && "$(network_crash_address "$stateless_id" <<< "$inventory")" == "$stateless_address" ]] \
             || fail "$NETWORK_CRASH_CHECK_ID FAILED: the address of $stateful_id or $stateless_id changed"
-        log "PASS ($NETWORK_CRASH_CHECK_ID): both run again under their ID and address; $node_name has only the networks of its containers and instances"
+        network_crash_require_answers "$node_name" "$observer" "$stateful_id" "$stateful_address"
+        network_crash_require_answers "$node_name" "$observer" "$stateless_id" "$stateless_address"
+        [[ "$(network_crash_hardware_address "$node_name" "$stateful_id")" == "$stateful_mac" \
+            && "$(network_crash_hardware_address "$node_name" "$stateless_id")" == "$stateless_mac" ]] \
+            || fail "$NETWORK_CRASH_CHECK_ID FAILED: the MAC address of $stateful_id or $stateless_id changed"
+        log "PASS ($NETWORK_CRASH_CHECK_ID): both run again and answer under their ID, address and MAC; $node_name has only the networks of its containers and instances"
         return 0
     done
     ssh_vm "$CTRL_NODE" "sudo /usr/local/bin/cca describe node $node_name" >&2 || true

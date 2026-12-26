@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,6 +73,7 @@ type fakeMachine struct {
 	onStep    func(step string)       // onStep runs at every step of a start and a release.
 	next      int                     // next numbers the addresses.
 	rangeSize int                     // rangeSize is how many addresses the allocator has.
+	fakeWire                          // fakeWire is the hardware addresses and what answers between node and namespaces.
 }
 
 // newFakeMachine returns an empty machine.
@@ -83,7 +83,7 @@ func newFakeMachine(t testing.TB) *fakeMachine {
 	machine := &fakeMachine{t: t, root: t.TempDir(), store: fake, chains: map[string]bool{}, addresses: map[string]string{},
 		processes: map[string]bool{}, plugin: map[string]string{}, refuses: map[string]bool{}, next: 1,
 		clock: time.Unix(1_800_000_000, 0), installed: map[firewallTool]bool{iptablesTool: true, nftablesTool: true},
-		broken: map[firewallTool]string{}, nftRules: map[int]string{}, rangeSize: 250, prefix: "10.100.1.", setupHang: map[string]bool{}, setups: map[string]int{}}
+		broken: map[firewallTool]string{}, nftRules: map[int]string{}, fakeWire: newFakeWire(), rangeSize: 250, prefix: "10.100.1.", setupHang: map[string]bool{}, setups: map[string]int{}}
 	for _, directory := range []string{"netns", "networks/" + fakeNetworkName, "results", "logs"} {
 		if makeError := os.MkdirAll(filepath.Join(machine.root, directory), 0o700); makeError != nil {
 			t.Fatal(makeError)
@@ -97,7 +97,7 @@ func (machine *fakeMachine) newRuntime() *ContainerdRuntime {
 	return &ContainerdRuntime{containerStore: machine.store, creator: machine, cniNetwork: machine,
 		host: machine.host(), networkName: fakeNetworkName, networkCIDR: fakeSubnet,
 		killWaitTimeout: 20 * time.Millisecond, callTimeout: time.Second, releaseTimeout: 500 * time.Millisecond, releaseBudget: 500 * time.Millisecond,
-		allocationTimeout: time.Second, namespaceTimeout: 500 * time.Millisecond,
+		allocationTimeout: time.Second, namespaceTimeout: 500 * time.Millisecond, reachabilityTimeout: fakeReachabilityTimeout,
 		logDirectory:      filepath.Join(machine.root, "logs"),
 		trackedContainers: map[string]string{}, instanceHostPorts: map[string]map[int]int{},
 		containerAddresses: map[string]string{}}
@@ -116,6 +116,8 @@ func (machine *fakeMachine) host() networkHost {
 		namespaceHasProcess:  machine.namespaceHasProcess,
 		runFirewall:          machine.runFirewall,
 		now:                  machine.now,
+		dialContainer:        machine.dialContainer,
+		deleteNeighbour:      machine.deleteNeighbour,
 	}
 }
 
@@ -259,13 +261,14 @@ func (machine *fakeMachine) Setup(ctx context.Context, instanceID string, path s
 	machine.addRule(address, instanceID)
 	machine.mutex.Lock()
 	machine.addresses[path] = address
+	hardwareAddress := machine.plug(path, arguments["MAC"])
 	machine.log = append(machine.log, "add "+instanceID)
 	machine.mutex.Unlock()
 	if refusal := machine.refused("setup"); refusal != nil {
 		return nil, refusal
 	}
 	machine.writeAttachment(fakeNetworkName, instanceID, path, address)
-	return &gocni.Result{Interfaces: map[string]*gocni.Config{"eth0": {IPConfigs: []*gocni.IPConfig{{IP: net.ParseIP(address)}}}}}, nil
+	return fakeResult(path, address, hardwareAddress), nil
 }
 
 // pluginArguments returns the CNI_ARGS the options set. The library keeps them in a private field.

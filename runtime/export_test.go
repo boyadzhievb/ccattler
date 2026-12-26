@@ -4,6 +4,7 @@
 package runtime
 
 import (
+	"context"
 	"os"
 	"slices"
 	"time"
@@ -172,6 +173,15 @@ func (machine *fakeMachine) Advance(duration time.Duration) { machine.advance(du
 
 // Containerd returns the machine's containerd.
 func (machine *fakeMachine) Containerd() *FakeContainerd { return machine.store }
+
+// Silence makes no container answer a connect, or answer again.
+func (machine *fakeMachine) Silence(silent bool) {
+	var silence error
+	if silent {
+		silence = context.DeadlineExceeded
+	}
+	machine.setDialError(silence)
+}
 
 // Deletes counts the plugin's delete calls for the ID.
 func (machine *fakeMachine) Deletes(instanceID string) int { return machine.deletes(instanceID) }

@@ -73,6 +73,12 @@ by an instance with a random ID, possibly on another node.
 
 Stateless and per-node services behave as before.
 
+## Restarted containers keep their MAC address
+
+An instance now keeps its MAC address with its IP address. A container started before the upgrade has no recorded MAC, so its first restart still gets a new one. The node reaches it at once. Other containers on the same machine may need up to about 40 seconds to reach it, once.
+
+A restarted container's process starts only after its network answered the node. When it does not, the instance stays `pending` with the reason; see [Troubleshooting](troubleshooting.md). Rolling back needs no step: the earlier version ignores the new field.
+
 ## Ansible upgrade
 
 If you deployed with Ansible, re-run the deployment script with the updated release:

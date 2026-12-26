@@ -6,6 +6,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,12 @@ const (
 
 	// networkAllocationTimeout bounds the wait for that lock and the allocation itself.
 	networkAllocationTimeout = 15 * time.Second
+
+	// hardwareAddressBytes is the length of an Ethernet MAC address.
+	hardwareAddressBytes = 6
+
+	// multicastAddressBit is set in the first byte of a MAC that names a group, not one interface.
+	multicastAddressBit = 1
 )
 
 // addressError means that the instance's own address cannot be reclaimed safely: the start waits.
@@ -154,10 +161,34 @@ func (containerdRuntime *ContainerdRuntime) restoreReservations() error {
 	return nil
 }
 
-// setUpNetwork connects the namespace and returns the address. An allocation that has to wait is tried again
-// after a growing pause.
+// usableHardwareAddress returns the MAC in its usual form, "" unless it is a 6-byte unicast address.
+func usableHardwareAddress(text string) string {
+	parsed, parseError := net.ParseMAC(text)
+	if parseError != nil || len(parsed) != hardwareAddressBytes || parsed[0]&multicastAddressBit != 0 {
+		return ""
+	}
+	return parsed.String()
+}
+
+// hardwareAddressFromCNIResult is the MAC of the interface inside the container's namespace, "" without one.
+func hardwareAddressFromCNIResult(result *gocni.Result) string {
+	if result == nil {
+		return ""
+	}
+	inside := result.Interfaces[cniInterfaceName]
+	if inside == nil || inside.Sandbox == "" {
+		return ""
+	}
+	return usableHardwareAddress(inside.Mac)
+}
+
+// setUpNetwork connects the namespace and returns the address; one that was given back must answer. A setup
+// that has to wait is tried again after a growing pause.
 func (containerdRuntime *ContainerdRuntime) setUpNetwork(ctx context.Context, instanceID string, netnsPath string) (string, error) {
-	address, setupError := containerdRuntime.allocateAddress(ctx, instanceID, netnsPath)
+	address, reclaimed, setupError := containerdRuntime.allocateAddress(ctx, instanceID, netnsPath)
+	if setupError == nil && reclaimed {
+		setupError = containerdRuntime.confirmReachable(ctx, instanceID, address)
+	}
 	var startError *StartError
 	if setupError == nil || (errors.As(setupError, &startError) && startError.PreviousContainer == PreviousNetworkNotReleased) {
 		containerdRuntime.sweeper.noteAllocation(instanceID, setupError, containerdRuntime.host.now())
@@ -165,40 +196,57 @@ func (containerdRuntime *ContainerdRuntime) setUpNetwork(ctx context.Context, in
 	return address, setupError
 }
 
-// allocateAddress gives the namespace the recorded address again, or a new one that is recorded durably before
-// the task starts. All of it under the address lock.
+// allocateAddress gives the namespace the recorded address again, reclaimed is then true, or a new one that is
+// recorded durably before the task starts. All of it under the address lock.
 func (containerdRuntime *ContainerdRuntime) allocateAddress(ctx context.Context, instanceID string,
-	netnsPath string) (string, error) {
+	netnsPath string) (address string, reclaimed bool, setupError error) {
 	// A range that cannot be read is not a changed one.
 	if _, _, parseError := net.ParseCIDR(containerdRuntime.networkCIDR); parseError != nil {
-		return "", networkWaitError(instanceID, fmt.Errorf("the node's address range is unknown: %w", parseError))
+		return "", false, networkWaitError(instanceID, fmt.Errorf("the node's address range is unknown: %w", parseError))
 	}
 	unlock, lockError := containerdRuntime.lockAddresses(ctx)
 	if lockError != nil {
-		return "", networkWaitError(instanceID, lockError)
+		return "", false, networkWaitError(instanceID, lockError)
 	}
 	defer unlock()
 	if restoreError := containerdRuntime.restoreReservations(); restoreError != nil {
-		return "", networkWaitError(instanceID, restoreError)
+		return "", false, networkWaitError(instanceID, restoreError)
 	}
 	record, recorded, readError := containerdRuntime.readRecord(instanceID)
 	if readError != nil {
-		return "", networkWaitError(instanceID, readError)
+		return "", false, networkWaitError(instanceID, readError)
 	}
 	allocationContext, cancelAllocation := context.WithTimeout(ctx, containerdRuntime.allocationTimeout)
 	defer cancelAllocation()
 	switch {
 	case recorded && record.Address != "" && containerdRuntime.inSubnet(record.Address):
-		if reclaimError := containerdRuntime.reclaimAddress(allocationContext, instanceID, netnsPath, record.Address); reclaimError != nil {
-			return "", networkWaitError(instanceID, reclaimError)
-		}
-		kept := record.recordedAddress
-		kept.AddressRange, kept.NeverRan = containerdRuntime.networkCIDR, false
-		return record.Address, containerdRuntime.rememberAddress(instanceID, kept)
+		setupError = containerdRuntime.giveBackAddress(allocationContext, instanceID, netnsPath, record.recordedAddress)
+		return record.Address, true, setupError
 	case recorded && record.Address != "":
-		return containerdRuntime.readdress(allocationContext, instanceID, netnsPath, record.recordedAddress)
+		address, setupError = containerdRuntime.readdress(allocationContext, instanceID, netnsPath, record.recordedAddress)
+	default:
+		address, setupError = containerdRuntime.firstAllocation(allocationContext, instanceID, netnsPath)
 	}
-	return containerdRuntime.firstAllocation(allocationContext, instanceID, netnsPath)
+	return address, false, setupError
+}
+
+// giveBackAddress reclaims the recorded address with its MAC and records what is really used; another MAC than
+// asked for is warned about, not refused. The caller holds the address lock.
+func (containerdRuntime *ContainerdRuntime) giveBackAddress(ctx context.Context, instanceID string, netnsPath string,
+	previous recordedAddress) error {
+	requested := usableHardwareAddress(previous.HardwareAddress)
+	assigned, reclaimError := containerdRuntime.reclaimAddress(ctx, instanceID, netnsPath, previous.Address, requested)
+	if reclaimError != nil {
+		return networkWaitError(instanceID, reclaimError)
+	}
+	kept := previous
+	kept.AddressRange, kept.NeverRan = containerdRuntime.networkCIDR, false
+	kept.HardwareAddress = cmp.Or(assigned, requested) // an unusable one is not kept
+	if requested != "" && assigned != "" && assigned != requested {
+		logging.Default().Warn("the network plugin gave another MAC", "instance", instanceID,
+			"address", previous.Address, "asked_for", requested, "given", assigned)
+	}
+	return containerdRuntime.rememberAddress(instanceID, kept)
 }
 
 // firstAllocation allocates for an ID without a recorded address, and records with it that no container has had
@@ -222,7 +270,8 @@ func (containerdRuntime *ContainerdRuntime) firstAllocation(ctx context.Context,
 	}
 	assigned := extractIPFromCNIResult(result)
 	return assigned, containerdRuntime.rememberAddress(instanceID,
-		recordedAddress{Address: assigned, AddressRange: containerdRuntime.networkCIDR, NeverRan: true})
+		recordedAddress{Address: assigned, AddressRange: containerdRuntime.networkCIDR, NeverRan: true,
+			HardwareAddress: hardwareAddressFromCNIResult(result)})
 }
 
 // rememberLeftAllocation records the one address a failed first allocation left reserved, as never used. Without
@@ -258,7 +307,8 @@ func (containerdRuntime *ContainerdRuntime) readdress(ctx context.Context, insta
 	}
 	assigned := extractIPFromCNIResult(result)
 	if rememberError := containerdRuntime.rememberAddress(instanceID, recordedAddress{Address: assigned,
-		AddressRange: containerdRuntime.networkCIDR, PreviousAddress: previous.Address, ReaddressReason: reason}); rememberError != nil {
+		AddressRange: containerdRuntime.networkCIDR, PreviousAddress: previous.Address, ReaddressReason: reason,
+		HardwareAddress: hardwareAddressFromCNIResult(result)}); rememberError != nil {
 		return "", rememberError
 	}
 	logging.Default().Warn("the instance has a new address", "instance", instanceID, "node", containerdRuntime.nodeName,
@@ -266,26 +316,29 @@ func (containerdRuntime *ContainerdRuntime) readdress(ctx context.Context, insta
 	return assigned, nil
 }
 
-// reclaimAddress removes the instance's own reservation and asks the allocator for exactly its address. After
-// an error the reservation is back.
+// reclaimAddress removes the instance's own reservation and asks for exactly its address, and MAC when one is
+// given; it returns the MAC set. After an error the reservation is back.
 func (containerdRuntime *ContainerdRuntime) reclaimAddress(ctx context.Context, instanceID string, netnsPath string,
-	address string) error {
+	address string, hardwareAddress string) (string, error) {
 	if conflict := containerdRuntime.addressConflict(instanceID, address); conflict != nil {
-		return conflict
+		return "", conflict
 	}
 	inventory, readError := containerdRuntime.readNetworkResources()
 	if readError != nil {
-		return readError
+		return "", readError
 	}
 	for _, path := range inventory.of(instanceID).reservations {
 		if removeError := removeFile(path); removeError != nil {
-			return removeError
+			return "", removeError
 		}
 	}
-	result, setupError := containerdRuntime.cniNetwork.Setup(ctx, instanceID, netnsPath,
-		gocni.WithArgs("IgnoreUnknown", "1"), gocni.WithArgs("IP", address))
+	arguments := []gocni.NamespaceOpts{gocni.WithArgs("IgnoreUnknown", "1"), gocni.WithArgs("IP", address)}
+	if hardwareAddress != "" {
+		arguments = append(arguments, gocni.WithArgs("MAC", hardwareAddress))
+	}
+	result, setupError := containerdRuntime.cniNetwork.Setup(ctx, instanceID, netnsPath, arguments...)
 	if setupError == nil && extractIPFromCNIResult(result) == address {
-		return nil
+		return hardwareAddressFromCNIResult(result), nil
 	}
 	reason := "the allocator gave " + extractIPFromCNIResult(result) + " instead"
 	if setupError != nil {
@@ -296,7 +349,7 @@ func (containerdRuntime *ContainerdRuntime) reclaimAddress(ctx context.Context, 
 	if restoreError := containerdRuntime.restoreReservations(); restoreError != nil {
 		reason += "; " + restoreError.Error()
 	}
-	return &addressError{address: address, reason: reason}
+	return "", &addressError{address: address, reason: reason}
 }
 
 // rememberAddress writes the address into the record and syncs its reservation: a power loss then loses

@@ -96,6 +96,8 @@ type ContainerdRuntime struct {
 	releaseBudget      time.Duration            // releaseBudget is the time failing releases may take per cycle (M360).
 	allocationTimeout  time.Duration            // allocationTimeout bounds one address allocation and its lock (M360).
 	namespaceTimeout   time.Duration            // namespaceTimeout bounds the wait for a network namespace (M360).
+	// reachabilityTimeout bounds the proof that a restarted container answers at its address.
+	reachabilityTimeout time.Duration
 	// creations are the namespace creations that have not ended, by instance ID; guarded by mutex.
 	creations map[string]*namespaceCreation
 	sweeper   networkSweeper // sweeper releases leftover networks and retries failures (M360).
@@ -129,6 +131,7 @@ func NewContainerdRuntime(socketPath string) (*ContainerdRuntime, error) {
 		containerAddresses: make(map[string]string),
 		dnsSearchDomain:    defaultDNSSearchDomain,
 	}
+	containerdRuntime.reachabilityTimeout = reachabilityCheckTimeout // a field so that tests need not wait it out
 	containerdRuntime.creator = containerdRuntime
 	return containerdRuntime, nil
 }

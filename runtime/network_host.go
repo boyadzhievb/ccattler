@@ -49,7 +49,10 @@ type networkHost struct {
 	namespaceHasProcess func(path string) (bool, error) // namespaceHasProcess asks the kernel who lives in it.
 	// runFirewall runs a firewall tool, iptables on the nat table. A tool that is not installed is exec.ErrNotFound.
 	runFirewall func(ctx context.Context, tool firewallTool, args ...string) (string, error)
-	now         func() time.Time // now is the clock.
+	// dialContainer connects from the node to the probe port at a container's address; nil means connected.
+	dialContainer   func(ctx context.Context, address string) error
+	deleteNeighbour func(ctx context.Context, address string) error // deleteNeighbour forgets the node's MAC for it.
+	now             func() time.Time                                // now is the clock.
 }
 
 // newMachineNetworkHost returns the machine this process runs on.
@@ -64,6 +67,8 @@ func newMachineNetworkHost() networkHost {
 		removeNamespace:      deleteNetworkNamespace,
 		namespaceHasProcess:  namespaceHasProcess,
 		runFirewall:          runFirewallTool,
+		dialContainer:        dialContainerAddress,
+		deleteNeighbour:      deleteBridgeNeighbour,
 		now:                  time.Now,
 	}
 }

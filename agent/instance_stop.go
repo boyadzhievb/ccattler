@@ -250,7 +250,7 @@ func (nodeAgent *Agent) waitsForPreviousContainer(ctx context.Context, instanceI
 	case runtime.PreviousContainerNotLookedUp:
 		nodeAgent.publishRefusalReason(ctx, instanceInfo, "cannot look up the previous container: "+startError.Reason)
 	case runtime.PreviousNetworkNotReleased:
-		nodeAgent.waitForNetworkRelease(ctx, instanceInfo, startError.Reason)
+		nodeAgent.waitForContainerNetwork(ctx, instanceInfo, startError)
 	default:
 		return false
 	}
@@ -264,10 +264,15 @@ func (nodeAgent *Agent) waitForPreviousContainer(ctx context.Context, instanceIn
 	nodeAgent.publishRefusalReason(ctx, instanceInfo, "the previous container is not removed: "+reason)
 }
 
-// waitForNetworkRelease leaves the instance pending until its network is released; the next cycle starts it
-// again. No removal is owed: the start itself releases (M360).
-func (nodeAgent *Agent) waitForNetworkRelease(ctx context.Context, instanceInfo placedInstanceInfo, reason string) {
-	change := statusReasonChange(instanceInfo.id, "the network is not released: "+reason)
+// waitForContainerNetwork leaves the instance pending until its network is released (M360) or answers at its
+// address (M367); a later cycle starts it again. No removal is owed: the start itself releases.
+func (nodeAgent *Agent) waitForContainerNetwork(ctx context.Context, instanceInfo placedInstanceInfo,
+	startError *runtime.StartError) {
+	reason := startError.Reason
+	if startError.UnansweredAddress == "" {
+		reason = "the network is not released: " + reason
+	}
+	change := statusReasonChange(instanceInfo.id, reason)
 	stateFact, readError := nodeAgent.store.Get(ctx, types.KeyObservedInstanceState(instanceInfo.id))
 	if readError == nil && types.InstanceState(stateFact.Value) != types.InstancePending {
 		nodeAgent.publishInstanceStateUnlessStopped(ctx, instanceInfo, types.InstancePending, []store.Op{change})

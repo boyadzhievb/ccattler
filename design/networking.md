@@ -247,6 +247,10 @@ A container's network outlives the agent process that made it, so its release do
 
 **Address.** The record holds the instance's address. A release has two extents: the *network release* (container removed or replaced) keeps record and address reservation; the *full release* (only for an instance that will not run here again, see below) removes both. The plugins' delete also drops the reservation, so it is restored right after, and every missing recorded reservation is restored before any allocation. A new container asks host-local for exactly its address (`CNI_ARGS IP=`); when that is not possible the instance waits. Only a successfully read node range that no longer contains the address readdresses: the record keeps the previous address and the reason, and a warning names instance, node, both addresses and the reason. In VXLAN mode the agent waits until it has read or allocated its node's subnet; only a missing or empty key allocates.
 
+**Hardware address (M367).** The record also holds the MAC of the interface inside the container's namespace, from the plugin's result, and a reclaim asks for it (`CNI_ARGS MAC=`). Without this the node and the other containers go on sending to the old MAC until their neighbour entry expires (measured: 38 s for the node, 8.6 s for another container). A record without a usable MAC, or a plugin that ignores the request, gets a new one, which is recorded.
+
+**Reachability (M367).** After a reclaim, and only then, the agent deletes the node's neighbour entry of exactly that address and connects from the node to a port nobody listens on (TCP port 1), for at most 3 s. Connected or refused is an answer; anything else is not. Without an answer no process is started and the instance waits as `pending`, keeping address, MAC, ID and node, with growing pauses of at most 5 minutes. The check proves that the container's network answers its node, not that the application works.
+
 **Who loses the address.** Only one that will not run here again, on positive proof; every uncertainty keeps it. Either two readings at least 60 s apart, and a check immediately before the release under the address lock, find for the same incarnation that the ID is not placed here, or that its controller marked it `controller_stopped` = `true` and it does not come back under its ID (a stateful ID comes back while its ordinal is below the service's effective instance count; only a missing service or a count not above the ordinal says otherwise). `observed` state `stopped` or `failed` alone is no such proof. Or the record says `never_ran`: written with the first allocation, removed durably immediately before the task's start is called (the task is not started when that fails), never set again for a kept or renewed address. A start that fails while it is there releases everything at once. A stateful instance scaled down and back after about a minute may get another address. A stateless ID replaced after `cca restart` without the mark keeps its address until instance-gc. Init containers run on the host network and never have the instance's address.
 
 A replaced instance holds its address for one to two minutes, so the addresses in use grow with the rate of replacements; how fast failing instances are replaced is not limited here (M365).
@@ -322,6 +326,7 @@ Default policy is **deny-all** unless an explicit allow rule matches. Deny rules
 | `security/network_policy.go` | Network policy engine (identity-based) |
 | `agent/dataplane.go` | Agent data plane sub-reconciler |
 | `agent/vxlan_reconciler.go` | **[M122]** Agent VXLAN sub-reconciler |
+| `runtime/network_reachability.go` | Proof that a restarted container answers (M367) |
 
 ---
 
