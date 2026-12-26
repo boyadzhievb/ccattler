@@ -51,7 +51,8 @@ func legacyGateFacts() []struct{ k, v string } {
 		kv(types.KeyDesiredRouteTLSMode("manual-gate"), "manual"),
 		kv(types.KeyDesiredRouteTLSKey("manual-gate"), "MANUAL-KEY-PEM"),
 		kv(types.KeyObservedNodeState("node-old"), string(types.NodeAlive)),
-		kv(types.KeyObservedNodeState("node-off"), string(types.NodeDisabled)),
+		kv(types.KeyObservedNodeState("node-off"), string(types.NodeAlive)),
+		kv(types.KeyDesiredNodeAdministrativeState("node-off"), string(types.NodeAdministrativeDisabled)),
 	}
 }
 

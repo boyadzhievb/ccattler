@@ -225,7 +225,8 @@ placeGroupedInstances(groupedUnplaced, svcToGroup, state)        :2203
     └── placeOneGroup(groupName, instanceIDs, state)             :2216/:2226
         ├── findExistingGroupNode(groupName, state)              :2231/:2269
         │   └── scan placements for instances whose service is in this group
-        │       └── first node in sorted order that may get instances, else the first (M370)
+        │       └── node of a member that may get instances, else of one that still holds the group
+        │           (not stopped, not failed, no node_failure), else none: a new node is chosen (M370)
         │
         ├── [chosen node may not get instances] → nothing placed, the group waits (M370)
         │

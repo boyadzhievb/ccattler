@@ -22,7 +22,7 @@ func millis(unixSeconds int64) []byte {
 
 func TestNodeFailureDetectsExpiredLease(t *testing.T) {
 	failureController := NewNodeFailureController()
-	failureController.LeaseTimeout = defaultNodeFailureLeaseTimeout
+	failureController.LeaseTimeout = types.DefaultNodeLeaseTimeout
 	failureController.Now = func() time.Time { return time.Unix(1000, 0) }
 
 	inputFacts := []store.Fact{
@@ -49,7 +49,7 @@ func TestNodeFailureDetectsExpiredLease(t *testing.T) {
 
 func TestNodeFailureIgnoresFreshLease(t *testing.T) {
 	failureController := NewNodeFailureController()
-	failureController.LeaseTimeout = defaultNodeFailureLeaseTimeout
+	failureController.LeaseTimeout = types.DefaultNodeLeaseTimeout
 	failureController.Now = func() time.Time { return time.Unix(1000, 0) }
 
 	inputFacts := []store.Fact{
@@ -70,7 +70,7 @@ func TestNodeFailureIgnoresFreshLease(t *testing.T) {
 
 func TestNodeFailureMarksInstancesAsFailed(t *testing.T) {
 	failureController := NewNodeFailureController()
-	failureController.LeaseTimeout = defaultNodeFailureLeaseTimeout
+	failureController.LeaseTimeout = types.DefaultNodeLeaseTimeout
 	failureController.Now = func() time.Time { return time.Unix(1000, 0) }
 
 	inputFacts := []store.Fact{
@@ -114,7 +114,7 @@ func TestNodeFailureMarksInstancesAsFailed(t *testing.T) {
 
 func TestNodeFailureSkipsAlreadyUnreachable(t *testing.T) {
 	failureController := NewNodeFailureController()
-	failureController.LeaseTimeout = defaultNodeFailureLeaseTimeout
+	failureController.LeaseTimeout = types.DefaultNodeLeaseTimeout
 	failureController.Now = func() time.Time { return time.Unix(1000, 0) }
 
 	inputFacts := []store.Fact{
@@ -140,7 +140,7 @@ func TestNodeFailureSkipsAlreadyUnreachable(t *testing.T) {
 // recovered and marked back to "alive".
 func TestNodeFailureRecoversFreshHeartbeatOnUnreachableNode(t *testing.T) {
 	failureController := NewNodeFailureController()
-	failureController.LeaseTimeout = defaultNodeFailureLeaseTimeout
+	failureController.LeaseTimeout = types.DefaultNodeLeaseTimeout
 	failureController.Now = func() time.Time { return time.Unix(1000, 0) }
 
 	inputFacts := []store.Fact{
@@ -174,7 +174,7 @@ func TestNodeFailureRecoversFreshHeartbeatOnUnreachableNode(t *testing.T) {
 
 func TestNodeFailureSkipsStoppedInstances(t *testing.T) {
 	failureController := NewNodeFailureController()
-	failureController.LeaseTimeout = defaultNodeFailureLeaseTimeout
+	failureController.LeaseTimeout = types.DefaultNodeLeaseTimeout
 	failureController.Now = func() time.Time { return time.Unix(1000, 0) }
 
 	inputFacts := []store.Fact{
@@ -212,7 +212,7 @@ func TestNodeFailureControllerName(t *testing.T) {
 // caps instance state changes per cycle within the total budget.
 func TestNodeFailureRateLimitsInstanceStateChanges(t *testing.T) {
 	nodeFailureController := NewNodeFailureController()
-	nodeFailureController.LeaseTimeout = defaultNodeFailureLeaseTimeout
+	nodeFailureController.LeaseTimeout = types.DefaultNodeLeaseTimeout
 	nodeFailureController.Now = func() time.Time { return time.Unix(1000, 0) }
 	// Total budget 6: 1 node state change leaves 5 for instances.
 	nodeFailureController.MaxTotalChangesPerCycle = 6
@@ -254,7 +254,7 @@ func TestNodeFailureRateLimitsInstanceStateChanges(t *testing.T) {
 // nodes fail simultaneously with many instances each.
 func TestNodeFailureTotalOutputWithinBudget(t *testing.T) {
 	nodeFailureController := NewNodeFailureController()
-	nodeFailureController.LeaseTimeout = defaultNodeFailureLeaseTimeout
+	nodeFailureController.LeaseTimeout = types.DefaultNodeLeaseTimeout
 	nodeFailureController.Now = func() time.Time { return time.Unix(1000, 0) }
 	// Use defaults — total budget should cap the combined output.
 
@@ -306,7 +306,7 @@ func TestNodeFailureDefaultBudgets(t *testing.T) {
 // so node-failure handling marks it by its placement and it gets replaced.
 func TestNodeFailureMarksMovedInstanceOnDeadTarget(t *testing.T) {
 	failureController := NewNodeFailureController()
-	failureController.LeaseTimeout = defaultNodeFailureLeaseTimeout
+	failureController.LeaseTimeout = types.DefaultNodeLeaseTimeout
 	failureController.Now = func() time.Time { return time.Unix(1000, 0) }
 
 	inputFacts := []store.Fact{

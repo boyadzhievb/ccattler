@@ -15,7 +15,7 @@ left to right direction
 ' --- Startup sequence (sequential) ---
 rectangle "Startup" {
   (RegisterNode) as regnode
-  (PublishAliveState) as alive
+  (PublishAliveState\nif missing) as alive
   (WriteHeartbeat) as hb0
   (PublishAdvertiseAddress) as advaddr
   (EnsureSubnetPublished) as subnet

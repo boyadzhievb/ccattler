@@ -44,7 +44,7 @@ func (keyringCodec *KeyringEnvelopeCodec) CheckLegacyMigrationGate(ctx context.C
 		return nil, replicaError
 	}
 	unmetConditions = append(unmetConditions, replicaConditions...)
-	nodeFacts, nodeError := scanStorePrefixes(ctx, keyringCodec.factStore, types.ScanObservedNodes)
+	nodeFacts, nodeError := scanStorePrefixes(ctx, keyringCodec.factStore, types.ScanObservedNodes, types.ScanDesiredNodes)
 	if nodeError != nil {
 		return nil, nodeError
 	}

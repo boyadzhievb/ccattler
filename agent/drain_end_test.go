@@ -7,11 +7,13 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/boyadzhievb/ccattler/controllers"
+	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
 )
 
@@ -23,16 +25,31 @@ func addDrainController(cluster *exclusiveCluster) {
 // drainNode writes what "cca drain" writes and lets the cluster act.
 func drainNode(t *testing.T, cluster *exclusiveCluster, nodeID string) {
 	t.Helper()
-	cluster.put(t, types.KeyObservedNodeState(nodeID), string(types.NodeDraining))
+	cluster.put(t, types.KeyDesiredNodeAdministrativeState(nodeID), string(types.NodeAdministrativeDraining))
 	cluster.put(t, types.KeyDerivedNodeDrainStarted(nodeID), "1")
 	cluster.put(t, types.KeyDerivedNodeDrainInitiator(nodeID), "user:cli")
 	cluster.settle(t)
 }
 
+// drainOnly records the draining decision and nothing else; no controller acts yet.
+func drainOnly(t *testing.T, cluster *exclusiveCluster, nodeID string) {
+	t.Helper()
+	cluster.put(t, types.KeyDesiredNodeAdministrativeState(nodeID), string(types.NodeAdministrativeDraining))
+}
+
+// allowNode deletes the administrative state, as "cca enable-node" does; nothing acts yet.
+func allowNode(t *testing.T, cluster *exclusiveCluster, nodeID string) {
+	t.Helper()
+	deleteError := cluster.store.Delete(t.Context(), types.KeyDesiredNodeAdministrativeState(nodeID))
+	if deleteError != nil && !errors.Is(deleteError, store.ErrKeyNotFound) {
+		t.Fatal(deleteError)
+	}
+}
+
 // enableNode writes what "cca enable-node" writes and lets the cluster act.
 func enableNode(t *testing.T, cluster *exclusiveCluster, nodeID string) {
 	t.Helper()
-	cluster.put(t, types.KeyObservedNodeState(nodeID), string(types.NodeAlive))
+	allowNode(t, cluster, nodeID)
 	cluster.settle(t)
 }
 
@@ -101,7 +118,7 @@ func TestSecondDrainEvictsAgain(t *testing.T) {
 	enableNode(t, cluster, before.node)
 	assertRuns(t, cluster, instanceID)
 
-	cluster.put(t, types.KeyObservedNodeState(before.node), string(types.NodeDraining))
+	drainOnly(t, cluster, before.node)
 	cluster.reconcileControllers(t)
 	if cluster.value(types.KeyDerivedNodeDrainComplete(before.node)) != "" {
 		t.Error("the second drain counts as complete while the instance is active")
@@ -256,13 +273,13 @@ func TestConsecutiveDrainsKeepMinAvailable(t *testing.T) {
 			t.Run(kind+"_"+name, func(t *testing.T) {
 				cluster := budgetCluster(t, kind == "stateful")
 				first, second := nodesOfTwoInstances(t, cluster)
-				cluster.put(t, types.KeyObservedNodeState(first), string(types.NodeDraining))
+				drainOnly(t, cluster, first)
 				stepKeeping(t, cluster, 2, first) // only its agent acts: the evicted instance does not run yet
-				cluster.put(t, types.KeyObservedNodeState(first), string(types.NodeAlive))
+				allowNode(t, cluster, first)
 				for range controllerPassesBetween {
 					cluster.reconcileControllers(t)
 				}
-				cluster.put(t, types.KeyObservedNodeState(second), string(types.NodeDraining))
+				drainOnly(t, cluster, second)
 				others := slices.DeleteFunc(slices.Clone(cluster.nodeIDs), func(nodeID string) bool { return nodeID == first })
 				stepKeeping(t, cluster, 6, others...) // the first node's agent is slow
 
@@ -277,8 +294,8 @@ func TestConsecutiveDrainsKeepMinAvailable(t *testing.T) {
 		t.Run("both_at_once/"+kind, func(t *testing.T) {
 			cluster := budgetCluster(t, kind == "stateful")
 			first, second := nodesOfTwoInstances(t, cluster)
-			cluster.put(t, types.KeyObservedNodeState(first), string(types.NodeDraining))
-			cluster.put(t, types.KeyObservedNodeState(second), string(types.NodeDraining))
+			drainOnly(t, cluster, first)
+			drainOnly(t, cluster, second)
 
 			stepKeeping(t, cluster, exclusiveSettleSteps, cluster.nodeIDs...)
 
@@ -286,7 +303,7 @@ func TestConsecutiveDrainsKeepMinAvailable(t *testing.T) {
 				if cluster.value(types.KeyDerivedNodeDrainComplete(second)) != "" {
 					t.Error("the second drain is complete while the budget blocks it")
 				}
-				cluster.put(t, types.KeyObservedNodeState(first), string(types.NodeAlive))
+				allowNode(t, cluster, first)
 				stepKeeping(t, cluster, exclusiveSettleSteps, cluster.nodeIDs...)
 			} else {
 				assertDrainComplete(t, cluster, first)
@@ -312,13 +329,13 @@ func checkStoppingInstanceAfterEnable(t *testing.T, stateful bool) {
 		close(entered)
 		<-proceed
 	})
-	cluster.put(t, types.KeyObservedNodeState(first), string(types.NodeDraining))
+	drainOnly(t, cluster, first)
 	cluster.reconcileControllers(t)
 	go func() { finished <- cluster.nodes[first].nodeAgent.executeReconciliationCycle(context.Background()) }()
 	<-entered
 
-	cluster.put(t, types.KeyObservedNodeState(first), string(types.NodeAlive))
-	cluster.put(t, types.KeyObservedNodeState(second), string(types.NodeDraining))
+	allowNode(t, cluster, first)
+	drainOnly(t, cluster, second)
 	others := slices.DeleteFunc(slices.Clone(cluster.nodeIDs), func(nodeID string) bool { return nodeID == first })
 	stepKeeping(t, cluster, 6, others...)
 	if state := cluster.value(types.KeyObservedInstanceState(stopping)); state != string(types.InstanceRunning) {
@@ -348,4 +365,11 @@ func checkStoppingInstanceAfterEnable(t *testing.T, stateful bool) {
 // stopped" (M368 D8).
 func TestStoppingInstanceIsNotAvailableAfterEnable(t *testing.T) {
 	checkStoppingInstanceAfterEnable(t, true)
+}
+
+// disableNode writes what "cca disable-node" writes and lets the cluster act.
+func disableNode(t *testing.T, cluster *exclusiveCluster, nodeID string) {
+	t.Helper()
+	cluster.put(t, types.KeyDesiredNodeAdministrativeState(nodeID), string(types.NodeAdministrativeDisabled))
+	cluster.settle(t)
 }

@@ -1669,6 +1669,8 @@ type schedulerInstanceInfo struct {
 	// startupProbeState is observed/instance/{id}/probe/startup; empty until
 	// the first startup probe result (or when the service has none).
 	startupProbeState types.StartupProbeState
+	// nodeFailed is derived/instance/{id}/node_failure: the controllers count the instance as failed.
+	nodeFailed bool
 	// stillStarting is true when the service declares a startup probe and this
 	// instance has not recorded a succeeded result yet.
 	stillStarting bool
@@ -1722,9 +1724,16 @@ func extractInstanceInfoFromFacts(facts []store.Fact) map[string]*schedulerInsta
 		}
 	}
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanDerivedInstances) {
-		instanceID, isStopMarker := strings.CutSuffix(strings.TrimPrefix(fact.Key, types.ScanDerivedInstances), controllerStoppedKeySuffix)
-		if instanceInfo := instances[instanceID]; isStopMarker && instanceInfo != nil && string(fact.Value) == "true" {
+		instanceID, field, _ := strings.Cut(strings.TrimPrefix(fact.Key, types.ScanDerivedInstances), "/")
+		instanceInfo := instances[instanceID]
+		if instanceInfo == nil || string(fact.Value) != "true" {
+			continue
+		}
+		switch "/" + field {
+		case controllerStoppedKeySuffix:
 			instanceInfo.state = types.InstanceStopped
+		case nodeFailureKeySuffix:
+			instanceInfo.nodeFailed = true
 		}
 	}
 	return instances
@@ -2345,32 +2354,33 @@ func placeOneGroup(
 	return changes
 }
 
-// findExistingGroupNode looks through already-placed instances to see if any
-// instance whose service belongs to the given group is already placed on a node.
-// Returns the node ID or empty string if no group member is placed yet. Of
-// several (split state), the first in sorted order that may get instances, else
-// the first.
+// findExistingGroupNode returns the node the group's placed members hold it on, "" for none: the first in
+// sorted order that may get instances and has a member, else the first where a member that is neither
+// stopped nor failed still is, so the group waits for it (M370).
 func findExistingGroupNode(groupName string, state *placementState) string {
-	var candidateNodeIDs []string
+	var usableNodeIDs, heldNodeIDs []string
 	for instanceID, nodeID := range state.placements {
 		instanceInfo := state.instances[instanceID]
-		if instanceInfo == nil {
+		if instanceInfo == nil || state.serviceToGroup[instanceInfo.service] != groupName {
 			continue
 		}
-		if state.serviceToGroup[instanceInfo.service] == groupName {
-			candidateNodeIDs = append(candidateNodeIDs, nodeID)
-		}
-	}
-	if len(candidateNodeIDs) == 0 {
-		return ""
-	}
-	sort.Strings(candidateNodeIDs)
-	for _, nodeID := range candidateNodeIDs {
 		if _, mayGetInstances := state.nodeIndexMap[nodeID]; mayGetInstances {
-			return nodeID
+			usableNodeIDs = append(usableNodeIDs, nodeID)
+		} else if instanceInfo.holdsItsGroup() {
+			heldNodeIDs = append(heldNodeIDs, nodeID)
 		}
 	}
-	return candidateNodeIDs[0]
+	for _, nodeIDs := range [][]string{usableNodeIDs, heldNodeIDs} {
+		if len(nodeIDs) > 0 {
+			return slices.Min(nodeIDs)
+		}
+	}
+	return ""
+}
+
+// holdsItsGroup reports whether the instance's effective state is neither stopped nor failed.
+func (instanceInfo *schedulerInstanceInfo) holdsItsGroup() bool {
+	return instanceInfo.state != types.InstanceStopped && instanceInfo.state != types.InstanceFailed && !instanceInfo.nodeFailed
 }
 
 // computeGroupResourceTotal sums the CPU and memory requirements across all

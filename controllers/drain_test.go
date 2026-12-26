@@ -32,7 +32,8 @@ func TestDrainControllerEvictsInstancesFromDrainingNode(t *testing.T) {
 
 	inputFacts := []store.Fact{
 		// node-1 is draining with 3 running instances of the same service.
-		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyDesiredNodeAdministrativeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("alive")},
 		{Key: types.KeyPlacementInstance("inst-1"), Value: []byte("node-1")},
 		{Key: types.KeyObservedInstanceState("inst-1"), Value: []byte("running")},
 		{Key: types.KeyObservedInstanceService("inst-1"), Value: []byte("web")},
@@ -89,7 +90,8 @@ func TestDrainControllerSkipsAlreadyStoppedInstances(t *testing.T) {
 
 	inputFacts := []store.Fact{
 		// node-1 is draining but its only instance is already stopped.
-		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyDesiredNodeAdministrativeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("alive")},
 		{Key: types.KeyPlacementInstance("inst-1"), Value: []byte("node-1")},
 		{Key: types.KeyObservedInstanceState("inst-1"), Value: []byte("stopped")},
 		{Key: types.KeyObservedInstanceService("inst-1"), Value: []byte("web")},
@@ -126,7 +128,8 @@ func TestDrainControllerRateLimitsByService(t *testing.T) {
 
 	inputFacts := []store.Fact{
 		// node-1 is draining with 2 instances of service A and 2 of service B.
-		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyDesiredNodeAdministrativeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("alive")},
 		{Key: types.KeyPlacementInstance("a-inst-1"), Value: []byte("node-1")},
 		{Key: types.KeyObservedInstanceState("a-inst-1"), Value: []byte("running")},
 		{Key: types.KeyObservedInstanceService("a-inst-1"), Value: []byte("svc-a")},
@@ -174,7 +177,8 @@ func TestDrainControllerWritesDrainCompleteMarker(t *testing.T) {
 
 	inputFacts := []store.Fact{
 		// node-1 is draining with zero active instances (all already stopped).
-		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyDesiredNodeAdministrativeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("alive")},
 		{Key: types.KeyPlacementInstance("inst-1"), Value: []byte("node-1")},
 		{Key: types.KeyObservedInstanceState("inst-1"), Value: []byte("stopped")},
 		{Key: types.KeyObservedInstanceService("inst-1"), Value: []byte("web")},
@@ -203,7 +207,8 @@ func TestDrainControllerDoesNotDuplicateCompleteMarker(t *testing.T) {
 	inputFacts := []store.Fact{
 		// node-1 is draining, zero active instances, and complete marker already exists.
 		{Key: types.KeyDerivedNodeDrainComplete("node-1"), Value: []byte("true")},
-		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyDesiredNodeAdministrativeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("alive")},
 		{Key: types.KeyPlacementInstance("inst-1"), Value: []byte("node-1")},
 		{Key: types.KeyObservedInstanceState("inst-1"), Value: []byte("stopped")},
 		{Key: types.KeyObservedInstanceService("inst-1"), Value: []byte("web")},
@@ -229,7 +234,8 @@ func TestDrainControllerRespectsMinAvailableBudget(t *testing.T) {
 	// Disruption budget: min_available 4.
 	// Only 1 can be evicted (5-1=4 >= 4), second eviction blocked (4-1=3 < 4).
 	inputFacts := []store.Fact{
-		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyDesiredNodeAdministrativeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("alive")},
 		{Key: types.KeyDesiredServiceInstances("web"), Value: []byte("5")},
 		{Key: types.KeyDesiredServiceDisruptionMinAvailable("web"), Value: []byte("4")},
 		// Instances on draining node-1.
@@ -272,7 +278,8 @@ func TestDrainControllerBlocksEvictionWhenAtMinAvailable(t *testing.T) {
 	// Disruption budget: min_available 3.
 	// Evicting would drop to 2, violating the budget — must block.
 	inputFacts := []store.Fact{
-		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyDesiredNodeAdministrativeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("alive")},
 		{Key: types.KeyDesiredServiceInstances("web"), Value: []byte("3")},
 		{Key: types.KeyDesiredServiceDisruptionMinAvailable("web"), Value: []byte("3")},
 		{Key: types.KeyPlacementInstance("inst-1"), Value: []byte("node-1")},
@@ -305,7 +312,8 @@ func TestDrainControllerRespectsMaxUnavailableBudget(t *testing.T) {
 	// Disruption budget: max_unavailable 2.
 	// 1 already unavailable, so 1 more eviction allowed (1+1=2 <= 2).
 	inputFacts := []store.Fact{
-		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyDesiredNodeAdministrativeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("alive")},
 		{Key: types.KeyDesiredServiceInstances("web"), Value: []byte("5")},
 		{Key: types.KeyDesiredServiceDisruptionMaxUnavailable("web"), Value: []byte("2")},
 		{Key: types.KeyPlacementInstance("inst-1"), Value: []byte("node-1")},
@@ -345,7 +353,8 @@ func TestDrainControllerBlocksEvictionAtMaxUnavailable(t *testing.T) {
 	// Disruption budget: max_unavailable 2.
 	// 2 already unavailable, so no more evictions allowed.
 	inputFacts := []store.Fact{
-		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyDesiredNodeAdministrativeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("alive")},
 		{Key: types.KeyDesiredServiceInstances("web"), Value: []byte("5")},
 		{Key: types.KeyDesiredServiceDisruptionMaxUnavailable("web"), Value: []byte("2")},
 		{Key: types.KeyPlacementInstance("inst-1"), Value: []byte("node-1")},
@@ -383,7 +392,8 @@ func TestDrainControllerNoBudgetAllowsEviction(t *testing.T) {
 
 	// No disruption budget — eviction should proceed normally.
 	inputFacts := []store.Fact{
-		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyDesiredNodeAdministrativeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("alive")},
 		{Key: types.KeyPlacementInstance("inst-1"), Value: []byte("node-1")},
 		{Key: types.KeyObservedInstanceState("inst-1"), Value: []byte("running")},
 		{Key: types.KeyObservedInstanceService("inst-1"), Value: []byte("web")},
@@ -407,7 +417,8 @@ func TestDrainControllerSkipsAlreadyEvictedInstances(t *testing.T) {
 	// node-1 is draining with 2 running instances, but inst-1 already has
 	// an eviction marker from a prior cycle.
 	inputFacts := []store.Fact{
-		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyDesiredNodeAdministrativeState("node-1"), Value: []byte("draining")},
+		{Key: types.KeyObservedNodeState("node-1"), Value: []byte("alive")},
 		{Key: types.KeyDerivedNodeDrainEvict("node-1", "inst-1"), Value: []byte("true")},
 		{Key: types.KeyPlacementInstance("inst-1"), Value: []byte("node-1")},
 		{Key: types.KeyObservedInstanceState("inst-1"), Value: []byte("running")},

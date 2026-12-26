@@ -11,8 +11,13 @@ import (
 	"github.com/boyadzhievb/ccattler/types"
 )
 
-// controllerStoppedKeySuffix ends derived/instance/{id}/controller_stopped, a preemption's change.
-const controllerStoppedKeySuffix = "/controller_stopped"
+const (
+	// controllerStoppedKeySuffix ends derived/instance/{id}/controller_stopped, a preemption's change.
+	controllerStoppedKeySuffix = "/controller_stopped"
+
+	// nodeFailureKeySuffix ends derived/instance/{id}/node_failure.
+	nodeFailureKeySuffix = "/node_failure"
+)
 
 // placedInstanceOfChange returns the instance a change places, false for any other change.
 func placedInstanceOfChange(change controllers.Change) (string, bool) {

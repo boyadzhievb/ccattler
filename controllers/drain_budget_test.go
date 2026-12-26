@@ -25,9 +25,11 @@ type budgetCase struct {
 
 // facts returns the case's facts, sorted as the runner passes them.
 func (testCase budgetCase) facts() []store.Fact {
-	values := map[string]string{types.KeyObservedNodeState("node-1"): string(types.NodeDraining),
-		types.KeyObservedNodeState("node-2"): string(types.NodeDraining),
-		types.KeyObservedNodeState("node-3"): string(types.NodeAlive)}
+	values := map[string]string{types.KeyObservedNodeState("node-1"): string(types.NodeAlive),
+		types.KeyDesiredNodeAdministrativeState("node-1"): string(types.NodeAdministrativeDraining),
+		types.KeyDesiredNodeAdministrativeState("node-2"): string(types.NodeAdministrativeDraining),
+		types.KeyObservedNodeState("node-2"):              string(types.NodeAlive),
+		types.KeyObservedNodeState("node-3"):              string(types.NodeAlive)}
 	for index, node := range testCase.nodes {
 		instanceID := "db-" + strconv.Itoa(index)
 		values[types.KeyPlacementInstance(instanceID)] = node

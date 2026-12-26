@@ -115,7 +115,7 @@ func TestGateKeyDeliveryRefusesNodesWithoutGateProxyDisabledOrUnenrolled(testCon
 	expectRefusal(testContext, deliveryError, SecretDeliveryNotAuthorized)
 
 	putTestFact(testContext, fixture.rawStore, types.KeyObservedNodeGateProxy("node-1"), string(types.GateProxyEnabled))
-	putTestFact(testContext, fixture.rawStore, types.KeyObservedNodeState("node-1"), string(types.NodeDisabled))
+	putTestFact(testContext, fixture.rawStore, types.KeyDesiredNodeAdministrativeState("node-1"), string(types.NodeAdministrativeDisabled))
 	_, deliveryError = gateKeyService.DeliverGateKeys(ctx, "node-1")
 	expectRefusal(testContext, deliveryError, SecretDeliveryNotAuthorized)
 

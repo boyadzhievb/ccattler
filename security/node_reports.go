@@ -11,14 +11,11 @@ import (
 	"github.com/boyadzhievb/ccattler/types"
 )
 
-// NodesNotReporting returns the sorted registered, non-disabled nodes (an
-// agent wrote observed/node/{id}/state) whose observed/node/{id}/{attributeName}
-// is not expectedValue. Enrolled nodes that never ran an agent, such as an
-// agentless control plane (enrolled at server start), have nothing to report
-// and do not count. facts must cover observed/node/.
+// NodesNotReporting returns the sorted registered, non-disabled nodes (with an observed state)
+// whose observed/node/{id}/{attributeName} is not expectedValue. Enrolled nodes that never ran an
+// agent do not count. facts must be sorted and cover observed/node/ and desired/node/.
 func NodesNotReporting(facts []store.Fact, attributeName string, expectedValue string) []string {
 	knownNodes := make(map[string]bool)
-	disabledNodes := make(map[string]bool)
 	reportingNodes := make(map[string]bool)
 	for _, fact := range store.FactsWithPrefix(facts, types.ScanObservedNodes) {
 		nodeID, attributePath, hasAttribute := strings.Cut(strings.TrimPrefix(fact.Key, types.ScanObservedNodes), "/")
@@ -26,14 +23,14 @@ func NodesNotReporting(facts []store.Fact, attributeName string, expectedValue s
 		case !hasAttribute:
 		case attributePath == "state":
 			knownNodes[nodeID] = true
-			disabledNodes[nodeID] = types.NodeState(fact.Value) == types.NodeDisabled
 		case attributePath == attributeName:
 			reportingNodes[nodeID] = string(fact.Value) == expectedValue
 		}
 	}
+	availabilities := types.ParseNodeAvailability(facts)
 	pendingNodes := make([]string, 0)
 	for nodeID := range knownNodes {
-		if !disabledNodes[nodeID] && !reportingNodes[nodeID] {
+		if availabilities[nodeID].AdministrativeState != types.NodeAdministrativeDisabled && !reportingNodes[nodeID] {
 			pendingNodes = append(pendingNodes, nodeID)
 		}
 	}

@@ -115,6 +115,13 @@ func (deliveryClient *HTTPSecretDeliveryClient) FetchInstanceSecrets(ctx context
 	return decodeSecretDeliveryResponse(response.StatusCode, responseBytes)
 }
 
+// refusalDetail strips from the server's refusal text the reason and secret names that
+// SecretDeliveryError adds itself, so each is shown once.
+func refusalDetail(refusalText string, reason string, secretNames []string) string {
+	detail := strings.TrimPrefix(refusalText, reason+": ")
+	return strings.TrimSuffix(detail, " ("+strings.Join(secretNames, ", ")+")")
+}
+
 // decodeSecretDeliveryResponse maps the HTTP status and body to material or a
 // typed SecretDeliveryError.
 func decodeSecretDeliveryResponse(statusCode int, responseBytes []byte) (map[string][]byte, error) {
@@ -141,7 +148,8 @@ func decodeSecretDeliveryResponse(statusCode int, responseBytes []byte) (map[str
 		if statusCode == http.StatusConflict || refusal.Reason == string(SecretWaitSecretMissing) {
 			waitReason = SecretWaitSecretMissing
 		}
-		return nil, &SecretDeliveryError{Reason: waitReason, SecretNames: refusal.Secrets, Detail: refusal.Error}
+		return nil, &SecretDeliveryError{Reason: waitReason, SecretNames: refusal.Secrets,
+			Detail: refusalDetail(refusal.Error, refusal.Reason, refusal.Secrets)}
 	default:
 		return nil, &SecretDeliveryError{Reason: SecretWaitAPIUnreachable, Detail: fmt.Sprintf("delivery returned HTTP %d", statusCode)}
 	}

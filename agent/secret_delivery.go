@@ -28,8 +28,8 @@ const secretDeliveryRetryInitial = 2 * time.Second
 // secretDeliveryRetryMax caps the retry delay while the API is unreachable.
 const secretDeliveryRetryMax = 30 * time.Second
 
-// secretDeliveryRefusedRetry is the fallback retry interval after a refusal;
-// a change of the service's grants, connections or pull secret retries at once.
+// secretDeliveryRefusedRetry is the fallback retry interval after a refusal; a change of the service's
+// grants, connections or pull secret, or of this node's administrative state, retries at once.
 const secretDeliveryRefusedRetry = 5 * time.Minute
 
 // LegacySecretMasterKeyPath is the old per-node key file. Agents no longer use
@@ -43,6 +43,8 @@ type secretDeliveryWaitEntry struct {
 	attempts            int              // attempts counts consecutive failed deliveries.
 	retryAfter          time.Time        // retryAfter is the earliest next delivery attempt.
 	requirementsVersion string           // requirementsVersion fingerprints grants, connections and pull secret at refusal time.
+	administrativeState string           // administrativeState is this node's recorded state at refusal time ("" if none).
+	stateWasRead        bool             // stateWasRead says administrativeState could be read then.
 }
 
 // secretWaitStatus is the JSON value of observed/instance/{id}/secret-wait.
@@ -167,7 +169,7 @@ func (nodeAgent *Agent) prepareInstanceSecretMaterial(ctx context.Context, insta
 	}
 	if waitEntry := nodeAgent.secretDeliveryWaits[instanceInfo.id]; waitEntry != nil && time.Now().Before(waitEntry.retryAfter) {
 		requirementsChanged := waitEntry.reason != SecretWaitAPIUnreachable && waitEntry.requirementsVersion != requirements.requirementsVersion
-		if !requirementsChanged {
+		if !requirementsChanged && !nodeAgent.administrativeStateChanged(ctx, waitEntry) {
 			return nil, false
 		}
 	}
@@ -190,6 +192,29 @@ func (nodeAgent *Agent) prepareInstanceSecretMaterial(ctx context.Context, insta
 	nodeAgent.clearSecretDeliveryWait(ctx, instanceInfo)
 	logging.Default().Info("secrets delivered", "agent", nodeAgent.nodeID, "instance", instanceInfo.id, "count", strconv.Itoa(len(deliveredValues)))
 	return deliveredValues, true
+}
+
+// readOwnAdministrativeState returns what the administrator recorded about this node ("" if
+// nothing), and false when it cannot be read.
+func (nodeAgent *Agent) readOwnAdministrativeState(ctx context.Context) (string, bool) {
+	stateFact, getError := nodeAgent.store.Get(ctx, types.KeyDesiredNodeAdministrativeState(nodeAgent.nodeID))
+	if errors.Is(getError, store.ErrKeyNotFound) {
+		return "", true
+	}
+	if getError != nil {
+		return "", false
+	}
+	return string(stateFact.Value), true
+}
+
+// administrativeStateChanged says a refused instance is worth asking for again: the node's state
+// differs from the refusal's. It only triggers the request; the server decides (M370).
+func (nodeAgent *Agent) administrativeStateChanged(ctx context.Context, waitEntry *secretDeliveryWaitEntry) bool {
+	if waitEntry.reason != SecretWaitNotAuthorized || !waitEntry.stateWasRead {
+		return false
+	}
+	currentState, wasRead := nodeAgent.readOwnAdministrativeState(ctx)
+	return wasRead && currentState != waitEntry.administrativeState
 }
 
 // materialMatchesRequirements reports whether existing material can be reused:
@@ -231,10 +256,14 @@ func (nodeAgent *Agent) recordSecretDeliveryWait(ctx context.Context, instanceIn
 	waitEntry.secretNames = deliveryFailure.SecretNames
 	waitEntry.attempts++
 	waitEntry.requirementsVersion = requirements.requirementsVersion
+	waitEntry.administrativeState, waitEntry.stateWasRead = nodeAgent.readOwnAdministrativeState(ctx)
 	waitEntry.retryAfter = time.Now().Add(secretDeliveryRetryDelay(deliveryFailure.Reason, waitEntry.attempts))
 
 	statusJSON, _ := json.Marshal(secretWaitStatus{Reason: string(waitEntry.reason), Secrets: waitEntry.secretNames, NextRetry: waitEntry.retryAfter.Format(time.RFC3339)})
 	statusReason := "waiting for secrets: " + string(waitEntry.reason)
+	if waitEntry.reason == SecretWaitNotAuthorized && deliveryFailure.Detail != "" {
+		statusReason += ": " + deliveryFailure.Detail
+	}
 	if len(waitEntry.secretNames) > 0 {
 		statusReason += " (" + strings.Join(waitEntry.secretNames, ", ") + ")"
 	}

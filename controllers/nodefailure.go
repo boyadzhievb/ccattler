@@ -10,16 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/boyadzhievb/ccattler/cloud"
 	"github.com/boyadzhievb/ccattler/logging"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
 )
-
-// defaultNodeFailureLeaseTimeout is the duration since the last heartbeat
-// before a node is considered unreachable by the failure controller. Set to
-// 30 seconds to tolerate real-world operations like container image pulls,
-// network configuration, and cgroup setup that can take tens of seconds.
-const defaultNodeFailureLeaseTimeout = 30 * time.Second
 
 // defaultMaxTotalChangesPerCycle is the total change budget for the
 // NodeFailureController. Node state changes are emitted first (capped at
@@ -61,7 +56,7 @@ type NodeFailureController struct {
 // default lease timeout and time.Now as the clock source.
 func NewNodeFailureController() *NodeFailureController {
 	return &NodeFailureController{
-		LeaseTimeout:                defaultNodeFailureLeaseTimeout,
+		LeaseTimeout:                types.DefaultNodeLeaseTimeout,
 		Now:                         time.Now,
 		MaxTotalChangesPerCycle:     defaultMaxTotalChangesPerCycle,
 		MaxNodeStateChangesPerCycle: defaultMaxNodeStateChangesPerCycle,
@@ -73,11 +68,12 @@ func NewNodeFailureController() *NodeFailureController {
 func (nodeFailureController *NodeFailureController) Name() string { return "node-failure" }
 
 // Watch returns the fact prefixes this controller needs: lease timestamps,
-// observed node states, observed and derived instance facts, and placements.
+// observed node states, cloud machine states, instance facts and placements.
 func (nodeFailureController *NodeFailureController) Watch() []string {
 	return []string{
 		types.ScanLeaseNodes,
 		types.ScanObservedNodes,
+		types.ScanObservedCloudInstances, // a terminated machine's node stays unreachable (M370 D10)
 		types.ScanObservedInstances,
 		types.ScanDerivedInstances,
 		types.ScanPlacements,
@@ -96,7 +92,7 @@ func (nodeFailureController *NodeFailureController) Reconcile(_ context.Context,
 	currentNodeStates := parseCurrentNodeStates(facts)
 
 	unreachableNodeSet, nodeStateChanges := nodeFailureController.identifyUnreachableNodes(
-		currentTime, lastHeartbeatMillisByNode, currentNodeStates,
+		currentTime, lastHeartbeatMillisByNode, currentNodeStates, parseTerminatedMachineNodes(facts),
 	)
 
 	// Cap node state changes to their budget.
@@ -150,13 +146,27 @@ func parseCurrentNodeStates(facts []store.Fact) map[string]string {
 	return collectStringValuesBySuffix(facts, types.ScanObservedNodes, "state")
 }
 
-// identifyUnreachableNodes examines each node's heartbeat timestamp against
-// the current time and the configured lease timeout. Returns the set of
-// unreachable node IDs and changes to mark newly-unreachable nodes.
+// parseTerminatedMachineNodes returns the nodes whose own cloud machine is recorded as terminated.
+func parseTerminatedMachineNodes(facts []store.Fact) map[string]bool {
+	machineStates := extractObservedCloudInstanceStates(facts)
+	nodeToProviderInstance, _ := extractNodeProviderAndStates(facts)
+	terminatedNodes := make(map[string]bool)
+	for nodeID, providerInstanceID := range nodeToProviderInstance {
+		if machineStates[providerInstanceID] == string(cloud.InstanceStateTerminated) {
+			terminatedNodes[nodeID] = true
+		}
+	}
+	return terminatedNodes
+}
+
+// identifyUnreachableNodes examines each node's heartbeat timestamp, whatever the administrator
+// decided about it (M370 D3). Returns the unreachable nodes and the state changes; a node whose
+// cloud machine is terminated does not recover (D10).
 func (nodeFailureController *NodeFailureController) identifyUnreachableNodes(
 	currentTime time.Time,
 	lastHeartbeatMillisByNode map[string]int64,
 	currentNodeStates map[string]string,
+	terminatedMachineNodes map[string]bool,
 ) (map[string]bool, []Change) {
 	unreachableNodeSet := make(map[string]bool)
 	var recoveredNodeIDs []string
@@ -166,7 +176,7 @@ func (nodeFailureController *NodeFailureController) identifyUnreachableNodes(
 		timeSinceLastHeartbeat := currentTime.Sub(heartbeatTime)
 		heartbeatIsFresh := timeSinceLastHeartbeat <= nodeFailureController.LeaseTimeout
 
-		if nodeState == string(types.NodeUnreachable) && heartbeatIsFresh {
+		if nodeState == string(types.NodeUnreachable) && heartbeatIsFresh && !terminatedMachineNodes[nodeID] {
 			recoveredNodeIDs = append(recoveredNodeIDs, nodeID)
 			continue
 		}

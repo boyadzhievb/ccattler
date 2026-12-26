@@ -64,13 +64,13 @@ func (instanceController *InstanceController) Name() string { return "instance" 
 // stateful flag), desired services (the image recorded for each new instance,
 // M241 D1) and observed instances (which represent what actually exists).
 func (instanceController *InstanceController) Watch() []string {
-	return []string{
+	return append([]string{
 		types.ScanEffectiveServices,
 		types.ScanDesiredServices,
 		types.ScanObservedInstances,
 		types.ScanDerivedInstances,
 		types.ScanDerivedServices,
-	}
+	}, perNodeViewPrefixes()...)
 }
 
 // Reconcile compares desired instance counts (from effective service facts)
@@ -97,7 +97,7 @@ func (instanceController *InstanceController) Reconcile(_ context.Context, facts
 
 	scaleDownChanges := instanceController.reconcileScaleDowns(
 		sortedServiceNames, desiredCounts, activeInstanceIDs, stateByInstanceID, statefulServices,
-		perNodeServices, fieldsByInstanceID,
+		perNodeServices, fieldsByInstanceID, readPerNodeView(facts, activeInstanceIDs),
 	)
 	changes = append(changes, scaleDownChanges...)
 
@@ -143,6 +143,7 @@ func (instanceController *InstanceController) reconcileScaleDowns(
 	statefulServices map[string]bool,
 	perNodeServices map[string]bool,
 	fieldsByInstanceID map[string]map[string]string,
+	perNodes perNodeView,
 ) []Change {
 	var changes []Change
 	for _, serviceName := range sortedServiceNames {
@@ -159,7 +160,7 @@ func (instanceController *InstanceController) reconcileScaleDowns(
 			switch {
 			case perNodeServices[serviceName]:
 				changes = append(changes, markPerNodeExcessInstancesAsStopped(
-					activeIDs, fieldsByInstanceID, excessCount,
+					activeIDs, fieldsByInstanceID, excessCount, perNodes.placements, perNodes.countedNodes(serviceName),
 				)...)
 			case statefulServices[serviceName]:
 				changes = append(changes, stopHighestOrdinalInstances(
@@ -564,18 +565,23 @@ func markExcessStatelessInstancesAsStopped(ids []string, states map[string]types
 }
 
 // markPerNodeExcessInstancesAsStopped produces Change entries for per-node
-// services being scaled down. Instances on failed nodes (node_failure marker)
-// are stopped first, then pending, then running — this ensures per-node
-// scale-down removes the right instances when nodes leave the cluster.
+// services being scaled down. Instances on nodes that are not counted are stopped
+// first, then failed (node_failure marker), pending and running ones, so that no
+// instance on another node stops when one node leaves (M370 D7).
 func markPerNodeExcessInstancesAsStopped(
 	activeIDs []string,
 	fieldsByInstanceID map[string]map[string]string,
 	count int,
+	placements map[string]string,
+	countedNodes map[string]bool,
 ) []Change {
-	var failedNodeIDs, pendingIDs, runningIDs []string
+	var uncountedIDs, failedNodeIDs, pendingIDs, runningIDs []string
 	for _, instanceID := range activeIDs {
 		fields := fieldsByInstanceID[instanceID]
+		nodeID, placed := placements[instanceID]
 		switch {
+		case placed && !countedNodes[nodeID]:
+			uncountedIDs = append(uncountedIDs, instanceID)
 		case fields["node_failure"] == "true":
 			failedNodeIDs = append(failedNodeIDs, instanceID)
 		case fields["state"] == string(types.InstancePending):
@@ -586,7 +592,7 @@ func markPerNodeExcessInstancesAsStopped(
 	}
 
 	var instancesToStop []string
-	for _, bucket := range [][]string{failedNodeIDs, pendingIDs, runningIDs} {
+	for _, bucket := range [][]string{uncountedIDs, failedNodeIDs, pendingIDs, runningIDs} {
 		for _, instanceID := range bucket {
 			if len(instancesToStop) >= count {
 				break

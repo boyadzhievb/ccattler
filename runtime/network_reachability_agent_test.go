@@ -81,7 +81,7 @@ func TestEnabledNodeRespectsNetworkSafeguards(t *testing.T) {
 	address := cluster.machine.Address("db-0")
 	placement := cluster.value(types.KeyPlacementInstance("db-0"))
 	mark := types.KeyDerivedNodeDrainEvict(networkNodeID, "db-0")
-	cluster.put(t, types.KeyObservedNodeState(networkNodeID), string(types.NodeDraining))
+	cluster.put(t, types.KeyDesiredNodeAdministrativeState(networkNodeID), string(types.NodeAdministrativeDraining))
 	cluster.until(t, "db-0 is evicted", func() bool {
 		return cluster.value(mark) != "" && !cluster.running("db-0") &&
 			cluster.value(types.KeyObservedInstanceState("db-0")) == string(types.InstancePending)
@@ -90,7 +90,9 @@ func TestEnabledNodeRespectsNetworkSafeguards(t *testing.T) {
 	cluster.machine.Silence(true)
 	adds := cluster.machine.Adds("db-0")
 
-	cluster.put(t, types.KeyObservedNodeState(networkNodeID), string(types.NodeAlive))
+	if deleteError := cluster.store.Delete(t.Context(), types.KeyDesiredNodeAdministrativeState(networkNodeID)); deleteError != nil {
+		t.Fatal(deleteError)
+	}
 
 	reason := func() string { return cluster.value(types.KeyObservedInstanceStatusReason("db-0")) }
 	cluster.until(t, "db-0 says why it waits", func() bool { return strings.Contains(reason(), "does not answer") })

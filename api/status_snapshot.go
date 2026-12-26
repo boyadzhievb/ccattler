@@ -31,6 +31,7 @@ var statusScanPrefixes = []statusScanPrefix{
 	{prefix: types.ScanDerivedInstances, required: true},
 	{prefix: types.ScanObservedTelemetryInstances, required: true},
 	{prefix: types.ScanObservedNodes, required: true},
+	{prefix: types.ScanDesiredNodes, required: true},
 	{prefix: types.ScanObservedVolumes, required: true},
 	{prefix: types.ScanDesiredServices, required: true},
 	{prefix: types.ScanEffectiveServices, required: true},

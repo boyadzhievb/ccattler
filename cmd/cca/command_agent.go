@@ -304,13 +304,11 @@ func executeAgentCommand(parsedConfig agentCommandConfig) {
 const agentLoopStopTimeout = 5 * time.Second
 
 // registerAgentNode registers this node with its real schedulable capacity
-// (agent.DetectNodeCapacity: all CPUs, MemTotal minus the system reserve).
-// The simulated 4000m / 8192Mi default let the scheduler overcommit small
-// machines; run and demo modes keep it through registerLocalNode.
+// (agent.DetectNodeCapacity) and writes no state: an agent's start decides nothing about it (M370 D2).
 func registerAgentNode(ctx context.Context, factStore store.StateStore, nodeID string) {
 	nodeCapacity := agent.DetectNodeCapacity()
 	if writeError := types.WriteNode(ctx, factStore, types.Node{
-		ID: nodeID, State: types.NodeAlive,
+		ID:          nodeID,
 		CapacityCPU: nodeCapacity.CPUMillicores, CapacityMemory: nodeCapacity.MemoryMiB,
 		AvailableCPU: nodeCapacity.CPUMillicores, AvailableMemory: nodeCapacity.MemoryMiB,
 	}); writeError != nil {

@@ -347,11 +347,12 @@ func (nodeAgent *Agent) drainTestHooks() {
 
 // Run starts the agent loop. It blocks until ctx is cancelled.
 //
-// On startup it registers the node as alive in the store, performs an initial
+// On startup it registers the node in the store, performs an initial
 // reconciliation, then enters a loop that reconciles on every tick of the
 // interval timer and on every placement-key change observed via the store watch.
 func (nodeAgent *Agent) Run(ctx context.Context) error {
-	// Register this node and write initial heartbeat.
+	// Register this node and write initial heartbeat. No fact about the
+	// administrator's decision is written here (M370 D2).
 	nodeAgent.nodeReporter.RegisterNode(ctx)
 	nodeAgent.nodeReporter.PublishAliveState(ctx)
 	nodeAgent.nodeReporter.WriteHeartbeat(ctx)

@@ -50,9 +50,9 @@ cca events [--follow] [--service]  # event stream
 cca watch [prefix]             # stream fact store changes
 cca restart <container-name>   # restart a single instance
 cca rollout restart <service>  # rolling restart all instances
-cca drain <node-id> [flags]    # gracefully evict instances from a node
-cca disable-node <node-id>     # exclude node from new placements
-cca enable-node <node-id>      # return a disabled or drained node to normal use
+cca drain <node-id> [flags]    # gracefully evict instances from a node; kept until enable-node
+cca disable-node <node-id>     # no new placements and no secret delivery; kept until enable-node
+cca enable-node <node-id>      # the only way back; an unreachable node gets instances once it reports
 cca node-inspect <node-id>     # query agent debug API (via API server)
 cca exec <id> -- <command> [args...]   # no shell; -- sh -c '…' for shell syntax
 cca images list/pull           # shows a team-scoped reader nothing (node facts are hidden, M296)

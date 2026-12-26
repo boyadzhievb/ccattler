@@ -49,51 +49,17 @@ func (nodeReporter *NodeReporter) WriteHeartbeat(ctx context.Context) {
 	}
 }
 
-// PublishAliveState atomically writes the NodeAlive state to the store at
-// startup. This is called once during agent startup — the heartbeat loop
-// only writes timestamps, and the NodeFailureController owns all subsequent
-// state transitions (including unreachable→alive recovery).
-//
-// Uses CAS transactions to avoid a race where a controller sets
-// unreachable between the agent's read and write:
-//   - Key absent: create-only (revision-0 guard)
-//   - Key exists with alive: CAS with revision guard
-//   - Key exists with draining/disabled/unreachable: skip
+// PublishAliveState creates the `alive` state of a node that has none. It runs
+// once at agent start; it never changes a recorded state, so an unreachable
+// node stays so until the node failure controller sees a fresh heartbeat (M370 D2).
 func (nodeReporter *NodeReporter) PublishAliveState(ctx context.Context) {
 	stateKey := types.KeyObservedNodeState(nodeReporter.nodeID)
-	aliveValue := []byte(string(types.NodeAlive))
-
-	currentState, getError := nodeReporter.factStore.Get(ctx, stateKey)
-	if getError != nil {
-		committed, txnError := nodeReporter.factStore.Transaction(ctx,
-			[]store.Compare{{Key: stateKey, Revision: 0}},
-			[]store.Op{{Type: store.OpPut, Key: stateKey, Value: aliveValue}},
-			nil,
-		)
-		if txnError != nil {
-			logging.Default().Error("failed to publish alive state", "node", nodeReporter.nodeID, "error", txnError.Error())
-		}
-		if !committed {
-			logging.Default().Info("alive state already set by another writer", "node", nodeReporter.nodeID)
-		}
-		return
-	}
-
-	existingState := types.NodeState(currentState.Value)
-	if existingState == types.NodeDraining || existingState == types.NodeDisabled || existingState == types.NodeUnreachable {
-		return
-	}
-
-	committed, txnError := nodeReporter.factStore.Transaction(ctx,
-		[]store.Compare{{Key: stateKey, Revision: currentState.Revision}},
-		[]store.Op{{Type: store.OpPut, Key: stateKey, Value: aliveValue}},
+	if _, txnError := nodeReporter.factStore.Transaction(ctx,
+		[]store.Compare{{Key: stateKey, Revision: 0}},
+		[]store.Op{{Type: store.OpPut, Key: stateKey, Value: []byte(types.NodeAlive)}},
 		nil,
-	)
-	if txnError != nil {
+	); txnError != nil {
 		logging.Default().Error("failed to publish alive state", "node", nodeReporter.nodeID, "error", txnError.Error())
-	}
-	if !committed {
-		logging.Default().Info("alive state changed since read, skipping", "node", nodeReporter.nodeID)
 	}
 }
 

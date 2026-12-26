@@ -262,7 +262,9 @@ func apiServerRole() Role {
 			{KeyPrefix: "intent/", Operations: readWrite},
 			{KeyPrefix: "policy/network/", Operations: readWrite},
 			{KeyPrefix: "derived/service/", Operations: readWrite},
-			{KeyPrefix: "derived/node/", Operations: readWrite},
+			// enable-node deletes the administrative state, drain an old completion mark (M370 D6).
+			{KeyPrefix: "desired/node/", Operations: []Permission{PermissionDelete}},
+			{KeyPrefix: "derived/node/", Operations: readWriteDelete},
 			{KeyPrefix: "observed/node/", Operations: readWrite},
 			{KeyPrefix: "observed/metric/", Operations: readWrite},
 			{KeyPrefix: "auth/", Operations: readWriteDelete},

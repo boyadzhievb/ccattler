@@ -109,7 +109,7 @@ release(ctx)                                        [controllers/leader.go:259]
 ```
 NewHARunner(factStore, nodeID, metrics, leadershipPrecondition, controllers...) [controllers/ha_runner.go:66]
 ├── leadershipPrecondition.Check == nil → panic (required: a wiring error, R5-I1; cmd/cca passes
-│   controllers.ResourceMigrationPrecondition, tests an explicit no-op)
+│   controllers.StartupConversionsPrecondition, tests an explicit no-op)
 ├── create HARunner{factStore, controllers, metrics, leadershipPrecondition, preconditionBackoff (1s doubling to 1min)}
 └── NewLeaderElection(factStore, LeaderElectionConfig{
         NodeID:     nodeID,
@@ -280,11 +280,11 @@ startControllersWithLeaderElection(ctx, factStore, eventLog, config) [cmd/cca/co
 │   ├── NewCloudLoadBalancerController(cloudProvider, factStore)
 │   └── NewCloudRouteController(cloudProvider, factStore)
 ├── NewHARunner(factStore, nodeID, metricsCollector,
-│       controllers.ResourceMigrationPrecondition(factStore), controllerList...)  [:457, R5-I1]
+│       controllers.StartupConversionsPrecondition(factStore), controllerList...)  [:457, R5-I1]
 ├── haRunner.SetEventLog(eventLog)                                        [:459]
-└── go controllers.RunControllersAfterResourceMigration(ctx, factStore, start) [:465, goroutine; returns at once]
-    └── runControllersAfterResourceMigration        [controllers/resource_migration.go:228]
-        → runAfterPreconditionSucceeds(ctx, ResourceMigrationPrecondition(store), …)
+└── go controllers.RunControllersAfterStartupConversions(ctx, factStore, start) [:465, goroutine; returns at once]
+    └── runControllersAfterStartupConversions        [controllers/resource_migration.go:228]
+        → runAfterPreconditionSucceeds(ctx, StartupConversionsPrecondition(store), …)
           [controllers/precondition_gate.go:64]
         ├── MigrateUnitlessResourceRecommendations, retried with back-off (1s doubling to 1min) until it
         │   succeeds or ctx ends (M243 D9, C2); the API server is not blocked
@@ -360,11 +360,11 @@ EventProjector.Run(ctx)                             [controllers/event_projector
 | `relinquishLeadership` | `renewLeaseWithCAS` (holder changed/CAS failed), `handleTransientRenewalFailure` (exceeded lease) |
 | `release` | `LeaderElection.Run` (on ctx.Done) |
 | `parseLeaseTimestamp` | `tryAcquireOrRenew` |
-| `HARunner.Run` | the start callback of `controllers.RunControllersAfterResourceMigration` (goroutine from `startControllersWithLeaderElection`), after the M243 migration succeeds |
+| `HARunner.Run` | the start callback of `controllers.RunControllersAfterStartupConversions` (goroutine from `startControllersWithLeaderElection`), after the startup conversions succeed |
 | `startControllers` | `LeaderElection.onAcquired` callback |
-| `runControllersAfterResourceMigration` | `RunControllersAfterResourceMigration` (server start) |
-| `runAfterPreconditionSucceeds` | `runControllersAfterResourceMigration` (server start), `startControllers` goroutine (each leadership acquisition, M243 D9) |
-| `ResourceMigrationPrecondition` | `startControllersWithLeaderElection` → `NewHARunner` (required argument, R5-I1), `runControllersAfterResourceMigration` |
+| `runControllersAfterStartupConversions` | `RunControllersAfterStartupConversions` (server start) |
+| `runAfterPreconditionSucceeds` | `runControllersAfterStartupConversions` (server start), `startControllers` goroutine (each leadership acquisition, M243 D9) |
+| `StartupConversionsPrecondition` | `startControllersWithLeaderElection` → `NewHARunner` (required argument, R5-I1), `runControllersAfterStartupConversions` |
 | `stopControllers` | `LeaderElection.onLost` callback (cancels a pending precondition retry too) |
 | `awaitPendingOperation` | `HARunner.Run` (before election start) |
 | `Runner.SetMetricsCollector` | `startControllers` (HARunner) |
@@ -498,7 +498,7 @@ release() CAS-deletes leader/controlplane + holder
 | `defaultMaxReconciliationAttempts` | 5 | controllers/runner.go:413 | Max CAS retries per cycle |
 | `MaxTransactionChanges` | 60 | controllers/runner.go:56 | Max changes per etcd transaction |
 | `etcdTransactionOperationLimit` | 128 | controllers/runner.go:43 | etcd hard limit |
-| `defaultNodeFailureLeaseTimeout` | 30s | controllers/nodefailure.go:22 | Heartbeat expiry for node failure |
+| `types.DefaultNodeLeaseTimeout` | 30s | types/node_state_conversion.go | Heartbeat expiry for node failure |
 | `defaultMaxTotalChangesPerCycle` | 58 | controllers/nodefailure.go:29 | NodeFailure change budget |
 | `defaultMaxNodeStateChangesPerCycle` | 12 | controllers/nodefailure.go:35 | Node state changes per cycle |
 | `defaultEtcdDialTimeout` | 5s | store/etcd.go:23 | etcd connection timeout |

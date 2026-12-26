@@ -42,7 +42,7 @@ var transactionWriters = map[string]transactionWriter{
 	"Agent.handOverVolume":                           {"not an instance key: the volume record, record-wide compare and the target's placement and declaration", 1},
 	"Agent.finishExclusiveRelease":                   {"not an instance key: the volume record, record-wide compare of a fresh read (finalize: available)", 1},
 	"Agent.restoreMissingVolumeFacts":                {"not an instance key: create-only home_node and locality, with node, state and placementGuard", 1},
-	"NodeReporter.PublishAliveState":                 {"not an instance key: observed/node/{id}/state", 2},
+	"NodeReporter.PublishAliveState":                 {"not an instance key: observed/node/{id}/state", 1},
 	"VXLANReconciler.allocateNextFreeSubnet":         {"not an instance key: network/subnet/ allocation", 1},
 }
 

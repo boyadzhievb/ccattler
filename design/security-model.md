@@ -408,6 +408,8 @@ node-agent:         READ desired/node-assignments          WRITE observed/node-X
 
 A compromised autoscaler cannot modify user configuration. A compromised node cannot set `desired_instances(database) = 0` — it can only write to `observed/`.
 
+The administrator's decision about a node (`desired/node/{id}/administrative_state`) is written by the API server only: the `node-agent` role reads `desired/` and cannot write it, so a node cannot readmit itself (M370, Flow 48). The `secret-delivery` role reads `desired/node/`.
+
 ## Authorized Store
 
 The fact store is the security boundary — every write is authenticated, authorized, and audited:

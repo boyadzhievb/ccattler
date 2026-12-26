@@ -42,25 +42,25 @@ func TestNodeLifecycleControllerDetectsTerminatedInstance(testing *testing.T) {
 		testing.Fatalf("Reconcile failed: %v", reconcileError)
 	}
 
-	foundDrainingChange := false
+	foundUnreachableChange := false
 	foundCloudStateChange := false
 	for _, change := range proposedChanges {
-		if change.Key == types.KeyObservedNodeState("worker-1") && string(change.Value) == string(types.NodeDraining) {
-			foundDrainingChange = true
+		if change.Key == types.KeyObservedNodeState("worker-1") && string(change.Value) == string(types.NodeUnreachable) {
+			foundUnreachableChange = true
 		}
 		if change.Key == types.KeyObservedCloudInstanceState(instanceID) && string(change.Value) == string(cloud.InstanceStateTerminated) {
 			foundCloudStateChange = true
 		}
 	}
-	if !foundDrainingChange {
-		testing.Error("expected change to mark worker-1 as draining")
+	if !foundUnreachableChange {
+		testing.Error("expected change to mark worker-1 unreachable")
 	}
 	if !foundCloudStateChange {
 		testing.Error("expected change to write cloud instance terminated state")
 	}
 }
 
-func TestNodeLifecycleControllerDrainingToUnreachable(testing *testing.T) {
+func TestNodeLifecycleControllerLeavesUnreachableNode(testing *testing.T) {
 	simulatorProvider := cloud.NewSimulatorCloudProvider()
 	ctx := context.Background()
 
@@ -71,7 +71,7 @@ func TestNodeLifecycleControllerDrainingToUnreachable(testing *testing.T) {
 	nodeLifecycleController := NewNodeLifecycleController(simulatorProvider)
 
 	facts := []store.Fact{
-		{Key: types.KeyObservedNodeState("worker-1"), Value: []byte(string(types.NodeDraining))},
+		{Key: types.KeyObservedNodeState("worker-1"), Value: []byte(string(types.NodeUnreachable))},
 		{Key: testKeyObservedNodeProviderInstanceID("worker-1"), Value: []byte(instanceID)},
 		{Key: types.KeyObservedCloudInstanceState(instanceID), Value: []byte(string(cloud.InstanceStateTerminated))},
 	}
@@ -79,14 +79,10 @@ func TestNodeLifecycleControllerDrainingToUnreachable(testing *testing.T) {
 	store.SortFacts(facts)
 	proposedChanges, _ := nodeLifecycleController.Reconcile(ctx, facts)
 
-	foundUnreachableChange := false
 	for _, change := range proposedChanges {
-		if change.Key == types.KeyObservedNodeState("worker-1") && string(change.Value) == string(types.NodeUnreachable) {
-			foundUnreachableChange = true
+		if change.Key == types.KeyObservedNodeState("worker-1") {
+			testing.Errorf("an unreachable node is written again: %s", change.Value)
 		}
-	}
-	if !foundUnreachableChange {
-		testing.Error("expected draining node to transition to unreachable")
 	}
 }
 

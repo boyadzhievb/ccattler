@@ -66,7 +66,7 @@ func (keyringCodec *KeyringEnvelopeCodec) checkRetirementStoreConditions(ctx con
 			unmetConditions = append(unmetConditions, "plaintext gate key fact still exists: "+routeFact.Key)
 		}
 	}
-	nodeFacts, nodeError := scanStorePrefixes(ctx, keyringCodec.factStore, types.ScanObservedNodes, types.ScanObservedKeyringReplicas)
+	nodeFacts, nodeError := scanStorePrefixes(ctx, keyringCodec.factStore, types.ScanObservedNodes, types.ScanDesiredNodes, types.ScanObservedKeyringReplicas)
 	if nodeError != nil {
 		return nil, nodeError
 	}

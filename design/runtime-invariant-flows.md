@@ -2714,11 +2714,12 @@ There is no way yet to say that a node is lost; until then such an instance wait
 
 **Problem**: The eviction marks of a drain were never removed. A stateful instance keeps its name and node, so it stayed `pending` there also after the node was enabled, and `drain/complete` made the next drain count as finished.
 
-**Invariant**: The drain facts of a node live only as long as the node is not `alive`. The drain controller writes and deletes the marks; no one else does.
+**Invariant**: The drain facts of a node live only as long as the node is not available (`alive` with no administrative state, Flow 48). The drain controller writes and deletes the marks; no one else does.
 
 ```
 cca drain {node}
-    api: PUT observed/node/{node}/state = draining, derived/node/{node}/drain/started, drain/initiator
+    api, one transaction: PUT desired/node/{node}/administrative_state = draining,
+         derived/node/{node}/drain/started, drain/initiator; DELETE drain/complete
     drain controller: per cycle at most one PUT drain/evict/{id} per service and node (budget below),
          then PUT drain/complete when no instance on the node is active
     agent: runs no instance that has a mark, stops its container
@@ -2726,7 +2727,7 @@ cca drain {node}
          PUT observed/instance/{id}/state = stopped (placement and incarnation compared), so that the
          instance controller goes on with it; never for a job's instance (D9)
 
-cca enable-node {node}                      api: PUT observed/node/{node}/state = alive, nothing else
+cca enable-node {node}                      api: DELETE desired/node/{node}/administrative_state, nothing else
     drain controller, next cycle: DELETE all facts below derived/node/{node}/drain/, except the mark of
          an instance placed there whose effective state is still running (D8), with the room the evictions left of MaxTransactionChanges; the rest in later cycles
     agent: a placed instance without a mark gets the normal start: observed state, controller_stopped,
@@ -2736,16 +2737,50 @@ cca enable-node {node}                      api: PUT observed/node/{node}/state 
 **Budget (`min_available`, `max_unavailable`)**: available is an instance whose effective state is `running` and that no mark on any node names; all draining nodes share one count per service.
 
 - An instance that does not run (`pending`, `starting`, `crash-loop-backoff`) is evicted first, needs no budget and takes nothing from it.
-- A running one is evicted only within the budget, also when a mark of an `alive` node names it.
-- A drain therefore waits, `draining`, until replacements run. The log names the blocked service.
+- A running one is evicted only within the budget, also when a mark of an available node names it.
+- A drain therefore waits until replacements run. The log names the blocked service.
 - The agent shows an instance `running` while it stops it. Its mark stays until it is `pending` or `stopped`, also after the node was enabled, so no other drain counts it (D8).
 - An instance evicted before its container existed is published `stopped` and replaced; a stateful one stays `pending` on its node (D7).
 - A stateful instance still shown `running` without a container, because the write after its removal failed or the agent crashed in between, is published `stopped` like after any eviction (D8).
 - Neither applies to a job's instance (`derived/instance/{id}/job_owner`, or unreadable): `stopped` would count as succeeded. It keeps its state and waits for its node (D9). A job evicted while its container runs still counts as succeeded; that is older.
-- Only exactly `alive` ends a drain. `draining`, `disabled`, `unreachable`, a missing or unknown state keep the facts.
-- Whatever records the node `alive` ends it: `cca enable-node`, the start of `cca agent` on that node, and a heartbeat after `unreachable`.
+- Only an available node ends a drain: `alive` with no administrative state. `disabled`, `unreachable`, a missing or unknown value keep the facts.
+- `cca enable-node` ends it for a reporting node; for a silent one it ends once the node reports again. No agent start or heartbeat ends it (Flow 48).
 - A mark the controller writes from an older view after the node was enabled is removed in its next cycle.
-- A mark of an `alive` node does not count as an eviction, so it cannot make another node's drain look complete.
+- A mark of an available node does not count as an eviction, so it cannot make another node's drain look complete.
 - A new `cca drain` at the same moment wins: the delete of each key compares its revision. Marks removed from an older view are written again by the next cycle.
 - Removing a mark starts nothing by itself. A stopped stateless instance that was replaced elsewhere stays stopped.
 - A node drained again before the cleanup ran keeps its marks; their instances stay evicted.
+
+## Flow 48: A node's two states (M370)
+
+**Problem**: What the machine reports and what the administrator decided were one fact. An agent start wrote `alive` over `drained`, and a `disabled` node was never seen as dead.
+
+**Invariant**: Liveness describes what the machine reports. Administrative state describes what the administrator permits. Neither overwrites the other.
+
+| Fact | Values | Written by |
+|---|---|---|
+| `observed/node/{id}/state` | `alive`, `unreachable` | agent start (creates `alive` only when missing), node-failure and cloud node controllers, conversion |
+| `desired/node/{id}/administrative_state` | `disabled`, `draining`; missing = available; any other value = not available | API commands only; the conversion when missing |
+
+```
+cca drain | disable-node | enable-node      api: read the state, one transaction comparing its revision;
+    3 tries on a conflict, then an error. Every failed write is an error. enable-node without a state: ok, nothing written
+    before each try a node still observed `disabled` or `draining` is converted (same function as below), so
+    nothing old is left that the startup conversion could write back over the command's result
+    audit: one entry per command, node-drain | node-disable | node-enable, target the node; allow, or deny http_N
+agent start          writes capacity and addresses, no state over a recorded one; never the administrative state
+node-failure         every node, whatever was decided: stale heartbeat -> unreachable + node_failure marks;
+                     fresh heartbeat -> alive, except when the node's own cloud machine is recorded terminated
+choosing a node      scheduler, rebalancing, preemption, autoscaler: alive and no administrative state
+                     (types.NodeAvailability); a placement also requires revision 0 of that fact at commit
+per-node service     count = nodes that may get instances + disabled alive ones that have an instance;
+                     stopped first: instances on nodes not counted
+secrets, gate keys   refused unless the administrative state is missing or draining; unreadable = error
+server becomes leader, before controllers: every observed state `disabled` or `draining` becomes, in one
+                     transaction per node, the administrative state (if missing) and alive (fresh heartbeat)
+                     or unreachable; compares both revisions; failure holds the controllers back and retries
+```
+
+- A disabled node keeps its containers, addresses, volume claims and cloud route; M358 and M360 alone release them.
+- A dead disabled node: stateless instances are replaced, stateful ones wait for it (Flow 46).
+- Upgrade servers first; do not use the node commands while servers of two versions run. A rollback loses the decisions.

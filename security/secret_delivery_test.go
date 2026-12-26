@@ -118,7 +118,7 @@ func TestSecretDeliveryRefusesWrongNodeUnplacedDisabledAndUnenrolled(testContext
 		}},
 		{name: "unplaced instance", nodeID: "node-1", instanceID: "inst-unplaced", setUp: func(*deliveryTestFixture) {}},
 		{name: "disabled node", nodeID: "node-1", instanceID: "inst-1", setUp: func(fixture *deliveryTestFixture) {
-			putTestFact(testContext, fixture.rawStore, types.KeyObservedNodeState("node-1"), string(types.NodeDisabled))
+			putTestFact(testContext, fixture.rawStore, types.KeyDesiredNodeAdministrativeState("node-1"), string(types.NodeAdministrativeDisabled))
 		}},
 		{name: "unenrolled node", nodeID: "node-1", instanceID: "inst-1", setUp: func(fixture *deliveryTestFixture) {
 			_ = fixture.rawStore.Delete(context.Background(), EnrolledNodePrefix+"node-1")

@@ -175,8 +175,9 @@ func checkInstanceIsServiceInstance(ctx context.Context, readStore store.StateSt
 	return nil
 }
 
-// checkDeliveryNode refuses a delivery to a node that is not enrolled or is
-// disabled (Flows 27 and 28). Store errors are returned unwrapped so the
+// checkDeliveryNode refuses a delivery to a node that is not enrolled, or that the
+// administrator disabled: only a draining node keeps getting secrets, an unknown value
+// gets none (M370 D8, Flows 27 and 28). Store errors are returned unwrapped so the
 // request fails with a server error instead of a refusal.
 func checkDeliveryNode(ctx context.Context, readStore store.StateStore, nodeID string) error {
 	if nodeID == "" {
@@ -186,11 +187,11 @@ func checkDeliveryNode(ctx context.Context, readStore store.StateStore, nodeID s
 	if enrolledError != nil || enrolledFact == nil {
 		return firstError(enrolledError, &SecretDeliveryRefusal{Reason: SecretDeliveryNotAuthorized, Detail: "node is not enrolled"})
 	}
-	nodeStateFact, stateError := getOptionalDeliveryFact(ctx, readStore, types.KeyObservedNodeState(nodeID))
+	stateFact, stateError := getOptionalDeliveryFact(ctx, readStore, types.KeyDesiredNodeAdministrativeState(nodeID))
 	if stateError != nil {
 		return stateError
 	}
-	if nodeStateFact != nil && types.NodeState(nodeStateFact.Value) == types.NodeDisabled {
+	if stateFact != nil && types.NodeAdministrativeState(stateFact.Value) != types.NodeAdministrativeDraining {
 		return &SecretDeliveryRefusal{Reason: SecretDeliveryNotAuthorized, Detail: "node is disabled"}
 	}
 	return nil
@@ -330,6 +331,7 @@ func secretDeliveryRole() Role {
 			{KeyPrefix: "observed/instance/", Operations: readOnly},
 			{KeyPrefix: "derived/instance/", Operations: readOnly},
 			{KeyPrefix: "observed/node/", Operations: readOnly},
+			{KeyPrefix: types.ScanDesiredNodes, Operations: readOnly},
 			{KeyPrefix: EnrolledNodePrefix, Operations: readOnly},
 		},
 	}

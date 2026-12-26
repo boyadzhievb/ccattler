@@ -126,7 +126,8 @@ IntentResolverController.Reconcile(ctx, facts)               :53
 │   └── reads effective/service/{svc}/instances
 ├── extractDesiredPlacementModes(facts)                      :360
 ├── extractEffectivePlacementModes(facts)                    :374
-├── countAliveNodesFromFacts(facts)                          :388
+├── readPerNodeView(facts, activeInstances)  [per_node.go; also instance controller: excess per-node
+│   instances on nodes countedNodes() leaves out are stopped first] (M370 D7)
 │
 ├── resolvePerNodePlacementChanges(...)                      :374
 │   └── FOR EACH per-node service:
@@ -164,7 +165,7 @@ IntentResolverController.Reconcile(ctx, facts)               :53
         └── DELETE effective/service/{svc}/resources/{kind} (desired applies again)
 ```
 
-**Watch:** `intent/user/service/`, `intent/autoscaler/service/`, `desired/service/`, `effective/service/`, `observed/node/`
+**Watch:** `intent/user/service/`, `intent/autoscaler/service/`, `desired/service/`, `effective/service/`, `observed/node/`, `desired/node/`, `placement/instance/`, `observed/instance/`, `derived/instance/` (per-node counts, M370)
 **Writes:** `effective/service/{svc}/instances`, `effective/service/{svc}/resources/{cpu,memory}`, `effective/service/{svc}/placement_mode`
 
 ---
@@ -173,7 +174,7 @@ IntentResolverController.Reconcile(ctx, facts)               :53
 
 See INSTANCE_LIFECYCLE_GRAPH.md §1 for full call tree.
 
-**Watch:** `effective/service/`, `desired/service/` (image to record, M241), `observed/instance/`, `derived/instance/`, `derived/service/`
+**Watch:** `effective/service/`, `desired/service/` (image to record, M241), `observed/instance/`, `derived/instance/`, `derived/service/`, `observed/node/`, `desired/node/`, `placement/instance/` (per-node excess, M370)
 **Writes:** `observed/instance/{id}/*` (DELETE `restarts` on re-creation, M241), `derived/instance/{id}/controller_stopped`, `derived/instance/{id}/image` (M241)
 
 ---
@@ -233,7 +234,7 @@ See INSTANCE_LIFECYCLE_GRAPH.md §5 for full call tree.
 
 See INSTANCE_LIFECYCLE_GRAPH.md §6 for full call tree.
 
-**Watch:** `lease/node/`, `observed/node/`, `observed/instance/`, `derived/instance/`, `placement/instance/`
+**Watch:** `lease/node/`, `observed/node/`, `observed/instance/`, `derived/instance/`, `placement/instance/`, `observed/cloud/instance/` (M370 D10)
 **Writes:** `observed/node/{id}/state`, `derived/instance/{id}/node_failure`
 
 ---
@@ -411,17 +412,17 @@ AutoscaleController.Reconcile(ctx, facts)                    :123
     (bare legacy recommendations are no longer rewritten here: startup migration, below)
 ```
 
-### Startup migration (controllers/resource_migration.go, M243 D9)
+### Startup conversions (controllers/resource_migration.go M243 D9, node_state_conversion.go M370 D9)
 
 ```
 cca server → startControllersWithLeaderElection (cmd/cca/command_server.go) builds the HA runner with
-NewHARunner(…, ResourceMigrationPrecondition(store) [resource_migration.go:211], …) (required, R5-I1), then
-└── go RunControllersAfterResourceMigration(ctx, store, start)  :222  (returns at once to the server: API comes up)
-    └── runControllersAfterResourceMigration(ctx, store, backoff, start) :228
+NewHARunner(…, StartupConversionsPrecondition(store) [resource_migration.go:211], …) (required, R5-I1), then
+└── go RunControllersAfterStartupConversions(ctx, store, start)  :222  (returns at once to the server: API comes up)
+    └── runControllersAfterStartupConversions(ctx, store, backoff, start) :228
         └── runAfterPreconditionSucceeds(ctx, precondition, backoff, start)  [precondition_gate.go:64; generic gate,
-            │   P-N7; ControllerPrecondition{Name "resource unit migration", Check} :21, the name in its log, R5-N7]
+            │   P-N7; ControllerPrecondition{Name "startup conversion", Check} :21, the name in its log, R5-N7]
             ├── LOOP attempt = 1, 2, …:
-            │   ├── precondition.Check = MigrateUnitlessResourceRecommendations(ctx, store) :41  (up to
+            │   ├── precondition.Check = MigrateUnitlessResourceRecommendations, then ConvertNodeStates(ctx, store)  (first: up to
             │   │   │   resourceMigrationMaxAttempts = 5; count = total over batches and attempts, N3)
             │   │   ├── planUnitlessResourceRewrites(ctx, store)     :68  (two explicit passes, P-N8)
             │   │   │   ├── scanMigrationLayer × 3 (desired/ for bounds only, never written; intent; effective) :104
@@ -460,8 +461,8 @@ names the migration (P-N7).
 Not run by `cca server` yet (M260); covered by unit tests.
 
 ```
-ClusterAutoscaleController.Reconcile(ctx, facts)             :64
-├── extractClusterAutoscaleConfig / extractCapacityRequests / extractClusterNodeStates
+ClusterAutoscaleController.Reconcile(ctx, facts)             :64   (nodes: parseAvailableNodes, alive and no decision)
+├── extractClusterAutoscaleConfig / extractCapacityRequests / parseAvailableNodes
 ├── emitScaleUpRequests(facts, requests, config, alive, inFlight) :194
 │   ├── extractWaitingUnplacedDemand(facts)                  :226  (also read by rollout, waiting reason)
 │   │   ├── parseUnplacedDemandFacts(facts)                  :251  derived/scheduler/unplaced/{id}/{reason,requirements}
@@ -478,7 +479,7 @@ ClusterAutoscaleController.Reconcile(ctx, facts)             :64
 └── cleanupReadyCapacityRequests                             :416
 ```
 
-**Watch:** `observed/instance/`, `derived/instance/`, `observed/node/`, `placement/instance/`, `desired/service/`, `derived/scheduler/unplaced/`, `derived/capacity/request/`
+**Watch:** `observed/instance/`, `derived/instance/`, `observed/node/`, `desired/node/`, `placement/instance/`, `desired/service/`, `derived/scheduler/unplaced/`, `derived/capacity/request/`
 **Writes:** `derived/capacity/request/{id}/*`
 
 ---
@@ -487,15 +488,15 @@ ClusterAutoscaleController.Reconcile(ctx, facts)             :64
 
 ```
 DrainController.Reconcile(ctx, facts)                        :51
-├── parseNodesInState(facts, alive)                          :204
-│   └── reads observed/node/{id}/state (exactly "alive")
-├── evictFromDrainingNodes(facts, aliveNodes)                :60
-│   ├── parseNodesInState(facts, draining); none → nothing to evict
-│   ├── readDrainView(facts, aliveNodes)                     :101
+├── parseDrainNodeSets(facts)  → available (alive, no decision) and draining (M370)
+│   └── types.ParseNodeAvailability: observed/node/{id}/state + desired/node/{id}/administrative_state
+├── evictFromDrainingNodes(facts, available, draining)
+│   ├── no draining node → nothing to evict
+│   ├── readDrainView(facts, available)
 │   │   ├── parsePlacements, parseInstanceStates, parseInstanceServices
 │   │   ├── parseDisruptionBudgets                           :257  desired/service/{svc}/disruption/*
 │   │   ├── parseDesiredInstanceCounts                       :288
-│   │   ├── parseDrainEvictionMarkers(facts, aliveNodes)     :323  → evicted (D5)
+│   │   ├── parseDrainEvictionMarkers(facts, available)  → evicted (D5)
 │   │   ├── parseDrainEvictionMarkers(facts, nil)            → marked (all marks, D6)
 │   │   └── availableByService: isAvailable = running ∧ ¬marked   :127
 │   ├── parseDrainCompleteMarkers(facts)                     :236
@@ -514,7 +515,7 @@ DrainController.Reconcile(ctx, facts)                        :51
     └── DELETE derived/node/{nodeID}/drain/* of alive nodes, in key order; an evict mark of an instance placed and running there stays (D8)
 ```
 
-**Watch:** `observed/node/`, `placement/instance/`, `observed/instance/`, `derived/instance/`, `desired/service/`, `derived/node/`
+**Watch:** `observed/node/`, `desired/node/`, `placement/instance/`, `observed/instance/`, `derived/instance/`, `desired/service/`, `derived/node/`
 **Writes:** `derived/node/{nodeID}/drain/evict/{id}`, `derived/node/{nodeID}/drain/complete`
 **Deletes:** everything below `derived/node/{nodeID}/drain/` of an alive node except marks of instances running on that node (also `started`, `initiator`, written by the API at `cca drain`)
 
@@ -841,12 +842,12 @@ The node agent is NOT a controller — it runs its own loop (1s ticker + watch e
 | `lookupVerticalResourceSpec` | buildVerticalScalingChanges, planLayerRewrites |
 | `extractVerticalBoundsByResource` | AutoscaleController.Reconcile, planUnitlessResourceRewrites |
 | `extractAutoscalerRecommendations` | IntentResolverController.Reconcile, AutoscaleController.Reconcile |
-| `MigrateUnitlessResourceRecommendations` | ResourceMigrationPrecondition (retried until it succeeds) |
-| `ResourceMigrationPrecondition` | runControllersAfterResourceMigration, startControllersWithLeaderElection → NewHARunner (required argument, R5-I1) |
+| `MigrateUnitlessResourceRecommendations` | StartupConversionsPrecondition (retried until it succeeds) |
+| `StartupConversionsPrecondition` | runControllersAfterStartupConversions, startControllersWithLeaderElection → NewHARunner (required argument, R5-I1) |
 | `parseChosenResourceQuantities` | collectResourceQuantities, extractCurrentResources (effective-first map built once per cycle, R5-N5) |
-| `RunControllersAfterResourceMigration` | startControllersWithLeaderElection (cmd/cca/command_server.go), in a goroutine; starts the HA runner |
-| `runControllersAfterResourceMigration` | RunControllersAfterResourceMigration (server start) |
-| `runAfterPreconditionSucceeds` | runControllersAfterResourceMigration (server start), HARunner.startControllers goroutine (each leadership acquisition, D9, P-N7) |
+| `RunControllersAfterStartupConversions` | startControllersWithLeaderElection (cmd/cca/command_server.go), in a goroutine; starts the HA runner |
+| `runControllersAfterStartupConversions` | RunControllersAfterStartupConversions (server start) |
+| `runAfterPreconditionSucceeds` | runControllersAfterStartupConversions (server start), HARunner.startControllers goroutine (each leadership acquisition, D9, P-N7) |
 | `planLayerRewrites` / `collectRecommendedResources` / `scanMigrationLayer` | planUnitlessResourceRewrites (P-N8) |
 | `verticalResourceBounds.inWholeMebibytes` | verticalResourceSpecs (memory boundsInVerticalUnit: buildVerticalScalingChanges, formatLegacyQuantity; D7) |
 | `warnCorruptNodeMemoryOnce` | extractNodeMemoryMiB (eviction, review N2) |

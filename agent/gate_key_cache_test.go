@@ -299,3 +299,21 @@ func (failingStore *failingPutStore) Put(ctx context.Context, key string, value 
 	}
 	return failingStore.StateStore.Put(ctx, key, value)
 }
+
+// TestGateKeySyncerRefetchesAfterARefusal: a refusal, as for a disabled node, is retried with the
+// backoff (30s at most), so the keys return soon after `cca enable-node` (M370).
+func TestGateKeySyncerRefetchesAfterARefusal(testContext *testing.T) {
+	factStore := store.NewMemoryStore()
+	defer factStore.Close()
+	webPair := issueTestGateKeyPair(testContext, "web", "web.example.com")
+	fetcher := &scriptedGateKeyFetcher{results: []scriptedGateKeys{
+		{fetchError: &GateKeyFetchError{Reason: GateKeysRefused, Detail: "node is disabled"}},
+		{delivery: &GateKeyDelivery{Gates: []DeliveredGateKeyPair{webPair}}},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go NewGateKeySyncer("node-1", factStore, fetcher, NewGateKeyCache(testContext.TempDir())).Run(ctx)
+
+	waitForGateKeysState(testContext, factStore, "node-1", GateKeysWaiting, GateKeysRefused)
+	waitForGateKeysState(testContext, factStore, "node-1", GateKeysReady, "")
+}

@@ -78,15 +78,17 @@ type InstanceStatus struct {
 
 // NodeStatus represents one node in the cluster status.
 type NodeStatus struct {
-	ID                string `json:"id"`
-	State             string `json:"state"`
-	PlacedInstances   int    `json:"instances"`
-	AvailableCPU      int64  `json:"available_cpu"`
-	CapacityCPU       int64  `json:"capacity_cpu"`
-	AvailableMemory   int64  `json:"available_memory"`
-	CapacityMemory    int64  `json:"capacity_memory"`
-	UtilizationCPU    string `json:"utilization_cpu,omitempty"`
-	UtilizationMemory string `json:"utilization_memory,omitempty"`
+	ID    string `json:"id"`
+	State string `json:"state"` // State is what the node reports: alive or unreachable.
+	// AdministrativeState is disabled or draining, empty for an available node (M370).
+	AdministrativeState string `json:"administrative_state,omitempty"`
+	PlacedInstances     int    `json:"instances"`
+	AvailableCPU        int64  `json:"available_cpu"`
+	CapacityCPU         int64  `json:"capacity_cpu"`
+	AvailableMemory     int64  `json:"available_memory"`
+	CapacityMemory      int64  `json:"capacity_memory"`
+	UtilizationCPU      string `json:"utilization_cpu,omitempty"`
+	UtilizationMemory   string `json:"utilization_memory,omitempty"`
 }
 
 // NetworkStatus represents a service's networking configuration.
@@ -584,7 +586,8 @@ func collectNodeStatus(snapshot *statusFactSnapshot, allInstances []types.Instan
 	for _, node := range allNodes {
 		nodeStatusList = append(nodeStatusList, NodeStatus{
 			ID: node.ID, State: string(node.State), PlacedInstances: placedCountByNode[node.ID],
-			AvailableCPU: node.AvailableCPU, CapacityCPU: node.CapacityCPU,
+			AdministrativeState: snapshot.valueOrEmpty(types.KeyDesiredNodeAdministrativeState(node.ID)),
+			AvailableCPU:        node.AvailableCPU, CapacityCPU: node.CapacityCPU,
 			AvailableMemory: node.AvailableMemory, CapacityMemory: node.CapacityMemory,
 			UtilizationCPU:    snapshot.valueOrEmpty(types.KeyObservedNodeUtilizationCPU(node.ID)),
 			UtilizationMemory: snapshot.valueOrEmpty(types.KeyObservedNodeUtilizationMemory(node.ID)),

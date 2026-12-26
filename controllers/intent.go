@@ -33,19 +33,18 @@ func NewIntentResolverController() *IntentResolverController {
 // runner bookkeeping.
 func (intentResolverController *IntentResolverController) Name() string { return "intent-resolver" }
 
-// Watch returns the fact prefixes that drive intent resolution: user intents,
-// autoscaler intents, and desired service definitions (which carry scale
-// policy bounds and the declaration markers). All are read at one revision
-// (M265), and apply stores a service's marker in the same transaction as its
-// counts (Flow 44), so a new service is never taken for an orphan (M217).
+// Watch returns the prefixes intent resolution reads at one revision (M265): intents, services and,
+// for per-node counts, node facts, placements and instances (M370). apply stores a service's marker
+// with its counts (Flow 44), so a new service is never taken for an orphan (M217).
 func (intentResolverController *IntentResolverController) Watch() []string {
-	return []string{
+	watched := append([]string{
 		types.ScanIntentUserServices,
 		types.ScanIntentAutoscalerServices,
 		types.ScanEffectiveServices,
-		types.ScanObservedNodes,
-		types.ScanDesiredServices,
-	}
+		types.ScanObservedInstances,
+		types.ScanDerivedInstances,
+	}, perNodeViewPrefixes()...)
+	return append(watched, types.ScanDesiredServices) // last: declarations are scanned after every count
 }
 
 // Reconcile reads all intent layers and scale policy bounds, then computes
@@ -62,13 +61,14 @@ func (intentResolverController *IntentResolverController) Reconcile(_ context.Co
 	currentEffectiveResources := extractEffectiveResources(facts)
 	placementModes := extractDesiredPlacementModes(facts)
 	currentEffectiveModes := extractEffectivePlacementModes(facts)
-	aliveNodeCount := countAliveNodesFromFacts(facts)
+	states, services := buildInstanceMapsFromFields(parseInstanceFieldsFromFacts(facts))
+	perNodes := readPerNodeView(facts, buildActiveInstanceIDsByService(services, states))
 
 	var changes []Change
 
 	changes = append(changes, resolvePerNodePlacementChanges(
 		placementModes, currentEffective, currentEffectiveModes,
-		policyBounds, aliveNodeCount,
+		policyBounds, perNodes,
 	)...)
 
 	declaredServiceKeys := collectDeclaredServiceKeys(facts)
@@ -354,21 +354,8 @@ func extractEffectivePlacementModes(facts []store.Fact) map[string]string {
 	return modes
 }
 
-// countAliveNodesFromFacts counts the number of nodes with state "alive" from
-// observed node facts.
-func countAliveNodesFromFacts(facts []store.Fact) int {
-	aliveCount := 0
-	for _, fact := range store.FactsWithPrefix(facts, types.ScanObservedNodes) {
-		_, suffix, hasSuffix := splitEntityFactKeyAtFirstSlash(fact.Key, types.ScanObservedNodes)
-		if hasSuffix && suffix == "state" && string(fact.Value) == string(types.NodeAlive) {
-			aliveCount++
-		}
-	}
-	return aliveCount
-}
-
 // resolvePerNodePlacementChanges computes effective instance counts for
-// per-node services. The effective count equals the number of alive nodes,
+// per-node services. The effective count equals the number of counted nodes,
 // clamped to policy_max if set. Also propagates the placement mode to
 // effective state.
 func resolvePerNodePlacementChanges(
@@ -376,7 +363,7 @@ func resolvePerNodePlacementChanges(
 	currentEffective map[string]int,
 	currentEffectiveModes map[string]string,
 	policyBounds map[string]scalePolicyBounds,
-	aliveNodeCount int,
+	perNodes perNodeView,
 ) []Change {
 	var changes []Change
 
@@ -385,7 +372,7 @@ func resolvePerNodePlacementChanges(
 			continue
 		}
 
-		effectiveCount := aliveNodeCount
+		effectiveCount := len(perNodes.countedNodes(serviceName))
 		if bounds, hasBounds := policyBounds[serviceName]; hasBounds && bounds.max > 0 && effectiveCount > bounds.max {
 			effectiveCount = bounds.max
 		}

@@ -287,7 +287,7 @@ func TestHARunnerMigratesOnLeadershipAcquisition(t *testing.T) {
 	putFacts(t, memoryStore, map[string]string{intentKey: "750"}) // written by the old leader
 
 	firstValue := make(chan string, 1)
-	haRunner := NewHARunner(memoryStore, "cp-new", NewMetricsCollector(), ResourceMigrationPrecondition(memoryStore), // as cmd/cca wires it
+	haRunner := NewHARunner(memoryStore, "cp-new", NewMetricsCollector(), StartupConversionsPrecondition(memoryStore), // as cmd/cca wires it
 		firstReconcileValueRecorder(intentKey, firstValue))
 	haRunner.startControllers() // the OnAcquired callback
 	defer haRunner.stopControllers()
@@ -311,7 +311,7 @@ func TestHARunnerLeadershipLossCancelsMigrationRetry(t *testing.T) {
 	putLegacyServices(t, limitedStore, 1)
 
 	firstValue := make(chan string, 1)
-	haRunner := NewHARunner(limitedStore, "cp-new", NewMetricsCollector(), ResourceMigrationPrecondition(limitedStore), // as cmd/cca wires it
+	haRunner := NewHARunner(limitedStore, "cp-new", NewMetricsCollector(), StartupConversionsPrecondition(limitedStore), // as cmd/cca wires it
 		firstReconcileValueRecorder(types.KeyIntentAutoscalerServiceResourcesCPU("svc00"), firstValue))
 	haRunner.preconditionBackoff = preconditionRetryBackoff{initialDelay: time.Millisecond, maximumDelay: 2 * time.Millisecond}
 

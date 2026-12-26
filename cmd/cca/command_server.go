@@ -433,7 +433,7 @@ func initializeAuthorizationLayer(factStore store.StateStore) (*security.RBACAut
 // startControllersWithLeaderElection builds the leader-elected controllers
 // (serverControllers: core, HA-only and the optional route TLS and cloud ones)
 // and starts them in an HA runner. The runner goroutine waits for the startup
-// resource migration (M243 D9) and then runs until the context is cancelled.
+// conversions (M243 D9, M370 D9) and then runs until the context is cancelled.
 func startControllersWithLeaderElection(ctx context.Context, factStore store.StateStore, eventLog *types.EventLog, parsedConfig serverCommandConfig, clusterCertificateAuthority *security.CertificateAuthority, keyringCodec *security.KeyringEnvelopeCodec) {
 	var cloudProviderInstance cloud.CloudProvider
 	if parsedConfig.cloudProviderName != "" {
@@ -452,17 +452,17 @@ func startControllersWithLeaderElection(ctx context.Context, factStore store.Sta
 	})
 	metricsCollector := controllers.NewMetricsCollector()
 
-	// Each time this server becomes leader it migrates again before its
-	// controllers start: an older leader may have written bare values (D9).
+	// Each time this server becomes leader it converts again before its
+	// controllers start: an older leader may have written the old values.
 	haControllerRunner := controllers.NewHARunner(factStore, parsedConfig.nodeID, metricsCollector,
-		controllers.ResourceMigrationPrecondition(factStore), controllerList...)
+		controllers.StartupConversionsPrecondition(factStore), controllerList...)
 	haControllerRunner.SetEventLog(eventLog)
 
-	// The runner starts only after the startup migration gave legacy bare
-	// recommendations units, so no reader takes old millicores for cores (M243
-	// D9). It retries with back-off in the background; the API server and the
-	// rest of the server come up meanwhile, only the controllers wait.
-	go controllers.RunControllersAfterResourceMigration(ctx, factStore, func() {
+	// The runner starts only after the startup conversions: legacy bare
+	// recommendations get units (M243 D9) and old node states become the
+	// administrator's decision (M370 D9). It retries with back-off; the API
+	// server and the rest come up meanwhile, only the controllers wait.
+	go controllers.RunControllersAfterStartupConversions(ctx, factStore, func() {
 		fmt.Printf("Controllers started with leader election (node: %s)\n", parsedConfig.nodeID)
 		if runError := haControllerRunner.Run(ctx); runError != nil && ctx.Err() == nil {
 			fmt.Fprintf(os.Stderr, "controller runner error: %v\n", runError)
@@ -1159,13 +1159,15 @@ type networkStatusEntry struct {
 
 // nodeStatusEntry represents one node in the cluster status output.
 type nodeStatusEntry struct {
-	ID              string `json:"id"`               // unique node identifier
-	State           string `json:"state"`            // node state: alive, unreachable, draining
-	PlacedInstances int    `json:"instances"`        // number of active instances on this node
-	AvailableCPU    int64  `json:"available_cpu"`    // remaining CPU capacity in millicores
-	CapacityCPU     int64  `json:"capacity_cpu"`     // total CPU capacity in millicores
-	AvailableMemory int64  `json:"available_memory"` // remaining memory capacity in MiB
-	CapacityMemory  int64  `json:"capacity_memory"`  // total memory capacity in MiB
+	ID    string `json:"id"`    // unique node identifier
+	State string `json:"state"` // node state: alive or unreachable
+	// AdministrativeState is disabled or draining, empty for an available node.
+	AdministrativeState string `json:"administrative_state,omitempty"`
+	PlacedInstances     int    `json:"instances"`        // number of active instances on this node
+	AvailableCPU        int64  `json:"available_cpu"`    // remaining CPU capacity in millicores
+	CapacityCPU         int64  `json:"capacity_cpu"`     // total CPU capacity in millicores
+	AvailableMemory     int64  `json:"available_memory"` // remaining memory capacity in MiB
+	CapacityMemory      int64  `json:"capacity_memory"`  // total memory capacity in MiB
 }
 
 // volumeStatusEntry represents one persistent volume in the cluster status output.
@@ -1462,11 +1464,22 @@ func collectNodeStatusEntries(ctx context.Context, factStore store.StateStore, a
 		}
 		nodeEntries = append(nodeEntries, nodeStatusEntry{
 			ID: node.ID, State: string(node.State), PlacedInstances: placedInstanceCount,
-			AvailableCPU: node.AvailableCPU, CapacityCPU: node.CapacityCPU,
+			AdministrativeState: readAdministrativeState(ctx, factStore, node.ID),
+			AvailableCPU:        node.AvailableCPU, CapacityCPU: node.CapacityCPU,
 			AvailableMemory: node.AvailableMemory, CapacityMemory: node.CapacityMemory,
 		})
 	}
 	return nodeEntries
+}
+
+// readAdministrativeState returns the node's administrative state for the local status text,
+// empty without one.
+func readAdministrativeState(ctx context.Context, factStore store.StateStore, nodeID string) string {
+	stateFact, getError := factStore.Get(ctx, types.KeyDesiredNodeAdministrativeState(nodeID))
+	if getError != nil {
+		return ""
+	}
+	return string(stateFact.Value)
 }
 
 // buildStatusTextOutput renders the status of an in-process store (local
@@ -1512,7 +1525,7 @@ func renderStatusText(statusData clusterStatusResponse, instanceStates []string)
 	fmt.Fprintf(&textBuilder, "NODES (%d)\n", len(statusData.Nodes))
 	for _, node := range statusData.Nodes {
 		fmt.Fprintf(&textBuilder, "  %-12s  state=%-12s  instances=%d  cpu=%d/%d  memory=%d/%d\n",
-			node.ID, node.State, node.PlacedInstances, node.AvailableCPU, node.CapacityCPU,
+			node.ID, types.DescribeNodeState(node.State, node.AdministrativeState), node.PlacedInstances, node.AvailableCPU, node.CapacityCPU,
 			node.AvailableMemory, node.CapacityMemory)
 	}
 

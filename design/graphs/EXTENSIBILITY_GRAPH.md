@@ -271,7 +271,7 @@ NodeLifecycleController.Reconcile(ctx, facts)
 ├── cloudProvider.ListInstances(ctx)
 ├── build nodeID→providerID map from facts
 ├── FOR EACH cloud instance:
-│   └── IF terminated AND node still alive:
+│   └── IF terminated AND node is alive: (the administrative state is not written, M370 D10)
 │       └── PUT observed/node/{id}/state = "unreachable"
 └── changes[]
 ```
@@ -666,7 +666,7 @@ coreControllers():
 ### Leader-election controllers (cmd/cca/server_controllers.go:41, serverControllers)
 ```
 startControllersWithLeaderElection() → serverControllers(leaderElectedRunner, deps):
-  (HARunner.Run is started by controllers.RunControllersAfterResourceMigration once the M243 startup
+  (HARunner.Run is started by controllers.RunControllersAfterStartupConversions once the startup
    migration succeeded; see CONTROLLER_DATA_FLOW_GRAPH "Startup migration")
   17. node-failure           controllers/nodefailure.go
   18. drain                  controllers/drain.go
@@ -757,7 +757,7 @@ IF --cloud-provider set:
 | `NewCustomController` | Plugin authors via SDK |
 | `NewFactMap` | `CustomController.Reconcile` |
 | `Runner.Run` | `HARunner.startControllers`, `cca run` (single-node) |
-| `HARunner.Run` | `cmd/cca/command_server.go` (server startup, via `controllers.RunControllersAfterResourceMigration`) |
+| `HARunner.Run` | `cmd/cca/command_server.go` (server startup, via `controllers.RunControllersAfterStartupConversions`) |
 
 ---
 

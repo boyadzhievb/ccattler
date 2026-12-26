@@ -79,9 +79,20 @@ An instance now keeps its MAC address with its IP address. A container started b
 
 A restarted container's process starts only after its network answered the node. When it does not, the instance stays `pending` with the reason; see [Troubleshooting](troubleshooting.md). Rolling back needs no step: the earlier version ignores the new field.
 
+## A drained or disabled node stays so until you enable it
+
+Before, restarting a node's agent, for example by rebooting the machine, silently ended a drain or a disable, and a disabled node that died was never noticed. Now only `cca enable-node` ends them, and a dead node is `unreachable` whatever you decided about it.
+
+- **Upgrade the servers first**, then the agents. Each server moves existing `disabled` and `draining` nodes to the new form before its controllers start.
+- Do not run `cca drain`, `disable-node` or `enable-node` while servers of two versions are running.
+- **Rolling back loses the decisions**: the earlier version does not read them. Drain or disable those nodes again after a rollback.
+- `cca get nodes -o json` keeps `state` (now only `alive` or `unreachable`) and adds `administrative_state`. Scripts that looked for `disabled` or `draining` in `state` have to read the new field.
+
+A node of a terminated cloud machine may show `unreachable, draining` until it is enabled or removed.
+
 ## Enabling a node ends its drain
 
-Before, `cca enable-node` left the eviction marks of an earlier drain, so a stateful instance on a drained node stayed `pending` for ever. The marks are now removed once the node is alive, also marks left by an earlier version: **after the upgrade, instances that were stuck since an old drain start** on alive nodes, and those of other nodes when their node is enabled. Restarting an agent records its node as alive, so this includes drained and disabled nodes whose agents the upgrade restarts. See [Draining and enabling a node](troubleshooting.md#draining-and-enabling-a-node).
+Before, `cca enable-node` left the eviction marks of an earlier drain, so a stateful instance on a drained node stayed `pending` for ever. The marks are now removed once the node is alive and neither drained nor disabled, also marks left by an earlier version: **after the upgrade, instances that were stuck since an old drain start** on alive nodes, and those of other nodes when their node is enabled. See [Draining and enabling a node](troubleshooting.md#draining-and-enabling-a-node).
 
 ## Drains may wait longer
 

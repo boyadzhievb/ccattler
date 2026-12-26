@@ -585,7 +585,7 @@ NodeFailureController.Reconcile(ctx, facts)                  :92
 ### Constants
 | Name | Value | File:Line |
 |---|---|---|
-| `defaultNodeFailureLeaseTimeout` | 30s | nodefailure.go:22 |
+| `types.DefaultNodeLeaseTimeout` | 30s | types/node_state_conversion.go |
 | `defaultMaxTotalChangesPerCycle` | 58 | nodefailure.go:29 |
 | `defaultMaxNodeStateChangesPerCycle` | 12 | nodefailure.go:35 |
 

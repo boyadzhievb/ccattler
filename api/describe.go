@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -45,24 +46,26 @@ type ServiceDescribe struct {
 // facts: capacity, utilization, labels, restrictions, placed instances, lease
 // state, address, and recent events.
 type NodeDescribe struct {
-	ID                string                    `json:"id"`
-	State             string                    `json:"state"`
-	Address           string                    `json:"address,omitempty"`
-	Architecture      string                    `json:"architecture,omitempty"`
-	Zone              string                    `json:"zone,omitempty"`
-	CapacityCPU       int64                     `json:"capacity_cpu"`
-	CapacityMemory    int64                     `json:"capacity_memory"`
-	AvailableCPU      int64                     `json:"available_cpu"`
-	AvailableMemory   int64                     `json:"available_memory"`
-	UtilizationCPU    string                    `json:"utilization_cpu,omitempty"`
-	UtilizationMemory string                    `json:"utilization_memory,omitempty"`
-	WorkloadCount     string                    `json:"workload_count,omitempty"`
-	Subnet            string                    `json:"subnet,omitempty"`
-	Labels            map[string]string         `json:"labels,omitempty"`
-	Restrictions      []string                  `json:"restrictions,omitempty"`
-	Instances         []DescribeInstanceSummary `json:"instances"`
-	Events            []DescribeEvent           `json:"events,omitempty"`
-	NetworkLeftovers  *types.NetworkLeftovers   `json:"network_leftovers,omitempty"` // NetworkLeftovers is what the node could not release or keeps (M360).
+	ID    string `json:"id"`
+	State string `json:"state"`
+	// AdministrativeState is disabled or draining, empty for an available node (M370).
+	AdministrativeState string                    `json:"administrative_state,omitempty"`
+	Address             string                    `json:"address,omitempty"`
+	Architecture        string                    `json:"architecture,omitempty"`
+	Zone                string                    `json:"zone,omitempty"`
+	CapacityCPU         int64                     `json:"capacity_cpu"`
+	CapacityMemory      int64                     `json:"capacity_memory"`
+	AvailableCPU        int64                     `json:"available_cpu"`
+	AvailableMemory     int64                     `json:"available_memory"`
+	UtilizationCPU      string                    `json:"utilization_cpu,omitempty"`
+	UtilizationMemory   string                    `json:"utilization_memory,omitempty"`
+	WorkloadCount       string                    `json:"workload_count,omitempty"`
+	Subnet              string                    `json:"subnet,omitempty"`
+	Labels              map[string]string         `json:"labels,omitempty"`
+	Restrictions        []string                  `json:"restrictions,omitempty"`
+	Instances           []DescribeInstanceSummary `json:"instances"`
+	Events              []DescribeEvent           `json:"events,omitempty"`
+	NetworkLeftovers    *types.NetworkLeftovers   `json:"network_leftovers,omitempty"` // NetworkLeftovers is what the node could not release or keeps (M360).
 }
 
 // InstanceDescribe is the detailed view of a single instance, aggregating all
@@ -266,6 +269,12 @@ func buildNodeDescribe(ctx context.Context, factStore store.StateStore, eventLog
 		AvailableMemory: node.AvailableMemory,
 	}
 
+	switch stateFact, getError := factStore.Get(ctx, types.KeyDesiredNodeAdministrativeState(nodeID)); {
+	case getError == nil:
+		describe.AdministrativeState = string(stateFact.Value)
+	case !errors.Is(getError, store.ErrKeyNotFound):
+		return nil, fmt.Errorf("read the administrative state of node %q: %w", nodeID, getError)
+	}
 	populateNodeObservedTelemetry(ctx, factStore, describe)
 	describe.Labels = collectNodeLabelsFromStore(ctx, factStore, nodeID)
 	describe.Restrictions = collectNodeRestrictionsFromStore(ctx, factStore, nodeID)

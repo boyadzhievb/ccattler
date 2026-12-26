@@ -211,7 +211,7 @@ VM state: `test/e2e/vm-deploy/.vmherd/`. Health check of this cluster, by hand o
 
 | Group | What it does | Time (run 43876417058) |
 |---|---|---|
-| `node-failure` | stops the agent on worker-1, VIP must keep serving | 44 s |
+| `node-failure` | stops the agent on worker-1, VIP must keep serving; then `deploy-run:disabled-node-after-agent-restart` (M370) | 44 s plus about 2 min |
 | `multiport` | whoami-multiport per-port VIP rules and cross-node traffic | 3 s |
 | `warmzero` | scale to zero and cold start (warmzero workload) | — (not in the default workloads) |
 | `gate-tls` | gate TLS T1–T19 (T19 = `deploy-run:gate-cert-not-client`, M280: a gate certificate, and a ClientAuth certificate minted from the gate CA on the control node, are refused as clients at the handshake by etcd and the API, judged by the peer certificate alert that `openssl s_client` reports after verifying the server (M287); T12's cca-server restart also runs `deploy-run:user-token-survives-restart`, M283: an `e2e-admin` user token works before and after it) | 1 min 20 s |
@@ -253,6 +253,13 @@ be the program this run built (sha256 of the process's own file).
   addresses, the node's network namespaces must equal its containers, and every address must be a container's or a placed
   instance's. Self-test: `container_network_checks_selftest.sh`, in CI through
   `TestE2EContainerNetworkJudgementReadsTheEvidence`.
+
+**A disabled node stays disabled (M370, Step 5.11b, `node_state_checks.sh`)** is part of the `node-failure` group and runs
+whenever `whoami` is deployed. **Not yet validated there:** no Deploy Testbed run and no cluster run has executed it.
+- `deploy-run:disabled-node-after-agent-restart`: worker-1 is disabled, its agent restarted and two more `whoami`
+  instances asked for. The node must still be `disabled` and `alive`, run the instances it ran and no other. It is
+  enabled again on every way out, also after a failure. Self-test: `node_state_checks_selftest.sh`, in CI through
+  `TestE2ENodeStateJudgementReadsTheEvidence`.
 
 **Airflow startup contention check (M336, `test/e2e/airflow_startup_contention.sh`, by hand, never in CI).** Run it
 after any change to the Airflow workload's CPU, workers or timeouts. It restarts the webserver three times under a

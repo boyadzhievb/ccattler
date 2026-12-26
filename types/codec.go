@@ -263,11 +263,14 @@ func effectiveInstanceStateFromFields(fields map[string]string) InstanceState {
 func WriteNode(ctx context.Context, stateStore store.StateStore, node Node) error {
 	puts := []struct{ key, val string }{
 		{KeyObservedNode(node.ID), ""},
-		{KeyObservedNodeState(node.ID), string(node.State)},
 		{KeyObservedNodeCapacityCPU(node.ID), strconv.FormatInt(node.CapacityCPU, 10)},
 		{KeyObservedNodeCapacityMemory(node.ID), strconv.FormatInt(node.CapacityMemory, 10)},
 		{KeyObservedNodeAvailableCPU(node.ID), strconv.FormatInt(node.AvailableCPU, 10)},
 		{KeyObservedNodeAvailableMemory(node.ID), strconv.FormatInt(node.AvailableMemory, 10)},
+	}
+	// Without a state none is written: an agent's start decides nothing about it (M370 D2).
+	if node.State != "" {
+		puts = append(puts, struct{ key, val string }{KeyObservedNodeState(node.ID), string(node.State)})
 	}
 	if node.Architecture != "" {
 		puts = append(puts, struct{ key, val string }{KeyObservedNodeArchitecture(node.ID), node.Architecture})

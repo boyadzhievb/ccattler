@@ -166,28 +166,14 @@ func (apiServer *Server) revokeJoinToken(responseWriter http.ResponseWriter, req
 // auditJoinTokenOperation records an allowed join token operation by the
 // request's principal; tokenID is a display prefix, never a token value.
 func (apiServer *Server) auditJoinTokenOperation(request *http.Request, operation string, tokenID string) {
-	apiServer.recordJoinTokenAudit(request, operation, tokenID, security.AuditDecisionAllow, "")
+	apiServer.recordOperationAudit(request, joinTokenAuditAction+operation, tokenID, security.AuditDecisionAllow, "")
 }
 
 // failJoinTokenOperation answers an error and audits it as a denied
 // operation with the HTTP status as outcome (review SEC-L3).
 func (apiServer *Server) failJoinTokenOperation(responseWriter http.ResponseWriter, request *http.Request, operation string, tokenID string, message string, statusCode int) {
-	apiServer.recordJoinTokenAudit(request, operation, tokenID, security.AuditDecisionDeny, fmt.Sprintf("http_%d", statusCode))
+	apiServer.recordOperationAudit(request, joinTokenAuditAction+operation, tokenID, security.AuditDecisionDeny, fmt.Sprintf("http_%d", statusCode))
 	writeJSONError(responseWriter, message, statusCode)
-}
-
-// recordJoinTokenAudit writes one join-token audit entry; outcome goes to
-// the entry's Policy field (empty for success).
-func (apiServer *Server) recordJoinTokenAudit(request *http.Request, operation string, tokenID string, decision string, outcome string) {
-	apiServer.apiAuthorizer.RecordAuditEntry(security.AuditEntry{
-		Timestamp:  time.Now(),
-		Principal:  security.PrincipalStructFromContext(request.Context()).String(),
-		Action:     joinTokenAuditAction + operation,
-		Target:     tokenID,
-		Decision:   decision,
-		AuthMethod: security.AuthMethodFromContext(request.Context()),
-		Policy:     outcome,
-	})
 }
 
 // joinTokenDisplayID returns the first characters of a token value (or of a

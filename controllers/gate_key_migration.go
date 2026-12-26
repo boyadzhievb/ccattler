@@ -63,6 +63,7 @@ func (gateKeyMigrationController *GateKeyMigrationController) Watch() []string {
 		types.ScanDerivedRoutes,
 		security.SecretStorePrefix + types.SecretNameRouteTLSKeyPrefix,
 		types.ScanObservedNodes,
+		types.ScanDesiredNodes, // disabled nodes are not waited for (M370)
 		security.EnrolledNodePrefix,
 		types.KeyObservedGateKeyMigration,
 	}

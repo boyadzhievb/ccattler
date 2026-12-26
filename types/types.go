@@ -34,7 +34,7 @@ type Instance struct {
 // scheduler can make placement decisions.
 type Node struct {
 	ID              string    // ID is the unique identifier for this node (e.g. "node-1").
-	State           NodeState // State is the current node lifecycle state (alive, unreachable, draining).
+	State           NodeState // State is what the node reports: alive or unreachable; WriteNode writes none when empty.
 	CapacityCPU     int64     // CapacityCPU is the total CPU capacity in millicores.
 	CapacityMemory  int64     // CapacityMemory is the total memory capacity in MiB.
 	AvailableCPU    int64     // AvailableCPU is the currently unallocated CPU in millicores.

@@ -59,3 +59,9 @@ func TestE2EContainerNetworkJudgementReadsTheEvidence(testContext *testing.T) {
 	testContext.Parallel()
 	runShellSelfTest(testContext, containerNetworkSelfTestPath)
 }
+
+// TestE2ENodeStateJudgementReadsTheEvidence runs the self-test of the disabled-node deploy check (M370).
+func TestE2ENodeStateJudgementReadsTheEvidence(testContext *testing.T) {
+	testContext.Parallel()
+	runShellSelfTest(testContext, "test/e2e/node_state_checks_selftest.sh")
+}

@@ -34,7 +34,7 @@ Every key in the CCattler fact store lives under a top-level prefix that separat
 │
 ├── observed/                       # what the world actually looks like
 │   ├── node/{node-id}
-│   ├── node/{node-id}/state        # alive | unreachable | draining
+│   ├── node/{node-id}/state        # alive | unreachable (drain and disable: desired/node/{id}/administrative_state)
 │   ├── node/{node-id}/capacity/cpu
 │   ├── node/{node-id}/capacity/memory
 │   ├── node/{node-id}/available/cpu

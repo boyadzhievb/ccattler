@@ -123,7 +123,7 @@ POST /api/secret/migrate-keys → handleSecretMigrateKeys [api/keyring_migration
 ├── CheckLegacyMigrationGate(req, buildVersion)          [security/keyring_migration.go:34]
 │   ├── confirm_backup set; keyring/legacy = present
 │   ├── checkReplicaReports(version, "") → observed/keyring/replica/* (version, active KEK, root_check ok)
-│   └── NodesNotReporting(observed/node/, secret_delivery, v2)   [security/node_reports.go; registered nodes only]
+│   └── NodesNotReporting(observed/node/ + desired/node/, secret_delivery, v2)   [security/node_reports.go; registered, not disabled]
 ├── unmet → writeKeyringGateRefusal (409 {error, unmet[]})
 └── StartLegacyMigration(principal) [:93] → advanceLegacyKeyState(present → migrating,
     + intent/keyring/legacy_migration + migration {state: in_progress}); writes are v2
@@ -239,7 +239,7 @@ Server.handleNodeSecretDelivery  POST /api/node/secrets {instance_id}
 │   │   ├── getOptionalDeliveryFact                           [missing → refusal; other store error → 500, not audited]
 │   │   ├── checkDeliveryNode (shared with gate-key delivery)
 │   │   │   ├── Get("enrollment/node/{node}")                  [not enrolled → not_authorized]
-│   │   │   └── Get("observed/node/{node}/state") == disabled  [→ not_authorized]
+│   │   │   └── Get("desired/node/{node}/administrative_state") present and != draining  [→ not_authorized]
 │   │   ├── Get("placement/instance/{id}") == node             [→ not_authorized]
 │   │   ├── Get("observed/instance/{id}/service") → service    [agent-writable until M181]
 │   │   └── checkInstanceIsServiceInstance

@@ -143,7 +143,9 @@ reconcileDesiredInstance(instanceInfo)
 │   ├── secretDeliveryWaits retryAfter           [unreachable 2s…30s; refused 5min unless requirements changed]
 │   ├── secretDeliveryClient.FetchInstanceSecrets [POST /api/node/secrets over node mTLS]
 │   ├── SecretMaterialStore.WriteInstanceSecrets [/run/ccattler/secrets/{id}/values/, staging + rename]
-│   └── recordSecretDeliveryWait / clearSecretDeliveryWait [observed/instance/{id}/secret-wait]
+│   ├── while waiting: requirements changed, or administrativeStateChanged (not_authorized only) → readOwnAdministrativeState
+│   │       (Get desired/node/{id}/administrative_state) → ask at once (M370)
+│   └── recordSecretDeliveryWait (remembers that state) / clearSecretDeliveryWait [observed/instance/{id}/secret-wait]
 ├── resolveImagePullCredentials(secretValues)    [from delivered material]
 ├── ensureImageAvailable                         [BAIL if false]
 │   ├── lookupServicePullPolicyFromStore
@@ -383,7 +385,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `observed/instance/{id}/init/{step}/state`, `/reason`, `init_progress` | executeInitStep, executeInitializationSteps, publishInitProgress, clearInitProgress → instanceFacts.writeGuarded |
 | `observed/instance/{id}/cpu`, `/memory`, `/oom_kills` | reportWorkloadTelemetry → instanceFactWriter.currentPlacement + instanceFactWriter.writeGuarded |
 | `observed/node/{nodeID}/heartbeat` | WriteHeartbeat |
-| `observed/node/{nodeID}/state` | PublishAliveState |
+| `observed/node/{nodeID}/state` | PublishAliveState (creates `alive` only when missing), types.ConvertOldNodeState |
 
 ## Reverse Index (who calls this function?)
 
@@ -1270,4 +1272,27 @@ executeAgentDebugCommand()
     └── inspector.ListImages(ctx)
         ├── containerd: client.ListImages()
         └── nerdctl: "nerdctl images --format ..."
+```
+
+## Node commands and conversion (M370, Flow 48)
+
+```
+api/node_commands.go
+handleNodeDrain / handleNodeDisable / handleNodeEnable
+├── decodeNodeCommand → requireCapability(node.manage), nodeExists (Get observed/node/{id}/state); refusals: failNodeCommand
+├── commitNodeCommand(ctx, nodeID, drainNodePlan | disableNodePlan | enableNodePlan), 3 tries
+│   ├── convertOldNode: Get observed/node/{id}/state → types.ConvertOldNodeState (a lost compare is a try)
+│   ├── Get desired/node/{id}/administrative_state
+│   └── Transaction(compare its revision): drain also PUT drain/started, drain/initiator, DELETE drain/complete
+├── enableNote (node unreachable)
+└── answerNodeCommand (409 after 3 conflicts, 500 on a store error)
+    └── recordOperationAudit(node-drain | node-disable | node-enable, nodeID, allow | deny http_N)  [api/server.go,
+        shared with join tokens]
+
+controllers/node_state_conversion.go
+StartupConversionsPrecondition → ConvertNodeStates(ctx, store)
+└── per observed node fact: types.ConvertOldNodeState(ctx, store, fact)  [types/node_state_conversion.go]
+    ├── only state disabled|draining
+    ├── Get desired/node/{id}/administrative_state, livenessByHeartbeat (lease/node/{id}, types.DefaultNodeLeaseTimeout)
+    └── Transaction(both revisions): PUT administrative state when missing, PUT observed state alive|unreachable
 ```

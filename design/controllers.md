@@ -44,12 +44,12 @@ RULE replace_failed_instance(instance):
 
 ## Node-Failure Controller
 ```
-RULE detect_node_failure(node):
+RULE detect_node_failure(node):                       # every node, drained and disabled ones too (M370)
     if lease/node/{id} expired:
         PUT observed/node/{id}/state = "unreachable"
         for each instance on node:
             PUT derived/instance/{id}/node_failure = "true"
-    if node recovers (fresh heartbeat):
+    if node recovers (fresh heartbeat) and its cloud machine is not recorded terminated:
         PUT observed/node/{id}/state = "alive"
         DELETE derived/instance/{id}/node_failure
 ```
@@ -168,10 +168,10 @@ RULE compile_network_policy(policy):
 ## Drain Controller
 ```
 RULE drain_node(node):
-    when drain initiated: evict instances respecting termination grace period
+    when desired/node/{id}/administrative_state = draining: evict instances respecting termination grace period
     a disruption budget counts running instances without an eviction mark; one that does not run is evicted first and needs none
     track drain progress via derived/node/{id}/drain/* facts
-    when the node is alive again: delete all of them (M368), the eviction mark of an instance running on it only once it stopped
+    when the node is alive with no administrative state: delete all of them (M368), the eviction mark of an instance running on it only once it stopped
 ```
 
 ## Job Controller

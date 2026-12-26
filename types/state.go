@@ -63,7 +63,8 @@ func AllInstanceStates() []InstanceState {
 	}
 }
 
-// NodeState represents the availability state of a cluster node.
+// NodeState is what a node reports, apart from what the administrator decided
+// (NodeAdministrativeState).
 // The node agent maintains a lease; if the lease expires, the control plane
 // marks the node as unreachable.
 type NodeState string
@@ -78,15 +79,6 @@ const (
 	// has been lost. Instances on unreachable nodes are candidates for
 	// rescheduling to healthy nodes.
 	NodeUnreachable NodeState = "unreachable"
-
-	// NodeDraining means the node is being taken offline gracefully.
-	// Existing instances are being migrated away and no new placements
-	// will be scheduled here.
-	NodeDraining NodeState = "draining"
-
-	// NodeDisabled means the node is alive but excluded from new placements.
-	// Existing workloads remain running. Used for maintenance windows.
-	NodeDisabled NodeState = "disabled"
 )
 
 // NodeAdministrativeState is what the administrator decided about a node,

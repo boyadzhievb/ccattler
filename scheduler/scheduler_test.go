@@ -1182,7 +1182,8 @@ func TestDisabledNodeExcludedFromScheduler(t *testing.T) {
 	facts := buildFacts(
 		kv(types.KeyObservedInstanceService("inst-1"), "web"),
 		kv(types.KeyObservedInstanceState("inst-1"), "pending"),
-		kv(types.KeyObservedNodeState("node-1"), string(types.NodeDisabled)),
+		kv(types.KeyDesiredNodeAdministrativeState("node-1"), string(types.NodeAdministrativeDisabled)),
+		kv(types.KeyObservedNodeState("node-1"), string(types.NodeAlive)),
 		kv(types.KeyObservedNodeCapacityCPU("node-1"), "4000"),
 		kv(types.KeyObservedNodeCapacityMemory("node-1"), "8192"),
 		kv(types.KeyObservedNodeAvailableCPU("node-1"), "4000"),
@@ -1215,7 +1216,8 @@ func TestDrainingNodeExcludedFromScheduler(t *testing.T) {
 	facts := buildFacts(
 		kv(types.KeyObservedInstanceService("inst-1"), "web"),
 		kv(types.KeyObservedInstanceState("inst-1"), "pending"),
-		kv(types.KeyObservedNodeState("node-1"), string(types.NodeDraining)),
+		kv(types.KeyDesiredNodeAdministrativeState("node-1"), string(types.NodeAdministrativeDraining)),
+		kv(types.KeyObservedNodeState("node-1"), string(types.NodeAlive)),
 		kv(types.KeyObservedNodeCapacityCPU("node-1"), "4000"),
 		kv(types.KeyObservedNodeCapacityMemory("node-1"), "8192"),
 		kv(types.KeyObservedNodeAvailableCPU("node-1"), "4000"),
@@ -2481,4 +2483,65 @@ func TestSchedulerPinsToDataNodeWhenHomeNodeMissing(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestGroupLeftoversDoNotHoldTheGroup: a stopped, failed or node-failed member on a node out of use keeps
+// the group nowhere; a live one does, and a volume's home node still decides (M370).
+func TestGroupLeftoversDoNotHoldTheGroup(t *testing.T) {
+	for _, testCase := range []struct {
+		name     string // name of the old member's state.
+		leftover string // leftover is the fact of the old member on node-1.
+		home     bool   // home records node-1 as the home of the new member's volume.
+		want     string // want is the node the new member gets, "" for none.
+	}{
+		{name: "stopped", leftover: types.KeyDerivedInstanceControllerStopped("old"), want: "node-2"},
+		{name: "node_failure", leftover: types.KeyDerivedInstanceNodeFailure("old"), want: "node-2"},
+		{name: "failed", leftover: types.KeyObservedInstanceState("old"), want: "node-2"},
+		{name: "running", want: ""},
+		{name: "home_volume", leftover: types.KeyDerivedInstanceNodeFailure("old"), home: true, want: ""},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			value := "true"
+			oldState := "running"
+			if testCase.name == "failed" {
+				oldState, value = "failed", "failed"
+			}
+			entries := []struct{ k, v string }{
+				kv(types.KeyDesiredGroupProcess("frontend", "web"), "true"),
+				kv(types.KeyDesiredGroupProcess("frontend", "proxy"), "true"),
+				kv(types.KeyObservedInstanceService("old"), "proxy"),
+				kv(types.KeyObservedInstanceState("old"), oldState),
+				kv(types.KeyPlacementInstance("old"), "node-1"),
+				kv(types.KeyObservedInstanceService("new"), "web"),
+				kv(types.KeyObservedInstanceState("new"), "pending"),
+				kv(types.KeyDesiredNodeAdministrativeState("node-1"), "disabled"),
+			}
+			if testCase.leftover != "" && testCase.name != "failed" {
+				entries = append(entries, kv(testCase.leftover, value))
+			}
+			if testCase.home {
+				entries = append(entries, kv(types.KeyDesiredServiceVolume("web", "data"), "/data"),
+					kv(types.KeyDesiredVolumeSize("data"), "1Gi"), kv(types.KeyObservedVolumeHomeNode("data"), "node-1"))
+			}
+			for _, nodeID := range []string{"node-1", "node-2"} {
+				entries = append(entries, kv(types.KeyObservedNodeState(nodeID), "alive"),
+					kv(types.KeyObservedNodeAvailableCPU(nodeID), "4000"), kv(types.KeyObservedNodeAvailableMemory(nodeID), "8192"),
+					kv(types.KeyObservedNodeCapacityCPU(nodeID), "4000"), kv(types.KeyObservedNodeCapacityMemory(nodeID), "8192"))
+			}
+
+			changes, reconcileError := newTestScheduler().Reconcile(context.Background(), buildFacts(entries...))
+			if reconcileError != nil {
+				t.Fatal(reconcileError)
+			}
+			got := ""
+			for _, change := range filterPlacementChanges(changes) {
+				if change.Key == types.KeyPlacementInstance("new") {
+					got = string(change.Value)
+				}
+			}
+			if got != testCase.want {
+				t.Errorf("the new member is placed on %q, want %q", got, testCase.want)
+			}
+		})
+	}
 }

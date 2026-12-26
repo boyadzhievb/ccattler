@@ -51,3 +51,12 @@ func ParseNodeAvailability(facts []store.Fact) map[string]NodeAvailability {
 	}
 	return availabilities
 }
+
+// DescribeNodeState is how both facts of a node are printed: what it reports, then what the
+// administrator decided, such as "alive, disabled" (M370 D11).
+func DescribeNodeState(liveness string, administrativeState string) string {
+	if administrativeState == "" {
+		return liveness
+	}
+	return liveness + ", " + administrativeState
+}

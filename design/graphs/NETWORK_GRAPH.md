@@ -809,7 +809,7 @@ cca agent start (cmd/cca/command_agent.go)
 Server.handleNodeGateKeyDelivery  POST /api/node/gate-keys   api/node_gate_key_delivery.go
 ├── requireNodeMTLSCaller                                      [node principal, mtls, TLS; else 403]
 └── GateKeyDeliveryService.DeliverGateKeys(ctx, nodeID)       security/gate_key_delivery.go
-    ├── authorizeGateProxyNode → checkDeliveryNode (enrolled, not disabled) + gate_proxy == enabled
+    ├── authorizeGateProxyNode → checkDeliveryNode (enrolled, administrative state missing or draining) + gate_proxy == enabled
     ├── scanGateAttributes(desired/route/), scanGateAttributes(derived/route/)
     ├── per gate with tls/mode and host: resolveGatePair
     │   ├── cert: manual → desired tls/cert, auto → derived tls/cert

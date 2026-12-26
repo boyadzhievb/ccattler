@@ -1418,6 +1418,15 @@ else
     log "Skipping node-failure test — whoami not deployed or no VIP"
 fi
 
+# ---- Step 5.11b: A disabled node stays disabled after its agent restarts (M370) ----
+# Part of the node-failure group; the check enables the node again on every way out.
+
+if [[ "$WHOAMI_DEPLOYED" == "true" ]] && ! check_skipped node-failure; then
+    # shellcheck source=test/e2e/node_state_checks.sh
+    source "$SCRIPT_DIR/node_state_checks.sh"
+    run_node_state_check
+fi
+
 # ---- Step 5.12: Sticky session validation (--extended only) ----
 
 if [[ "$EXTENDED_TESTS" == "true" && "$WHOAMI_DEPLOYED" == "true" && -n "$WHOAMI_VIP" && -n "$WHOAMI_PORT" ]]; then

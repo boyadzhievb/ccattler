@@ -13,7 +13,7 @@ import (
 
 // NodeLifecycleController watches cloud instance state and detects terminated
 // instances. When a cloud instance backing a CCattler node is terminated, the
-// controller marks the node as draining and then unreachable so the failure
+// controller marks the node unreachable so the failure
 // controller can reschedule its workloads. It also cleans up stale cloud
 // instance facts for terminated instances.
 type NodeLifecycleController struct {
@@ -42,7 +42,7 @@ func (nodeLifecycleController *NodeLifecycleController) Watch() []string {
 
 // Reconcile queries the cloud provider for instance state and compares it
 // against known node-to-instance mappings. For terminated instances, it marks
-// the corresponding node as draining (then unreachable on the next cycle)
+// the corresponding node unreachable
 // and writes observed cloud instance state facts.
 func (nodeLifecycleController *NodeLifecycleController) Reconcile(ctx context.Context, facts []store.Fact) ([]Change, error) {
 	cloudInstances, listError := nodeLifecycleController.cloudProvider.ListInstances(ctx)
@@ -75,21 +75,13 @@ func (nodeLifecycleController *NodeLifecycleController) Reconcile(ctx context.Co
 			)...)
 		}
 
-		if cloudInstance.State == cloud.InstanceStateTerminated {
-			nodeState := currentNodeStates[nodeID]
-			if nodeState == string(types.NodeAlive) {
-				proposedChanges = append(proposedChanges, Change{
-					Type:  store.OpPut,
-					Key:   types.KeyObservedNodeState(nodeID),
-					Value: []byte(string(types.NodeDraining)),
-				})
-			} else if nodeState == string(types.NodeDraining) {
-				proposedChanges = append(proposedChanges, Change{
-					Type:  store.OpPut,
-					Key:   types.KeyObservedNodeState(nodeID),
-					Value: []byte(string(types.NodeUnreachable)),
-				})
-			}
+		// Unreachable at once: what the administrator decided is not written here (M370 D10).
+		if cloudInstance.State == cloud.InstanceStateTerminated && currentNodeStates[nodeID] == string(types.NodeAlive) {
+			proposedChanges = append(proposedChanges, Change{
+				Type:  store.OpPut,
+				Key:   types.KeyObservedNodeState(nodeID),
+				Value: []byte(types.NodeUnreachable),
+			})
 		}
 	}
 

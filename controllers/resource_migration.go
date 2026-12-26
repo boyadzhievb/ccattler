@@ -204,27 +204,29 @@ func batchRewritesByService(plannedRewrites []plannedResourceRewrite) [][]planne
 	return append(batches, currentBatch)
 }
 
-// ResourceMigrationPrecondition returns the resource unit migration as a
-// named precondition: an error until every legacy value is migrated (D9). The
-// server runs it before starting controllers, at start and on becoming leader
-// (passed to NewHARunner).
-func ResourceMigrationPrecondition(factStore store.StateStore) ControllerPrecondition {
-	return ControllerPrecondition{Name: "resource unit migration", Check: func(ctx context.Context) error {
-		_, migrationError := MigrateUnitlessResourceRecommendations(ctx, factStore)
-		return migrationError
+// StartupConversionsPrecondition is every conversion of facts that must have run before a
+// controller reads them: resource units (M243 D9), then node states (M370 D9). The server runs it
+// before starting controllers, at start and on becoming leader (passed to NewHARunner).
+func StartupConversionsPrecondition(factStore store.StateStore) ControllerPrecondition {
+	return ControllerPrecondition{Name: "startup conversion", Check: func(ctx context.Context) error {
+		if _, migrationError := MigrateUnitlessResourceRecommendations(ctx, factStore); migrationError != nil {
+			return fmt.Errorf("resource units: %w", migrationError)
+		}
+		_, conversionError := ConvertNodeStates(ctx, factStore)
+		return conversionError
 	}}
 }
 
-// RunControllersAfterResourceMigration runs the startup migration until it
-// succeeds, retrying with bounded exponential back-off, and only then calls
-// startControllers (D9, C2). Blocks; returns false if ctx ends first, in which
+// RunControllersAfterStartupConversions runs the conversions until they
+// succeed, retrying with bounded exponential back-off, and only then calls
+// startControllers (C2). Blocks; returns false if ctx ends first, in which
 // case the controllers never start. Callers run it in a goroutine.
-func RunControllersAfterResourceMigration(ctx context.Context, factStore store.StateStore, startControllers func()) bool {
-	return runControllersAfterResourceMigration(ctx, factStore, defaultPreconditionRetryBackoff(), startControllers)
+func RunControllersAfterStartupConversions(ctx context.Context, factStore store.StateStore, startControllers func()) bool {
+	return runControllersAfterStartupConversions(ctx, factStore, defaultPreconditionRetryBackoff(), startControllers)
 }
 
-// runControllersAfterResourceMigration is RunControllersAfterResourceMigration
+// runControllersAfterStartupConversions is RunControllersAfterStartupConversions
 // with the back-off as a parameter, so tests can use short delays.
-func runControllersAfterResourceMigration(ctx context.Context, factStore store.StateStore, backoff preconditionRetryBackoff, startControllers func()) bool {
-	return runAfterPreconditionSucceeds(ctx, ResourceMigrationPrecondition(factStore), backoff, startControllers)
+func runControllersAfterStartupConversions(ctx context.Context, factStore store.StateStore, backoff preconditionRetryBackoff, startControllers func()) bool {
+	return runAfterPreconditionSucceeds(ctx, StartupConversionsPrecondition(factStore), backoff, startControllers)
 }

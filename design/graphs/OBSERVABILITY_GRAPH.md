@@ -328,10 +328,7 @@ Agent.Run(ctx)                                      (agent/agent.go:291)
 ├── nodeReporter.RegisterNode(ctx)                   (telemetry.go:111)
 │   └── PUT observed/node/{id} = ""                  [marker]
 ├── nodeReporter.PublishAliveState(ctx)               (telemetry.go:60)
-│   ├── factStore.Get(observed/node/{id}/state)
-│   ├── IF absent → Transaction(revision-0 guard, PUT "alive")
-│   ├── IF "alive" → Transaction(CAS guard, PUT "alive")
-│   └── IF draining/disabled/unreachable → skip       [controller owns]
+│   └── Transaction(revision-0 guard, PUT "alive"): a recorded state is never changed (M370 D2)
 ├── nodeReporter.WriteHeartbeat(ctx)                  (telemetry.go:43)
 │   └── PUT lease/node/{id} = Unix-millis timestamp
 ├── nodeReporter.PublishAdvertiseAddress(ctx)          (telemetry.go:101)
@@ -348,7 +345,7 @@ Agent.Run(ctx)                                      (agent/agent.go:291)
 | Constant | Value | File:Line |
 |---|---|---|
 | `heartbeatInterval` | `5s` | `agent/agent.go:42` |
-| `defaultNodeFailureLeaseTimeout` | `30s` | `controllers/nodefailure.go:22` |
+| `types.DefaultNodeLeaseTimeout` | `30s` | `types/node_state_conversion.go` |
 
 Failure window: 30s / 5s = 6 missed heartbeats → unreachable.
 
@@ -471,7 +468,7 @@ FailureController.Reconcile(ctx, facts)              (controllers/failure.go:161
 
 | Constant | Value | File:Line |
 |---|---|---|
-| `defaultNodeFailureLeaseTimeout` | `30s` | `:22` |
+| `types.DefaultNodeLeaseTimeout` | `30s` | `types/node_state_conversion.go` |
 | `defaultMaxTotalChangesPerCycle` | `58` | `:29` |
 | `defaultMaxNodeStateChangesPerCycle` | `12` | `:35` |
 
@@ -801,7 +798,7 @@ its stream" and "shared watch ended, ending its subscribers' streams" (CALL_GRAP
 | `heartbeatInterval` | `5s` | `agent/agent.go:42` | Independent heartbeat writes |
 | `dataPlaneReconcileInterval` | `1s` | `agent/agent.go:48` | Data plane reconciliation |
 | `defaultProbeInterval` | `10s` | `agent/probes.go:23` | Default health probe interval |
-| `defaultNodeFailureLeaseTimeout` | `30s` | `controllers/nodefailure.go:22` | Lease expiry threshold |
+| `types.DefaultNodeLeaseTimeout` | `30s` | `types/node_state_conversion.go` | Lease expiry threshold |
 | `defaultControllerDebounceInterval` | `50ms` | `controllers/runner.go:27` | Watch debounce |
 | `defaultControllerResyncInterval` | `30s` | `controllers/runner.go:31` | Forced full reconcile |
 
@@ -854,32 +851,18 @@ Agent.CollectAndReportTelemetry (every 1s)
 
 ## Node State Machine
 
-```
-Agent startup
-  PublishAliveState() with CAS
-         │
-         ▼
-     ┌────────┐
-  ┌──│  alive  │◀──────────── heartbeat resumes
-  │  └──┬───┬──┘              (NodeFailureController
-  │     │   │                   marks recovered → alive)
-  │ lease│   │ cca drain
-  │ 30s  │   │
-  │     ▼   ▼
-  │  ┌──────────┐
-  │  │ draining  │ (graceful workload migration)
-  │  └────┬─────┘
-  │       │
-  ▼       ▼
-┌──────────────┐
-│ unreachable   │ NodeFailureController owns this state
-│ instances get  │ derived/instance/{id}/node_failure = "true"
-│ node_failure   │ → FailureController replaces them
-└──────────────┘
+Two facts (M370, Flow 48). Liveness, what the node reports:
 
-┌──────────────┐
-│  disabled     │ cca node disable
-│  alive but no │ excluded from scheduler
-│  new placements│
-└──────────────┘
+```
+agent start: creates alive only when missing
+alive ──(heartbeat older than 30 s, or own cloud machine terminated)──▶ unreachable
+unreachable ──(fresh heartbeat, machine not terminated)──▶ alive
+```
+
+Administrative state, what the administrator permits (API only):
+
+```
+(none) ──cca drain──▶ draining        (none) ──cca disable-node──▶ disabled
+draining ◀──cca drain / disable-node──▶ disabled
+draining, disabled ──cca enable-node──▶ (none)
 ```

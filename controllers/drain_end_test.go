@@ -27,10 +27,23 @@ func seedDrainFacts(t *testing.T, factStore store.StateStore, nodeID string, ins
 	return keys
 }
 
-// setNodeState stores the node's observed state.
+// drainedNode and disabledNode are what setNodeState takes for a node the
+// administrator drained or disabled, which goes on reporting.
+const (
+	drainedNode  types.NodeState = "draining"
+	disabledNode types.NodeState = "disabled"
+)
+
+// setNodeState makes the node drained or disabled, or reports the given state
+// with no decision of the administrator.
 func setNodeState(t *testing.T, factStore store.StateStore, nodeID string, state types.NodeState) {
 	t.Helper()
-	writeChanges(t, factStore, []Change{{Type: store.OpPut, Key: types.KeyObservedNodeState(nodeID), Value: []byte(state)}})
+	decision := Change{Type: store.OpDelete, Key: types.KeyDesiredNodeAdministrativeState(nodeID)}
+	if state == drainedNode || state == disabledNode {
+		decision = Change{Type: store.OpPut, Key: decision.Key, Value: []byte(state)}
+		state = types.NodeAlive
+	}
+	writeChanges(t, factStore, []Change{decision, {Type: store.OpPut, Key: types.KeyObservedNodeState(nodeID), Value: []byte(state)}})
 }
 
 // keysUnder returns the keys under the prefix.
@@ -60,7 +73,7 @@ func runDrainCycle(t *testing.T, factStore store.StateStore) {
 // TestDrainFactsStayUntilNodeIsAlive: spec node-drain, "Node still draining, disabled or unreachable" (M368).
 // node-10 is alive next to node-1 all along: only its facts go.
 func TestDrainFactsStayUntilNodeIsAlive(t *testing.T) {
-	for name, state := range map[string]types.NodeState{"draining": types.NodeDraining, "disabled": types.NodeDisabled,
+	for name, state := range map[string]types.NodeState{"draining": drainedNode, "disabled": disabledNode,
 		"unreachable": types.NodeUnreachable, "unreadable": "al1ve", "empty": "", "missing": "missing"} {
 		t.Run(name, func(t *testing.T) {
 			factStore := store.NewMemoryStore()
@@ -76,7 +89,7 @@ func TestDrainFactsStayUntilNodeIsAlive(t *testing.T) {
 
 			slices.Sort(kept)
 			got := keysUnder(t, factStore, types.ScanDerivedNodes)
-			if state == types.NodeDraining {
+			if state == drainedNode {
 				got = slices.DeleteFunc(got, func(key string) bool { return !slices.Contains(kept, key) })
 			}
 			if !slices.Equal(got, kept) {
@@ -93,7 +106,7 @@ func TestDrainMarkWrittenAfterEnableIsRemoved(t *testing.T) {
 			factStore := store.NewMemoryStore()
 			defer func() { _ = factStore.Close() }()
 			seedLossService(t, factStore, true, "db-0")
-			setNodeState(t, factStore, "node-1", types.NodeDraining)
+			setNodeState(t, factStore, "node-1", drainedNode)
 			writeChanges(t, factStore, []Change{
 				{Type: store.OpPut, Key: types.KeyPlacementInstance("db-0"), Value: []byte("node-1")},
 				{Type: store.OpPut, Key: types.KeyObservedInstanceState("db-0"), Value: []byte(types.InstanceRunning)}})
@@ -138,7 +151,7 @@ func TestManyDrainMarksAreRemovedInSteps(t *testing.T) {
 	}
 	seedDrainFacts(t, factStore, "node-1", instanceIDs...)
 	setNodeState(t, factStore, "node-1", types.NodeAlive)
-	setNodeState(t, factStore, "node-2", types.NodeDraining)
+	setNodeState(t, factStore, "node-2", drainedNode)
 	writeChanges(t, factStore, []Change{
 		{Type: store.OpPut, Key: types.KeyPlacementInstance("web-a"), Value: []byte("node-2")},
 		{Type: store.OpPut, Key: types.KeyObservedInstanceState("web-a"), Value: []byte(types.InstanceRunning)},
@@ -169,7 +182,7 @@ func TestMarkOfEnabledNodeDoesNotCompleteAnotherDrain(t *testing.T) {
 	factStore := store.NewMemoryStore()
 	defer func() { _ = factStore.Close() }()
 	setNodeState(t, factStore, "node-1", types.NodeAlive)
-	setNodeState(t, factStore, "node-2", types.NodeDraining)
+	setNodeState(t, factStore, "node-2", drainedNode)
 	writeChanges(t, factStore, []Change{
 		{Type: store.OpPut, Key: types.KeyDerivedNodeDrainEvict("node-1", "db-0"), Value: []byte("true")},
 		{Type: store.OpPut, Key: types.KeyPlacementInstance("db-0"), Value: []byte("node-2")},
@@ -208,7 +221,7 @@ func TestNewDrainWinsOverCleanup(t *testing.T) {
 	kept := seedDrainFacts(t, memory, "node-1", "db-0")
 	setNodeState(t, memory, "node-1", types.NodeAlive)
 	racing := &drainingBeforeCommitStore{StateStore: memory, drain: func() {
-		setNodeState(t, memory, "node-1", types.NodeDraining)
+		setNodeState(t, memory, "node-1", drainedNode)
 		writeChanges(t, memory, []Change{{Type: store.OpPut, Key: types.KeyDerivedNodeDrainStarted("node-1"), Value: []byte("2")}})
 	}}
 

@@ -85,10 +85,13 @@ func TestDisruptionBudgetMinAvailableDuringDrain(t *testing.T) {
 
 	// Drain node-1.
 	types.WriteNode(ctx, factStore, types.Node{
-		ID: "node-1", State: types.NodeDraining,
+		ID: "node-1", State: types.NodeAlive,
 		CapacityCPU: 4000, CapacityMemory: 8192,
 		AvailableCPU: 4000, AvailableMemory: 8192,
 	})
+	if _, putError := factStore.Put(ctx, types.KeyDesiredNodeAdministrativeState("node-1"), []byte(types.NodeAdministrativeDraining)); putError != nil {
+		t.Fatal(putError)
+	}
 
 	// Let the drain controller run several cycles to write eviction markers.
 	time.Sleep(500 * time.Millisecond)
@@ -191,10 +194,13 @@ func TestDrainNodeMigratesInstances(t *testing.T) {
 
 	// Drain node-1.
 	types.WriteNode(clusterContext, factStore, types.Node{
-		ID: "node-1", State: types.NodeDraining,
+		ID: "node-1", State: types.NodeAlive,
 		CapacityCPU: 4000, CapacityMemory: 8192,
 		AvailableCPU: 4000, AvailableMemory: 8192,
 	})
+	if _, putError := factStore.Put(clusterContext, types.KeyDesiredNodeAdministrativeState("node-1"), []byte(types.NodeAdministrativeDraining)); putError != nil {
+		t.Fatal(putError)
+	}
 
 	// Wait for all instances to migrate off node-1.
 	waitFor(t, 10*time.Second, "zero running instances on node-1", func() bool {

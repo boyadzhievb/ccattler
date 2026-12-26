@@ -51,6 +51,7 @@ func (clusterAutoscaleController *ClusterAutoscaleController) Watch() []string {
 		types.ScanObservedInstances,
 		types.ScanDerivedInstances,
 		types.ScanObservedNodes,
+		types.ScanDesiredNodes, // drained and disabled nodes are no capacity (M370)
 		types.ScanPlacements,
 		types.ScanDesiredServices,
 		types.ScanDerivedSchedulerUnplaced,
@@ -68,13 +69,13 @@ func (clusterAutoscaleController *ClusterAutoscaleController) Reconcile(_ contex
 	}
 
 	existingRequests := extractCapacityRequests(facts)
-	nodeStates := extractClusterNodeStates(facts)
-	currentAliveCount := countAliveAutoNodes(nodeStates)
+	availableNodes := parseAvailableNodes(facts)
+	currentAliveCount := countAutoNodes(availableNodes)
 	inFlightCount := countInFlightCapacityRequests(existingRequests)
 
 	var changes []Change
 	changes = append(changes, emitScaleUpRequests(facts, existingRequests, clusterConfig, currentAliveCount, inFlightCount)...)
-	changes = append(changes, emitScaleDownRequests(facts, nodeStates, existingRequests, clusterConfig)...)
+	changes = append(changes, emitScaleDownRequests(facts, availableNodes, existingRequests, clusterConfig)...)
 	changes = append(changes, cleanupReadyCapacityRequests(existingRequests)...)
 	return changes, nil
 }
@@ -178,11 +179,11 @@ func countInFlightCapacityRequests(requests map[string]*capacityRequestInfo) int
 	return count
 }
 
-// countAliveAutoNodes counts auto-provisioned nodes in alive state.
-func countAliveAutoNodes(nodeStates map[string]types.NodeState) int {
+// countAutoNodes counts the auto-provisioned nodes among the available ones.
+func countAutoNodes(availableNodes map[string]bool) int {
 	count := 0
-	for nodeID, state := range nodeStates {
-		if state == types.NodeAlive && strings.HasPrefix(nodeID, "auto-node-") {
+	for nodeID := range availableNodes {
+		if strings.HasPrefix(nodeID, "auto-node-") {
 			count++
 		}
 	}
@@ -348,7 +349,7 @@ func buildCapacityRequestChanges(requestID string, requirements infra.CapacityRe
 // requests for them, respecting the minNodes threshold.
 func emitScaleDownRequests(
 	facts []store.Fact,
-	nodeStates map[string]types.NodeState,
+	availableNodes map[string]bool,
 	existingRequests map[string]*capacityRequestInfo,
 	clusterConfig clusterAutoscaleConfig,
 ) []Change {
@@ -357,13 +358,7 @@ func emitScaleDownRequests(
 	}
 	instancesPerNode := countInstancesPerNode(facts)
 
-	aliveCount := 0
-	for _, state := range nodeStates {
-		if state == types.NodeAlive {
-			aliveCount++
-		}
-	}
-
+	aliveCount := len(availableNodes)
 	pendingRemovals := make(map[string]bool)
 	for _, request := range existingRequests {
 		if request.state == types.CapacityRequestRemoving && request.nodeID != "" {
@@ -371,7 +366,7 @@ func emitScaleDownRequests(
 		}
 	}
 
-	idleNodes := findIdleAutoNodes(nodeStates, instancesPerNode)
+	idleNodes := findIdleAutoNodes(availableNodes, instancesPerNode)
 	var changes []Change
 	for _, nodeID := range idleNodes {
 		if aliveCount <= clusterConfig.minNodes {
@@ -389,10 +384,10 @@ func emitScaleDownRequests(
 
 // findIdleAutoNodes returns sorted list of auto-provisioned nodes with zero
 // placed instances.
-func findIdleAutoNodes(nodeStates map[string]types.NodeState, instancesPerNode map[string]int) []string {
+func findIdleAutoNodes(availableNodes map[string]bool, instancesPerNode map[string]int) []string {
 	var idleNodes []string
-	for nodeID, state := range nodeStates {
-		if state == types.NodeAlive && strings.HasPrefix(nodeID, "auto-node-") && instancesPerNode[nodeID] == 0 {
+	for nodeID := range availableNodes {
+		if strings.HasPrefix(nodeID, "auto-node-") && instancesPerNode[nodeID] == 0 {
 			idleNodes = append(idleNodes, nodeID)
 		}
 	}
@@ -560,14 +555,15 @@ func extractClusterAutoscaleConfig(facts []store.Fact) clusterAutoscaleConfig {
 	return config
 }
 
-// extractClusterNodeStates returns a map of node ID to node state.
-func extractClusterNodeStates(facts []store.Fact) map[string]types.NodeState {
-	stringStates := collectStringValuesBySuffix(facts, types.ScanObservedNodes, "state")
-	nodeStates := make(map[string]types.NodeState, len(stringStates))
-	for nodeID, stateValue := range stringStates {
-		nodeStates[nodeID] = types.NodeState(stateValue)
+// parseAvailableNodes returns the nodes that may get instances (M370 D4).
+func parseAvailableNodes(facts []store.Fact) map[string]bool {
+	availableNodes := make(map[string]bool)
+	for nodeID, availability := range types.ParseNodeAvailability(facts) {
+		if availability.MayGetInstances() {
+			availableNodes[nodeID] = true
+		}
 	}
-	return nodeStates
+	return availableNodes
 }
 
 // countInstancesPerNode counts the number of active placed instances per node.

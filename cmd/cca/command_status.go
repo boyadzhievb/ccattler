@@ -596,7 +596,7 @@ func printTopNodes(nodes []api.NodeStatus) {
 	for _, nodeStatus := range nodes {
 		rows = append(rows, []string{
 			nodeStatus.ID,
-			nodeStatus.State,
+			types.DescribeNodeState(nodeStatus.State, nodeStatus.AdministrativeState),
 			formatResourceUsage(nodeStatus.CapacityCPU-nodeStatus.AvailableCPU, nodeStatus.CapacityCPU, "m"),
 			formatResourceUsage(nodeStatus.CapacityMemory-nodeStatus.AvailableMemory, nodeStatus.CapacityMemory, "Mi"),
 			strconv.Itoa(nodeStatus.PlacedInstances),
@@ -1052,7 +1052,7 @@ func printNodeNetworkLeftovers(leftovers *types.NetworkLeftovers) {
 // printNodeDescribe renders a NodeDescribe as human-readable text output.
 func printNodeDescribe(nodeDetail api.NodeDescribe) {
 	fmt.Printf("ID:            %s\n", nodeDetail.ID)
-	fmt.Printf("State:         %s\n", nodeDetail.State)
+	fmt.Printf("State:         %s\n", types.DescribeNodeState(nodeDetail.State, nodeDetail.AdministrativeState))
 	if nodeDetail.Address != "" {
 		fmt.Printf("Address:       %s\n", nodeDetail.Address)
 	}
@@ -1696,7 +1696,7 @@ func printNodesTableWithOptions(nodes []api.NodeStatus, options getOutputOptions
 		memoryDisplay := fmt.Sprintf("%dMi/%dMi", node.AvailableMemory, node.CapacityMemory)
 		rows = append(rows, []string{
 			node.ID,
-			node.State,
+			types.DescribeNodeState(node.State, node.AdministrativeState),
 			fmt.Sprintf("%d", node.PlacedInstances),
 			cpuDisplay,
 			memoryDisplay,
@@ -2104,6 +2104,12 @@ func executeEnableNodeCommand(nodeID string) {
 		os.Exit(1)
 	}
 	fmt.Printf("enabled node %s\n", nodeID)
+	var answer struct {
+		Message string `json:"message"` // Message is the server's note, such as that the node does not report yet.
+	}
+	if json.Unmarshal(responseBody, &answer) == nil && answer.Message != "" {
+		fmt.Println(answer.Message)
+	}
 }
 
 // executeWatchCommand connects to the API's SSE watch endpoint and prints

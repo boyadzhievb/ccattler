@@ -132,7 +132,7 @@ func TestControllersStartOnlyAfterResourceMigrationSucceeds(t *testing.T) {
 	controllersStarted := make(chan int64, 1)
 	gateDone := make(chan bool, 1)
 	go func() {
-		gateDone <- runControllersAfterResourceMigration(ctx, limitedStore, preconditionRetryBackoff{
+		gateDone <- runControllersAfterStartupConversions(ctx, limitedStore, preconditionRetryBackoff{
 			initialDelay: time.Millisecond, maximumDelay: 4 * time.Millisecond,
 		}, func() { controllersStarted <- limitedStore.committedTransaction.Load() })
 	}()
@@ -164,7 +164,7 @@ func TestControllersNeverStartWhileResourceMigrationFails(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	controllersStarted := false
-	started := runControllersAfterResourceMigration(ctx, limitedStore, preconditionRetryBackoff{
+	started := runControllersAfterStartupConversions(ctx, limitedStore, preconditionRetryBackoff{
 		initialDelay: time.Millisecond, maximumDelay: 2 * time.Millisecond,
 	}, func() { controllersStarted = true })
 	if started || controllersStarted {
