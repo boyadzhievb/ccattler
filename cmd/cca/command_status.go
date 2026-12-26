@@ -1601,6 +1601,8 @@ func formatInstanceReason(instance api.InstanceStatus, wideOutput bool) string {
 	}
 	var reason string
 	switch {
+	case instance.WaitingForNode != "": // it says what keeps the instance, older facts what happened before (M356)
+		reason = instance.StatusReason
 	case instance.ExitReason != "":
 		reason = instance.ExitReason
 	case instance.InitProgress != "":

@@ -243,7 +243,7 @@ When a node becomes unreachable, traffic to VIP-backed services must continue wi
 
 **Owner:** Each node agent's data plane reconciler.
 
-Each agent reads heartbeat lease timestamps for all nodes (`lease/node/{id}`). If a node's last heartbeat exceeds `defaultNodeStalenessThreshold` (30s), the agent excludes that node's backends from nftables DNAT rules. Traffic shifts to healthy backends within seconds of detection.
+Each agent reads heartbeat lease timestamps for all nodes (`lease/node/{id}`). If a node's last heartbeat exceeds `network.NodeStalenessThreshold` (30s), the agent excludes that node's backends from nftables DNAT rules and its gate proxy sends them no request (M356). Traffic shifts to healthy backends within seconds of detection.
 
 **Key invariant:** The data plane acts on heartbeat staleness alone. It does not wait for the control plane to mark instances as failed, delete endpoints, or reschedule. This is what makes it fast.
 
@@ -266,6 +266,7 @@ The endpoint controller must NOT treat `node_failure=true` as "instance stopped"
 
 - Endpoint eligibility: use `stateWithControllerStop()` — ignores `node_failure`, only checks observed `state` and `controller_stopped`
 - Scheduling decisions: use `effectiveInstanceState()` — includes `node_failure` for rescheduling logic
+- Node agent: a `node_failure` mark stops a stateless instance, not a stateful one placed on the node, which is never replaced while it waits (M356, Flow 46)
 
 If the endpoint controller deletes endpoints based on `node_failure`, the following cascade occurs:
 1. Endpoints deleted → network controller sees zero endpoints for some services
@@ -2687,9 +2688,15 @@ failed, startup probe, liveness probe
 
 node unreachable (observed/node/{node}/state, or derived/instance/{id}/node_failure still set)
     failure controller, instance GC, cca gc instances: leave the instance and its placement
-    api: shows it failed, "waiting for node {node}" (computed on read; its agent cannot write)
+    api: shows it failed, "waiting for node {node}" (computed on read; its agent cannot write),
+         and names the node in waiting_for_node, which cca get instances shows before older reasons
+    data plane: its backend is left out of the service address and of sticky routes while the node has
+         no heartbeat; an address a live instance also has stays. Endpoint facts stay
+    gate proxy (--proxy-listen, --proxy-tls-listen): same nodes, same threshold, sticky or not; all
+         backends left out → 503, no warm-zero activation, nothing written
     instance controller: later ordinals wait for this one (ordered startup)
-    node back: marker deleted, the agent runs the same ID again
+    node back: the agent keeps the container running whether or not the marker is gone yet (a stateful
+         instance placed on it; controller_stopped, a removed placement and a drain mark still stop it)
 ```
 
 There is no way yet to say that a node is lost; until then such an instance waits without limit.

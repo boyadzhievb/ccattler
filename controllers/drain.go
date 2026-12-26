@@ -55,7 +55,7 @@ func (drainController *DrainController) Reconcile(_ context.Context, facts []sto
 		return nil, nil
 	}
 
-	instancePlacementNode := parsePlacementsByNode(facts)
+	instancePlacementNode := parsePlacements(facts)
 	instanceStates := parseInstanceStates(facts)
 	instanceServices := parseInstanceServices(facts)
 	drainCompleteMarkers := parseDrainCompleteMarkers(facts)
@@ -168,17 +168,6 @@ func parseDrainingNodes(facts []store.Fact) map[string]bool {
 		}
 	}
 	return drainingNodeSet
-}
-
-// parsePlacementsByNode scans placement facts and returns a map from instance
-// ID to the node ID where that instance is placed.
-func parsePlacementsByNode(facts []store.Fact) map[string]string {
-	instancePlacementNode := make(map[string]string)
-	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanPlacements) {
-		instanceID := strings.TrimPrefix(factEntry.Key, types.ScanPlacements)
-		instancePlacementNode[instanceID] = string(factEntry.Value)
-	}
-	return instancePlacementNode
 }
 
 // parseInstanceStates returns a map from instance ID to effective state string,

@@ -339,7 +339,7 @@ func buildInstanceDescribe(ctx context.Context, factStore store.StateStore, even
 	if readinessFact, readinessErr := factStore.Get(ctx, types.KeyObservedInstanceProbeState(instanceID, types.ProbeReadiness)); readinessErr == nil {
 		describe.ReadinessProbe = string(readinessFact.Value)
 	}
-	describe.StatusReason = instanceStatusReason(storeFactReader(ctx, factStore), *instance)
+	describe.StatusReason, _ = instanceStatusReason(storeFactReader(ctx, factStore), *instance)
 	if initProgressFact, initProgressErr := factStore.Get(ctx, types.KeyObservedInstanceInitProgress(instanceID)); initProgressErr == nil {
 		describe.InitProgress = string(initProgressFact.Value)
 	}
@@ -693,6 +693,7 @@ func collectPerPortHostPorts(ctx context.Context, factStore store.StateStore, in
 // running instances.
 func collectInstanceSummariesForService(ctx context.Context, factStore store.StateStore, serviceName string) ([]DescribeInstanceSummary, int) {
 	allInstances, _ := types.ListInstances(ctx, factStore)
+	readFact := scannedFactReader(ctx, factStore)
 	var summaries []DescribeInstanceSummary
 	runningCount := 0
 	for _, instance := range allInstances {
@@ -702,37 +703,9 @@ func collectInstanceSummariesForService(ctx context.Context, factStore store.Sta
 		if instance.State == types.InstanceRunning {
 			runningCount++
 		}
-		placedNode := ""
-		if placementFact, placementErr := factStore.Get(ctx, types.KeyPlacementInstance(instance.ID)); placementErr == nil {
-			placedNode = string(placementFact.Value)
-		}
-		healthDisplay := string(instance.Health)
-		if healthDisplay == "" {
-			healthDisplay = "-"
-		}
-		restartCount := ""
-		if restartFact, restartErr := factStore.Get(ctx, types.KeyObservedInstanceRestarts(instance.ID)); restartErr == nil {
-			restartCount = string(restartFact.Value)
-		}
-		ipDisplay := instance.IP
-		if ipDisplay == "" {
-			ipDisplay = "-"
-		}
-		statusReason := instanceStatusReason(storeFactReader(ctx, factStore), instance)
-		createdAtTimestamp := ""
-		if createdAtFact, createdAtErr := factStore.Get(ctx, types.KeyObservedInstanceCreatedAt(instance.ID)); createdAtErr == nil {
-			createdAtTimestamp = string(createdAtFact.Value)
-		}
-		summaries = append(summaries, DescribeInstanceSummary{
-			ID:           instance.ID,
-			State:        string(instance.State),
-			NodeID:       placedNode,
-			IPAddress:    ipDisplay,
-			Health:       healthDisplay,
-			Restarts:     restartCount,
-			StatusReason: statusReason,
-			CreatedAt:    createdAtTimestamp,
-		})
+		summary := buildInstanceSummary(readFact, instance)
+		summary.NodeID, _ = readFact(types.KeyPlacementInstance(instance.ID))
+		summaries = append(summaries, summary)
 	}
 	sort.Slice(summaries, func(i, j int) bool {
 		return summaries[i].ID < summaries[j].ID
@@ -745,50 +718,38 @@ func collectInstanceSummariesForService(ctx context.Context, factStore store.Sta
 // restart count.
 func collectInstancesPlacedOnNode(ctx context.Context, factStore store.StateStore, nodeID string) []DescribeInstanceSummary {
 	allInstances, _ := types.ListInstances(ctx, factStore)
+	readFact := scannedFactReader(ctx, factStore)
 	var summaries []DescribeInstanceSummary
 	for _, instance := range allInstances {
-		if instance.State == types.InstanceStopped {
+		placedNode, _ := readFact(types.KeyPlacementInstance(instance.ID))
+		if instance.State == types.InstanceStopped || placedNode != nodeID {
 			continue
 		}
-		placedNode := ""
-		if placementFact, placementErr := factStore.Get(ctx, types.KeyPlacementInstance(instance.ID)); placementErr == nil {
-			placedNode = string(placementFact.Value)
-		}
-		if placedNode != nodeID {
-			continue
-		}
-		healthDisplay := string(instance.Health)
-		if healthDisplay == "" {
-			healthDisplay = "-"
-		}
-		restartCount := ""
-		if restartFact, restartErr := factStore.Get(ctx, types.KeyObservedInstanceRestarts(instance.ID)); restartErr == nil {
-			restartCount = string(restartFact.Value)
-		}
-		ipDisplay := instance.IP
-		if ipDisplay == "" {
-			ipDisplay = "-"
-		}
-		statusReason := instanceStatusReason(storeFactReader(ctx, factStore), instance)
-		createdAtTimestamp := ""
-		if createdAtFact, createdAtErr := factStore.Get(ctx, types.KeyObservedInstanceCreatedAt(instance.ID)); createdAtErr == nil {
-			createdAtTimestamp = string(createdAtFact.Value)
-		}
-		summaries = append(summaries, DescribeInstanceSummary{
-			ID:           instance.ID,
-			State:        string(instance.State),
-			Service:      instance.Service,
-			IPAddress:    ipDisplay,
-			Health:       healthDisplay,
-			Restarts:     restartCount,
-			StatusReason: statusReason,
-			CreatedAt:    createdAtTimestamp,
-		})
+		summary := buildInstanceSummary(readFact, instance)
+		summary.Service = instance.Service
+		summaries = append(summaries, summary)
 	}
 	sort.Slice(summaries, func(i, j int) bool {
 		return summaries[i].ID < summaries[j].ID
 	})
 	return summaries
+}
+
+// buildInstanceSummary fills what both describe listings show of an instance.
+func buildInstanceSummary(readFact factReader, instance types.Instance) DescribeInstanceSummary {
+	healthDisplay := string(instance.Health)
+	if healthDisplay == "" {
+		healthDisplay = "-"
+	}
+	ipDisplay := instance.IP
+	if ipDisplay == "" {
+		ipDisplay = "-"
+	}
+	statusReason, _ := instanceStatusReason(readFact, instance)
+	restartCount, _ := readFact(types.KeyObservedInstanceRestarts(instance.ID))
+	createdAt, _ := readFact(types.KeyObservedInstanceCreatedAt(instance.ID))
+	return DescribeInstanceSummary{ID: instance.ID, State: string(instance.State), IPAddress: ipDisplay,
+		Health: healthDisplay, Restarts: restartCount, StatusReason: statusReason, CreatedAt: createdAt}
 }
 
 // populateNodeObservedTelemetry reads observed utilization, address, and subnet

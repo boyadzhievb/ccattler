@@ -142,9 +142,14 @@ the node is unreachable.
 
 - **Why:** the node may only be cut off. Its container may still be running and writing data, and a second `db-0`
   elsewhere could damage that data.
-- **What you see:** `cca get instances` shows the instance as `failed`, and `cca describe instance db-0` says that it
-  waits for its node and names that node.
-- **What happens next:** when the node returns, `db-0` runs there again under the same name. Instances are created in
+- **What you see:** `cca get instances` shows the instance as `failed` and, like `cca describe instance db-0`, says
+  that it waits for its node and names that node.
+- **Traffic:** the instance gets no requests while its node is silent, also not through a `gate` with `sticky`; clients
+  pinned to it go to another backend, if the service has one. The same holds for every request to the gate listeners of
+  the agents (`--proxy-listen`, `--proxy-tls-listen`), HTTP and HTTPS, sticky or not; when no backend is left they
+  answer 503 at once and do not activate a warm-zero service.
+- **What happens next:** when the node returns, `db-0` runs there again under the same name. A container that kept
+  running is not restarted. Instances are created in
   order, so while `db-0` waits, `db-1` and later ones are not created or re-created.
 - **If the machine is gone for good:** there is no command yet to confirm that, so the instance keeps waiting.
   Lowering the instance count does not remove it while its node is unreachable.

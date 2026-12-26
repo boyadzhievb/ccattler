@@ -71,6 +71,9 @@ type InstanceStatus struct {
 	InitProgress  string `json:"init_progress,omitempty"`
 	ProbeProgress string `json:"probe_progress,omitempty"`
 	CreatedAt     string `json:"created_at,omitempty"`
+
+	// WaitingForNode is the unreachable node a stateful instance waits for (M356).
+	WaitingForNode string `json:"waiting_for_node,omitempty"`
 }
 
 // NodeStatus represents one node in the cluster status.
@@ -411,6 +414,7 @@ func collectInstanceStatus(snapshot *statusFactSnapshot, allInstances []types.In
 // buildInstanceStatus assembles one InstanceStatus from the instance and its
 // placement, telemetry, probe and progress facts. Missing facts stay blank.
 func buildInstanceStatus(snapshot *statusFactSnapshot, instance types.Instance) InstanceStatus {
+	statusReason, waitingForNode := instanceStatusReason(snapshot.value, instance)
 	healthDisplay := string(instance.Health)
 	if healthDisplay == "" {
 		healthDisplay = "-"
@@ -432,11 +436,13 @@ func buildInstanceStatus(snapshot *statusFactSnapshot, instance types.Instance) 
 		Startup:       snapshot.valueOrEmpty(types.KeyObservedInstanceProbeState(instanceID, types.ProbeStartup)),
 		Liveness:      snapshot.valueOrEmpty(types.KeyObservedInstanceProbeState(instanceID, types.ProbeLiveness)),
 		Readiness:     snapshot.valueOrEmpty(types.KeyObservedInstanceProbeState(instanceID, types.ProbeReadiness)),
-		StatusReason:  instanceStatusReason(snapshot.value, instance),
+		StatusReason:  statusReason,
 		ExitReason:    snapshot.valueOrEmpty(types.KeyObservedInstanceExitReason(instanceID)),
 		InitProgress:  snapshot.valueOrEmpty(types.KeyObservedInstanceInitProgress(instanceID)),
 		ProbeProgress: snapshot.valueOrEmpty(types.KeyObservedInstanceProbeProgress(instanceID)),
 		CreatedAt:     snapshot.valueOrEmpty(types.KeyObservedInstanceCreatedAt(instanceID)),
+
+		WaitingForNode: waitingForNode,
 	}
 }
 

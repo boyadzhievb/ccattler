@@ -95,6 +95,10 @@ type UserSpaceProxy struct {
 	loadBalancer *LeastConnectionsBalancer
 	// timeNow is injectable for testing.
 	timeNow func() time.Time
+	// localNodeID is the node the proxy runs on, never counted as stale.
+	localNodeID string
+	// staleBackends leaves out backends on nodes without a heartbeat (M356).
+	staleBackends staleBackendFilter
 }
 
 // warmZeroCacheEntry holds a cached warm-zero status with its expiration.
@@ -143,6 +147,11 @@ func NewUserSpaceProxy(resolver ServiceResolver, listenAddress string, factStore
 		loadBalancer:         NewLeastConnectionsBalancer(),
 		timeNow:              time.Now,
 	}
+}
+
+// SetLocalNodeID sets the node the proxy runs on, whose backends it never leaves out.
+func (userSpaceProxy *UserSpaceProxy) SetLocalNodeID(nodeID string) {
+	userSpaceProxy.localNodeID = nodeID
 }
 
 // Start begins listening for HTTP requests and forwarding them to service
@@ -212,7 +221,6 @@ func (userSpaceProxy *UserSpaceProxy) ServeHTTP(responseWriter http.ResponseWrit
 		return
 	}
 
-	userSpaceProxy.recordLastRequestTime(incomingRequest.Context(), serviceName)
 	userSpaceProxy.forwardToBackend(responseWriter, incomingRequest, serviceName, availableEndpoints)
 }
 
@@ -299,7 +307,6 @@ func (userSpaceProxy *UserSpaceProxy) handleColdActivation(
 			}
 			activationTotal.Inc(serviceName, "success")
 			activationDuration.ObserveSince(activationStartTime, serviceName)
-			userSpaceProxy.recordLastRequestTime(incomingRequest.Context(), serviceName)
 			userSpaceProxy.forwardToBackend(responseWriter, incomingRequest, serviceName, endpoints)
 			return
 
@@ -310,7 +317,6 @@ func (userSpaceProxy *UserSpaceProxy) handleColdActivation(
 				userSpaceProxy.signalActivationReady(serviceName)
 				activationTotal.Inc(serviceName, "success")
 				activationDuration.ObserveSince(activationStartTime, serviceName)
-				userSpaceProxy.recordLastRequestTime(incomingRequest.Context(), serviceName)
 				userSpaceProxy.forwardToBackend(responseWriter, incomingRequest, serviceName, endpoints)
 				return
 			}
@@ -457,17 +463,27 @@ func (userSpaceProxy *UserSpaceProxy) clearActivationChannel(serviceName string)
 	}
 }
 
-// forwardToBackend selects a healthy backend using least-connections balancing
-// with circuit breaker filtering, then proxies the request. Returns 503 if
-// all backends are circuit-broken.
+// forwardToBackend leaves out backends on stale nodes, selects one by least connections with circuit
+// breaker filtering and proxies the request, recording its time. Returns 503, writing nothing, when every
+// backend is on a stale node, and 503 when all are circuit-broken.
 func (userSpaceProxy *UserSpaceProxy) forwardToBackend(
 	responseWriter http.ResponseWriter,
 	incomingRequest *http.Request,
 	serviceName string,
 	availableEndpoints []types.Endpoint,
 ) {
-	healthyCandidates := make([]string, 0, len(availableEndpoints))
-	for _, endpoint := range availableEndpoints {
+	reachableEndpoints := userSpaceProxy.staleBackends.reachableEndpoints(incomingRequest.Context(),
+		userSpaceProxy.factStore, userSpaceProxy.localNodeID, userSpaceProxy.timeNow(), availableEndpoints)
+	if len(reachableEndpoints) == 0 {
+		http.Error(responseWriter,
+			fmt.Sprintf("all backends for service %q are on nodes without a heartbeat", serviceName),
+			http.StatusServiceUnavailable)
+		return
+	}
+	userSpaceProxy.recordLastRequestTime(incomingRequest.Context(), serviceName)
+
+	healthyCandidates := make([]string, 0, len(reachableEndpoints))
+	for _, endpoint := range reachableEndpoints {
 		candidateAddress := fmt.Sprintf("%s:%d", endpoint.IP, endpoint.Port)
 		if userSpaceProxy.circuitBreaker.AllowRequest(candidateAddress) {
 			healthyCandidates = append(healthyCandidates, candidateAddress)

@@ -214,7 +214,8 @@ derived/instance/db-0/node_failure → "true"
 placement/instance/db-0            → "node-2"
 ```
 
-`cca describe instance db-0` says that it waits for node-2.
+`cca get instances` and `cca describe instance db-0` say that it waits for node-2. When node-2 is back, its agent keeps
+the container that is still running; the mark does not stop it.
 
 ## Network partition behavior
 

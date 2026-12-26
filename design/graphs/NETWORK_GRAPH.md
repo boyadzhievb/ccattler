@@ -126,7 +126,7 @@ NetworkPolicyController.Reconcile(ctx, facts)
 │           └── extractIPFromEndpointValue(value)              :167
 │       └── returns map[serviceName][]serviceEndpointEntry{instanceID, ipAddress}
 │
-├── buildInstanceNodeMapFromPlacements(facts)                  :177
+├── parsePlacements(facts)                                     [helpers.go]
 │   └── FOR EACH placement/instance/{id} fact:
 │       └── returns map[instanceID]nodeID
 │
@@ -752,8 +752,12 @@ UserSpaceProxy.ServeHTTP(w, r)                                 :176
 │   └── ValidateResourceName fails → 400
 ├── resolver.ResolveEndpoints(ctx, serviceName)  → error → 502
 ├── no endpoints: warm-zero → handleColdActivation :251, else 502
-├── recordLastRequestTime(ctx, serviceName)                     :374
-└── forwardToBackend(w, r, serviceName, endpoints)             :461
+└── forwardToBackend(w, r, serviceName, endpoints)             (HTTP and HTTPS, activation too)
+    ├── staleBackends.reachableEndpoints   stale_backend_filter.go   (M356; 1s cache, one reader at a time)
+    │   ├── StaleNodes(store, localNodeID, now)   node_staleness.go  store.Scan(lease/node/)
+    │   ├── store.Get(observed/instance/{id}/node) once per instance, only with a stale node
+    │   └── unknown node or read error → kept; none left → 503 "without a heartbeat", nothing written
+    ├── recordLastRequestTime(ctx, serviceName)
     ├── circuitBreaker.AllowRequest → healthy candidates (none → 503)
     ├── selectGateBackend(r, gateEntry, candidates)            :589
     │   ├── sticky cookie gate + cookie backend healthy → SelectBackend([sticky])

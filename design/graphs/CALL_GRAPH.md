@@ -32,11 +32,14 @@ executeReconciliationCycle
 │   │                                               state read and runtime.List, M339]
 │   ├── isInstanceMarkedForSkip
 │   │   ├── store.Get(derived/instance/{id}/node_failure)
-│   │   └── isControllerStopped → store.Get(derived/instance/{id}/controller_stopped) == "true"
+│   │   ├── isControllerStopped → store.Get(derived/instance/{id}/controller_stopped) == "true" → skip
+│   │   └── marked node_failure only: isKnownStateless → skip   (M356; a stateful one keeps running)
+│   │       ├── readOptionalFact(observed/instance/{id}/ordinal)
+│   │       ├── readPlacedServiceName, readOptionalFact(effective/service/{svc}/stateful)
+│   │       └── types.IsStatefulInstance; an unreadable fact → not skipped
 │   ├── store.Get(observed/instance/{id}/state)     [skip if stopped/failed]
 │   ├── store.Get(derived/drain/evict/{nodeID}/{id}) [skip if drain]
-│   ├── store.Get(observed/instance/{id}/service)    [primary: get service name]
-│   └── derive service from instanceID              [fallback: stateful only]
+│   └── readPlacedServiceName                       [observed/instance/{id}/service, else from the ID]
 │
 ├── runtime.List() → runningByID map
 │
@@ -809,13 +812,12 @@ and use the system resolver instead.
 ### DataPlaneReconciler.Reconcile → called every 1s from dataPlaneLoop
 ```
 DataPlaneReconciler.Reconcile
+├── identifyStaleNodes → network.StaleNodes   [once per build, for VIPs and routes, M356]
 ├── buildServiceVIPConfigs
 │   ├── store.Scan(derived/vip/)              [VIP allocations]
 │   ├── store.Scan(desired/service/*/ports)   [exposed ports]
 │   ├── store.Scan(desired/service/*/expose/)
-│   ├── resolveServiceBackends               [for each service]
-│   │   ├── identifyStaleNodes
-│   │   │   └── store.Scan(observed/node/*/heartbeat)
+│   ├── resolveServiceBackends               [for each service, skips stale nodes]
 │   │   ├── store.Scan(observed/instance/)    [find instances for service]
 │   │   ├── resolveLocalBackend              [if instance on this node]
 │   │   │   └── resolveHostPort
@@ -831,6 +833,9 @@ DataPlaneReconciler.Reconcile
 │   ├── store.Scan(desired/route/)
 │   ├── store.Scan(derived/route/)
 │   ├── parseRouteFactsForDataPlane
+│   ├── withoutStaleBackends                  [M356; only with a stale node]
+│   │   ├── store.Scan(endpoint/service/{svc}/)
+│   │   └── store.Get(observed/instance/{id}/node); shared with a live instance or unknown → stays
 │   ├── buildRouteConfigFromEntry
 │   │   └── parseBackendAddressList
 │   └── → []RouteDataPlaneConfig
@@ -1089,10 +1094,10 @@ UserSpaceProxy.ServeHTTP(responseWriter, incomingRequest)      :176
 │   ├── poll for endpoints every 500ms up to 30s
 │   └── timeout → 503
 │
-├── recordLastRequestTime(ctx, serviceName)
-│   └── store.Put(observed/service/{name}/last_request_time)
-│
 └── forwardToBackend(responseWriter, incomingRequest, serviceName, endpoints)
+    ├── staleBackends.reachableEndpoints → drops instances on nodes without a heartbeat (M356, 1s cache);
+    │   all dropped → 503, nothing written. StaleNodes (network/node_staleness.go) is shared with the data plane
+    ├── recordLastRequestTime → store.Put(observed/service/{name}/last_request_time)
     ├── circuitBreaker.AllowRequest(backend) → healthy candidates
     ├── selectGateBackend → sticky cookie backend, else least-connections pick
     └── httputil.ReverseProxy.ServeHTTP → forward to backend (+ sticky Set-Cookie)

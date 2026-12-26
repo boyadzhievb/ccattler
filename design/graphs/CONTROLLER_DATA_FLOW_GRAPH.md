@@ -461,7 +461,7 @@ ClusterAutoscaleController.Reconcile(ctx, facts)             :64
 │   │   ├── parseUnplacedDemandFacts(facts)                  :251  derived/scheduler/unplaced/{id}/{reason,requirements}
 │   │   ├── none → return (no instance index built)
 │   │   ├── parseInstanceFieldsFromFacts(facts)              [helpers.go:146]  observed/ + derived/instance/{id}/*
-│   │   ├── parsePlacementsByNode(facts)                     [drain.go:175]  placement/instance/{id}
+│   │   ├── parsePlacements(facts)                           [helpers.go]  placement/instance/{id}
 │   │   └── drop the entry unless isInstanceWaitingForPlacement :245 (map lookups, O(1) per entry)
 │   │       = stateWithControllerStop [helpers.go:173] == pending (observed state, stopped under
 │   │         controller_stopped) ∧ no placement: a leftover of a stopped, controller-stopped, placed or
@@ -483,7 +483,7 @@ ClusterAutoscaleController.Reconcile(ctx, facts)             :64
 DrainController.Reconcile(ctx, facts)                        :52
 ├── parseDrainingNodes(facts)                                :160
 │   └── reads observed/node/{id}/state == "draining"
-├── parsePlacementsByNode(facts)                             :175
+├── parsePlacements(facts)                                   [helpers.go]
 ├── parseInstanceStates(facts)                               :186
 ├── parseInstanceServices(facts)                             :197
 ├── parseDrainCompleteMarkers(facts)                         :203
@@ -817,7 +817,7 @@ The node agent is NOT a controller — it runs its own loop (1s ticker + watch e
 | `parseInstanceFieldsFromFacts` | InstanceController, FailureController, EndpointController, InstanceGCController, EvictionController, NodeFailureController, extractWaitingUnplacedDemand (M262) |
 | `effectiveInstanceState` | buildInstanceMapsFromFields, processInstanceForRecovery, markInstancesOnUnreachableNodesAsFailed |
 | `stateWithControllerStop` | buildDesiredEndpoints, isInstanceWaitingForPlacement (M262) |
-| `parsePlacementsByNode` | DrainController, extractWaitingUnplacedDemand (M262) |
+| `parsePlacements` | DrainController, extractWaitingUnplacedDemand (M262), NetworkPolicyController, FailureController, InstanceGCController, NodeFailureController |
 | `extractWaitingUnplacedDemand` | emitScaleUpRequests (cluster-autoscale), extractRolloutClusterFacts (rollout) |
 | `splitEntityFactKeyAtFirstSlash` | collectStringValuesBySuffix (node, instance, volume keys only; M230) |
 | `splitServiceFieldKey` / `collectServiceStringValuesByField` / `collectServiceIntValuesByField` | every controller service-key reader; see [SERVICE_KEY_GRAPH.md](SERVICE_KEY_GRAPH.md) |

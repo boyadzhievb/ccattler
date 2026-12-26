@@ -80,7 +80,7 @@ func (networkPolicyController *NetworkPolicyController) Reconcile(
 ) ([]Change, error) {
 	policyRules := parseIdentityPolicyRulesFromFacts(facts)
 	serviceEndpoints := buildServiceEndpointMapFromFacts(facts)
-	instanceNodeMap := buildInstanceNodeMapFromPlacements(facts)
+	instanceNodeMap := parsePlacements(facts)
 
 	desiredRulesPerNode := compileIdentityRulesToIPRulesPerNode(
 		policyRules, serviceEndpoints, instanceNodeMap)
@@ -167,17 +167,6 @@ func extractIPFromEndpointValue(endpointValue string) string {
 		return endpointValue[:colonIndex]
 	}
 	return endpointValue
-}
-
-// buildInstanceNodeMapFromPlacements builds a map from instanceID to nodeID
-// using placement/instance/ facts written by the scheduler.
-func buildInstanceNodeMapFromPlacements(facts []store.Fact) map[string]string {
-	instanceNodeMap := make(map[string]string)
-	for _, fact := range store.FactsWithPrefix(facts, types.ScanPlacements) {
-		instanceID := strings.TrimPrefix(fact.Key, types.ScanPlacements)
-		instanceNodeMap[instanceID] = string(fact.Value)
-	}
-	return instanceNodeMap
 }
 
 // compileIdentityRulesToIPRulesPerNode resolves each identity-based policy

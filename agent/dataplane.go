@@ -6,6 +6,8 @@ package agent
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,12 +18,6 @@ import (
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
 )
-
-// defaultNodeStalenessThreshold is how long since a node's last heartbeat
-// before the data plane excludes its backends from VIP rules. This is the
-// fast-path eviction: traffic shifts away from unreachable nodes within
-// seconds, without waiting for the full reschedule pipeline.
-const defaultNodeStalenessThreshold = 30 * time.Second
 
 // DataPlaneReconciler encapsulates data plane reconciliation logic, reading
 // VIP and endpoint facts from the store and programming DNAT rules via the
@@ -57,7 +53,8 @@ func (dataPlaneReconciler *DataPlaneReconciler) Reconcile(ctx context.Context) {
 		return
 	}
 
-	serviceVIPConfigs, err := dataPlaneReconciler.buildServiceVIPConfigs(ctx)
+	staleNodeSet := dataPlaneReconciler.identifyStaleNodes(ctx)
+	serviceVIPConfigs, err := dataPlaneReconciler.buildServiceVIPConfigs(ctx, staleNodeSet)
 	if err != nil {
 		logging.Default().Error("dataplane: failed to build VIP configs", "agent", dataPlaneReconciler.nodeID, "error", err.Error())
 		return
@@ -67,7 +64,7 @@ func (dataPlaneReconciler *DataPlaneReconciler) Reconcile(ctx context.Context) {
 		logging.Default().Error("dataplane: reconcile error", "agent", dataPlaneReconciler.nodeID, "error", vipReconcileError.Error())
 	}
 
-	routeConfigs, err := dataPlaneReconciler.buildRouteDataPlaneConfigs(ctx, serviceVIPConfigs)
+	routeConfigs, err := dataPlaneReconciler.buildRouteDataPlaneConfigs(ctx, serviceVIPConfigs, staleNodeSet)
 	if err != nil {
 		logging.Default().Error("dataplane: failed to build route configs", "agent", dataPlaneReconciler.nodeID, "error", err.Error())
 		return
@@ -90,13 +87,11 @@ func (dataPlaneReconciler *DataPlaneReconciler) Reconcile(ctx context.Context) {
 // buildServiceVIPConfigs scans VIP facts and endpoint facts to construct
 // the complete set of service VIP configurations for the data plane.
 // Backends on nodes with stale heartbeats are excluded.
-func (dataPlaneReconciler *DataPlaneReconciler) buildServiceVIPConfigs(ctx context.Context) ([]network.ServiceVIPConfig, error) {
+func (dataPlaneReconciler *DataPlaneReconciler) buildServiceVIPConfigs(ctx context.Context, staleNodeSet map[string]bool) ([]network.ServiceVIPConfig, error) {
 	vipFacts, err := dataPlaneReconciler.factStore.Scan(ctx, types.ScanNetworkVIPs)
 	if err != nil {
 		return nil, fmt.Errorf("scanning VIP facts: %w", err)
 	}
-
-	staleNodeSet := dataPlaneReconciler.identifyStaleNodes(ctx)
 
 	serviceVIPMap := make(map[string]*network.ServiceVIPConfig)
 	for _, vipFact := range vipFacts {
@@ -151,36 +146,20 @@ func (dataPlaneReconciler *DataPlaneReconciler) buildServiceVIPConfigs(ctx conte
 	return serviceVIPConfigs, nil
 }
 
-// identifyStaleNodes reads all node heartbeat lease timestamps and returns
-// a set of node IDs whose last heartbeat exceeds the staleness threshold.
-// The local node is never considered stale (its heartbeat is authoritative).
+// identifyStaleNodes returns the nodes without a recent heartbeat, as network.StaleNodes tells them, and
+// logs each. With unreadable heartbeats no node counts as stale.
 func (dataPlaneReconciler *DataPlaneReconciler) identifyStaleNodes(ctx context.Context) map[string]bool {
-	leaseFacts, err := dataPlaneReconciler.factStore.Scan(ctx, types.ScanLeaseNodes)
-	if err != nil {
+	staleNodes, readError := network.StaleNodes(ctx, dataPlaneReconciler.factStore, dataPlaneReconciler.nodeID, time.Now())
+	if readError != nil {
 		return nil
 	}
-
-	now := time.Now()
-	staleNodeSet := make(map[string]bool)
-
-	for _, leaseFact := range leaseFacts {
-		nodeID := strings.TrimPrefix(leaseFact.Key, types.ScanLeaseNodes)
-		if nodeID == dataPlaneReconciler.nodeID {
-			continue
-		}
-		heartbeatMillis, parseError := strconv.ParseInt(string(leaseFact.Value), 10, 64)
-		if parseError != nil {
-			continue
-		}
-		lastHeartbeat := time.UnixMilli(heartbeatMillis)
-		if now.Sub(lastHeartbeat) > defaultNodeStalenessThreshold {
-			logging.Default().Info("dataplane: excluding stale node from backends",
-				"agent", dataPlaneReconciler.nodeID, "stale_node", nodeID,
-				"since_heartbeat", now.Sub(lastHeartbeat).Round(time.Second).String())
-			staleNodeSet[nodeID] = true
-		}
+	staleNodeSet := make(map[string]bool, len(staleNodes))
+	for _, nodeID := range slices.Sorted(maps.Keys(staleNodes)) {
+		logging.Default().Info("dataplane: excluding stale node from backends",
+			"agent", dataPlaneReconciler.nodeID, "stale_node", nodeID,
+			"since_heartbeat", staleNodes[nodeID].Round(time.Second).String())
+		staleNodeSet[nodeID] = true
 	}
-
 	return staleNodeSet
 }
 
@@ -188,7 +167,7 @@ func (dataPlaneReconciler *DataPlaneReconciler) identifyStaleNodes(ctx context.C
 // facts to construct route configurations for the data plane. It resolves
 // each route's target service to its VIP (from the already-built VIP configs)
 // and parses sticky session settings.
-func (dataPlaneReconciler *DataPlaneReconciler) buildRouteDataPlaneConfigs(ctx context.Context, serviceVIPConfigs []network.ServiceVIPConfig) ([]network.RouteDataPlaneConfig, error) {
+func (dataPlaneReconciler *DataPlaneReconciler) buildRouteDataPlaneConfigs(ctx context.Context, serviceVIPConfigs []network.ServiceVIPConfig, staleNodeSet map[string]bool) ([]network.RouteDataPlaneConfig, error) {
 	desiredRouteFacts, err := dataPlaneReconciler.factStore.Scan(ctx, types.ScanDesiredRoutes)
 	if err != nil {
 		return nil, fmt.Errorf("scanning desired routes: %w", err)
@@ -215,11 +194,42 @@ func (dataPlaneReconciler *DataPlaneReconciler) buildRouteDataPlaneConfigs(ctx c
 		if !hasVIP || vipConfig.VirtualIP == "" {
 			continue
 		}
+		parsedRoute.backendAddresses = dataPlaneReconciler.withoutStaleBackends(ctx, parsedRoute, staleNodeSet)
 		routeConfig := buildRouteConfigFromEntry(parsedRoute, vipConfig)
 		routeConfigs = append(routeConfigs, routeConfig)
 	}
 
 	return routeConfigs, nil
+}
+
+// withoutStaleBackends drops the route's addresses that only instances on stale nodes have, as the VIP path
+// drops those instances (M356). An address with no known instance or node, or also a live one's, stays.
+func (dataPlaneReconciler *DataPlaneReconciler) withoutStaleBackends(ctx context.Context, route dataPlaneRouteEntry, staleNodeSet map[string]bool) []string {
+	if len(staleNodeSet) == 0 {
+		return route.backendAddresses
+	}
+	endpointFacts, scanError := dataPlaneReconciler.factStore.Scan(ctx, fmt.Sprintf("%s%s/", types.ScanEndpoints, route.serviceName))
+	if scanError != nil {
+		logging.Default().Error("dataplane: failed to read route endpoints", "agent", dataPlaneReconciler.nodeID,
+			"service", route.serviceName, "error", scanError.Error())
+		return route.backendAddresses
+	}
+	staleAddresses, liveAddresses := make(map[string]bool), make(map[string]bool)
+	for _, endpointFact := range endpointFacts {
+		serviceName, instanceID, _, isEndpointKey := types.SplitServiceEndpointKey(endpointFact.Key)
+		if !isEndpointKey || serviceName != route.serviceName {
+			continue
+		}
+		nodeFact, nodeError := dataPlaneReconciler.factStore.Get(ctx, types.KeyObservedInstanceNode(instanceID))
+		if nodeError == nil && staleNodeSet[string(nodeFact.Value)] {
+			staleAddresses[string(endpointFact.Value)] = true
+		} else {
+			liveAddresses[string(endpointFact.Value)] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(route.backendAddresses), func(address string) bool {
+		return staleAddresses[address] && !liveAddresses[address]
+	})
 }
 
 // buildRouteConfigFromEntry converts a parsed route entry and its service's VIP

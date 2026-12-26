@@ -550,6 +550,7 @@ func startAgentHTTPProxy(ctx context.Context, factStore store.StateStore, gateCe
 	serviceResolver := network.NewStoreBackedResolver(factStore)
 	serviceProxy := network.NewUserSpaceProxy(serviceResolver, proxyListenAddress, factStore)
 	serviceProxy.SetGateCertificateSource(gateCertificateSource)
+	serviceProxy.SetLocalNodeID(nodeID)
 	go func() {
 		if proxyStartError := serviceProxy.Start(ctx); proxyStartError != nil && ctx.Err() == nil {
 			fmt.Fprintf(os.Stderr, "Proxy error: %v\n", proxyStartError)

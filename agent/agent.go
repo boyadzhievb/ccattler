@@ -821,16 +821,7 @@ func (nodeAgent *Agent) scanPlacementsForThisNode(ctx context.Context) ([]placed
 		// On fresh deployments the agent hasn't published any observed state,
 		// so relying solely on KeyObservedInstanceService would silently skip
 		// every newly placed instance.
-		var serviceName string
-		serviceFact, serviceError := nodeAgent.store.Get(ctx, types.KeyObservedInstanceService(instanceID))
-		if serviceError == nil {
-			serviceName = string(serviceFact.Value)
-		} else {
-			lastDash := strings.LastIndex(instanceID, "-")
-			if lastDash > 0 {
-				serviceName = instanceID[:lastDash]
-			}
-		}
+		serviceName, _ := nodeAgent.readPlacedServiceName(ctx, instanceID)
 		if serviceName == "" {
 			continue
 		}
@@ -2189,15 +2180,50 @@ func (nodeAgent *Agent) lookupVolumeHostMountPath(ctx context.Context, volumeNam
 	return string(mountPathFact.Value), nil
 }
 
-// isInstanceMarkedForSkip checks derived/ markers (node_failure,
-// controller_stopped) that signal the agent to skip this instance. A failed
-// read is not a marker, as before (isControllerStopped).
+// isInstanceMarkedForSkip reports whether controllers marked the placed instance as not to run:
+// controller_stopped, or node_failure on a stateless one. A failed read of a marker is no marker, as before.
 func (nodeAgent *Agent) isInstanceMarkedForSkip(ctx context.Context, instanceID string) bool {
-	if _, err := nodeAgent.store.Get(ctx, types.KeyDerivedInstanceNodeFailure(instanceID)); err == nil {
+	_, markError := nodeAgent.store.Get(ctx, types.KeyDerivedInstanceNodeFailure(instanceID))
+	if controllerStopped, _ := nodeAgent.isControllerStopped(ctx, instanceID); controllerStopped {
 		return true
 	}
-	controllerStopped, _ := nodeAgent.isControllerStopped(ctx, instanceID)
-	return controllerStopped
+	return markError == nil && nodeAgent.isKnownStateless(ctx, instanceID)
+}
+
+// isKnownStateless reports whether the store says the instance is not stateful. A stateful instance keeps
+// running where it is placed, marked or not; an unreadable fact stops no container (M356).
+func (nodeAgent *Agent) isKnownStateless(ctx context.Context, instanceID string) bool {
+	ordinal, ordinalError := nodeAgent.readOptionalFact(ctx, types.KeyObservedInstanceOrdinal(instanceID))
+	serviceName, serviceError := nodeAgent.readPlacedServiceName(ctx, instanceID)
+	stateful, statefulError := nodeAgent.readOptionalFact(ctx, types.KeyEffectiveServiceStateful(serviceName))
+	if errors.Join(ordinalError, serviceError, statefulError) != nil {
+		return false
+	}
+	return !types.IsStatefulInstance(stateful == "true", ordinal)
+}
+
+// readOptionalFact returns the fact's value, "" without one, and an error when it cannot be read.
+func (nodeAgent *Agent) readOptionalFact(ctx context.Context, key string) (string, error) {
+	fact, readError := nodeAgent.store.Get(ctx, key)
+	if errors.Is(readError, store.ErrKeyNotFound) {
+		return "", nil
+	}
+	if readError != nil {
+		return "", readError
+	}
+	return string(fact.Value), nil
+}
+
+// readPlacedServiceName returns a placed instance's service: the observed fact, else derived from the ID
+// (<service>-<suffix>), which a new instance has nothing but. The error says that the fact was unreadable.
+func (nodeAgent *Agent) readPlacedServiceName(ctx context.Context, instanceID string) (string, error) {
+	serviceName, readError := nodeAgent.readOptionalFact(ctx, types.KeyObservedInstanceService(instanceID))
+	if serviceName == "" {
+		if lastDash := strings.LastIndex(instanceID, "-"); lastDash > 0 {
+			serviceName = instanceID[:lastDash]
+		}
+	}
+	return serviceName, readError
 }
 
 // observeInstanceState queries the runtime for the current state of an instance

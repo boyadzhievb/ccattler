@@ -69,12 +69,13 @@ Registered providers:
 
 ```
 DataPlaneReconciler.Reconcile(ctx)                   [agent/dataplane.go:55]
-├── buildServiceVIPConfigs(ctx)                      [agent/dataplane.go:92]
+├── identifyStaleNodes(ctx) → network.StaleNodes     [once, passed to both builders, M356]
+├── buildServiceVIPConfigs(ctx, staleNodeSet)        [agent/dataplane.go:92]
 │   └── → []ServiceVIPConfig (see below)
 ├── dataPlaneProvider.ReconcileVIPDataPlane(ctx, serviceVIPConfigs)
 │   └── dispatches to nftables/iptables/eBPF provider
-├── buildRouteDataPlaneConfigs(ctx, serviceVIPConfigs)
-│                                                    [agent/dataplane.go:190]
+├── buildRouteDataPlaneConfigs(ctx, serviceVIPConfigs, staleNodeSet)
+│                                                    [withoutStaleBackends per route, M356]
 │   └── → []RouteDataPlaneConfig (see below)
 ├── dataPlaneProvider.ReconcileRouteDataPlane(ctx, routeConfigs)
 │                                                    [always, also with an empty list,
@@ -86,12 +87,12 @@ DataPlaneReconciler.Reconcile(ctx)                   [agent/dataplane.go:55]
 ### buildServiceVIPConfigs → fact scan + backend resolution
 
 ```
-buildServiceVIPConfigs(ctx)                          [agent/dataplane.go:92]
+buildServiceVIPConfigs(ctx, staleNodeSet)            [agent/dataplane.go:92]
 ├── factStore.Scan(ScanNetworkVIPs)                  [derived/vip/]
 │   └── types.SplitServiceVIPKey → serviceName, port key or VIP address (M230)
 │   └── factStore.Get(KeyNetworkVIPServicePort(name))
 │       └── parse: port number
-├── identifyStaleNodes(ctx)                          [agent/dataplane.go:157]
+├── (staleNodeSet from identifyStaleNodes → network.StaleNodes, network/node_staleness.go)
 │   ├── factStore.Scan(ScanLeaseNodes)               [lease/node/]
 │   ├── skip self (nodeID == local)
 │   └── IF now - heartbeat > 30s → staleNodeSet[nodeID] = true
@@ -474,7 +475,7 @@ ShadowDataPlane.ReconcileVIPDataPlane(ctx, configs)  [shadow_dataplane.go:50]
 
 | Constant | Value | File:Line | Used By |
 |---|---|---|---|
-| `defaultNodeStalenessThreshold` | `30s` | `agent/dataplane.go:24` | `identifyStaleNodes` |
+| `NodeStalenessThreshold` | `30s` | `network/node_staleness.go` | `StaleNodes` (data plane, gate proxy) |
 | `nftablesTableName` | `"cca"` | `nftables_dataplane.go:19` | all nftables functions |
 | `nftablesVIPDispatchMap` | `"vip_dispatch"` | `nftables_dataplane.go:23` | `buildVIPRuleset` |
 | `nftablesServiceChainPrefix` | `"svc_"` | `nftables_dataplane.go:27` | `buildVIPRuleset` |

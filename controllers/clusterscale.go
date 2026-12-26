@@ -229,7 +229,7 @@ func extractWaitingUnplacedDemand(facts []store.Fact) map[string]*unplacedDemand
 		return demand // the common case: no instance index to build
 	}
 	instanceFields := parseInstanceFieldsFromFacts(facts)
-	placementNodeByInstanceID := parsePlacementsByNode(facts)
+	placementNodeByInstanceID := parsePlacements(facts)
 	for instanceID := range demand {
 		if !isInstanceWaitingForPlacement(instanceFields[instanceID], placementNodeByInstanceID[instanceID]) {
 			delete(demand, instanceID)

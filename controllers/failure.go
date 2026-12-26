@@ -435,7 +435,7 @@ func (failureController *FailureController) clearDrainState(instanceID string) [
 // controller then creates its ordinal, so one writer creates ordinals (M356). Another one is replaced.
 func (failureController *FailureController) replaceInstance(instanceID string, fields map[string]string, counters *failureCycleCounters) []Change {
 	serviceName := fields["service"]
-	if counters.statefulServices[serviceName] || fields["ordinal"] != "" {
+	if types.IsStatefulInstance(counters.statefulServices[serviceName], fields["ordinal"]) {
 		return []Change{{Type: store.OpPut, Key: types.KeyDerivedInstanceControllerStopped(instanceID), Value: []byte("true")}}
 	}
 	return failureController.stopAndReplace(instanceID, serviceName, counters.desiredImages[serviceName])
