@@ -24,7 +24,7 @@ Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: desi
 - [x] 2.1 D1 and D2. Verify: `TestPermanentLossKeepsOrdinal`, `TestPermanentLossIsReplacedOnce`, `TestStatefulReplacementRespectsBackoff`.
 - [x] 2.2 D3. Verify: `TestUnreachableNodeKeepsStatefulInstance`.
 - [x] 2.3 D8.7: garbage collection keeps a stateful instance placed on an unreachable node. Verify: `TestUnreachableNodeKeepsStatefulInstance/not_collected`.
-- [ ] 2.4 `deploy-run:stateful-identity-after-node-loss` in the node-failure test. Verify: it fails on cca-iso with the old program.
+- [x] 2.4 `deploy-run:stateful-identity-after-node-loss` in the node-failure test. Verify: it fails on cca-iso with the old program. Shown on cca-iso; its first run in the Deploy Testbed is 4.4.
 - [x] 2.4a User documentation of the naming part: a stateful service waits for its unreachable node, keeps its name, and why (website/operations/disaster-recovery.md, which says today that every instance is replaced; troubleshooting.md; concepts/controllers.md; concepts/facts.md; reference/etcd-schema.md; operations/upgrading.md: changed behaviour). Verify: read against the code by the main session.
 - [x] 2.5 etcd-schema.md, CLI reference, the call graphs. Verify: `TestDocCrossCheck*`.
 
@@ -73,6 +73,12 @@ Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: desi
   - C3 was not seen on cca-iso with the old build either (the order of two loops decides); it is shown by `TestReturningNodeKeepsItsStatefulContainer/agent_first`, which fails on 75b0ee91.
   - **Seen, older than M356, not fixed:** with the eBPF data plane a client pinned by `sticky source-ip` keeps its backend for up to 300 s without a look whether it still exists (`network/ebpf/cca_helpers.h`), also after a normal replacement. Read in the code, not reproduced: M369.
   - Not from this change: after its restart worker-1's agent was held up for 2 minutes by an Airflow init step and had no overlay interface until then, so no other node reached its containers (M359).
+- [ ] 4.3d Second and final review of the naming part, 2026-12-26 (7d96b91f, worktree at e8596674):
+  - Patterns: P1 and P2 are fixed (describe: 7 scans, no single reads, whatever the number of instances). **One Medium finding, open, confirmed in the code by the main session: P3.** While a node is silent, the gate listener (`network/stale_backend_filter.go`) reads the node of each instance one by one, under a lock that requests of all services share, again every second; the data plane (`withoutStaleBackends`) does the same for each route in each cycle. Counted by the reviewer for 100 instances: 101 reads for a request; 305 per cycle without routes, 811 with five. With 1 ms per read (simulated) a request to another service waited 123 ms. No wrong backend; slower while a node fails.
+  - Proposed for P3, not decided: read outside the lock, and one instance-to-node map per data-plane cycle.
+  - Correctness: **approved, the naming part passes.** C1, C3 and N2 are fixed on every path of round 1; no second container of one ordinal in ten down and return cycles, scaled down, moved, evicted, or with a new image; it holds together with M367 and M368. Codex ran once, its finding was discarded.
+  - Known behaviour, older: when some backends of a `source-ip` gate go silent, nftables can also move clients of healthy backends.
+  - Test bug, outside this change: `TestExitReasonReturnsAfterUnreadable` (`agent/failed_query_test.go:88`, M358) compares a countdown text and failed once under load ("59m59s" for "1h0m0s"); 15 of 15 alone. To be fixed in the test.
 - [ ] 4.3 `code-reviewer` (correctness, then patterns with data structures and algorithms) and `security-audit` (new route): at most two rounds, stopping after each
   for the user. Verify: each finding fixed or rejected here.
 - [ ] 4.4 Push CI, then one full Deploy Testbed run together with M358, both started by the user. Verify: run ID and `full run` in its summary.
