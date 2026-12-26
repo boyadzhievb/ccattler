@@ -36,7 +36,7 @@ such leftovers. (M360.)
 
 ### Requirement: An instance keeps its address on its node
 As long as an instance is placed on a node, it SHALL have the same IP address in every container that runs under its ID there: after a container restart, an agent restart or stop, a crash and a reboot. The address SHALL stay reserved while no container runs, and SHALL NOT be given to another
-instance. It is released when the instance is no longer placed there. A new instance gets a new address. When the address cannot be reclaimed safely, the instance SHALL wait as `pending` with the reason; it SHALL NOT get another address. (M360.)
+instance. It is released when the instance is no longer placed there, or as "The address of an instance that will not run again" says. A new instance gets a new address. When the address cannot be reclaimed safely, the instance SHALL wait as `pending` with the reason; it SHALL NOT get another address. (M360.)
 
 #### Scenario: Same address after every restart
 - **GIVEN** running instances, and in turn: a process exit, a removed container, a killed agent, a planned agent stop, a power loss
@@ -67,6 +67,35 @@ instance. It is released when the instance is no longer placed there. A new inst
 - **WHEN** it is restarted after the upgrade
 - **THEN** it keeps its address
 - Test: `TestInstanceKeepsAddress/earlier_version`
+
+### Requirement: The address of an instance that will not run again
+The address of a placed instance SHALL be released only when two complete readings at least 60 s apart, and a check immediately before the release, show that its controller stopped it for good; or at once when the machine's record proves that no container of it ever ran.
+When any of this is missing, unreadable or changed, the address SHALL stay reserved. (M360.)
+
+#### Scenario: Replaced instances free their addresses
+- **GIVEN** a service whose instances keep failing and are replaced under new IDs, while their placements stay
+- **WHEN** many more of them have failed than the range has addresses
+- **THEN** the addresses of the replaced ones are free again, and an instance of another service gets one
+- Test: `TestReplacedInstancesFreeTheirAddresses`
+
+#### Scenario: Not certain that it is stopped for good
+- **GIVEN** in turn: only one reading, readings less than 60 s apart, a mark that cannot be read in the first, the second or the last check, a mark removed before the release, an ID created again between the readings, an instance that is only observed as stopped or failed,
+  and a marked stateful ID whose ordinal is below the service's count or whose count cannot be read
+- **WHEN** the agent sweeps
+- **THEN** the address stays reserved, and the instance has it when it runs again
+- Test: `TestAddressIsKeptUntilStoppedForGood`
+
+#### Scenario: The container never ran
+- **GIVEN** starts of new instances that fail before the call that starts the task, and starts that fail at or after it
+- **WHEN** the start returns its error
+- **THEN** the address of the first is free at once; that of the second stays reserved, also when the call reported a failure and no container is left
+- Test: `TestOnlyANeverRunContainerFreesItsAddress`
+
+#### Scenario: The proof cannot be withdrawn
+- **GIVEN** a record that cannot be written before the task's start
+- **WHEN** an instance starts
+- **THEN** the task is not started
+- Test: `TestNoTaskStartsWithoutWithdrawingTheProof`
 
 ### Requirement: Only a changed address range changes an address
 When a node's address range, read successfully, no longer contains an instance's recorded address, the instance SHALL get a new address from the new range, with a warning that names instance, node, previous address, new address and reason. Record and reservation SHALL be durable before the
@@ -255,6 +284,12 @@ One resource that cannot be released SHALL NOT hold up the others or the reconci
 - **THEN** the other 5 are released, the instance starts, and the fact and `cca describe node` name the first with its reason
 - Test: `TestSweepIsBounded`
 
+#### Scenario: Many allocations hang
+- **GIVEN** more instances with hanging allocations than the sweep releases per cycle, and the network of an instance that is gone
+- **WHEN** the agent reconciles
+- **THEN** that network is released after each hanging one had at most one more turn, and until then the fact names it as waiting
+- Test: `TestHangingAllocationsDoNotStarveReleases`
+
 #### Scenario: Nothing is left
 - **GIVEN** a fact from a failed release
 - **WHEN** the retry succeeds
@@ -274,7 +309,7 @@ One resource that cannot be released SHALL NOT hold up the others or the reconci
 - Test: `TestHangingNamespaceHoldsOnlyItsInstance`
 
 ### Requirement: Failures do not use up the machine's network
-After any number of failed starts, container crashes and agent crashes, the machine SHALL hold namespaces and interfaces only for its existing containers, and addresses only for the instances placed on it,
+After any number of failed starts, container crashes and agent crashes, the machine SHALL hold namespaces and interfaces only for its existing containers, and addresses only for the instances placed on it that may run again,
 once the agent has released the leftovers. (M360.)
 
 #### Scenario: Start fails at every step

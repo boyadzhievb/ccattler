@@ -260,6 +260,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M362 — With containerd, Two CCattler Processes on One Machine Remove Each Other's Containers | 362 | Product bug (found 2026-12-25): with the containerd runtime, an agent treated every container with CCattler's instance label as its own and removed those it did not know, for example the ones of `cca run-container --runtime containerd` on the same machine. An agent now acts only on containers proven to be its own. | 0S | open, no OpenSpec change yet, priority not set |
 | M363 — A Node Whose Agent Ends before Its First Heartbeat Stays Alive | 363 | Product bug (found 2026-12-25): when an agent registered its machine and ended before its first heartbeat, the machine was shown as `alive` for good and received instances, which then stayed `pending`, also after `cca drain`. Such a machine is now marked unreachable like any other that stops reporting. | 0S | open, no OpenSpec change yet, priority not set |
 | M364 — One Coherent Owner for Each Instance's Lifecycle in the Agent | 364 | Architecture (proposal only): what the agent knows and decides about one instance has one owner, with explicit coordination for what the instances of a machine share. | - | proposal only; not before M358 is closed, implementation not approved |
+| M365 — The Delay between Replacements of a Failing Instance Never Grows | 365 | Product bug (found 2026-12-26): when the instances of a service kept failing to start, they were replaced at nearly full speed, because the growing delay between replacements was reset after each one. The delay now grows until an instance has run. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -3052,6 +3053,22 @@ The proposal covers:
 - [ ] A migration in small steps that keeps today's reconciliation and store semantics.
 
 Related: M359 (a setup step holds up the machine), M358 (its invariant and tests are the safety net), M238 and M339 (back-off and incarnation state).
+
+### M365 — The Delay between Replacements of a Failing Instance Never Grows
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 365 — The Delay between Replacements of a Failing Instance Never Grows (M365, product bug)
+
+Filed on 2026-12-26 by the user's decision, found by M360's second review. Not caused by M360, whose release of addresses limits the damage and does not slow the replacements.
+- **Seen:** a service whose container cannot be created (a config `file` path that is a directory in the image) got about 200 instances in under 5 minutes (correctness review, real containerd and plugins).
+- **From the code:** `FailureController.Reconcile` (controllers/failure.go) deletes `derived/crash-loop/{service}` when the service has no `failed` instance. Right after a replacement that is so: the old one counts as stopped, the new one is `pending`. The next failure therefore starts
+  without a counter. Flow 15 asks for more: "no failed instances, **all running**". An instance replaced after a failed startup probe does not look at the counter at all.
+- [ ] A regression test first: a service whose instances always fail is replaced after 10 s, 20 s, 40 s and so on up to the limit, and the circuit breaker opens.
+- [ ] Decide what counts as recovery (for example: running for a minimum time), and whether a failed startup or liveness probe takes the same delay.
+- [ ] Flow 15 and design/controllers.md say what the code does.
+
+Related: M360 (addresses of replaced instances), M233 and M238 (the agent's own back-off for containers that exit).
 
 ## Unscheduled work
 

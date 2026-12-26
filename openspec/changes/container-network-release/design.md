@@ -118,6 +118,22 @@ A container whose instance is established (M358) is only that instance's: its ID
 ### D15. The report is what is true now (R4)
 Entries kept without proof are not remembered as judgements: they leave when a release or start of that ID succeeds or its record exists, and the rest is judged again by a complete reading at a slow fixed interval while there are any, NAT rules in both tools included. A resource of an existing container is never reported. A failed reading changes nothing.
 
+### D16. When the address of a placed instance is released (S1; user, 2026-12-26)
+D12 kept the address of every ID with a placement. A replaced instance keeps its placement until instance-gc runs, so a service that keeps failing used up the node's range. Two exceptions, each only on positive proof; every uncertainty keeps the address.
+- **Stopped for good.** The controller's mark `derived/instance/X/controller_stopped` is `true`, and X does not return under its ID. A stateful ID returns when its `ordinal` is below its service's effective instance count; only a missing service or a count
+  read as not above the ordinal says otherwise. `observed` state `stopped` or `failed` alone is no such proof: `cca restart` writes it for an ID that runs again.
+  - **Two complete readings at least 60 s apart** must both say so, for the same incarnation of X. A read that fails or cannot be parsed makes X unknown: that reading does not count for X, and the two start again.
+  - **Checked again immediately before the release,** under the address lock, from the store, with a time limit: mark, incarnation, return of the ID, and for an ID that is not placed the missing placement. Changed or not readable: nothing is released.
+  - Containers, processes and ownership are checked as before (D3, D4). The agent is the only one that starts X here, and its start takes the same lock: a start after the release allocates like a new instance, a start before it is seen by the check.
+- **The container never ran.** The first allocation writes `never_ran: true` into X's record with the address. Immediately before the task's start is called it is removed, durably; when that fails, the task is not started. So `never_ran` on disk proves that no process of X ever
+  had this address; its absence proves nothing (it ran, or it may have, or the record is of an earlier version). When a start fails while it is there, the full release follows at once. A failed start call, a missing container or a missing task are no proof.
+  A crash between the two steps leaves the proof valid: the next agent may release, or start X with the same address. An address kept or renewed by D12 (reclaim, readdress) never gets `never_ran`.
+- *Observed state `stopped`/`failed` as proof:* would free the address at every `cca restart` that takes longer than a minute. *Deleting the placement when an instance is replaced:* changes what placement means to the scheduler, instance-gc and the agent.
+- Consequence: a stateful instance that is scaled down and comes back later than about a minute may get another address. Not covered: a stateless ID replaced after `cca restart` keeps its address until instance-gc. How fast failing instances are replaced is M365.
+
+### D17. One order for choosing and admitting (S2)
+The sweep chooses its releases by the same rank by which `admit` lets them in (the worse of release and allocation history), so a refused ID cannot take a place in every cycle. A release that waits for its turn is in `network_leftovers` with the reason that it waits, from the first cycle that turned it away.
+
 ## Failure cases
 
 | Case | What the system does |
@@ -158,6 +174,10 @@ New: `observed/node/{node}/network_leftovers`, written and deleted only by that 
 5. 2026-12-26, after review round 1: fix R1 to R4 in M360, support `iptables` and `nftables` (D10), and **the IP address belongs to the identity on the same node** (D12): "same instance ID, same network identity and same IP" after agent restart, container restart and
    machine reboot; "reclaim its existing reservation, rather than allocate a different address"; a genuinely new instance gets a new allocation; "If the original reservation cannot safely be reclaimed, wait and report the reason. Never silently allocate a different IP to work
    around an unresolved ownership conflict." No guarantee for another node. Exception, same day: a changed address range of the node leads to a new address with an explicit warning (D12); an incomplete or failed read never does. This replaces the reading in 1. Second and last review limited to these fixes and their interaction with ownership and cleanup.
+6. 2026-12-26, after review round 2: fix S1 to S3, one additional correctness review as an explicit exception to the two rounds, narrowly on these fixes, then stop. S1 (D16): "release an instance's IP only after two complete readings, at least 60 seconds apart, agree that the
+   controller has marked the instance stopped for good. Recheck immediately before release. If the mark or either reading is unavailable or incomplete, retain the reservation"; and "release immediately only when there is authoritative evidence that the container never ran. A failed
+   start command or missing container observation alone is not sufficient proof." S2 (D17): one order, and the wait visible in the node report. S3: the test fails without the protection. "If the isolated-cluster checks reveal address reuse, premature release, or a cleanup race, stop
+   and investigate before review." The replacement delay is M365, filed only. The rule for returning stateful IDs in D16 is the main session's reading of "for good"; it only ever keeps an address.
 4. Safeguards: cleanup serialized against network creation and starts; ownership, container absence and process absence checked again immediately before removal; a failed or incomplete reading means no cleanup; the actual state decides (reservations **and NAT
    rules**), not exit codes; no broad flush; the result is verified, and what remains is a visible failure that is retried safely; one failing resource never blocks unrelated instances. This changed D1 (record before a legacy release), D5, D8, and added D10 and D11.
 5. Regression tests at least for: agent crash, process crash, power loss, repeated container IDs, partial cleanup, surviving NAT rules, unreadable runtime state, start against cleanup.
