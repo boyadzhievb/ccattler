@@ -139,6 +139,12 @@ M366 stays separate: D9 only makes `disable-node` and `drain` refuse on a node w
 - C3: the agent no longer reads `node_failure` as "do not run" for a stateful instance that is placed on it. The instance is never replaced while it waits, so the placement says who runs it; `controller_stopped`, a removed placement and a drain mark count as before.
 - N2: the API says in a field of its own which node an instance waits for, and the command shows that first.
 
+2026-12-26, after the last naming review: **P3 is fixed in this change** (user: "narrowly scoped to avoiding sequential instance lookups in the gate listener and data plane. Preserve the existing routing and failover semantics").
+- The fact that decides stays `observed/instance/{id}/node`; it is read for many instances in one request (`ScanPrefixesAtOneRevision` with the exact keys, split at `MaxPrefixesPerSnapshotRead`).
+- The data plane keeps the result for one cycle, for the service addresses and all routes. The gate listener reads all missing instances of a request at once; its lock stays, other services wait for one read instead of one per instance.
+- Not used: the placements of the silent node, as the reviewer offered. While an instance moves, placement and observed node differ, and other backends would be left out than today.
+- A read that fails keeps the backends, as today. The reads of container addresses and host ports are older and stay.
+
 ## Failure cases
 
 | Case | What the system does |

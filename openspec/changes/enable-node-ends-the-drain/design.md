@@ -30,3 +30,12 @@ Flow: the drain in design/runtime-invariant-flows.md gets its end.
 **D5 (recorded during apply, 2026-12-26, main session). A mark on an `alive` node does not count as an eviction.** The marks were read as one set of instance IDs over all nodes. A leftover mark of an enabled node could hide the same ID on a node that drains now, whose drain then counted as complete while the instance was active, and nothing took that back. Such marks are being deleted anyway, so they are left out (`TestMarkOfEnabledNodeDoesNotCompleteAnotherDrain`).
 
 **Limit (M370).** Any writer of `alive` ends the drain, also the start of the agent. Whether a drained or disabled node may become `alive` by a restart is M370, not this change.
+
+**D6 (approved by the user, 2026-12-26, after review round 1, finding B1). The disruption budget counts what runs.** Until now it counted `pending`, `starting` and `crash-loop-backoff` instances as available. The mark of a drained stateful instance hid that; with the mark gone, draining the next node could leave 1 of 3 running under `min_available 2`.
+- Available is an instance whose effective state is `running` and that is not being evicted. Stateful and stateless alike, for `min_available` and `max_unavailable`.
+- Evicting an instance that is not available takes nothing from the budget and is allowed also when the budget is used up. Evicting an available one needs the budget, as before.
+- On one node and service, instances that are not available go first, so that a blocked running one does not hold them up. Still at most one eviction per service, node and cycle.
+- The change only makes the count smaller. **No running instance may be evicted that the old count would have protected** (user: "don't let this change authorize additional voluntary stops merely because the budget calculation has changed. The budget must still protect the currently running instances").
+- Consequence: a drain waits until the replacements run. If they never can (no room, or a stateful service whose instances share the drained node), it stays `draining` and the log names the service. Before, it ended with fewer instances than the budget promises.
+- The rollout has its own count and is not changed.
+

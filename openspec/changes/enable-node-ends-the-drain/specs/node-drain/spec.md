@@ -49,3 +49,29 @@ normal start with the rules for exclusive volumes (M358) and for addresses (M360
 - **WHEN** the node is enabled
 - **THEN** all are removed over several cycles, and other nodes' drains go on
 - Test: `TestManyDrainMarksAreRemovedInSteps`
+
+### Requirement: A drain keeps the running instances a budget asks for
+While a node drains, an instance of a service with a disruption budget SHALL count as available only when it is `running` and is not being evicted. A drain SHALL NOT evict an available instance when fewer than `min_available`, or more than `max_unavailable` missing ones, would be left. Evicting an instance that is not
+available SHALL need no budget. The rule SHALL be the same for stateful and stateless services. (M368, B1.)
+
+#### Scenario: Two nodes drained one after the other
+- **GIVEN** 3 instances on 3 nodes with `min_available 2`; the first node was drained and enabled, and its instance does not run yet
+- **WHEN** the second node is drained
+- **THEN** its running instance stays until the first one runs, and at no time fewer than 2 run
+- Test: `TestConsecutiveDrainsKeepMinAvailable/*` (stateful, stateless; enabled at once, or some cycles before)
+
+#### Scenario: Two nodes drained at the same time
+- **WHEN** both drain together
+- **THEN** at no time fewer than `min_available` instances run
+- Test: `TestConsecutiveDrainsKeepMinAvailable/both_at_once`
+
+#### Scenario: Instance that does not run on a draining node
+- **GIVEN** a budget with nothing left, and an instance on the draining node that is `pending`, `starting` or waits to restart
+- **WHEN** the node drains
+- **THEN** that instance is evicted, and no running one
+- Test: `TestDrainEvictsNotRunningInstanceWithoutBudget`
+
+#### Scenario: Never more evictions of running instances than before
+- **WHEN** the same facts are given with any mix of states, marks and budgets
+- **THEN** a running instance is evicted only if the budget is kept counting running instances alone
+- Test: `TestDrainNeverEvictsRunningBelowBudget`
