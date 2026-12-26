@@ -124,7 +124,8 @@ changelog bullet per milestone from its own row. Open design questions stay with
 11. M299 alone: wire the tenant garbage collector into tenant deletion, or remove it (the user's decision).
 
 After the bundles: M323, M324 and M325 (priority open), then M331 and M332 (bugs filed 2026-12-20), then M264, M302,
-M333, M300, M334, then M281.
+M333, M300, M334, then M281. M371 (feature, low priority, filed 2026-12-26) has no place
+in the order yet.
 
 ## Index
 
@@ -266,6 +267,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M368 — A Drained Stateful Instance Never Comes Back | 368 | Product bug (found 2026-12-26): `cca enable-node` left the marks of an earlier drain, so a drained stateful instance stayed pending for ever. Enabling a node now ends its drain. | 0S | proposal approved in principle 2026-12-26, before M356's node-loss part ([change](openspec/changes/enable-node-ends-the-drain/)) |
 | M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone | 369 | Suspected product bug (found 2026-12-26 by reading the code, not reproduced): with the eBPF data plane, a client pinned by `sticky source-ip` may be sent to its earlier backend for up to 5 minutes after that backend is gone. | 0S | open, **not reproduced**, no OpenSpec change yet, priority not set |
 | M370 — A Restarted Agent Ends a Drain or a Disable | 370 | Bug (found 2026-12-26 with M368, seen on cca-iso): when the agent of a drained or disabled node restarts, for example by a reboot, the node becomes `alive` and gets instances again, without `cca enable-node`. | 0S | **approved 2026-12-26**, includes M366 |
+| M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
 
 ### Future (unscheduled)
 
@@ -3116,6 +3118,20 @@ Found on 2026-12-26 while M368 was checked; older than M368. **Seen on cca-iso:*
 - **Since M368** the evicted stateful instances of a drained node start again then too; before, their marks kept them stopped for ever.
 - Proposal (2026-12-26): [node-administrative-state](openspec/changes/node-administrative-state/proposal.md), checklist in its [tasks.md](openspec/changes/node-administrative-state/tasks.md). It also covers M366 if the user agrees.
 - The user: "A node that has been drained or disabled remains in that state across agent restart, machine reboot and heartbeat recovery. Only explicit `cca enable-node` readmission restores eligibility for new placements." Proposal only; no implementation before the go.
+
+### M371 — Plain TCP from Outside through a Gate
+
+**Tier:** 3 · **Status:** open, low priority
+
+#### Phase 371 — Plain TCP from Outside through a Gate (M371, feature)
+
+Filed on 2026-12-26 by the user's decision: recorded only, no design or implementation now.
+- **Missing today:** from outside, only HTTP and HTTPS reach a service, through a `gate`; `expose external` needs a cloud. A gate without `sticky` or `tls` opens no port to the outside: its layer 4 forwarding concerns the service's virtual IP only (`network/nftables_dataplane.go`).
+- **Idea, not decided:** an option on `gate`, for example `listen 5432`, that opens the port on every node and forwards it to the service's healthy instances. No separate NodePort concept.
+- **For the proposal:** off by default; which client addresses may connect; two gates that want one port, or a port the node uses; the client's address as the service sees it; all data planes; silent nodes as in M356.
+- **Not included:** UDP, until there is a use for it; a load balancer for own hardware.
+- [ ] Correct `design/dsl-reference.md` "Gates": "pure L4 DNAT" reads as if such a gate opened a TCP port to the outside. Can be done earlier.
+- [ ] Proposal through OpenSpec, when the user sets its priority.
 
 ## Unscheduled work
 
