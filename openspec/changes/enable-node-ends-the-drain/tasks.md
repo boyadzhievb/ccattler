@@ -26,6 +26,16 @@ Milestone M368. Approved by the user on 2026-12-26: "Enabling a node must remove
   - Round 1, 2026-12-26, e8596674. **Patterns: approved, no finding. Correctness: one Medium finding, open; the removal of the marks itself is correct.** Codex ran once, its finding was discarded by the reviewer.
   - **B1 (Medium, confirmed by the main session with the reviewer's probe on both commits):** the disruption budget counts a `pending` instance as available. Node 1 enabled, node 2 drained before the stateful instance of node 1 runs again (seconds; without limit while it waits for its volume or network): with `min_available 2` of 3 only 1 runs. Before this change the permanent mark kept it out of the count (lowest 2). For a pending stateless replacement the same count is older (read in the code, not run).
   - Decided by the user, 2026-12-26: fix here, D6 of the design; round 2 looks at the budget's meaning and these regression cases.
-- [ ] 3.3a B1 fixed as in D6, tests of the spec first and failing. Verify: main session's own run, reading and cca-iso (two drains one after the other, `min_available 2` of 3).
+- [x] 3.3a B1 fixed (f18847e7; D6, and D7 and D8 which it needs), checked by the main session, 2026-12-26: `-race` controllers, network, agent; lint; DocCross, Disruption and Drain of the integration tests: pass. Code read against D6 to D8. The developer's tests failed first; every protection was broken once and caught; 47,250 combinations of states, marks and budgets against a simple oracle: no running instance is evicted that the old count would have protected.
+  - cca-iso, 3 instances on 3 nodes, `min_available 2`, running containers counted twice a second on all nodes (`m356/b1.sh`, logs `b1-*.log`):
+
+    | Case | Before (91d1bbc8c746) | After (eb3765d1ca48) |
+    |---|---|---|
+    | stateful, second node drained at once after enabling the first | **lowest 1**, for about 5 s | lowest 2 |
+    | stateless, the same | 1 of 3 shown running after the second drain (the script's time ended before its count) | lowest 2 |
+    | stateful, first drain cancelled while the instance stops | lowest 2 in this run; the window is short, shown by unit tests | lowest 2 |
+
+  - Every drain ended. In the stateless run the replacement was evicted before its container existed and was replaced on another node (D7).
+  - Found, not fixed: an instance in `pulling`, `image-pull-backoff` or `waiting-for-secrets` is not evicted, and the drain is reported complete with it on the node; it is evicted once it runs. Flow 19 says that node pressure respects the budget; no code does.
 - [ ] 3.3b `code-reviewer`, round 2 and last, limited to B1. Verify: verdict here.
 - [ ] 3.4 Full Deploy Testbed run, started by the user. Verify: run ID and `full run`.
