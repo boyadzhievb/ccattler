@@ -110,7 +110,24 @@ Limits: after B2 of M368; local commits only; no D9; no expansion into the CPU m
 - **D8, after `enable-node`:** a refused delivery was asked for again only after 5 minutes. Found on cca-iso: the instance did not start for over a minute after the node was enabled. The agent now asks at once when its node's administrative state has changed; the server still decides. The shown reason names "node is disabled". Gate keys come back within 30 s (retry with back-off, unchanged).
 - **Accepted:** an old `draining` that the cloud controller wrote for a terminated machine becomes a decision that stays until the node is enabled or removed. The API server's role may delete below `desired/node/` and `derived/node/`. `cca run` and the demo still register their own node as `alive`; that says nothing about the administrative state.
 
-## Open question for the user
+## Decisions of the user after review round 1 (2026-12-26)
 
-**An agent restart without a reboot.** The agent reuses the secrets that are already on the machine (`/run/ccattler/secrets`, in memory only), as since M178, so an instance on a disabled node starts again after its agent restarted or its container crashed. The server delivers nothing (seen on cca-iso). After a reboot the material is gone and the instance waits. D7 says that placed instances start again as always; the scenario "Instance with secrets after a reboot" says "has to start again". Gate certificates: the same.
-Waiting here too would be done by the agent of the machine itself, so it protects nothing if that machine is not trusted: it already holds the secret. It would stop services on a node that is only under maintenance. Proposed: leave it, and say so in the spec. M179 plans a new delivery at every start anyway.
+- **F1:** "when a node is confirmed dead, every unfinished instance on it must be treated as failed, including instances waiting for secrets. This must also unblock affected groups. Preserve stateful identity, volume ownership and M360 address protections." So node failure marks every placed instance whose effective state is neither `stopped` nor `failed`. What a drain does with instances that are pulling or waiting stays as it is.
+- **F2:** convert "only after the new server has become leader"; "the old `disabled` value must continue to prevent secret delivery during the transition"; "document and enforce the upgrade order: upgrade standby servers first and the leader last"; "never allow a standby's migration to make nodes eligible for placement or secret delivery under an old leader". See D12.
+- **Secrets after an agent restart without a reboot:** the agent may reuse what the machine's memory already holds. "No new secret delivery is permitted while disabled. After reboot, instances wait for explicit readmission and fresh authorization." Gate certificates the same.
+- The accepted limit until M181 (a node's etcd certificate can write this fact) is documented, not changed.
+
+**D12. The upgrade order is enforced by what the servers report.** Every server keeps a report in the store under a 30 s lease (`observed/keyring/replica/{node}`, M178). The report gets a field that says that this server knows the administrative state. A live report of another server without the field, or one that cannot be decoded, is an *older server*.
+
+| | While an older server is alive | When none is |
+|---|---|---|
+| a new server | does not take the leadership; the older leader, or an older standby after it, goes on | takes it as usual, converts, then starts its controllers |
+| `drain`, `disable-node`, `enable-node` on a new server | refused with 409 and the name of the older server; nothing is written or converted | as D6 |
+| secret delivery by a new server | refuses the old value `disabled` in the observed state too | the same check, nothing left to find |
+
+- The conversion of node states is only in the leadership precondition, no longer in the start of a server. The resource units (M243) stay where they are.
+- Reports not readable: no leadership is taken in that round, and commands fail with the store's error.
+- The server's own report is not looked at (same node ID, written by the version before). Clusters with one server start at once.
+- After the last older server stopped, its report ends within 30 s; the new leader starts then. The old leader is upgraded last, so this is the only pause.
+- An older server that runs no controllers (`--api-only`) also holds the leadership back: it would deliver secrets by the old rule. The log and the refused command name it.
+- Not enforced: starting an older server again after the upgrade (rollback). The upgrade page says so.

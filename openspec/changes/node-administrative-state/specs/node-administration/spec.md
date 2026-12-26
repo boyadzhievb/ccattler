@@ -91,9 +91,14 @@ Disabling a node SHALL NOT stop, move or restart any instance, on it or elsewher
 - Test: `TestDisableKeepsPerNodeInstances`
 
 #### Scenario: Instance with secrets after a reboot
-- **WHEN** an instance with secrets on a disabled node has to start again
+- **WHEN** a disabled node was rebooted and an instance with secrets on it has to start
 - **THEN** it waits with "node is disabled" and starts once the node is enabled
 - Test: `TestDisabledNodeGetsNoSecrets`
+
+#### Scenario: Agent restarted without a reboot
+- **WHEN** only the agent of a disabled node restarts
+- **THEN** its instances may start again with secrets still in the machine's memory; nothing new is delivered
+- Test: `TestDisabledNodeReusesOnlyHeldSecrets`
 
 ### Requirement: A dead node is seen as dead whatever was decided
 A disabled or draining node without a heartbeat SHALL become `unreachable`, and its instances SHALL be handled as on any unreachable node. Draining or disabling an unreachable node SHALL NOT remove the failure of its instances. (M370, M366.)
@@ -120,3 +125,35 @@ A node that is `disabled` or `draining` under the earlier version SHALL be so af
 - **WHEN** the store refuses the conversion
 - **THEN** no controller starts, and it is tried again
 - Test: `TestControllersWaitForNodeStateConversion`
+
+### Requirement: An upgrade server by server keeps every decision
+While a server of a version without the administrative state is running, no newer server SHALL lead, convert a node's state or carry out a node command. A node that was disabled before the upgrade SHALL get no instance and no secret at any point of it. (M370.)
+
+#### Scenario: New standby beside an old leader
+- **GIVEN** a disabled and a drained node and an old server that leads
+- **WHEN** a new server starts
+- **THEN** both nodes' facts stay as they are, and the new server does not lead
+- Test: `TestNewServerWaitsForOlderServers/*`
+
+#### Scenario: Leader upgraded last
+- **WHEN** the last old server has stopped and its report has ended
+- **THEN** a new server leads, converts both nodes before any controller runs, and neither gets an instance
+- Test: `TestConversionOnlyAfterLeadership`
+
+#### Scenario: Node command during the upgrade
+- **WHEN** a node command reaches a new server while an old one runs
+- **THEN** it is refused, names the old server, and nothing is written
+- Test: `TestNodeCommandRefusedBesideOlderServer/*`
+
+#### Scenario: Secrets during the upgrade
+- **WHEN** a node that is `disabled` in the old form asks a new server for secrets or gate keys
+- **THEN** it is refused
+- Test: `TestOldDisabledValueGetsNoSecrets`
+
+### Requirement: Every unfinished instance on a dead node is failed
+When a node is `unreachable`, every instance placed on it that is neither stopped nor failed SHALL be marked failed by the node's failure, whatever it waits for, and SHALL NOT hold its group there. (M370.)
+
+#### Scenario: Instance waiting for its secret on a disabled node that dies
+- **WHEN** the node dies
+- **THEN** a stateless instance is replaced on another node, its group follows, and a stateful one waits with its name, volume and address
+- Test: `TestWaitingInstanceOnDeadNodeIsReplaced/*`
