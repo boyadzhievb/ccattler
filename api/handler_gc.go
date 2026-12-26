@@ -74,6 +74,15 @@ func (apiServer *Server) executeInstanceGarbageCollection(ctx context.Context) (
 		return nil, fmt.Errorf("scan placements: %w", placementError)
 	}
 
+	nodeFacts, nodeError := apiServer.factStore.Scan(ctx, types.ScanObservedNodes)
+	if nodeError != nil {
+		return nil, fmt.Errorf("scan observed nodes: %w", nodeError)
+	}
+
+	factValues := make(map[string]string)
+	for _, fact := range slices.Concat(effectiveFacts, placementFacts, nodeFacts) {
+		factValues[fact.Key] = string(fact.Value)
+	}
 	instanceFields := parseGCInstanceFields(observedFacts, derivedFacts)
 	desiredCounts := parseGCEffectiveServiceCounts(effectiveFacts)
 
@@ -106,6 +115,12 @@ func (apiServer *Server) executeInstanceGarbageCollection(ctx context.Context) (
 		serviceName := serviceByInstance[instanceID]
 		desiredCount := desiredCounts[serviceName]
 		if runningCounts[serviceName] < desiredCount {
+			continue
+		}
+		// Kept with its placement while its node may run it, so that its ID is not created elsewhere (M356).
+		nodeState := types.NodeState(factValues[types.KeyObservedNodeState(factValues[types.KeyPlacementInstance(instanceID)])])
+		if types.StatefulInstanceAwaitsNode(factValues[types.KeyEffectiveServiceStateful(serviceName)] == "true",
+			instanceFields[instanceID], nodeState) {
 			continue
 		}
 

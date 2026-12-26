@@ -58,6 +58,21 @@ back and stalls, so set `instances 1` before you update it.
 
 To keep several instances, the volume has to be on shared storage. One volume per instance is separate work.
 
+## Stateful services keep their names and wait for their node
+
+**Changed behaviour** for `stateful` services. Before, a failed instance, or one on an unreachable node, was replaced
+by an instance with a random ID, possibly on another node.
+
+- A failed instance is now created again under its ordinal name (`db-0`), on the same node.
+- An instance on an unreachable node is no longer replaced or moved. It waits for that node, because the node may still
+  run it and write its data. `cca describe instance <id>` names the node. There is no command yet to confirm that a
+  node is lost, so a machine that never returns leaves the instance, and every later ordinal that needs re-creating,
+  waiting.
+- Garbage collection, automatic or `cca gc instances`, keeps such an instance while its node is unreachable.
+- An instance that already has a random ID keeps it until it fails for good, and then gets its ordinal name.
+
+Stateless and per-node services behave as before.
+
 ## Ansible upgrade
 
 If you deployed with Ansible, re-run the deployment script with the updated release:

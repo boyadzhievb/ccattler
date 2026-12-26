@@ -208,7 +208,8 @@ handleStatus → buildStatusFromStore(factStore, serviceOwnerStore, …) (api/st
 ├── filterOwnedServiceInstances :252                           NewInstanceAttributionMemoFromSnapshot → ServiceOf
 └── restrictStatusToTeamServices :274                          networking/endpoints by visible names; volumes, identities nil
 
-handleGC → executeInstanceGarbageCollection (api/handler_gc.go:59) → per stopped instance:
+handleGC → executeInstanceGarbageCollection (api/handler_gc.go:59) → per stopped instance
+(not a stateful one of an unreachable node: types.StatefulInstanceAwaitsNode, M356):
 types.SelectInstanceKeys → deleteGCInstanceFenced :127 → types.DeleteInstanceFenced (types/instance_keys.go:40, :75;
 M296 D12): one Transaction
 ├── compares: every scanned observed/instance/{id}[/…], derived/instance/{id}/…, placement/instance/{id} @ scanned revision

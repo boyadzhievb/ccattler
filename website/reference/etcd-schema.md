@@ -204,13 +204,25 @@ PUT    endpoint/service/web/d41ab → {"ip": "10.1.0.17", "port": 8080}
 
 System converged. No component called another. All communication through state.
 
+### A stateful service instead
+
+For an instance `db-0` of a `stateful` service on node-2, no replacement is created. These facts stay until node-2 is
+back, because node-2 may still run the container and write its data:
+
+```
+derived/instance/db-0/node_failure → "true"
+placement/instance/db-0            → "node-2"
+```
+
+`cca describe instance db-0` says that it waits for node-2.
+
 ## Network partition behavior
 
 ### Nodes can't reach etcd
 
 - Nodes keep running workloads (cached desired state)
 - Leases expire → control plane marks nodes unreachable
-- Control plane may create replacement instances on reachable nodes
+- Control plane may create replacement instances on reachable nodes (not for `stateful` services, which wait)
 - When partition heals: agents re-report, duplicates detected and reconciled
 
 ### etcd loses quorum

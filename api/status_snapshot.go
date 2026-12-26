@@ -33,6 +33,7 @@ var statusScanPrefixes = []statusScanPrefix{
 	{prefix: types.ScanObservedNodes, required: true},
 	{prefix: types.ScanObservedVolumes, required: true},
 	{prefix: types.ScanDesiredServices, required: true},
+	{prefix: types.ScanEffectiveServices, required: true},
 	{prefix: types.ScanDesiredCloudIdentities, required: true},
 	{prefix: types.ScanDesiredRoutes, required: true},
 	{prefix: types.ScanDerivedRoutes, required: true},

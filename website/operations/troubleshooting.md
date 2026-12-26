@@ -285,7 +285,9 @@ cca watch observed/instance/<id>/exit-reason
 ### Stateful instance has a random ID
 
 An instance of a `stateful` service named like `redis-87f8c99db7` instead of `redis-0` was created by the first apply of
-an earlier version, or replaced an instance that failed or lost its node. Applying the configuration again keeps it.
+an earlier version, or, in an earlier version, replaced an instance that failed or lost its node. Applying the
+configuration again keeps it. From this version a replacement keeps the ordinal name, and an instance with a random ID
+gets its ordinal name when it fails for good.
 
 > **Warning: there is currently no safe way to give such an instance its ordinal name.** Leave it running, and keep its
 > volume and data as they are.
@@ -450,6 +452,11 @@ curl -X POST http://localhost:9771/debug/images/pull \
 3. Check agent logs: `journalctl -u cca-agent`
 
 **Resolution:** Restart the agent. It will re-register and renew its lease. Instances that were rescheduled during the outage will be cleaned up by the reconciler.
+
+**A stateful instance stays `failed`:** an instance of a `stateful` service on an unreachable node is not replaced or
+moved, because the node may still run it and write its data. `cca describe instance <id>` names the node it waits for.
+It runs there again, under the same name, when the node is back. There is no command yet to confirm that a node is lost.
+See [Stateful services wait for their node](/operations/disaster-recovery#stateful-services-wait-for-their-node).
 
 ### etcd leadership loss / timeouts
 

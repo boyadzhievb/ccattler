@@ -339,9 +339,7 @@ func buildInstanceDescribe(ctx context.Context, factStore store.StateStore, even
 	if readinessFact, readinessErr := factStore.Get(ctx, types.KeyObservedInstanceProbeState(instanceID, types.ProbeReadiness)); readinessErr == nil {
 		describe.ReadinessProbe = string(readinessFact.Value)
 	}
-	if reasonFact, reasonErr := factStore.Get(ctx, types.KeyObservedInstanceStatusReason(instanceID)); reasonErr == nil {
-		describe.StatusReason = string(reasonFact.Value)
-	}
+	describe.StatusReason = instanceStatusReason(storeFactReader(ctx, factStore), *instance)
 	if initProgressFact, initProgressErr := factStore.Get(ctx, types.KeyObservedInstanceInitProgress(instanceID)); initProgressErr == nil {
 		describe.InitProgress = string(initProgressFact.Value)
 	}
@@ -720,10 +718,7 @@ func collectInstanceSummariesForService(ctx context.Context, factStore store.Sta
 		if ipDisplay == "" {
 			ipDisplay = "-"
 		}
-		statusReason := ""
-		if reasonFact, reasonErr := factStore.Get(ctx, types.KeyObservedInstanceStatusReason(instance.ID)); reasonErr == nil {
-			statusReason = string(reasonFact.Value)
-		}
+		statusReason := instanceStatusReason(storeFactReader(ctx, factStore), instance)
 		createdAtTimestamp := ""
 		if createdAtFact, createdAtErr := factStore.Get(ctx, types.KeyObservedInstanceCreatedAt(instance.ID)); createdAtErr == nil {
 			createdAtTimestamp = string(createdAtFact.Value)
@@ -774,10 +769,7 @@ func collectInstancesPlacedOnNode(ctx context.Context, factStore store.StateStor
 		if ipDisplay == "" {
 			ipDisplay = "-"
 		}
-		statusReason := ""
-		if reasonFact, reasonErr := factStore.Get(ctx, types.KeyObservedInstanceStatusReason(instance.ID)); reasonErr == nil {
-			statusReason = string(reasonFact.Value)
-		}
+		statusReason := instanceStatusReason(storeFactReader(ctx, factStore), instance)
 		createdAtTimestamp := ""
 		if createdAtFact, createdAtErr := factStore.Get(ctx, types.KeyObservedInstanceCreatedAt(instance.ID)); createdAtErr == nil {
 			createdAtTimestamp = string(createdAtFact.Value)

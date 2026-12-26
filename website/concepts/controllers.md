@@ -29,7 +29,9 @@ Readiness-gated: only instances with `readiness=ready` (or no readiness probe co
 Detects failed instances and nodes, triggers replacements.
 
 - **Instance failure** — if `instance.state = failed`, create a replacement
-- **Node failure** — if `node.state = unreachable` (lease expired), all instances on that node need rescheduling
+- **Node failure** — if `node.state = unreachable` (lease expired), the instances on that node need rescheduling
+- **Stateful services** — the replacement keeps the ordinal name (`db-0`) and node. While that node is unreachable,
+  the instance waits for it instead: the node may still run it and write its data
 
 ## Init controller
 

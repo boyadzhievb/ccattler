@@ -2672,3 +2672,24 @@ sweep (once per agent cycle, after the starts, given the judge)
 
 - A removal of a container that is confirmed is a successful stop, also when the network release fails: volumes are freed and the sweep retries.
 - A kept address is freed 1 to 2 minutes after the instance will not run here again (replaced or not placed), at most 5 per cycle. Until then it is held, so addresses in use grow with the replacement rate, and a service replaced fast enough can still fill the range (the replacement delay is M365).
+
+## Flow 46: A lost stateful instance keeps its name (M356)
+
+**Problem**: A stateful instance that failed or lost its node was replaced under a random ID, possibly on another node, while the old container might still run and write.
+
+**Invariant**: A stateful ordinal is created by one writer, the instance controller, and never while its node cannot say what it runs.
+
+```
+failed, startup probe, liveness probe
+    failure controller: PUT derived/instance/{id}/controller_stopped, nothing else (back-off unchanged, M365)
+    instance controller: ordinal stopped → {service}-{n}, next incarnation, pending; placement kept → same node
+    a random-ID instance has no ordinal → {service}-{n} of the first free ordinal
+
+node unreachable (observed/node/{node}/state, or derived/instance/{id}/node_failure still set)
+    failure controller, instance GC, cca gc instances: leave the instance and its placement
+    api: shows it failed, "waiting for node {node}" (computed on read; its agent cannot write)
+    instance controller: later ordinals wait for this one (ordered startup)
+    node back: marker deleted, the agent runs the same ID again
+```
+
+There is no way yet to say that a node is lost; until then such an instance waits without limit.

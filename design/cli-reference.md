@@ -60,7 +60,7 @@ cca top [nodes|workloads]
 cca metric set <svc> <m> <v>
 cca secret set/get/list/delete/rotate   # secret management (M174 changes: see "Secrets (M174)")
 cca secret generate-root-key [--path <file>]   # local, on a control-plane node: create the secret root key once (M177)
-cca gc instances               # garbage-collect stopped instance facts
+cca gc instances               # garbage-collect stopped instance facts; keeps a stateful one of an unreachable node (M356)
 cca audit [flags]              # query/stream audit log (--principal, --action, --since, --follow)
 cca streams                    # open streams per principal on this API server; limit 32 each (cluster.admin, M225)
 

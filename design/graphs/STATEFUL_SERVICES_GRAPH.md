@@ -314,16 +314,23 @@ Cycle 2: postgres-1 running → ordinal 2 missing → create postgres-2
          Data from previous incarnation preserved
 ```
 
-### Node failure recovery
+### Node unreachable (M356)
 ```
-t=0    Node-2 dies (hosts postgres-1)
-t=30s  FailureController → derived/instance/postgres-1/node_failure = "true"
-t=31s  InstanceGCController → cleans up postgres-1 observed facts
-t=32s  InstanceController: ordinal 1 missing → create postgres-1 (pending)
-       → atomically deletes stale node_failure marker
-t=32s  Scheduler → places postgres-1 on healthy node
-       Volume postgres-1-pgdata migrates to new node
-       DNS postgres-1.cca.local updates to new IP
+t=0    Node-2 goes silent (hosts postgres-1)
+t=30s  NodeFailureController → observed/node/node-2/state = "unreachable",
+       derived/instance/postgres-1/node_failure = "true"
+       FailureController.processInstanceForRecovery: types.StatefulInstanceAwaitsNode → no change
+       InstanceGCController / executeInstanceGarbageCollection: same predicate → kept with its placement
+       api instanceStatusReason: "waiting for node node-2, ..."
+       InstanceController: ordinal 1 not running → postgres-2 and later are not created
+back   NodeFailureController deletes the marker; the node's agent runs postgres-1 again (same ID and node)
+```
+
+### Permanent loss (failed, startup probe, liveness probe; M356)
+```
+FailureController.replaceInstance → stateful: PUT derived/instance/postgres-1/controller_stopped only
+InstanceController.createNextStatefulInstance: ordinal 1 stopped → postgres-1, next incarnation,
+    pending, markers, drain keys and per-start facts deleted; placement kept → same node
 ```
 
 ---

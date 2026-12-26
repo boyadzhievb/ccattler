@@ -218,7 +218,7 @@ EndpointController.Reconcile(ctx, facts)                     :54
 
 See INSTANCE_LIFECYCLE_GRAPH.md §5 for full call tree.
 
-**Watch:** `desired/service/` (the image a replacement records, M241 B1), `observed/instance/`, `derived/instance/`, `derived/crash-loop/`
+**Watch:** `desired/service/` (the image a replacement records, M241 B1), `observed/instance/`, `derived/instance/`, `derived/crash-loop/`, `effective/service/`, `placement/instance/`, `observed/node/` (M356: stateful waits for an unreachable node)
 **Writes:** `derived/instance/{id}/controller_stopped`, `derived/instance/{id}/drain_readiness`, `derived/instance/{id}/drain_since`, `derived/crash-loop/{svc}`, `observed/instance/{replacementID}/*`, `derived/instance/{replacementID}/image`
 
 ---
@@ -579,7 +579,7 @@ NetworkController.Reconcile(ctx, facts)                      :86
 
 See INSTANCE_LIFECYCLE_GRAPH.md §8 for full call tree.
 
-**Watch:** `observed/instance/`, `derived/instance/`, `effective/service/`, `placement/instance/`
+**Watch:** `observed/instance/`, `derived/instance/`, `effective/service/`, `placement/instance/`, `observed/node/` (M356: a stateful instance of an unreachable node is kept)
 **Writes:** DELETE `observed/instance/{id}/*`, DELETE `derived/instance/{id}/*`, DELETE `network/allocation/{id}` (M267 3f B3), DELETE `placement/instance/{id}`, DELETE `placement/node/{nodeID}/{id}`. Never writes `observed/volume/` (M326: its placement delete is what the agent's claim and hand-over compare)
 
 ---

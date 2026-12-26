@@ -56,13 +56,15 @@ func NewInstanceGCController() *InstanceGCController {
 func (instanceGCController *InstanceGCController) Name() string { return "instance-gc" }
 
 // Watch returns the fact prefixes needed to identify stopped instances, their
-// owning services, desired counts, and placement facts to clean up.
+// owning services, desired counts, placement facts to clean up, and node
+// states: a stateful instance of an unreachable node is kept (M356).
 func (instanceGCController *InstanceGCController) Watch() []string {
 	return []string{
 		types.ScanObservedInstances,
 		types.ScanDerivedInstances,
 		types.ScanEffectiveServices,
 		types.ScanPlacements,
+		types.ScanObservedNodes,
 	}
 }
 
@@ -73,7 +75,8 @@ func (instanceGCController *InstanceGCController) Watch() []string {
 func (instanceGCController *InstanceGCController) Reconcile(_ context.Context, facts []store.Fact) ([]Change, error) {
 	fieldsByInstanceID := parseInstanceFieldsFromFacts(facts)
 	stateByInstanceID, serviceByInstanceID := buildInstanceMapsFromFields(fieldsByInstanceID)
-	desiredCounts, _, _ := parseEffectiveServiceFacts(facts)
+	desiredCounts, statefulServices, _ := parseEffectiveServiceFacts(facts)
+	placements, nodeStates := parsePlacements(facts), collectNodeStates(facts)
 
 	runningCountByService := countRunningInstancesByService(serviceByInstanceID, stateByInstanceID)
 
@@ -90,6 +93,10 @@ func (instanceGCController *InstanceGCController) Reconcile(_ context.Context, f
 			continue
 		}
 		if state != types.InstanceStopped && state != types.InstanceFailed {
+			continue
+		}
+		// Without its facts and placement the ordinal could be created elsewhere while the node runs it (M356).
+		if types.StatefulInstanceAwaitsNode(statefulServices[serviceName], fieldsByInstanceID[instanceID], nodeStates[placements[instanceID]]) {
 			continue
 		}
 		desiredCount, hasDesired := desiredCounts[serviceName]

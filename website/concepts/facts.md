@@ -96,6 +96,7 @@ Each node agent creates an etcd lease (TTL 30s) and continuously refreshes it. I
 1. Lease expires
 2. Failure controller detects it
 3. Node marked as `unreachable`
-4. Instances on that node get rescheduled
+4. Instances on that node get rescheduled. Instances of a `stateful` service do not: the node may still run them, so
+   each keeps its name and placement and waits for the node to return
 
 No explicit health checks between control plane and nodes — the lease mechanism handles liveness.

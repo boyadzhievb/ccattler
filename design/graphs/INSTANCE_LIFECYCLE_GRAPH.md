@@ -476,14 +476,19 @@ ProbeScheduler.Run(ctx, findInstances)                       [probes.go:99]
 FailureController.Reconcile(ctx, facts)                      :163
 ├── parseInstanceFieldsFromFacts(facts)                      [helpers.go:160]
 ├── extractDesiredImages(facts) → counters.desiredImages     [rollout_facts.go]  (M241 B1)
+├── parseEffectiveServiceFacts, parsePlacements, collectNodeStates   (M356)
 ├── parseCrashLoopCounters(facts)                            :428
 │   └── reads derived/crash-loop/{svc} → {count, since}
 │
 ├── FOR EACH instance (sorted):
 │   └── processInstanceForRecovery(id, fields, now, ...)     :237
 │       │
+│       ├── IF types.StatefulInstanceAwaitsNode → nothing (M356: waits for its node)
+│       ├── "stopAndReplace" below is replaceInstance(id, fields, counters):
+│       │     stateful → PUT controller_stopped only; else stopAndReplace
+│       │
 │       ├── IF effectiveState == Failed:
-│       │   ├── check crash-loop backoff:
+│       │   ├── check crash-loop backoff (replacementHeldBack):
 │       │   │   ├── count < threshold (10) → exponential backoff
 │       │   │   │   └── calculateCrashLoopBackoff(count)     :422
 │       │   │   │       → 10s * 2^(count-1), cap 5min

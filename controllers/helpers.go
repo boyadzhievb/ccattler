@@ -156,6 +156,15 @@ func parseInstanceFieldsFromFacts(facts []store.Fact) map[string]map[string]stri
 	return instanceFields
 }
 
+// parsePlacements maps every placed instance ID to its node ID.
+func parsePlacements(facts []store.Fact) map[string]string {
+	placements := make(map[string]string)
+	for _, fact := range store.FactsWithPrefix(facts, types.ScanPlacements) {
+		placements[strings.TrimPrefix(fact.Key, types.ScanPlacements)] = string(fact.Value)
+	}
+	return placements
+}
+
 // stateWithControllerStop returns the observed state, or stopped under the
 // controller_stopped marker; node_failure (a scheduling signal) is ignored.
 // Used by endpoints and, via isInstanceWaitingForPlacement, by cluster-scaling

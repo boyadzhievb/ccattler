@@ -71,8 +71,10 @@ const defaultMaxRecoveriesPerCycle = 10
 // combined output to fit the runner's transaction budget.
 const maxFailureControllerChangesPerCycle = 58
 
-// FailureController watches for instances that need replacement and
-// handles three failure scenarios:
+// FailureController watches for instances that need replacement. A stateless
+// instance gets a replacement with a new ID; a stateful one is only marked
+// stopped, and the instance controller creates its ordinal again (M356).
+// It handles three failure scenarios:
 //   - Instance state is "failed" (runtime crash) — immediate replacement
 //   - Liveness probe state is "unhealthy" (stuck process) — graceful drain then replace
 //   - Startup probe state is "failed" (exceeded threshold) — immediate replacement
@@ -145,13 +147,17 @@ func (failureController *FailureController) Name() string { return "failure" }
 
 // Watch returns the fact prefixes the failure controller needs: observed and
 // derived instances (failed instances, drain timestamps), crash-loop counters,
-// and desired services (the image each replacement records, M241 D1).
+// desired services (the image each replacement records, M241 D1), and what
+// says that a stateful instance must wait for its node (M356).
 func (failureController *FailureController) Watch() []string {
 	return []string{
 		types.ScanDesiredServices,
 		types.ScanObservedInstances,
 		types.ScanDerivedInstances,
 		types.ScanDerivedCrashLoops,
+		types.ScanEffectiveServices,
+		types.ScanPlacements,
+		types.ScanObservedNodes,
 	}
 }
 
@@ -166,9 +172,13 @@ func (failureController *FailureController) Reconcile(_ context.Context, facts [
 
 	now := failureController.NowFunc()
 	var changes []Change
+	_, statefulServices, _ := parseEffectiveServiceFacts(facts)
 	cycleCounters := &failureCycleCounters{
 		replacedServices: make(map[string]int),
 		desiredImages:    extractDesiredImages(facts),
+		statefulServices: statefulServices,
+		placements:       parsePlacements(facts),
+		nodeStates:       collectNodeStates(facts),
 	}
 
 	failedServiceNames := make(map[string]bool)
@@ -230,6 +240,47 @@ type failureCycleCounters struct {
 	recoveries       int               // recoveries counts the drains cleared in the cycle.
 	replacedServices map[string]int    // replacedServices is the per-service replacement count for crash-loop tracking.
 	desiredImages    map[string]string // desiredImages maps service name to desired image, recorded on each replacement (M241 D1).
+
+	statefulServices map[string]bool            // statefulServices are the services declared stateful.
+	placements       map[string]string          // placements maps instance ID to node ID.
+	nodeStates       map[string]types.NodeState // nodeStates maps node ID to its observed state.
+}
+
+// replacementHeldBack reports whether the service's crash-loop back-off or open circuit breaker still delays
+// the replacement of the failed instance, and logs why. A nil counter delays nothing.
+func (failureController *FailureController) replacementHeldBack(instanceID string, serviceName string, now time.Time, counter *crashLoopCounter) bool {
+	if counter == nil {
+		return false
+	}
+	circuitOpen := counter.Count >= failureController.CircuitBreakerThreshold
+	var retryDelay time.Duration
+	if circuitOpen {
+		retryDelay = failureController.CircuitBreakerCooldown
+	} else {
+		retryDelay = calculateCrashLoopBackoff(counter.Count)
+	}
+	retryAfter := time.UnixMilli(counter.Since).Add(retryDelay)
+	if now.Before(retryAfter) {
+		if circuitOpen {
+			logging.Default().Warn("circuit-breaker open, blocking replacement",
+				"instance", instanceID, "service", serviceName,
+				"failures", strconv.Itoa(counter.Count),
+				"cooldown", failureController.CircuitBreakerCooldown.String(),
+				"retry_after", retryAfter.Format(time.RFC3339))
+		} else {
+			logging.Default().Info("crash-loop-backoff, delaying replacement",
+				"instance", instanceID, "service", serviceName,
+				"attempt", strconv.Itoa(counter.Count),
+				"retry_after", retryAfter.Format(time.RFC3339))
+		}
+		return true
+	}
+	if circuitOpen {
+		logging.Default().Warn("circuit-breaker half-open, allowing probe replacement",
+			"instance", instanceID, "service", serviceName,
+			"failures", strconv.Itoa(counter.Count))
+	}
+	return false
 }
 
 // processInstanceForRecovery evaluates a single instance and returns changes
@@ -240,48 +291,24 @@ func (failureController *FailureController) processInstanceForRecovery(instanceI
 	if serviceName == "" {
 		return nil
 	}
+	if types.StatefulInstanceAwaitsNode(counters.statefulServices[serviceName], fields, counters.nodeStates[counters.placements[instanceID]]) {
+		return nil // the node may still run it: the same ID waits there (M356)
+	}
 
 	if instanceState == types.InstanceFailed {
 		if counters.replacements >= failureController.MaxReplacementsPerCycle {
 			return nil
 		}
 
-		if counter, hasCrashLoop := crashLoopCounters[serviceName]; hasCrashLoop {
-			circuitOpen := counter.Count >= failureController.CircuitBreakerThreshold
-			var retryDelay time.Duration
-			if circuitOpen {
-				retryDelay = failureController.CircuitBreakerCooldown
-			} else {
-				retryDelay = calculateCrashLoopBackoff(counter.Count)
-			}
-			retryAfter := time.UnixMilli(counter.Since).Add(retryDelay)
-			if now.Before(retryAfter) {
-				if circuitOpen {
-					logging.Default().Warn("circuit-breaker open, blocking replacement",
-						"instance", instanceID, "service", serviceName,
-						"failures", strconv.Itoa(counter.Count),
-						"cooldown", failureController.CircuitBreakerCooldown.String(),
-						"retry_after", retryAfter.Format(time.RFC3339))
-				} else {
-					logging.Default().Info("crash-loop-backoff, delaying replacement",
-						"instance", instanceID, "service", serviceName,
-						"attempt", strconv.Itoa(counter.Count),
-						"retry_after", retryAfter.Format(time.RFC3339))
-				}
-				return nil
-			}
-			if circuitOpen {
-				logging.Default().Warn("circuit-breaker half-open, allowing probe replacement",
-					"instance", instanceID, "service", serviceName,
-					"failures", strconv.Itoa(counter.Count))
-			}
+		if failureController.replacementHeldBack(instanceID, serviceName, now, crashLoopCounters[serviceName]) {
+			return nil
 		}
 
 		counters.replacements++
 		counters.replacedServices[serviceName]++
 		logging.Default().Info("replacing failed instance",
 			"instance", instanceID, "service", serviceName, "reason", "runtime_crash")
-		return failureController.stopAndReplace(instanceID, serviceName, counters.desiredImages[serviceName])
+		return failureController.replaceInstance(instanceID, fields, counters)
 	}
 
 	if instanceState != types.InstanceRunning {
@@ -296,7 +323,7 @@ func (failureController *FailureController) processInstanceForRecovery(instanceI
 		counters.replacedServices[serviceName]++
 		logging.Default().Warn("replacing instance with failed startup probe",
 			"instance", instanceID, "service", serviceName, "reason", "startup_probe_failed")
-		return failureController.stopAndReplace(instanceID, serviceName, counters.desiredImages[serviceName])
+		return failureController.replaceInstance(instanceID, fields, counters)
 	}
 
 	drainSince := fields["drain_since"]
@@ -311,7 +338,7 @@ func (failureController *FailureController) processInstanceForRecovery(instanceI
 	}
 
 	if fields["probe/liveness"] == string(types.LivenessProbeUnhealthy) {
-		return failureController.handleUnhealthyLiveness(instanceID, serviceName, drainSince, now, counters)
+		return failureController.handleUnhealthyLiveness(instanceID, fields, now, counters)
 	}
 
 	return nil
@@ -320,7 +347,8 @@ func (failureController *FailureController) processInstanceForRecovery(instanceI
 // handleUnhealthyLiveness processes an instance with unhealthy liveness: begins
 // a drain if not already draining, or completes the replacement if the grace
 // period has elapsed.
-func (failureController *FailureController) handleUnhealthyLiveness(instanceID string, serviceName string, drainSince string, now time.Time, counters *failureCycleCounters) []Change {
+func (failureController *FailureController) handleUnhealthyLiveness(instanceID string, fields map[string]string, now time.Time, counters *failureCycleCounters) []Change {
+	serviceName, drainSince := fields["service"], fields["drain_since"]
 	if drainSince == "" {
 		if counters.drains >= failureController.MaxDrainsPerCycle {
 			return nil
@@ -340,7 +368,7 @@ func (failureController *FailureController) handleUnhealthyLiveness(instanceID s
 		counters.replacements++
 		logging.Default().Warn("replacing instance with corrupt drain timestamp",
 			"instance", instanceID, "service", serviceName)
-		return failureController.stopAndReplace(instanceID, serviceName, counters.desiredImages[serviceName])
+		return failureController.replaceInstance(instanceID, fields, counters)
 	}
 	drainStartTime := time.UnixMilli(drainStartMillis)
 	drainDuration := now.Sub(drainStartTime)
@@ -352,7 +380,7 @@ func (failureController *FailureController) handleUnhealthyLiveness(instanceID s
 		logging.Default().Info("drain grace period elapsed, replacing instance",
 			"instance", instanceID, "service", serviceName,
 			"drained_for", drainDuration.String())
-		return failureController.stopAndReplace(instanceID, serviceName, counters.desiredImages[serviceName])
+		return failureController.replaceInstance(instanceID, fields, counters)
 	}
 	return nil
 }
@@ -401,6 +429,16 @@ func (failureController *FailureController) clearDrainState(instanceID string) [
 		Change{Type: store.OpDelete, Key: types.KeyDerivedInstanceDrainReadiness(instanceID)},
 		Change{Type: store.OpDelete, Key: types.KeyDerivedInstanceDrainSince(instanceID)},
 	)
+}
+
+// replaceInstance gives up a failed instance. A stateful one is only marked stopped: the instance
+// controller then creates its ordinal, so one writer creates ordinals (M356). Another one is replaced.
+func (failureController *FailureController) replaceInstance(instanceID string, fields map[string]string, counters *failureCycleCounters) []Change {
+	serviceName := fields["service"]
+	if counters.statefulServices[serviceName] || fields["ordinal"] != "" {
+		return []Change{{Type: store.OpPut, Key: types.KeyDerivedInstanceControllerStopped(instanceID), Value: []byte("true")}}
+	}
+	return failureController.stopAndReplace(instanceID, serviceName, counters.desiredImages[serviceName])
 }
 
 // stopAndReplace marks a failed instance via derived/ and creates a grouped

@@ -12,8 +12,8 @@ Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: desi
 
 ## 1. Tests first
 
-- [ ] 1.1 A new flow for losses of stateful instances in design/runtime-invariant-flows.md. Verify: `go test ./integration/ -run TestDocCrossCheck`.
-- [ ] 1.2 The naming tests with the real controllers, scheduler and agents. Verify: recorded failing on the base commit; the guards
+- [x] 1.1 A new flow for losses of stateful instances in design/runtime-invariant-flows.md. Verify: `go test ./integration/ -run TestDocCrossCheck`.
+- [x] 1.2 The naming tests with the real controllers, scheduler and agents. Verify: recorded failing on the base commit; the guards
   (`TestExitedStatefulContainerIsNotReplaced`, `TestStatelessReplacementUnchanged`) pass there and fail with a broken version.
 - [x] 1.3 Result 2026-12-26: it resets after each replacement, found in M360 and filed as M365. How the back-off grows for a stateless service today. Verify: the times here; if it resets, a finding for the user.
 - [ ] 1.4 (belongs to group 3, not approved) The scale-down tests, which create the random IDs directly. Verify: `only_random` and the `mixed` cases fail on the base
@@ -21,12 +21,12 @@ Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: desi
 
 ## 2. Naming after a loss
 
-- [ ] 2.1 D1 and D2. Verify: `TestPermanentLossKeepsOrdinal`, `TestPermanentLossIsReplacedOnce`, `TestStatefulReplacementRespectsBackoff`.
-- [ ] 2.2 D3. Verify: `TestUnreachableNodeKeepsStatefulInstance`.
-- [ ] 2.3 D8.7: garbage collection keeps a stateful instance placed on an unreachable node. Verify: `TestUnreachableNodeKeepsStatefulInstance/not_collected`.
+- [x] 2.1 D1 and D2. Verify: `TestPermanentLossKeepsOrdinal`, `TestPermanentLossIsReplacedOnce`, `TestStatefulReplacementRespectsBackoff`.
+- [x] 2.2 D3. Verify: `TestUnreachableNodeKeepsStatefulInstance`.
+- [x] 2.3 D8.7: garbage collection keeps a stateful instance placed on an unreachable node. Verify: `TestUnreachableNodeKeepsStatefulInstance/not_collected`.
 - [ ] 2.4 `deploy-run:stateful-identity-after-node-loss` in the node-failure test. Verify: it fails on cca-iso with the old program.
-- [ ] 2.4a User documentation of the naming part: a stateful service waits for its unreachable node, keeps its name, and why (website/operations/disaster-recovery.md, which says today that every instance is replaced; troubleshooting.md; concepts/controllers.md; concepts/facts.md; reference/etcd-schema.md; operations/upgrading.md: changed behaviour). Verify: read against the code by the main session.
-- [ ] 2.5 etcd-schema.md, CLI reference, the call graphs. Verify: `TestDocCrossCheck*`.
+- [x] 2.4a User documentation of the naming part: a stateful service waits for its unreachable node, keeps its name, and why (website/operations/disaster-recovery.md, which says today that every instance is replaced; troubleshooting.md; concepts/controllers.md; concepts/facts.md; reference/etcd-schema.md; operations/upgrading.md: changed behaviour). Verify: read against the code by the main session.
+- [x] 2.5 etcd-schema.md, CLI reference, the call graphs. Verify: `TestDocCrossCheck*`.
 
 ## 2b. Node loss (design D9, approved 2026-12-26; starts after the naming part is reviewed)
 
@@ -48,6 +48,10 @@ Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: desi
 
 - [ ] 4.1 gofmt, `golangci-lint run ./...`, `go test ./...`; every requirement read against the code; broken versions fail their tests. Verify: output and findings here.
 - [ ] 4.2 cca-iso: a machine lost and returned, one lost and confirmed, each scale-down case. Verify: script output with IDs, incarnations and container times.
+- [x] 4.1a Main-session check of the naming part, 2026-12-26. `-race` for controllers, agent, api, scheduler and types, lint 0, self-test of the testbed check: pass. Every naming requirement read against the code. Looked for ways around it:
+  - The tenant garbage collector (tenant/garbage_collector_instances.go) deletes an instance with its placement without the new rule. It has no production caller (M299), so it is not reachable: **a condition for M299**, not changed.
+  - A random-ID instance (made by an earlier version) on an unreachable node, its service scaled to 0 and up again: the ordinal is created elsewhere while the old one may run. An exclusive volume is protected by M358; without a volume two containers of the service may run. Needs an explicit scale-down, which is outside this part: recorded.
+  - Eviction and preemption stop an instance and keep its placement; the rebalancer never moves stateful services: no way around.
 - [ ] 4.3 `code-reviewer` (correctness, then patterns with data structures and algorithms) and `security-audit` (new route): at most two rounds, stopping after each
   for the user. Verify: each finding fixed or rejected here.
 - [ ] 4.4 Push CI, then one full Deploy Testbed run together with M358, both started by the user. Verify: run ID and `full run` in its summary.

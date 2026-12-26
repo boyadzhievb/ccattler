@@ -217,12 +217,7 @@ func (nodeFailureController *NodeFailureController) identifyUnreachableNodes(
 // markers for running/pending/starting instances on unreachable nodes.
 // maxChanges caps the number of markers per cycle.
 func markInstancesOnUnreachableNodesAsFailed(facts []store.Fact, unreachableNodeSet map[string]bool, maxChanges int) []Change {
-	instancePlacementNode := make(map[string]string)
-	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanPlacements) {
-		instanceID := strings.TrimPrefix(factEntry.Key, types.ScanPlacements)
-		instancePlacementNode[instanceID] = string(factEntry.Value)
-	}
-
+	instancePlacementNode := parsePlacements(facts)
 	instanceFields := parseInstanceFieldsFromFacts(facts)
 
 	// Collect affected instance IDs and sort for deterministic output.
@@ -268,11 +263,7 @@ func markInstancesOnUnreachableNodesAsFailed(facts []store.Fact, unreachableNode
 // cleanupStaleNodeFailureMarkers deletes derived/instance/{id}/node_failure
 // markers for instances whose node is no longer unreachable.
 func cleanupStaleNodeFailureMarkers(facts []store.Fact, unreachableNodeSet map[string]bool, maxChanges int) []Change {
-	instancePlacementNode := make(map[string]string)
-	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanPlacements) {
-		instanceID := strings.TrimPrefix(factEntry.Key, types.ScanPlacements)
-		instancePlacementNode[instanceID] = string(factEntry.Value)
-	}
+	instancePlacementNode := parsePlacements(facts)
 
 	var staleInstanceIDs []string
 	for _, factEntry := range store.FactsWithPrefix(facts, types.ScanDerivedInstances) {

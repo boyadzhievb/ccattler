@@ -432,7 +432,7 @@ func buildInstanceStatus(snapshot *statusFactSnapshot, instance types.Instance) 
 		Startup:       snapshot.valueOrEmpty(types.KeyObservedInstanceProbeState(instanceID, types.ProbeStartup)),
 		Liveness:      snapshot.valueOrEmpty(types.KeyObservedInstanceProbeState(instanceID, types.ProbeLiveness)),
 		Readiness:     snapshot.valueOrEmpty(types.KeyObservedInstanceProbeState(instanceID, types.ProbeReadiness)),
-		StatusReason:  snapshot.valueOrEmpty(types.KeyObservedInstanceStatusReason(instanceID)),
+		StatusReason:  instanceStatusReason(snapshot.value, instance),
 		ExitReason:    snapshot.valueOrEmpty(types.KeyObservedInstanceExitReason(instanceID)),
 		InitProgress:  snapshot.valueOrEmpty(types.KeyObservedInstanceInitProgress(instanceID)),
 		ProbeProgress: snapshot.valueOrEmpty(types.KeyObservedInstanceProbeProgress(instanceID)),

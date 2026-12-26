@@ -22,6 +22,9 @@ var staleIncarnationFieldKeys = map[string]func(string) string{
 	"started_at":  types.KeyObservedInstanceStartedAt,  // last start, the min_healthy_time window (D10)
 	"last_exit":   types.KeyObservedInstanceLastExit,   // last exit, the rollback reason
 	"exit-reason": types.KeyObservedInstanceExitReason, // exit reason of the previous image's container (2f.2)
+
+	"drain_since":     types.KeyDerivedInstanceDrainSince,     // drain start: the new one gets its own grace period (M356)
+	"drain_readiness": types.KeyDerivedInstanceDrainReadiness, // the old one's removal from the endpoints
 }
 
 // probeFieldPrefix is the prefix of an instance's observed probe results in

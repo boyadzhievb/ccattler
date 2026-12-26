@@ -1338,6 +1338,9 @@ if [[ "$WHOAMI_DEPLOYED" == "true" && -n "$WHOAMI_VIP" && -n "$WHOAMI_PORT" ]] &
     [[ "$WORKER1_WHOAMI_INSTANCES" =~ ^[0-9]+$ ]] \
         || fail "whoami-churn: cannot read the whoami instances on $WORKER1_NODE from /api/status (got '$WORKER1_WHOAMI_INSTANCES')"
     WHOAMI_EXPECTED_INSTANCE_IDS=$((WHOAMI_EXPECTED_INSTANCE_IDS + WORKER1_WHOAMI_INSTANCES))
+    # shellcheck source=test/e2e/stateful_identity_checks.sh
+    source "$SCRIPT_DIR/stateful_identity_checks.sh"
+    stateful_identity_record
     ssh_vm "$WORKER1_NODE" "sudo systemctl stop cca-agent" || fail "Failed to stop agent on worker-1"
     FAILOVER_START=$SECONDS
     log "  Stopped cca-agent on worker-1"
@@ -1369,6 +1372,8 @@ if [[ "$WHOAMI_DEPLOYED" == "true" && -n "$WHOAMI_VIP" && -n "$WHOAMI_PORT" ]] &
         fi
         sleep 1
     done
+
+    stateful_identity_check_down "$WORKER1_NODE"
 
     ssh_vm "$WORKER1_NODE" "sudo systemctl start cca-agent" || fail "Failed to restart agent on worker-1"
     RECOVER_START=$SECONDS
@@ -1406,6 +1411,7 @@ if [[ "$WHOAMI_DEPLOYED" == "true" && -n "$WHOAMI_VIP" && -n "$WHOAMI_PORT" ]] &
     fi
     log "  worker-1 reaches the whoami VIP again $((SECONDS - RECOVER_START))s after agent restart"
     log "Node-failure traffic test PASSED — VIP served traffic during worker-1 outage"
+    stateful_identity_check_back
 
     fi  # HAS_OTHER_NODE
 else

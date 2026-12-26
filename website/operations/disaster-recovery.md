@@ -135,6 +135,20 @@ cca apply network.cca
    command yet to confirm that a node is lost, so the replacement waits until the node returns.
 4. The partitioned agent continues running existing workloads from cached desired state. It does not stop containers because it cannot confirm whether the control plane has rescheduled them.
 
+### Stateful services wait for their node
+
+Step 3 does not apply to a `stateful` service. Its instance is not replaced, not moved and not renamed, however long
+the node is unreachable.
+
+- **Why:** the node may only be cut off. Its container may still be running and writing data, and a second `db-0`
+  elsewhere could damage that data.
+- **What you see:** `cca get instances` shows the instance as `failed`, and `cca describe instance db-0` says that it
+  waits for its node and names that node.
+- **What happens next:** when the node returns, `db-0` runs there again under the same name. Instances are created in
+  order, so while `db-0` waits, `db-1` and later ones are not created or re-created.
+- **If the machine is gone for good:** there is no command yet to confirm that, so the instance keeps waiting.
+  Lowering the instance count does not remove it while its node is unreachable.
+
 ### What this means for traffic
 
 - Endpoints on partitioned nodes are removed from the service endpoint set. DNS and VIP routing stop sending traffic to those nodes.
@@ -245,7 +259,8 @@ Multiple worker nodes go down simultaneously (datacenter outage, shared switch f
 ### Immediate impact
 
 - All instances on failed nodes are lost.
-- The failure controller creates replacement instances for all affected services.
+- The failure controller creates replacement instances for all affected services, except `stateful` ones: their
+  instances [wait for their node](#stateful-services-wait-for-their-node).
 - Surviving nodes must absorb the rescheduled workload.
 - If surviving capacity is insufficient, some instances remain in `pending` state.
 
