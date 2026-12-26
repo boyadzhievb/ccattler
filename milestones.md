@@ -264,6 +264,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | open, no OpenSpec change yet, priority not set |
 | M367 — A Restarted Container Cannot Be Reached for Half a Minute | 367 | Product bug (found 2026-12-26): a container that was restarted kept its IP address but got a new hardware address, so its machine could not reach it for up to about 40 seconds and its probes failed. It now keeps both, and it starts only after its network answered. | 0S | proposal approved in principle 2026-12-26, before M356's node-loss part ([change](openspec/changes/restarted-container-reachable/)) |
 | M368 — A Drained Stateful Instance Never Comes Back | 368 | Product bug (found 2026-12-26): `cca enable-node` left the marks of an earlier drain, so a drained stateful instance stayed pending for ever. Enabling a node now ends its drain. | 0S | proposal approved in principle 2026-12-26, before M356's node-loss part ([change](openspec/changes/enable-node-ends-the-drain/)) |
+| M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone | 369 | Suspected product bug (found 2026-12-26 by reading the code, not reproduced): with the eBPF data plane, a client pinned by `sticky source-ip` may be sent to its earlier backend for up to 5 minutes after that backend is gone. | 0S | open, **not reproduced**, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -3095,6 +3096,15 @@ Finding N1 of M356. Checklist: [tasks.md](openspec/changes/restarted-container-r
 #### Phase 368 — A Drained Stateful Instance Never Comes Back (M368, product bug)
 
 Finding C2 of M356. Checklist: [tasks.md](openspec/changes/enable-node-ends-the-drain/tasks.md). User, 2026-12-26: own milestone, fixed before M356's node-loss part (D9).
+
+### M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone
+
+#### Phase 369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone (M369, suspected product bug)
+
+Filed on 2026-12-26 by the user's decision, separate from M356, M367 and M368. **Not reproduced: known only from reading the code.** Older than M356. The nftables and iptables data planes are not concerned.
+- **From the code:** `network/ebpf/cca_helpers.h` returns the backend cached in `cca_affinity` until it expires (`ebpfDefaultAffinityTimeoutSeconds`, 300 s), without a look whether the service still has that backend.
+- [ ] Reproduce it on a machine with the eBPF data plane: a pinned client, its backend replaced or its node silent. If it does not happen, close this with the evidence.
+- [ ] Only then a proposal through OpenSpec, when the user sets its priority.
 
 ## Unscheduled work
 

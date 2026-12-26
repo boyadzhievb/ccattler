@@ -16,6 +16,7 @@ Milestone M367. Approved by the user on 2026-12-26: "preserve network identity, 
 ## 3. Verification and closing (main session)
 
 - [ ] 3.1 Lint, `-race` tests, every requirement read against the code, broken versions fail their tests. Verify: output and findings here.
-- [ ] 3.2 cca-iso: the cases of "Proven done by" in proposal.md. Verify: times, IP and MAC addresses here.
+- [x] 3.2a Baseline without this change, 2026-12-26, cca-iso-worker-2, `m356/reach.sh m356-new-m356-new-0 cca-iso-worker-2` (build 80c2814b9e5a, process killed): new process after 14.3 s; its node reached it at 40.4 s, so 26 s later; another container there did not in the 60 s measured; MAC changed (7a:80:3a:4b:0a:57 to be:af:ec:50:f5:ca), IP kept; the healthy new container was replaced once more (process 567294, then 568002).
+- [ ] 3.2 cca-iso: the cases of "Proven done by" in proposal.md, and the measurement of 3.2a repeated under the same conditions. Verify (user, 2026-12-26), each with its number here: time until its own node reaches it; time from another container on that node; whether the healthy replacement is replaced again; IP and MAC kept; a check that fails or cannot be made leaves the instance waiting, without another replacement.
 - [ ] 3.3 `code-reviewer` (correctness, then patterns with data structures and algorithms). At most two rounds, stopping after each for the user. Verify: each finding fixed or rejected here.
 - [ ] 3.4 Full Deploy Testbed run, started by the user. Verify: run ID and `full run`.

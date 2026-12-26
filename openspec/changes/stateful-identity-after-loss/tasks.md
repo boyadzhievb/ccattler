@@ -71,7 +71,7 @@ Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: desi
     instances are all on silent nodes answers 503 at once and is not activated.
   - Final build 80c2814b9e5a (`m356/sticky3.sh`): through the listener and through the service address, the client's first and every further request in the outage was answered by a live instance; afterwards by its own one again, whose process was still the same. `-race`, lint (whole repository) and DocCross pass.
   - C3 was not seen on cca-iso with the old build either (the order of two loops decides); it is shown by `TestReturningNodeKeepsItsStatefulContainer/agent_first`, which fails on 75b0ee91.
-  - **Seen, older than M356, not fixed:** with the eBPF data plane a client pinned by `sticky source-ip` keeps its backend for up to 300 s without a look whether it still exists (`network/ebpf/cca_helpers.h`), also after a normal replacement. Read in the code, not run. For the user.
+  - **Seen, older than M356, not fixed:** with the eBPF data plane a client pinned by `sticky source-ip` keeps its backend for up to 300 s without a look whether it still exists (`network/ebpf/cca_helpers.h`), also after a normal replacement. Read in the code, not reproduced: M369.
   - Not from this change: after its restart worker-1's agent was held up for 2 minutes by an Airflow init step and had no overlay interface until then, so no other node reached its containers (M359).
 - [ ] 4.3 `code-reviewer` (correctness, then patterns with data structures and algorithms) and `security-audit` (new route): at most two rounds, stopping after each
   for the user. Verify: each finding fixed or rejected here.
