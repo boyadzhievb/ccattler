@@ -37,5 +37,9 @@ Milestone M368. Approved by the user on 2026-12-26: "Enabling a node must remove
 
   - Every drain ended. In the stateless run the replacement was evicted before its container existed and was replaced on another node (D7).
   - Found, not fixed: an instance in `pulling`, `image-pull-backoff` or `waiting-for-secrets` is not evicted, and the drain is reported complete with it on the node; it is evicted once it runs. Flow 19 says that node pressure respects the budget; no code does.
-- [ ] 3.3b `code-reviewer`, round 2 and last, limited to B1. Verify: verdict here.
+- [ ] 3.3b `code-reviewer`, round 2 and last, 2026-12-26 (f18847e7): **the budget (B1: D6, D8) passes; one new Medium finding in D7, open.** Codex ran once, both its findings were discarded by the reviewer.
+  - Budget: 40 random sequences of drains, enables and steps, containers counted after each: never below it, always complete again at the end, no mark left. No running instance is evicted that the old count would have protected.
+  - **B2 (Medium, confirmed by the main session with the reviewer's probe on both commits, open):** a job's instance that is evicted before it ever ran becomes `stopped` by D7, and the job controller counts `stopped` as succeeded: the job is `complete` with 0 starts. Before D7 it stays `running`. Proposed: D7 writes nothing for an instance with `job_owner`, or when that cannot be read; the job waits as before.
+  - Known: a drain that is cancelled before the agent saw the mark still stops that one instance once. The budget allowed that stop.
+  - Older, by reading: a job that is evicted while it runs also counts as succeeded.
 - [ ] 3.4 Full Deploy Testbed run, started by the user. Verify: run ID and `full run`.
