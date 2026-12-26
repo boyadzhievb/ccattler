@@ -2933,6 +2933,8 @@ Filed on 2026-12-25, found during M358's checks on cca-iso. Not caused by M358: 
 - **From the code:** the agent waits for `ExecInit` inside its reconcile loop; the limit is the step's own `timeout`, so a longer one holds the machine up longer. Heartbeats, probes
   and the network rules run separately. An image download in the same loop is limited too, but blocks in the same way.
 - **Seen again (2026-12-25, 08:12 to 08:13 UTC, cca-iso-ctrl):** two setup steps of a webserver, 64 s together without any hang, held up the start of a waiting PostgreSQL.
+- **Worse at the agent's start (2026-12-26, cca-iso-worker-1):** `Run` (agent/agent.go) starts the network and probe loops only after the first cycle has ended. A worker's `airflow db check-migrations` took 2 minutes in that cycle; until then the machine had no
+  overlay interface, no other machine reached its containers, and nothing was probed. So "run separately" above is true only after the first cycle.
 - [ ] A regression test first: while a setup step of one instance runs, another instance on the machine is started, a third is stopped, and the waiting ones show a reason.
 - [ ] Decide where long steps run. M358's rule stays: a waiting instance runs no setup step, and ownership is asked again right before the start.
 
