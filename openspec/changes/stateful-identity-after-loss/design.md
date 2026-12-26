@@ -69,7 +69,7 @@ starts with that data (M358). A count of 0 must be the stored, explicit request.
    Such an instance is kept until X is back or confirmed.
 8. **What cannot be confirmed:** a node that is not `unreachable`. One that is lost while `draining` or `disabled`, or before its first heartbeat (M363), never becomes `unreachable` today; the refusal names its state. Not changed here.
 
-**D9. Node loss, revised (PROPOSAL, 2026-12-26, not approved; nothing of it is built).** Replaces the steps 1 to 3 of D4 and D8.1, .2 and .6. D8.3 to .5, .7 and .8 stay. The user asked for one atomic transition instead of four controllers in sequence, checked against the code first.
+**D9. Node loss, revised (approved 2026-12-26, built after the naming part is reviewed).** Replaces the steps 1 to 3 of D4 and D8.1, .2 and .6. D8.3 to .5, .7 and .8 stay. The user asked for one atomic transition instead of four controllers in sequence, checked against the code first.
 
 *What the code says (read 2026-12-26):*
 
@@ -113,7 +113,7 @@ M358 would pass. The report stays; what goes is the automatic decision made from
 
 *Tests beyond the scenarios:* a heartbeat between scan and commit, for the transition and the volume move; a server restart after the transition; preconditions that are never dropped by the 128 limit; X returning at each point; a failing heartbeat write; `enable-node` with no report, an old report, a leftover container and an old agent.
 
-*Open for the user:* the ordered start in the price above (proposed: keep it, it is the existing rule).
+*Decided by the user:* the ordered start stays: `db-1` waits while `db-0` waits for its data on X.
 
 ## Decisions of the user
 
@@ -128,6 +128,11 @@ M358 exclusive-volume and M360 network-ownership rules" (D8). Stop after impleme
 2026-12-26, later: **only the naming part is built now** (D1, D2, D3, D8.7), verified and reviewed separately. The node-loss part is redesigned first: one controller and one atomic transition, checked against the store and the controllers. "Do not build the new controller or `cca enable-node` until I approve that design." Manual readmission
 is accepted; a returned node gets no new placement until it is enabled, and its agent may clean up. The garbage-collection rule stays. Result: D9.
 
+2026-12-26, night: **D9 approved, including the existing start order** ("Preserving ordered startup is more important than allowing later instances to bypass an unavailable predecessor"). Requirements of the user for the implementation:
+(1) the controller verifies the node's failure state and heartbeat inside the transaction, and a new heartbeat invalidates the confirmation; (2) a returning agent writes a heartbeat before it starts **or recovers** containers, so D9.6 also covers recovery and the agent's start; (3) the confirmation leads to a removed placement and a stopped instance, and only the
+normal naming logic re-creates the identity as waiting; (4) volumes on the lost machine stay claimed, addresses are released by M360's rules only; (5) `cca enable-node` refuses until the agent reports that the old containers are gone, and the cleanup report stays; (6) the confirmation is stated to be the administrator's assertion, not proof that the machine is off.
+M366 stays separate: D9 only makes `disable-node` and `drain` refuse on a node with a confirmation; what they do to any other dead node is not changed here. Order: naming finished, verified and reviewed, then D9; local commits only; then stop and report.
+
 ## Failure cases
 
 | Case | What the system does |
@@ -140,7 +145,7 @@ is accepted; a returned node gets no new placement until it is enabled, and its 
 
 ## Store keys
 
-- With D9 (not approved): the `node-loss` controller deletes the two placement keys and puts `controller_stopped`; `confirmed_lost` is deleted by `cca enable-node` only. The lines below on their writers describe D4 and D8.
+- With D9: the `node-loss` controller deletes the two placement keys and puts `controller_stopped`; `confirmed_lost` is deleted by `cca enable-node` only. The lines below on their writers describe D4 and D8.
 - New: `observed/node/{id}/loss_cleanup`, written by the node's agent (D8.6).
 - New: `desired/node/{id}/confirmed_lost`. Written by the API with a compare on the node's state, deleted by the node-failure controller with a compare on its revision.
 - `derived/instance/{id}/controller_stopped`: the failure controller already writes it; now without a creation in the same group.

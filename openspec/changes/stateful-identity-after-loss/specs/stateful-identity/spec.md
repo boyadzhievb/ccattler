@@ -82,7 +82,6 @@ long it lasts. It SHALL be shown as failed with a reason that names the node and
 - Test: `deploy-run:stateful-identity-after-node-loss`
 
 ### Requirement: An administrator can confirm that a machine is lost
-<!-- Not approved for implementation: revised with design D9 on 2026-12-26. -->
 `cca confirm-node-lost <node-id>` SHALL be accepted only for an unreachable node, from a caller with the cluster-wide capability to manage nodes. It
 SHALL first name the instances and volumes concerned, say that the machine must be off and stay off, and ask for the node's name. The
 confirmation SHALL be stored and audited with caller and time. (M356.)
@@ -103,7 +102,8 @@ confirmation SHALL be stored and audited with caller and time. (M356.)
 - **GIVEN** `db-0` with a local volume on X
 - **WHEN** the loss of X is confirmed
 - **THEN** `db-0` waits, its reason says that its data is on X, and it never starts with an empty volume
-- Test: `TestConfirmedNodeLoss/local_volume_waits`
+- **AND** a later ordinal of the service that has to be created waits until `db-0` runs
+- Test: `TestConfirmedNodeLoss/local_volume_waits`, `/later_ordinal_waits`
 
 #### Scenario: Confirmed, but the volume is not free
 - **GIVEN** `db-0` with an exclusive network volume, X confirmed as lost and, in turn, X reporting again before the volume has moved, and another
@@ -140,7 +140,7 @@ confirmation SHALL be stored and audited with caller and time. (M356.)
 #### Scenario: A node that is cut off cannot start from old facts
 - **GIVEN** an agent whose last successful heartbeat is older than the limit
 - **WHEN** it reaches the store again and its heartbeat write fails
-- **THEN** it starts no container until a heartbeat is written, and then reads its placements anew
+- **THEN** it starts and recovers no container until a heartbeat is written, and then reads its placements anew
 - Test: `TestReturningAgentReportsBeforeStarting`
 
 #### Scenario: Refused

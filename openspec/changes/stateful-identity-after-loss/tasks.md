@@ -27,7 +27,7 @@ Milestone M356. Requirements: `specs/stateful-identity/spec.md`. Decisions: desi
 - [ ] 2.4 `deploy-run:stateful-identity-after-node-loss` in the node-failure test. Verify: it fails on cca-iso with the old program.
 - [ ] 2.5 etcd-schema.md, CLI reference, the call graphs. Verify: `TestDocCrossCheck*`.
 
-## 2b. Node loss (NOT APPROVED: waits for the user's decision on design D9)
+## 2b. Node loss (design D9, approved 2026-12-26; starts after the naming part is reviewed)
 
 - [x] 2b.0 The design checked against the store, the runner, the controllers, the agent and `enable-node`. Result: design.md D9, 2026-12-26.
 - [ ] 2b.1 Preconditions in change groups, never dropped by the transaction limit. Verify: a heartbeat between scan and commit refuses the write.
