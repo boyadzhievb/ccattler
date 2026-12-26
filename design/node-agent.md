@@ -37,7 +37,7 @@ CCattler configuration
 
 This keeps all three runtimes interchangeable — the agent translates declarative config/secret facts into whatever the runtime needs.
 
-Evicted instances: the agent runs no instance with a drain eviction mark and stops its container, then publishes `stopped`. A marked instance of which the runtime lists no container is published `stopped` too when it is stateless, so that it is replaced, or still shown `running`, so that it can start again (M368, Flow 47).
+Evicted instances: the agent runs no instance with a drain eviction mark and stops its container, then publishes `stopped`. A marked instance of which the runtime lists no container is published `stopped` too when it is stateless, so that it is replaced, or still shown `running`, so that it can start again. A job's instance is never published this way, it would count as succeeded (M368, Flow 47).
 
 Node registration: publishes `node(id)`, `capacity_cpu`, `capacity_memory`, `available_cpu`, `available_memory`, `architecture`, `zone`.
 

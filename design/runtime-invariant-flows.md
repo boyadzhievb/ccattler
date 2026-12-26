@@ -2724,7 +2724,7 @@ cca drain {node}
     agent: runs no instance that has a mark, stops its container
          marked, no container in the cycle's listing, and stateless (D7) or still shown running (D8):
          PUT observed/instance/{id}/state = stopped (placement and incarnation compared), so that the
-         instance controller goes on with it
+         instance controller goes on with it; never for a job's instance (D9)
 
 cca enable-node {node}                      api: PUT observed/node/{node}/state = alive, nothing else
     drain controller, next cycle: DELETE all facts below derived/node/{node}/drain/, except the mark of
@@ -2741,6 +2741,7 @@ cca enable-node {node}                      api: PUT observed/node/{node}/state 
 - The agent shows an instance `running` while it stops it. Its mark stays until it is `pending` or `stopped`, also after the node was enabled, so no other drain counts it (D8).
 - An instance evicted before its container existed is published `stopped` and replaced; a stateful one stays `pending` on its node (D7).
 - A stateful instance still shown `running` without a container, because the write after its removal failed or the agent crashed in between, is published `stopped` like after any eviction (D8).
+- Neither applies to a job's instance (`derived/instance/{id}/job_owner`, or unreadable): `stopped` would count as succeeded. It keeps its state and waits for its node (D9). A job evicted while its container runs still counts as succeeded; that is older.
 - Only exactly `alive` ends a drain. `draining`, `disabled`, `unreachable`, a missing or unknown state keep the facts.
 - Whatever records the node `alive` ends it: `cca enable-node`, the start of `cca agent` on that node, and a heartbeat after `unreachable`.
 - A mark the controller writes from an older view after the node was enabled is removed in its next cycle.

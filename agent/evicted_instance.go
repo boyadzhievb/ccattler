@@ -1,7 +1,7 @@
 // Copyright (C) 2026 CCattler Contributors
 // SPDX-License-Identifier: GPL-3.0-only
 
-// evicted_instance.go ends an evicted instance that has no container (M368 D7, D8).
+// evicted_instance.go ends an evicted instance that has no container (M368 D7 to D9).
 package agent
 
 import (
@@ -13,9 +13,14 @@ import (
 
 // publishStoppedWithoutContainer writes stopped for each evicted instance the cycle's listing showed no
 // container of, if it is stateless or still shown running: nothing else would, so it would never go on.
+// A job's instance is left alone, as stopped would count as succeeded (D9).
 func (nodeAgent *Agent) publishStoppedWithoutContainer(ctx context.Context, evictedIDs []string, view cycleView) {
 	for _, instanceID := range evictedIDs {
 		if view.hasContainer(instanceID) {
+			continue
+		}
+		jobName, jobError := nodeAgent.readOptionalFact(ctx, types.KeyDerivedJobInstanceOwner(instanceID))
+		if jobError != nil || jobName != "" {
 			continue
 		}
 		incarnation := nodeAgent.removalIncarnation(ctx, instanceID, view)
