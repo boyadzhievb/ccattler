@@ -87,9 +87,13 @@ revision. It can run any number of times. If it fails, the controllers do not st
 - **A dead disabled node now causes replacements.** Before, its instances were silently missing. → Same rules as for any dead node.
 - **Many readers change.** → One rule in one place (D4), and a test that finds any other comparison with the node states outside a short list.
 
-## Questions for the user
+## Decisions of the user
 
-1. **Secrets on a disabled node (D8):** keep refusing (proposed), or deliver them to instances that are already placed there? Refusing keeps `disable-node` usable against a machine that is not trusted; delivering would let all instances come back after a reboot.
-2. **M366 (D3):** close it with this change (proposed)? The two facts fix it; leaving it out would need extra code to keep the bug.
-3. **Preconditions in the runner (D5):** build them here (proposed), or accept that one instance can still be placed in the moment of the command?
-4. **Per-node services (D7, last row):** fix here (proposed), or as an own milestone?
+2026-12-26: **the change is approved for implementation**, with all four proposals:
+1. "Disabled nodes refuse secrets. A disabled node is administratively untrusted. Rebooting it must not restore secret access. Instances requiring secrets wait until explicit readmission." (D8)
+2. "Include M366. A dead disabled node must still be detected as dead. Administrative state and liveness are independent facts." (D3)
+3. "Reject placement atomically. If a node is disabled when placement is committed, the placement must fail. A prior eligibility check is insufficient; the controller runner must enforce this at commit time." (D5)
+4. "Fix per-node services. Disabling one node must not stop or disrupt the instance of a per-node service on a different, healthy node." (D7)
+
+The central invariant: "**Liveness describes what the machine reports. Administrative state describes what the administrator permits. Neither can overwrite the other.**" Agent heartbeats and restarts never re-enable a node. M358 volume ownership and M360 network ownership are preserved throughout disable, reboot and readmission.
+Limits: after B2 of M368; local commits only; no D9; no expansion into the CPU minimum, evictions of instances that are still pulling, or running jobs that count as succeeded. Stop and report before D9. A pass on cca-iso does not close the Deploy Testbed run.

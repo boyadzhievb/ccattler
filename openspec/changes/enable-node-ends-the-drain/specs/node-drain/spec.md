@@ -87,3 +87,9 @@ available SHALL need no budget. The rule SHALL be the same for stateful and stat
 - **WHEN** its agent sees the mark
 - **THEN** it becomes `stopped` and is replaced on another node; a stateful one stays `pending` on its node
 - Test: `TestEvictedBeforeStartIsReplaced/*` (also: container state not readable, stateful fact not readable: nothing is written)
+
+#### Scenario: Job evicted before it ran
+- **GIVEN** an instance of a job, or of a cronjob's job, that has no container yet
+- **WHEN** its node is drained
+- **THEN** the instance keeps waiting, and the job is never reported `complete` without having run
+- Test: `TestJobEvictedBeforeStartIsNotComplete/*` (also: job marker not readable)

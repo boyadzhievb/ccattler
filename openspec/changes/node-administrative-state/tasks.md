@@ -1,6 +1,6 @@
 # Tasks
 
-Implementation starts only after the user's go and the answers to the four questions of the design.
+Approved by the user on 2026-12-26 with all four proposals (design, "Decisions of the user"). Starts after B2 of M368.
 
 ## 1. Tests first
 
