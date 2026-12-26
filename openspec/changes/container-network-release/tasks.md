@@ -141,5 +141,7 @@ Milestone M360. Requirements: `specs/`. Decisions: design.md D1 to D11. Implemen
   - Record directory made read-only when `never_ran` appeared: the task was not started, no task, container or address was left, and the instance ran afterwards.
   - 4 more agent starts with all containers killed: same IDs and IPs. `deploy-run:same-id-after-agent-crash`: pass. Its first run failed with my limit of 60 s: a replaced instance's address needs two new readings after each agent start (free 78 s after it); the check's own limit is 300 s.
   Seen beside it: M359 (a setup step held up cca-iso-worker-1 for over 5 minutes).
-- [ ] 4.4i One additional correctness review (user's exception), narrowly on 4.4f. Then stop and report.
+- [x] 4.4i One additional correctness review (user's exception), narrowly on 4.4f. Then stop and report.
+  Result, 2026-12-26, on 6f2668c3: approve, no finding of Critical, High or Medium; the one Codex run approved too. S1, S2 and S3 closed; the two-reading rule judged authoritative and race-safe. 12 protections broken one at a time, each caught by a test. The reviewer ran no
+  -race, full suite or cluster; those are 4.4g and 4.4h. Noted, no defect: with the last check removed, a test run hung, probably `TestStartAgainstAddressRelease`, which waits without a time limit.
 - [ ] 4.5 The closing full Deploy Testbed run, started by the user. Verify: run ID and `full run` in its summary.
