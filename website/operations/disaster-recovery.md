@@ -193,6 +193,8 @@ cca logs <service-name>
 
 In HA mode, multiple CCattler server replicas run simultaneously. Only the leader processes controller reconciliation. Other replicas are standby.
 
+> **Known limitation: do not run several servers in production yet.** For a short time during a change of leader, two servers can both act as leader and give two services the same address. The address does not change back by itself. With the nftables data plane, if both services use the same port and have running instances, every node then refuses all further rule changes, and after an agent restart the node has no service rules and init steps wait. A single server is not affected. To look for it, run `cca get networking` and check that no VIP appears twice.
+
 ### How failover works
 
 1. The leader holds an etcd lease with a TTL (default 15 seconds).

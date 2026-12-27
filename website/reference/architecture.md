@@ -145,7 +145,7 @@ The design invariant: **temporary control-plane failure must never automatically
 
 For high availability:
 
-- 3 or 5 control-plane nodes with leader election
+- 3 or 5 control-plane nodes with leader election (not for production yet, see the [known limitation](../operations/disaster-recovery.md#controller-leader-failover))
 - Controllers are stateless — multiple copies share state, automatic failover
 - etcd cluster provides distributed consensus
 
