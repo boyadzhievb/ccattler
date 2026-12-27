@@ -127,6 +127,8 @@ After the bundles: M323, M324 and M325 (priority open), then M331 and M332 (bugs
 M333, M300, M334, then M281. M371 (feature, low priority, filed 2026-12-26) has no place
 in the order yet.
 
+**M373 goes before M372 closes** (user decision 2026-12-27): M372's strict E2E check cannot pass reliably without it. The two
+stay separate.
 **M372 goes before the next full Deploy Testbed run** (user decision 2026-12-27): that one run then covers M372 and
 the milestones that wait for a closing run, M370 among them. M356's D9 is not started before that.
 
@@ -272,6 +274,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M370 — A Restarted Agent Ends a Drain or a Disable | 370 | Bug (found 2026-12-26 with M368, seen on cca-iso): when the agent of a drained or disabled node restarts, for example by a reboot, the node becomes `alive` and gets instances again, without `cca enable-node`. | 0S | **approved 2026-12-26**, includes M366 |
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
 | M372 — A Slow Init Step Keeps a Restarted Node Off the Network | 372 | Bug fix (found 2026-12-27 in Deploy Testbed run 52096075868): after an agent restart or a reboot, a node reached no service address and no container on another node until its first pass over the instances had ended, which a waiting init step could delay for minutes. | 0S | **approved 2026-12-27** |
+| M373 — A Service With Little Traffic Uses Only One Instance | 373 | Bug fix (found 2026-12-27 after E2E run 52145267728): with nftables and iptables, connections about a second or more apart all went to a service's first instance, because every rewrite of the rules started the turn-taking again. New connections are now spread at random, as with eBPF. | 0S | **proposed 2026-12-27** |
 
 ### Future (unscheduled)
 
@@ -3162,6 +3165,14 @@ Filed on 2026-12-26 by the user's decision: recorded only, no design or implemen
 
 Found on 2026-12-27 in Deploy Testbed run 52096075868 (657d75a2); the order in the code is from 15d41b54 (2026-10-21). Checklist: [tasks.md](openspec/changes/network-before-first-cycle/tasks.md). User, 2026-12-27: strictly separate from M370; approved the same day with the rule that the end of the wait never permits an init step. That run is incomplete and closes nothing.
 
+### M373 — A Service With Little Traffic Uses Only One Instance
+
+**Tier:** 0S · **Status:** proposed 2026-12-27, waits for approval · **Change:** [service-traffic-spreads](openspec/changes/service-traffic-spreads/proposal.md)
+
+#### Phase 373 — A Service With Little Traffic Uses Only One Instance (M373, product bug)
+
+Checklist: [tasks.md](openspec/changes/service-traffic-spreads/tasks.md). Older than M372 (v1.121.1-beta has it with nftables). That it caused E2E run 52145267728 to fail is strongly supported, not directly proven. No implementation before the user approves the proposal.
+
 ## Unscheduled work
 
 - [ ] Test bug, not identified: one `go test -race ./controllers/...` run failed on 2026-12-27 during M370's final review (45e6f634) and passed three times after it without a code change. The name of the test was not kept. Next time it fails: keep the whole output.
@@ -3171,7 +3182,6 @@ Found on 2026-12-27 in Deploy Testbed run 52096075868 (657d75a2); the order in t
 - [ ] Test bug: `TestScheduledScalingSetsMinimumDuringWindow` (`integration/phase10_test.go`) fails when it runs between 23:59 and midnight: its window ends at `23:59`, which `isWithinScheduleWindow` excludes. Seen 2026-12-26, 23:59:19.
 - [ ] `website/operations/disaster-recovery.md`, "Verifying the active leader", reads the key `/ccattler/leader`; the leader is in `/ccattler/leader/controlplane/holder`.
 - [ ] Found while fixing M372 (2026-12-27), read in the code, **not reproduced**, older than M372: (a) `bridgeFDBEntryExists` (`agent/vxlan.go`) matches part of an address, so with nodes `x.x.x.20` and `x.x.x.2` the second gets no flood entry; its unicast entry is still written. (b) iptables: after a killed agent, the jumps of services deleted meanwhile stay in `CCA_SERVICES`; with addresses used again (M213) they would win over the new service. Needs a way to delete services, so fix it before or with M206. (c) iptables: a service's jump comes before a sticky gate's jump on the same address and port, so the gate's chain is never reached and **sticky gates do not stick at the service address** (the order was seen with real iptables in a namespace on 2026-12-27; needs its own milestone).
-- [ ] **nftables and iptables do not spread connections over a service's backends when they come about a second or more apart** (found by E2E run 52145267728, 2026-12-27; v1.121.1-beta has it too): `numgen inc` counts per rule, and every agent pass replaces the whole table (`network/nftables_dataplane.go`, `ReconcileVIPDataPlane`), so the count starts again and the first backend gets them all. iptables (`--mode nth`, chain flushed and written every pass) does the same, measured with real iptables. Fails `deploy-run:network-before-init`, so E2E stays red until it is fixed. Suggested: a random choice (`numgen random`, `--mode random`), which keeps no count and still lets each pass repair removed rules. Priority: user (blocks M372).
 - [ ] Cookie gates are not limited in number (M372's targeted review, M1, 2026-12-27, Medium): each opens a listener on every node; about 28,000 of them use up a node's local ports, so its network setup fails, init steps wait (M372) and the node's own new connections fail. Needs `workload.create` for the whole cluster. Options: a limit checked at apply, or one listener for all cookie gates. Priority: user.
 
 - [ ] A CPU limit below `10m` is accepted by `cca apply`, but no container starts with it: the kernel refuses a quota under 1 ms ("write cpu.max: invalid argument"). Seen on cca-iso, 2026-12-26, with `cpu 5m`. Refuse it at apply or raise the quota to the minimum.
