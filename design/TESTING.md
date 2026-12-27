@@ -337,8 +337,9 @@ vmherd reload         # delete the disk and create a fresh machine
 
 - **An installation test needs a fresh machine.** `reload` erases everything on the old one: look at what it holds
   and copy what is still needed first.
-- Keep it off otherwise: it shares the host with the Deploy Testbed VMs. vmherd marks new machines to start with
-  the host; `sudo virsh autostart --disable <name from "sudo virsh list --all">` turns that off.
+- Keep it off otherwise: it shares the host with the Deploy Testbed VMs. It may be set to start
+  with the host (it was, until 2026-12-27): check with `sudo virsh dominfo <name from "sudo virsh list --all">` and
+  turn it off with `sudo virsh autostart --disable <name>`.
 - The local HA set (`test/e2e/vm-ha/`) uses the same subnet, 192.168.125.0/24, so the two cannot run together.
 
 ### Resource requirements for workloads
