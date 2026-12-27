@@ -9,7 +9,6 @@ package network
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"io"
 	"net"
@@ -19,6 +18,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -40,6 +41,7 @@ const (
 	trafficServiceAddress = "10.200.0.1"    // trafficServiceAddress is the VIP of the test service.
 	trafficPort           = 80              // trafficPort is the port of the service and of every instance.
 	connectionTimeout     = 2 * time.Second // connectionTimeout bounds one dial or read.
+	datagramLimit         = 64              // datagramLimit is more than any datagram of these tests.
 )
 
 // runInPrivateNetwork runs the calling test again in an unprivileged network namespace and returns true
@@ -79,8 +81,29 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// serveInstance tells each connection its name and echoes every line after it, until its input closes.
+// serveDatagrams answers every datagram with the instance's name.
+func serveDatagrams(name string) {
+	socket, listenError := net.ListenPacket("udp4", ":"+strconv.Itoa(trafficPort))
+	if listenError != nil {
+		fmt.Println(listenError)
+		os.Exit(1)
+	}
+	go func() {
+		received := make([]byte, datagramLimit)
+		for {
+			_, sender, readError := socket.ReadFrom(received)
+			if readError != nil {
+				os.Exit(1)
+			}
+			_, _ = socket.WriteTo([]byte(name), sender)
+		}
+	}()
+}
+
+// serveInstance tells each connection its name and echoes every line after it, and answers datagrams with
+// its name, until its input closes.
 func serveInstance(name string) {
+	serveDatagrams(name)
 	listener, listenError := net.Listen("tcp", ":"+strconv.Itoa(trafficPort))
 	if listenError != nil {
 		fmt.Println(listenError)
@@ -194,8 +217,21 @@ type openConnection struct {
 
 // connectService opens a connection to the service address and reads which instance answers.
 func connectService() (*openConnection, error) {
-	address := net.JoinHostPort(trafficServiceAddress, strconv.Itoa(trafficPort))
-	connection, dialError := net.DialTimeout("tcp", address, connectionTimeout)
+	return connectFrom("", trafficPort)
+}
+
+// connectFrom is connectService from the node's address source, "" for any, to the port of the address.
+func connectFrom(source string, port int) (*openConnection, error) {
+	return connectTo(source, trafficServiceAddress, port)
+}
+
+// connectTo is connectFrom to any service address.
+func connectTo(source, address string, port int) (*openConnection, error) {
+	dialer := net.Dialer{Timeout: connectionTimeout}
+	if source != "" {
+		dialer.LocalAddr = &net.TCPAddr{IP: net.ParseIP(source)}
+	}
+	connection, dialError := dialer.Dial("tcp", net.JoinHostPort(address, strconv.Itoa(port)))
 	if dialError != nil {
 		return nil, dialError
 	}
@@ -232,12 +268,14 @@ type trafficNode struct {
 	newProvider func() DataPlaneProvider // newProvider builds the data plane under test.
 	provider    DataPlaneProvider        // provider is the data plane that writes the rules.
 	services    []ServiceVIPConfig       // services is the test service.
+	routes      []RouteDataPlaneConfig   // routes are the gates in front of it.
+	instances   []DataPlaneBackend       // instances are the running ones; the one named "a" comes first.
 }
 
 // writeRules is one agent pass.
 func (node *trafficNode) writeRules(t *testing.T) {
 	t.Helper()
-	if passError := node.provider.ReconcileVIPDataPlane(context.Background(), node.services); passError != nil {
+	if passError := runFirewallPass(node.provider, node.services, node.routes); passError != nil {
 		t.Fatalf("pass: %v", passError)
 	}
 }
@@ -255,6 +293,36 @@ func (node *trafficNode) askAfterPasses(t *testing.T, count int) map[string]int 
 		answers[instance]++
 	}
 	return answers
+}
+
+// rewriteContinuously writes the rules again and again, without pause, until the returned function is
+// called, which says how many passes ran.
+func (node *trafficNode) rewriteContinuously(t *testing.T) (passes *atomic.Int64, stop func()) {
+	t.Helper()
+	passes = &atomic.Int64{}
+	ending, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		for {
+			select {
+			case <-ending:
+				return
+			default:
+			}
+			if passError := runFirewallPass(node.provider, node.services, node.routes); passError != nil {
+				t.Errorf("pass: %v", passError)
+				return
+			}
+			passes.Add(1)
+		}
+	}()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() { close(ending) })
+		<-ended
+	}
+	t.Cleanup(stop)
+	return passes, stop
 }
 
 // openConnections opens count connections to the service address; they close with the test.
@@ -290,8 +358,26 @@ func assertStillCarryData(t *testing.T, connections []*openConnection) {
 	}
 }
 
-// onEveryFirewall runs the body as a subtest per data plane, each in a network of its own, with the node
-// that the instances' places give: true for behind another node.
+// newTrafficNode starts the instances of a service in this network and returns the node with its data plane.
+// behindOtherNode says for each instance whether it is behind another node.
+func newTrafficNode(t *testing.T, behindOtherNode []bool, newProvider func() DataPlaneProvider) *trafficNode {
+	t.Helper()
+	runTool(t, "ip", "link", "set", "lo", "up")
+	backends := make([]DataPlaneBackend, len(behindOtherNode))
+	for index, remote := range behindOtherNode {
+		name := string(rune('a' + index))
+		if remote {
+			backends[index] = startRemoteInstance(t, name)
+		} else {
+			backends[index] = startLocalInstance(t, name, index+1)
+		}
+	}
+	return &trafficNode{newProvider: newProvider, provider: newProvider(), instances: backends,
+		services: []ServiceVIPConfig{{ServiceName: "whoami", VirtualIP: trafficServiceAddress,
+			Port: trafficPort, Backends: backends}}}
+}
+
+// onEveryFirewall runs the body as a subtest per data plane, each with a node in a network of its own.
 func onEveryFirewall(t *testing.T, behindOtherNode []bool, body func(t *testing.T, node *trafficNode)) {
 	t.Helper()
 	providers := []struct {
@@ -303,22 +389,9 @@ func onEveryFirewall(t *testing.T, behindOtherNode []bool, body func(t *testing.
 	}
 	for _, backend := range providers {
 		t.Run(backend.name, func(t *testing.T) {
-			if !runInPrivateNetwork(t) {
-				return
+			if runInPrivateNetwork(t) {
+				body(t, newTrafficNode(t, behindOtherNode, backend.newProvider))
 			}
-			runTool(t, "ip", "link", "set", "lo", "up")
-			backends := make([]DataPlaneBackend, len(behindOtherNode))
-			for index, remote := range behindOtherNode {
-				name := string(rune('a' + index))
-				if remote {
-					backends[index] = startRemoteInstance(t, name)
-				} else {
-					backends[index] = startLocalInstance(t, name, index+1)
-				}
-			}
-			body(t, &trafficNode{newProvider: backend.newProvider, provider: backend.newProvider(),
-				services: []ServiceVIPConfig{{ServiceName: "whoami", VirtualIP: trafficServiceAddress,
-					Port: trafficPort, Backends: backends}}})
 		})
 	}
 }

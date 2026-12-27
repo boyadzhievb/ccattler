@@ -19,14 +19,32 @@ import (
 // "gaps" every change after which an address of "watch" has no jump to a chain with rules.
 const natTableScript = `#!/bin/sh
 directory=${0%/*}
-line="iptables $*"
+line="${0##*/} $*"
 echo "$line" >>"$directory/commands"
 if echo "$line" | grep -qEf "$directory/fail"; then echo "Operation not permitted: $line" >&2; exit 1; fi
+nat="$directory/nat" chains="$directory/chains"
+if [ "${0##*/}" = iptables-restore ]; then
+  # All of the input or nothing: a declared chain is emptied and filled in the same step.
+  input="$directory/input"
+  cat >"$input"
+  cat "$input" >>"$directory/commands"
+  if refused=$(grep -m1 -Ef "$directory/fail" "$input"); then echo "Operation not permitted: $refused" >&2; exit 1; fi
+  while read -r declared rest; do
+    case "$declared" in
+    :*) chain=${declared#:}
+        [ ${#chain} -le 28 ] || { echo "chain name too long" >&2; exit 2; }
+        grep -qxF -- "$chain" "$chains" || echo "$chain" >>"$chains"
+        grep -v -- "^-A $chain " "$nat" >"$nat.new"; cat "$nat.new" >"$nat" ;;
+    -A) echo "$declared $rest" >>"$nat" ;;
+    esac
+  done <"$input"
+  action=restore
+else
 [ "$1" = -t ] || exit 0
 action=$3 chain=$4
 shift 4
 rule="-A $chain${*:+ $*}"
-nat="$directory/nat" chains="$directory/chains"
+fi
 known() { case "$chain" in PREROUTING|OUTPUT|POSTROUTING) return 0;; esac; grep -qxF -- "$chain" "$chains"; }
 missing() { echo "iptables: No chain/target/match by that name." >&2; exit 1; }
 rewrite() { cat "$nat.new" >"$nat"; }
@@ -63,9 +81,11 @@ exit 0
 func newNatTable(t *testing.T) *fakeFirewall {
 	t.Helper()
 	fake := newFakeFirewall(t, "ip")
-	writeError := os.WriteFile(filepath.Join(fake.directory, "iptables"), []byte(natTableScript), 0o700) //nolint:gosec // an executable stand-in
-	if writeError != nil {
-		t.Fatal(writeError)
+	for _, name := range []string{"iptables", "iptables-restore"} {
+		writeError := os.WriteFile(filepath.Join(fake.directory, name), []byte(natTableScript), 0o700) //nolint:gosec // an executable stand-in
+		if writeError != nil {
+			t.Fatal(writeError)
+		}
 	}
 	for _, file := range []string{"nat", "chains", "watch", "gaps"} {
 		fake.set(t, file)
@@ -179,6 +199,49 @@ func TestIptablesRemovedServiceKeepsTheOthers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestIptablesRestoreTakesOnlyCheckedValues: no stored address, port, protocol or gate name adds a line to
+// what iptables-restore reads; a bad one fails its own chain only.
+func TestIptablesRestoreTakesOnlyCheckedValues(t *testing.T) {
+	const injected = "\nCOMMIT\n*filter\n-A INPUT -j DROP\n\""
+	cases := map[string]func(service *ServiceVIPConfig){
+		"address":      func(service *ServiceVIPConfig) { service.Backends[0].Address += injected },
+		"a name":       func(service *ServiceVIPConfig) { service.Backends[0].Address = "backend.example" },
+		"IPv6 address": func(service *ServiceVIPConfig) { service.Backends[0].Address = "fd00::1" },
+		"no port":      func(service *ServiceVIPConfig) { service.Backends[0].Port = 0 },
+		"port too big": func(service *ServiceVIPConfig) { service.Backends[0].Port = 65536 },
+		"protocol":     func(service *ServiceVIPConfig) { service.Protocol = "tcp" + injected },
+	}
+	for name, spoil := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := newNatTable(t)
+			services := []ServiceVIPConfig{namedService("api", 1), namedService("web", 2)}
+			spoil(&services[0])
+			apiChain := hashedFirewallName(iptablesServiceChainPrefix, "api")
+			passError := NewIptablesDataPlane().ReconcileVIPDataPlane(context.Background(), services)
+			if passError == nil || !strings.Contains(passError.Error(), apiChain) {
+				t.Errorf("error %v, want one that names the chain %s", passError, apiChain)
+			}
+			if fake.commands("-A INPUT -j DROP") != 0 || len(fake.natRules(apiChain)) != 0 {
+				t.Errorf("the refused value reached iptables-restore: %q", fake.lines("commands"))
+			}
+			if len(fake.natRules(hashedFirewallName(iptablesServiceChainPrefix, "web"))) != 1 {
+				t.Error("the other service's chain is not written")
+			}
+		})
+	}
+	t.Run("gate name", func(t *testing.T) {
+		fake := newNatTable(t)
+		route := namedRoute("gate"+injected, 101)
+		if passError := runFirewallPass(NewIptablesDataPlane(), nil, []RouteDataPlaneConfig{route}); passError != nil {
+			t.Fatal(passError)
+		}
+		rules := fake.natRules(hashedFirewallName(iptablesRouteChainPrefix, route.RouteName))
+		if fake.commands("-A INPUT -j DROP") != 0 || len(rules) != 2 {
+			t.Errorf("rules of the gate: %q", rules)
+		}
+	})
 }
 
 // foreignRules are rules and chains of somebody else, one of them named like an earlier CCattler chain.

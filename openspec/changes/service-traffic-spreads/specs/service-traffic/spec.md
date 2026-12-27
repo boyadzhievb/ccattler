@@ -61,10 +61,61 @@ without touching firewall rules of others.
   and the foreign rules are unchanged
 - **Test:** `TestRemovedServiceRulesComeBack/nftables`, `/iptables`
 
+#### Scenario: Everything flushed
+- **WHEN** all rules of the `nat` and `filter` tables (iptables), or the whole ruleset (nftables), are flushed while the agent runs
+- **THEN** after the next pass service addresses answer, with the masquerade rule, and containers cannot reach etcd's ports; each
+  shared rule is there exactly once, and the agent was not restarted
+- **Test:** `TestFlushedFirewallComesBack/nftables`, `/iptables` (real tools)
+
+#### Scenario: One shared rule missing (iptables)
+- **WHEN** any one of the shared rules, or the main chain, is removed
+- **THEN** the next pass restores it and leaves the others as they are, and a pass with nothing missing adds nothing
+- **Test:** `TestMissingSharedRuleIsRestored/*`
+
+#### Scenario: A shared rule cannot be checked or restored (iptables)
+- **WHEN** the check of a shared rule fails for another reason than its absence, or adding it is refused
+- **THEN** the pass fails and names it, no second copy is added, and the first pass in which all rules are there succeeds
+- **Test:** `TestSharedRuleFailureFailsThePass/*` (never skipped)
+
 #### Scenario: Connections during rewrites
 - **WHEN** 5000 new connections are made while the rules are rewritten without pause
 - **THEN** none fails
 - **Test:** `TestNoConnectionFailsDuringRewrites/nftables`, `/iptables`
+
+#### Scenario: Services come and go under traffic (nftables)
+- **WHEN** new connections to one service are made without pause, and 20 connections to it are open, while other services
+  are added and removed again and again
+- **THEN** no new connection to that service fails, the open ones still carry data, an added service answers after its
+  pass, and a removed one has no chain and no map entry left
+- **Test:** `TestServiceChangesUnderTraffic/nftables`
+
+#### Scenario: Instances come and go under traffic
+- **WHEN** an instance is added to and removed from a service again and again, while connections to it are open and
+  new ones are made to it and to another service without pause, all instances answering
+- **THEN** no new connection fails, the open connections to every instance still carry data, and after each pass only
+  instances of that pass get new connections
+- **Test:** `TestInstanceChangesUnderTraffic/nftables`, `/iptables`
+
+#### Scenario: An address goes to another service or gate (nftables)
+- **WHEN** a service's address is given to another service, or a sticky gate is added to it or removed from it
+- **THEN** after that pass the address leads to its new target, the old chain is gone, and other services lost nothing
+- **Test:** `TestAddressMovesToAnotherTarget/nftables`
+
+#### Scenario: Table, chain, rule or map entry deleted by hand (nftables)
+- **WHEN** the table, a service's rules, or one map entry is deleted, also when that service is removed before the next pass
+- **THEN** the next pass gives exactly the wanted rules, and tables of others are unchanged
+- **Test:** `TestDeletedPartsComeBack/*`
+
+#### Scenario: Agent restart (nftables)
+- **WHEN** a new agent process finds the table of an earlier one, also of a version before this change, with services
+  that no longer exist
+- **THEN** its first pass leaves exactly the wanted rules
+- **Test:** `TestFirstPassReplacesAnOlderTable`
+
+#### Scenario: Rewrites replace no map (nftables)
+- **WHEN** the rules of a pass after the first are written
+- **THEN** they delete neither the table nor the map, and no rule holds a map or set of its own
+- **Test:** `TestRepeatedPassKeepsTableAndMap` (never skipped)
 
 #### Scenario: A rewrite fails
 - **WHEN** the new rules of one iptables chain are refused

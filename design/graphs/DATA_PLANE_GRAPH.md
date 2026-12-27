@@ -13,8 +13,8 @@ For eBPF-specific BPF program details, see EBPF_GRAPH.md.
 | `agent/dataplane.go` | 524 | DataPlaneReconciler: reads facts, builds configs, calls provider |
 | `network/dataplane.go` | 140 | DataPlaneProvider interface + extension interfaces |
 | `network/dataplane_registry.go` | 31 | RegisterDataPlaneFactory / LookupDataPlaneFactory |
-| `network/nftables_dataplane.go` | 592 | nftables provider: atomic table replace |
-| `network/iptables_dataplane.go` | 615 | iptables provider: per-chain flush+rebuild |
+| `network/nftables_dataplane.go` | 667 | nftables provider: table kept, content rewritten in one transaction |
+| `network/iptables_dataplane.go` | 683 | iptables provider: one-step replacement of each chain |
 | `network/ebpf_dataplane.go` | 840 | eBPF provider: BPF map operations (see EBPF_GRAPH) |
 | `network/simulator_dataplane.go` | 121 | Test-only provider: records calls, no real rules |
 | `network/shadow_dataplane.go` | 141 | Shadow mode: iptables active + nftables comparison |
@@ -178,50 +178,54 @@ hostPortChanges(id, portMappings) → []store.Op       [agent/dataplane.go:514]
 
 ## Provider 1: NftablesDataPlane (network/nftables_dataplane.go)
 
-### ReconcileVIPDataPlane → atomic table replace
+### ReconcileVIPDataPlane → one transaction
 
 ```
 NftablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
-                                                     [nftables_dataplane.go:98]
-├── ensureDummyInterface()                           [nftables_dataplane.go:426]
+                                                     [nftables_dataplane.go:109]
+├── ensureDummyInterface()                           [nftables_dataplane.go:575]
 │   ├── runCommandIdempotent("ip", "link", "add", "cca-vip0", "type", "dummy")
 │   └── runCommandStrict("ip", "link", "set", "cca-vip0", "up")
 ├── lastServiceConfigs = serviceConfigs
-├── buildDesiredRuleset()                            [nftables_dataplane.go:122]
-│   ├── buildRouteChains(lastRouteConfigs)           [nftables_dataplane.go:165]
+├── buildDesiredRuleset()                            [nftables_dataplane.go:133]
+│   ├── buildRouteChains(lastRouteConfigs)           [nftables_dataplane.go:218]
 │   │   └── FOR EACH sticky route with backends (by name), before the dispatch map:
-│   │       ├── "source-ip" → writeSourceIPStickyChain   [nftables_dataplane.go:394]
-│   │       │   └── "jhash ip saddr mod N map { ... }"
-│   │       ├── "cookie" → cookieProxy.requiredListenPort → writeCookieProxyChain [:419]
+│   │       ├── "source-ip" → writeSourceIPStickyChain   [nftables_dataplane.go:560]
+│   │       │   └── dnatRules: "jhash ip saddr mod N seed 0xcca I dnat to ..." per instance, the last without condition
+│   │       ├── "cookie" → cookieProxy.requiredListenPort → writeCookieProxyChain [:545]
 │   │       │   └── no proxy: no chain, no dispatch entry, missingProxy names the gate
 │   │       └── dispatch[VIP:port] = "rt_<hash>"     [only for a chain that was written]
-│   └── buildVIPRuleset(configs, desiredChains, desiredVIPs, routeChains)
-│                                                    [nftables_dataplane.go:246]
+│   ├── buildTable(configs, desiredChains, desiredVIPs, routeChains)
+│   │   │                                            [nftables_dataplane.go:483]
+│   │   └── writeServiceChains(services, routeChains.dispatch)  [nftables_dataplane.go:501]
+│   │       └── FOR EACH service with backends (sorted by name):
+│   │           ├── dispatch[{VIP, proto, port}] = "svc_<hash>" (or its route chain)
+│   │           └── writeChain(randomDNATRules(backends, proto))  [:528]
+│   │               └── dnatRules [:514]: "numgen random mod <left> 0 dnat to ...", the last "dnat to ..."
+│   └── table.replacementText()                      [nftables_dataplane.go:386]  [the canonical text: appliedRuleset]
 │       ├── "table ip cca {}\n delete table ip cca\n table ip cca {"
-│       ├── map vip_dispatch { type ipv4_addr . inet_proto . inet_service : verdict }
-│       ├── chain prerouting { vmap @vip_dispatch }
-│       ├── chain output { vmap @vip_dispatch }
-│       ├── writePostRoutingChain(&builder)          [nftables_dataplane.go:343]
-│       │   └── "ct status dnat masquerade"
-│       ├── writeContainerIsolationChain(&builder)   [nftables_dataplane.go:330]
-│       │   └── iifname "cca0" tcp dport {2379,2380} → log + drop
-│       ├── writeServiceChains(services, routeChains.dispatch)  [nftables_dataplane.go:286]
-│       │   └── FOR EACH service (sorted by name):
-│       │       ├── dispatchEntry = "VIP . proto . port : goto svc_<hash>" (or its route chain)
-│       │       └── writeBackendDNATRules(&builder, backends, proto)  [:373]
-│       │           ├── IF 1 backend → "dnat to addr:port"
-│       │           └── IF N backends → "dnat to numgen random mod N map { ... }"
-│       ├── routeChains.definitions
-│       └── writeVerdictMapWithElements(&builder, entries)  [nftables_dataplane.go:352]
-├── applyDesiredRuleset(ruleset, chains)             [nftables_dataplane.go:134]
-│   ├── applyNftablesRuleset(ruleset)                [nftables_dataplane.go:463]
+│       ├── writeAllChains: map declaration, nftablesBaseChains [:311]
+│       │   (prerouting/output vmap @vip_dispatch, postrouting masquerade, container_isolation 2379-2380),
+│       │   service and route chains
+│       └── map vip_dispatch { elements = ... }
+├── applyDesiredRuleset(ruleset, table)              [nftables_dataplane.go:166]
+│   ├── checkDistinctAddresses(lastServiceConfigs) [:145]: two services with instances on one address,
+│   │       protocol and port → error, nft is given nothing (the route pass does not skip then)
+│   ├── IF initialized: applyNftablesRuleset(table.updateText(active...))   [:380]
+│   │   ├── writeEmptiedChains: declare table, map, chains; flush every chain   [:394]
+│   │   ├── writeAllChains: the rules                [:343]
+│   │   ├── writeEntryChanges: delete gone or retargeted entries, add all wanted  [:416]
+│   │   └── writeChainRemovals: flush and delete unwanted chains             [:435]
+│   ├── first pass, or the update refused (logged): applyNftablesRuleset(ruleset)  [whole replacement]
+│   ├── applyNftablesRuleset                         [nftables_dataplane.go:612]
 │   │   ├── os.CreateTemp() → write ruleset
-│   │   ├── exec.Command("nft", "-f", tempFile)      ← ATOMIC APPLY
+│   │   ├── exec.Command("nft", "-f", tempFile)      ← one transaction
 │   │   └── on failure: nftablesMessage(output, tempFile) → short error
-│   └── on success: appliedRuleset, active chains    [a failure is returned, the rest still runs]
-├── FOR EACH service: ensureVIPAddress(VIP)          [nftables_dataplane.go:437]
+│   └── on success: recordAppliedTable [:170] (appliedRuleset, chains, entries); else the old
+│       rules stay, the failure is returned and the rest still runs
+├── FOR EACH service: ensureVIPAddress(VIP)          [nftables_dataplane.go:586]
 │   └── runCommandIdempotent("ip", "addr", "add", VIP+"/32", "dev", "cca-vip0")
-└── removeStaleVIPAddresses(desiredVIPs)             [nftables_dataplane.go:450]
+└── removeStaleVIPAddresses(desiredVIPs)             [nftables_dataplane.go:599]
     └── removeVIPAddressFromInterface(staleVIP)
 ```
 
@@ -229,7 +233,7 @@ NftablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
 
 ```
 NftablesDataPlane.ReconcileRouteDataPlane(ctx, routeConfigs)
-                                                     [nftables_dataplane.go:204]
+                                                     [nftables_dataplane.go:257]
 ├── cookieProxy.ReconcileRoutes(routeConfigs)
 ├── lastRouteConfigs = routeConfigs
 ├── buildDesiredRuleset()                            [the one builder, as in the VIP pass]
@@ -240,12 +244,12 @@ NftablesDataPlane.ReconcileRouteDataPlane(ctx, routeConfigs)
 ### Cleanup
 
 ```
-NftablesDataPlane.Cleanup(ctx)                       [nftables_dataplane.go:222]
+NftablesDataPlane.Cleanup(ctx)                       [nftables_dataplane.go:275]
 ├── runNft("delete", "table", "ip", "cca")
 ├── FOR EACH activeVIPAddress: removeVIPAddressFromInterface
-├── deleteDummyInterface()                           [iptables_dataplane.go:592]
+├── deleteDummyInterface()                           [iptables_dataplane.go:616]
 │   └── exec.Command("ip", "link", "del", "cca-vip0")
-└── cookieProxy.Cleanup()
+└── cookieProxy.Cleanup()                            [and the memory is reset: the next pass replaces the table]
 ```
 
 ## Provider 2: IptablesDataPlane (network/iptables_dataplane.go)
@@ -254,29 +258,25 @@ NftablesDataPlane.Cleanup(ctx)                       [nftables_dataplane.go:222]
 
 ```
 IptablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
-                                                     [iptables_dataplane.go:113]
-├── ensureGlobalChainAndJumpRules()                  [iptables_dataplane.go:301]
-│   ├── iptables -t nat -N CCA_SERVICES              [create if not exists]
-│   ├── ensureJumpToChain("PREROUTING", "CCA_SERVICES")
-│   │                                                [iptables_dataplane.go:498]
-│   │   ├── iptables -t nat -C PREROUTING -j CCA_SERVICES [check]
-│   │   └── iptables -t nat -I PREROUTING 1 -j CCA_SERVICES [insert if absent]
-│   ├── ensureJumpToChain("OUTPUT", "CCA_SERVICES")
-│   ├── ensureMasqueradeForDNAT()                    [iptables_dataplane.go:475]
-│   │   └── iptables -t nat -A POSTROUTING ! -o lo -m conntrack --ctstate DNAT -j MASQUERADE
-│   └── ensureContainerIsolationRules()              [iptables_dataplane.go:324]
-│       ├── ensureInputRule("-I", LOG, rate 1/min)   [-C first, then add]
-│       └── ensureInputRule("-A", DROP cca0 → 2379,2380)
-│   (every step is tried; initialized only when all succeeded; errors returned, the pass goes on)
-├── ensureDummyInterface()                           [iptables_dataplane.go:361]
+                                                     [iptables_dataplane.go:132]
+├── ensureGlobalChainAndJumpRules()                  [iptables_dataplane.go:307]  [every pass]
+│   ├── sharedIptablesRules()                        [iptables_dataplane.go:339]
+│   │   main chain (-S / -N), PREROUTING and OUTPUT jumps (-C / -I 1), masquerade (-C / -A, masqueradeRuleArgs),
+│   │   etcd LOG rate 1/min (-C / -I) and DROP cca0 → 2379,2380 (-C / -A)
+│   ├── FOR EACH: ensureIptablesRule(check, add)     [iptables_dataplane.go:369]
+│   │   └── add only when the check exits 1 (missing); any other status is an error and adds nothing
+│   └── restored after the first setup → one log line
+│   (every rule is tried; initialized only when all are in place; errors returned, the pass goes on)
+├── ensureDummyInterface()                           [iptables_dataplane.go:387]
 │   ├── runCommandIdempotent("ip", "link", "add", "cca-vip0", "type", "dummy")
 │   └── runCommandStrict("ip", "link", "set", "cca-vip0", "up")
 ├── FOR EACH service:
-│   ├── ensureVIPAddress(VIP)                        [iptables_dataplane.go:374]
+│   ├── ensureVIPAddress(VIP)                        [iptables_dataplane.go:400]
 │   │   └── runCommandIdempotent("ip", "addr", "add", VIP+"/32", "dev", "cca-vip0")
-│   └── reconcileServiceChain(config, chainName)     [iptables_dataplane.go:394]
-│       ├── iptables -t nat -N CCA-S-<hash>        [create if not exists]
-│       ├── iptables -t nat -F CCA-S-<hash>        [flush = rebuild]
+│   └── reconcileServiceChain(config, chainName)     [iptables_dataplane.go:453]
+│       ├── dnatDestination(backend)                [IPv4 and port checked]
+│       ├── replaceChain(CCA-S-<hash>, rules)       [one iptables-restore --noflush --wait=5:
+│       │                                             ":chain - [0:0]", all rules, COMMIT]
 │       ├── FOR EACH backend (except last):
 │       │   └── iptables -t nat -A CCA-S-<hash> -p tcp
 │       │       -m statistic --mode random --probability <1/remaining>   (randomShareMatch)
@@ -285,19 +285,19 @@ IptablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
 │       │   └── iptables -t nat -A CCA-S-<hash> -p tcp
 │       │       -j DNAT --to-destination <addr:port>
 │       └── ensureJumpFromMainToService(VIP, port, proto, chain)
-│                                                    [iptables_dataplane.go:509]
+│                                                    [iptables_dataplane.go:538]
 │           ├── iptables -t nat -C CCA_SERVICES -d VIP/32 -p tcp --dport PORT -j chain
 │           └── iptables -t nat -A CCA_SERVICES ... [if absent]
-├── removeLegacyChains(legacyServiceChains, "CCA_SVC_", unreplaced)   [iptables_dataplane.go:424]
-│   ├── listMainChainRules → jumpTarget with the prefix joins the pending set  [:554, :554]
+├── removeLegacyChains(legacyServiceChains, "CCA_SVC_", unreplaced)   [iptables_dataplane.go:483]
+│   ├── listMainChainRules → jumpTarget with the prefix joins the pending set  [:572, :582]
 │   └── removeStaleChains(pending, unreplaced)       [a service that failed keeps its earlier chain]
-├── removeStaleChains(activeServiceChains, desired)  [iptables_dataplane.go:439]
+├── removeStaleChains(activeServiceChains, desired)  [iptables_dataplane.go:498]
 │   └── FOR EACH stale chain (by name; a failed removal is returned and the chain stays active):
-│       ├── removeJumpRuleFromMainChain(chain)       [iptables_dataplane.go:524]
+│       ├── removeJumpRuleFromMainChain(chain)       [iptables_dataplane.go:548]
 │       │   └── up to 20 times: listMainChainRules → iptables -D of the rule whose jumpTarget is the chain
-│       └── flushAndDeleteChain(chain)               [iptables_dataplane.go:579]
+│       └── flushAndDeleteChain(chain)               [iptables_dataplane.go:603]
 │           └── iptables -t nat -F chain; iptables -t nat -X chain
-└── removeStaleVIPAddresses(desiredVIPs)             [iptables_dataplane.go:461]
+└── removeStaleVIPAddresses(desiredVIPs)             [iptables_dataplane.go:520]
     └── removeVIPAddressFromInterface(staleVIP)
 ```
 
@@ -305,25 +305,23 @@ IptablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
 
 ```
 IptablesDataPlane.ReconcileRouteDataPlane(ctx, routeConfigs)
-                                                     [iptables_dataplane.go:155]
-├── ensureGlobalChainAndJumpRules()
+                                                     [iptables_dataplane.go:174]
+├── IF NOT initialized: ensureGlobalChainAndJumpRules()   [the service part has just checked]
 ├── cookieProxy.ReconcileRoutes(routeConfigs)        [first, so a new proxy has its port in this pass]
 ├── FOR EACH route:
 │   ├── "source-ip" → reconcileSourceIPStickyChain(config, chain)
-│   │                                                [iptables_dataplane.go:198]
-│   │   ├── iptables -t nat -N CCA-R-<hash>
-│   │   ├── iptables -t nat -F CCA-R-<hash>
+│   │                                                [iptables_dataplane.go:220]
+│   │   ├── dnatDestination(backend); list = hash(gate + "\x00" + address:port)
 │   │   ├── FOR EACH backend: --rcheck rules (xt_recent)
 │   │   ├── FOR EACH backend: --set rules, random first choice (randomShareMatch)
+│   │   ├── replaceChain(CCA-R-<hash>, rules)
 │   │   └── ensureJumpFromMainToService
 │   └── "cookie" → reconcileCookieStickyChain(config, chain)
-│                                                    [iptables_dataplane.go:242]
-│       ├── iptables -t nat -N CCA-R-<hash>
-│       ├── iptables -t nat -F CCA-R-<hash>
-│       ├── iptables -t nat -A CCA-R-<hash> -j DNAT --to 127.0.0.1:proxyPort
+│                                                    [iptables_dataplane.go:255]
+│       ├── replaceChain(CCA-R-<hash>, DNAT --to 127.0.0.1:proxyPort)
 │       └── ensureJumpFromMainToService
-├── removeLegacyChains(legacyRouteChains, "CCA_RT_", unreplaced)      [iptables_dataplane.go:424]
-└── removeStaleChains(activeRouteChains, desired)    [iptables_dataplane.go:439]
+├── removeLegacyChains(legacyRouteChains, "CCA_RT_", unreplaced)      [iptables_dataplane.go:483]
+└── removeStaleChains(activeRouteChains, desired)    [iptables_dataplane.go:498]
 ```
 
 Names (both providers): `hashedFirewallName(prefix, fullName)` [network/firewall_names.go:17] is the prefix and
@@ -333,7 +331,7 @@ xt_recent lists `cca_rt_<hash>_<backend index>`.
 ### Cleanup
 
 ```
-IptablesDataPlane.Cleanup(ctx)                       [iptables_dataplane.go:271]
+IptablesDataPlane.Cleanup(ctx)                       [iptables_dataplane.go:276]
 ├── cookieProxy.Cleanup()
 ├── removeStaleChains(activeRouteChains, nil)        [errors ignored]
 ├── removeStaleChains(activeServiceChains, nil)      [errors ignored]
@@ -341,7 +339,7 @@ IptablesDataPlane.Cleanup(ctx)                       [iptables_dataplane.go:271]
 ├── removeJumpFromBuiltinChain("PREROUTING", "CCA_SERVICES")
 ├── removeJumpFromBuiltinChain("OUTPUT", "CCA_SERVICES")
 ├── flushAndDeleteChain("CCA_SERVICES")
-├── removeMasqueradeForDNAT()                        [iptables_dataplane.go:490]
+├── removeMasqueradeForDNAT()                        [iptables_dataplane.go:532]
 ├── FOR EACH activeVIPAddress: removeVIPAddressFromInterface
 └── deleteDummyInterface()
 ```
@@ -451,15 +449,21 @@ ShadowDataPlane.ReconcileVIPDataPlane(ctx, configs)  [shadow_dataplane.go:50]
 | `NewShadowDataPlane` | Factory via `RegisterDataPlaneFactory` |
 | `buildDesiredRuleset` | `NftablesDataPlane.ReconcileVIPDataPlane`, `ReconcileRouteDataPlane` |
 | `applyDesiredRuleset` | `NftablesDataPlane.ReconcileVIPDataPlane`, `ReconcileRouteDataPlane` |
-| `buildVIPRuleset` | `buildDesiredRuleset` |
+| `buildTable` | `buildDesiredRuleset`, `buildVIPRuleset` |
+| `buildVIPRuleset` | `GenerateVIPRuleset` |
+| `replacementText` | `buildDesiredRuleset`, `buildVIPRuleset` |
+| `updateText` | `applyDesiredRuleset` |
+| `recordAppliedTable` | `applyDesiredRuleset` |
 | `buildRouteChains` | `buildDesiredRuleset` |
-| `writeServiceChains` | `buildVIPRuleset` |
+| `checkDistinctAddresses` | `applyDesiredRuleset`, `ReconcileRouteDataPlane` |
+| `writeServiceChains` | `buildTable` |
 | `applyNftablesRuleset` | `applyDesiredRuleset` |
 | `nftablesMessage` | `applyNftablesRuleset` |
-| `writeBackendDNATRules` | `buildVIPRuleset` (for each service) |
-| `writePostRoutingChain` | `buildVIPRuleset` |
-| `writeContainerIsolationChain` | `buildVIPRuleset` |
-| `writeVerdictMapWithElements` | `buildVIPRuleset` |
+| `randomDNATRules` | `writeServiceChains` (for each service) |
+| `dnatRules` | `randomDNATRules`, `writeSourceIPStickyChain` |
+| `nftablesBaseChains` | `writeAllChains`, `writeEmptiedChains` |
+| `writeChain` | `writeServiceChains`, `writeSourceIPStickyChain`, `writeCookieProxyChain`, `writeAllChains`, `writeEmptiedChains` |
+| `writeTableStart` | `writeAllChains`, `writeEmptiedChains` |
 | `writeSourceIPStickyChain` | `buildRouteChains` |
 | `writeCookieProxyChain` | `buildRouteChains` |
 | `hashedFirewallName` | `writeServiceChains`, `buildRouteChains`, both iptables reconciles, `reconcileSourceIPStickyChain`, `compareShadowServices` |
@@ -467,12 +471,13 @@ ShadowDataPlane.ReconcileVIPDataPlane(ctx, configs)  [shadow_dataplane.go:50]
 | `CheckNftablesAvailable` | `resolveRuleBasedDataPlaneBackend` via `hostDataPlaneToolProbes` (agent startup, cmd/cca/command_agent.go) |
 | `CheckIptablesAvailable` | `resolveRuleBasedDataPlaneBackend` via `hostDataPlaneToolProbes` (agent startup; auto with neither nft nor iptables, or a forced backend whose tool is missing, exits with an error) |
 | `ensureGlobalChainAndJumpRules` | `IptablesDataPlane.ReconcileVIPDataPlane`, `ReconcileRouteDataPlane` |
-| `ensureJumpToChain` | `ensureGlobalChainAndJumpRules` |
-| `ensureMasqueradeForDNAT` | `ensureGlobalChainAndJumpRules` |
-| `ensureContainerIsolationRules` | `ensureGlobalChainAndJumpRules` |
-| `ensureInputRule` | `ensureContainerIsolationRules` |
+| `sharedIptablesRules` | `ensureGlobalChainAndJumpRules` |
+| `masqueradeRuleArgs` | `sharedIptablesRules`, `removeMasqueradeForDNAT` |
+| `ensureIptablesRule` | `ensureGlobalChainAndJumpRules`, `ensureJumpFromMainToService` |
 | `reconcileServiceChain` | `IptablesDataPlane.ReconcileVIPDataPlane` (for each service) |
 | `randomShareMatch` | `reconcileServiceChain`, `reconcileSourceIPStickyChain` |
+| `dnatDestination` | `reconcileServiceChain`, `reconcileSourceIPStickyChain` |
+| `replaceChain` | `reconcileServiceChain`, `reconcileSourceIPStickyChain`, `reconcileCookieStickyChain` |
 | `ensureJumpFromMainToService` | `reconcileServiceChain`, `reconcileSourceIPStickyChain`, `reconcileCookieStickyChain` |
 | `reconcileSourceIPStickyChain` | `IptablesDataPlane.ReconcileRouteDataPlane` |
 | `reconcileCookieStickyChain` | `IptablesDataPlane.ReconcileRouteDataPlane` |
@@ -495,7 +500,7 @@ ShadowDataPlane.ReconcileVIPDataPlane(ctx, configs)  [shadow_dataplane.go:50]
 |---|---|---|---|
 | VIP lookup | O(1) verdict map | O(N) chain walk | O(1) hash map |
 | Backend selection | `numgen random mod N` | `statistic --mode random` | `bpf_get_prandom_u32() % N` |
-| Atomicity | Full table replace (`nft -f`) | Per-chain flush+rebuild | Per-entry map put/delete |
+| Atomicity | One `nft -f` transaction; table and map kept after the first pass | Each chain replaced in one `iptables-restore` | Per-entry map put/delete |
 | Session affinity | `jhash ip saddr` | `xt_recent` module | `cca_affinity` LRU map |
 | SNAT | `ct status dnat masquerade` | `--ctstate DNAT -j MASQUERADE` | `cca_tc_snat` on NIC egress |
 | Hook point | netfilter (prerouting, output, postrouting) | same | cgroup + tc |
@@ -508,20 +513,21 @@ ShadowDataPlane.ReconcileVIPDataPlane(ctx, configs)  [shadow_dataplane.go:50]
 | Constant | Value | File:Line | Used By |
 |---|---|---|---|
 | `NodeStalenessThreshold` | `30s` | `network/node_staleness.go` | `StaleNodes` (data plane, gate proxy) |
-| `nftablesTableName` | `"cca"` | `nftables_dataplane.go:21` | all nftables functions |
-| `nftablesVIPDispatchMap` | `"vip_dispatch"` | `nftables_dataplane.go:25` | `buildVIPRuleset` |
-| `nftablesServiceChainPrefix` | `"svc_"` | `nftables_dataplane.go:28` | `writeServiceChains` |
-| `nftablesRouteChainPrefix` | `"rt_"` | `nftables_dataplane.go:31` | `buildRouteChains` |
-| `ContainerBridgeInterface` | `"cca0"` | `nftables_dataplane.go:36` | `writeContainerIsolationChain` |
-| `etcdClientPort` | `2379` | `nftables_dataplane.go:39` | container isolation |
-| `etcdPeerPort` | `2380` | `nftables_dataplane.go:42` | container isolation |
-| `iptablesMainChain` | `"CCA_SERVICES"` | `iptables_dataplane.go:22` | all iptables VIP functions |
-| `iptablesServiceChainPrefix` | `"CCA-S-"` | `iptables_dataplane.go:25` | `ReconcileVIPDataPlane` |
-| `iptablesRouteChainPrefix` | `"CCA-R-"` | `iptables_dataplane.go:51` | `ReconcileRouteDataPlane` |
-| `recentListPrefix` | `"cca_rt_"` | `iptables_dataplane.go:28` | xt_recent list names |
+| `nftablesTableName` | `"cca"` | `nftables_dataplane.go:23` | all nftables functions |
+| `nftablesVIPDispatchMap` | `"vip_dispatch"` | `nftables_dataplane.go:27` | `writeTableStart`, `writeEntryChanges` |
+| `nftablesServiceChainPrefix` | `"svc_"` | `nftables_dataplane.go:30` | `writeServiceChains` |
+| `nftablesRouteChainPrefix` | `"rt_"` | `nftables_dataplane.go:33` | `buildRouteChains` |
+| `ContainerBridgeInterface` | `"cca0"` | `nftables_dataplane.go:38` | `nftablesBaseChains` |
+| `etcdClientPort` | `2379` | `nftables_dataplane.go:41` | container isolation |
+| `nftablesStickyHashSeed` | `0xcca` | `nftables_dataplane.go:48` | `writeSourceIPStickyChain` |
+| `etcdPeerPort` | `2380` | `nftables_dataplane.go:44` | container isolation |
+| `iptablesMainChain` | `"CCA_SERVICES"` | `iptables_dataplane.go:24` | all iptables VIP functions |
+| `iptablesServiceChainPrefix` | `"CCA-S-"` | `iptables_dataplane.go:27` | `ReconcileVIPDataPlane` |
+| `iptablesRouteChainPrefix` | `"CCA-R-"` | `iptables_dataplane.go:68` | `ReconcileRouteDataPlane` |
+| `recentListPrefix` | `"cca_rt_"` | `iptables_dataplane.go:34` | xt_recent list names |
 | `firewallNameHashCharacters` | `22` | `firewall_names.go:13` | `hashedFirewallName` |
-| `legacyServiceChainPrefix` | `"CCA_SVC_"` | `iptables_dataplane.go:33` | removal of earlier chains |
-| `legacyRouteChainPrefix` | `"CCA_RT_"` | `iptables_dataplane.go:34` | removal of earlier chains |
-| `vipDummyInterface` | `"cca-vip0"` | `iptables_dataplane.go:39` | VIP address management |
-| `maxJumpRuleRemovalAttempts` | `20` | `iptables_dataplane.go:45` | `removeJumpRuleFromMainChain` |
+| `legacyServiceChainPrefix` | `"CCA_SVC_"` | `iptables_dataplane.go:39` | removal of earlier chains |
+| `legacyRouteChainPrefix` | `"CCA_RT_"` | `iptables_dataplane.go:40` | removal of earlier chains |
+| `vipDummyInterface` | `"cca-vip0"` | `iptables_dataplane.go:45` | VIP address management |
+| `maxJumpRuleRemovalAttempts` | `20` | `iptables_dataplane.go:51` | `removeJumpRuleFromMainChain` |
 | `shadowDataPlaneMaxLoggedDivergences` | `10` | `shadow_dataplane.go:19` | `compareVIPRulesets` |

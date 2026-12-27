@@ -186,7 +186,7 @@ The rest of the reason is the last error of the setup (`the first setup has not 
 |---|---|
 | reading facts fails | check that the node reaches etcd (`journalctl -u cca-agent`) |
 | `ip`, `bridge`, `nft` or `iptables` commands fail, or the VXLAN interface cannot be created | read the command's message; check the node's advertise address and kernel modules; the setup is tried again every second |
-| `applying nftables ruleset`, `removing chain`, `adding etcd isolation rule` | the node's firewall refused a rule. Every service address and rule that can be programmed still is; nothing is missing from the reason but later errors. Read the command's message (permissions, kernel modules, another program holding the tables); the setup is tried again every second |
+| `applying nftables ruleset`, `removing chain`, `setting up global chain` | the node's firewall refused a rule. Every service address and rule that can be programmed still is; nothing is missing from the reason but later errors. Read the command's message (permissions, kernel modules, another program holding the tables); the setup is tried again every second |
 | `ebpf data plane not initialized` | the eBPF programs could not be loaded when the agent started (look for `data plane initialization failed` in its log, for example a missing kernel module). This is tried once per start: repair it, then **restart the agent** |
 
 An unreachable node, or one whose recorded address or subnet is unusable or not IPv4, does not hold anything back. The tunnels need IPv4: a node whose own `--advertise-address` is not IPv4 cannot set up its network while there are other nodes.

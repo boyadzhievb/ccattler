@@ -55,7 +55,7 @@ type dataplaneBenchmarkScaleResult struct {
 	NftablesRulesetBytes uint64 `json:"nftables_ruleset_bytes"`
 	// NftablesChainCount is the number of per-service chains.
 	NftablesChainCount int `json:"nftables_chain_count"`
-	// IptablesCommandCount is the number of sequential iptables exec calls.
+	// IptablesCommandCount is the number of iptables exec calls a pass runs for the services.
 	IptablesCommandCount int `json:"iptables_command_count"`
 	// HeapAllocBytes is the heap memory used during generation.
 	HeapAllocBytes uint64 `json:"heap_alloc_bytes"`
@@ -206,7 +206,7 @@ func printDataplaneScaleResult(result dataplaneBenchmarkScaleResult) {
 	fmt.Printf("  nftables generation p99: %v\n", result.NftablesGenerationP99.Round(time.Microsecond))
 	fmt.Printf("  nftables ruleset size:   %s (%d chains)\n",
 		formatBytesUint64(result.NftablesRulesetBytes), result.NftablesChainCount)
-	fmt.Printf("  iptables commands:       %d (sequential exec calls)\n", result.IptablesCommandCount)
+	fmt.Printf("  iptables commands:       %d (exec calls per pass for the services)\n", result.IptablesCommandCount)
 	fmt.Printf("  heap allocated:          %s\n\n", formatBytesUint64(result.HeapAllocBytes))
 }
 

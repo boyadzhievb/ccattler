@@ -899,17 +899,14 @@ NftablesDataPlane.ReconcileVIPDataPlane(serviceConfigs)
 │
 ├── buildDesiredRuleset
 │   ├── buildRouteChains                          [sticky gate chains, before the dispatch map]
-│   ├── buildVIPRuleset
-│   │   ├── writePostRoutingChain                 [masquerade for DNAT]
-│   │   ├── writeContainerIsolationChain          [blocks cca0→etcd 2379/2380]
-│   │   │   ├── filter hook input priority 0
-│   │   │   ├── rate-limited log (1/min)          [journal: "cca:etcd-blocked:"]
-│   │   │   └── counter drop                     [visible via nft list table ip cca]
-│   │   ├── writeServiceChains → writeBackendDNATRules [DNAT to backends]
-│   │   └── writeVerdictMapWithElements           [dispatch VIP:port → chain]
+│   ├── buildTable
+│   │   └── writeServiceChains → randomDNATRules  [one rule per instance, no map]
+│   └── replacementText                           [prerouting, output, masquerade, cca0→etcd 2379-2380 drop,
+│                                                  chains, verdict map]
 │
-└── applyNftablesRuleset(ruleset)
-    └── nft -f (atomic replace)
+└── applyDesiredRuleset
+    ├── updateText → nft -f                       [later passes: table and map kept, one transaction]
+    └── replacement → nft -f                      [first pass, or the update refused]
 ```
 
 ### IptablesDataPlane.ReconcileVIPDataPlane → the iptables path
@@ -917,12 +914,9 @@ NftablesDataPlane.ReconcileVIPDataPlane(serviceConfigs)
 IptablesDataPlane.ReconcileVIPDataPlane(serviceConfigs)
 ├── ensureDummyInterface                      [creates cca-vip0 dummy]
 ├── ensureGlobalChainAndJumpRules
-│   ├── ensureJumpToChain(PREROUTING, CCA_SERVICES)
-│   ├── ensureJumpToChain(OUTPUT, CCA_SERVICES)
-│   ├── ensureMasqueradeForDNAT
-│   └── ensureContainerIsolationRules          [blocks cca0→etcd 2379/2380]
-│       ├── INPUT: LOG --limit 1/min           [journal: "cca:etcd-blocked:"]
-│       └── INPUT: DROP                        [unconditional]
+│   └── FOR EACH sharedIptablesRules → ensureIptablesRule  [every pass; adds only what a check says is missing]
+│       ├── main chain, PREROUTING and OUTPUT jumps, masquerade
+│       └── INPUT: LOG --limit 1/min ("cca:etcd-blocked:") and DROP for cca0 → etcd 2379/2380
 │
 ├── FOR EACH service VIP:
 │   ├── ensureVIPAddress(virtualIP)

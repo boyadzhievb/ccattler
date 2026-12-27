@@ -9,18 +9,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // fakeFirewallScript stands in for ip, nft and iptables. A command fails when it, or the ruleset it applies,
-// matches a line of "fail"; a line of "gone" answers that the chain does not exist. It remembers the LOG rule.
+// matches a line of "fail" (status 1) or of "locked" (status 4, as for a held lock); a line of "gone" answers that
+// the chain does not exist. It remembers the LOG rule.
 const fakeFirewallScript = `#!/bin/sh
 directory=${0%/*}
 line="${0##*/} $*"
 echo "$line" >>"$directory/commands"
-subject() { echo "$line"; if [ "$1" = -f ]; then cat "$2"; fi; }
+input=
+if [ "${0##*/}" = iptables-restore ]; then input="$directory/input"; cat >"$input"; cat "$input" >>"$directory/commands"; fi
+if [ "${0##*/}" = nft ] && [ "$1" = -f ]; then cat "$2" >>"$directory/rulesets"; fi
+subject() { echo "$line"; if [ "$1" = -f ]; then cat "$2"; fi; if [ -n "$input" ]; then cat "$input"; fi; }
 if subject "$@" | grep -qEf "$directory/gone"; then echo "iptables: No chain/target/match by that name." >&2; exit 1; fi
+if subject "$@" | grep -qEf "$directory/locked"; then echo "Cannot lock: $line" >&2; exit 4; fi
 if subject "$@" | grep -qEf "$directory/fail"; then echo "Operation not permitted: $line" >&2; exit 1; fi
 case "$*" in
 "-C INPUT"*"-j LOG"*) [ -f "$directory/logged" ] || exit 1 ;;
@@ -49,6 +55,9 @@ func newFakeFirewall(t *testing.T, tools ...string) *fakeFirewall {
 			t.Fatal(linkError)
 		}
 	}
+	if slices.Contains(tools, "iptables") {
+		tools = append(tools, "iptables-restore") // it comes with iptables
+	}
 	for _, name := range tools {
 		writeError := os.WriteFile(filepath.Join(fake.directory, name), []byte(fakeFirewallScript), 0o700) //nolint:gosec // an executable stand-in
 		if writeError != nil {
@@ -57,6 +66,7 @@ func newFakeFirewall(t *testing.T, tools ...string) *fakeFirewall {
 	}
 	fake.set(t, "fail")
 	fake.set(t, "gone")
+	fake.set(t, "locked")
 	t.Setenv("PATH", fake.directory)
 	return fake
 }

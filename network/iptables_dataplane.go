@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
+	"net/netip"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -23,6 +25,10 @@ const iptablesMainChain = "CCA_SERVICES"
 
 // iptablesServiceChainPrefix begins the name of a per-service chain (hashedFirewallName).
 const iptablesServiceChainPrefix = "CCA-S-"
+
+// iptablesMissingStatus is the exit status with which a check says that what it looks for is not there. Any
+// other failure, a held lock among them, says nothing about it.
+const iptablesMissingStatus = 1
 
 // recentListPrefix begins the name of an xt_recent client list of a source-ip sticky route.
 const recentListPrefix = "cca_rt_"
@@ -46,6 +52,17 @@ const maxJumpRuleRemovalAttempts = 20
 
 // probabilityDecimals is how precisely a statistic probability is written; the kernel keeps 31 bits.
 const probabilityDecimals = 10
+
+// iptablesRestoreWaitSeconds is how long iptables-restore waits for the xtables lock of another program.
+// iptables-legacy takes that lock; iptables-nft has none and accepts the option.
+const iptablesRestoreWaitSeconds = 5
+
+// stickyClientSeconds is how long a sticky gate remembers a client, counted from its first connection.
+const stickyClientSeconds = 1800
+
+// recentListSeparator stands between the gate and the instance in what names a client list. An instance's
+// address and port never hold it, so no two pairs of gate and instance give the same text.
+const recentListSeparator = "\x00"
 
 // iptablesRouteChainPrefix begins the name of a per-route chain (hashedFirewallName).
 const iptablesRouteChainPrefix = "CCA-R-"
@@ -78,8 +95,10 @@ type IptablesDataPlane struct {
 	activeVIPAddresses map[string]bool
 	// cookieProxy manages per-route cookie-sticky reverse proxy listeners.
 	cookieProxy *CookieStickyProxy
-	// initialized tracks whether the global chain and jump rules have been set up.
+	// initialized tracks whether the last check found or added every shared rule.
 	initialized bool
+	// sharedRulesSetUp tracks whether the shared rules were all in place once, so that adding one is a repair.
+	sharedRulesSetUp bool
 }
 
 // CheckIptablesAvailable probes whether the iptables CLI is installed and can
@@ -156,7 +175,11 @@ func (iptablesDataPlane *IptablesDataPlane) ReconcileRouteDataPlane(ctx context.
 	iptablesDataPlane.mutex.Lock()
 	defer iptablesDataPlane.mutex.Unlock()
 
-	failures := []error{iptablesDataPlane.ensureGlobalChainAndJumpRules()}
+	// The service part of the pass has just checked the shared rules; they are set up here if it has not.
+	var failures []error
+	if !iptablesDataPlane.initialized {
+		failures = append(failures, iptablesDataPlane.ensureGlobalChainAndJumpRules())
+	}
 	iptablesDataPlane.cookieProxy.ReconcileRoutes(routeConfigs)
 
 	desiredRouteChains := make(map[string]bool)
@@ -191,41 +214,31 @@ func (iptablesDataPlane *IptablesDataPlane) ReconcileRouteDataPlane(ctx context.
 	return errors.Join(failures...)
 }
 
-// reconcileSourceIPStickyChain creates a per-route iptables chain that uses
-// the xt_recent module to pin each client source IP to a specific backend.
-// The first packet from a new client is DNAT'd to a backend chosen at random; subsequent
-// packets from the same source IP are DNAT'd to the same backend.
+// reconcileSourceIPStickyChain writes the chain of a source-ip sticky gate, which pins each client address to
+// an instance with xt_recent: a remembered client goes to its instance, a new one to one chosen at random.
+// The lists are named after gate and instance, so they keep their meaning when instances come and go.
 func (iptablesDataPlane *IptablesDataPlane) reconcileSourceIPStickyChain(routeConfig RouteDataPlaneConfig, chainName string) error {
-	_ = runIptables("-t", "nat", "-N", chainName)
+	backendCount := len(routeConfig.Backends)
+	rememberedRules := make([][]string, 0, 2*backendCount)
+	choosingRules := make([][]string, 0, backendCount)
+	for backendIndex, backend := range routeConfig.Backends {
+		destination, err := dnatDestination(backend)
+		if err != nil {
+			return fmt.Errorf("replacing chain %s: %w", chainName, err)
+		}
+		listName := hashedFirewallName(recentListPrefix, routeConfig.RouteName+recentListSeparator+destination)
 
-	if err := runIptablesStrict("-t", "nat", "-F", chainName); err != nil {
-		return fmt.Errorf("flushing chain %s: %w", chainName, err)
+		rememberedRules = append(rememberedRules, []string{"-p", "tcp",
+			"-m", "recent", "--name", listName, "--rcheck", "--seconds", strconv.Itoa(stickyClientSeconds),
+			"-j", "DNAT", "--to-destination", destination})
+
+		choosing := append([]string{"-p", "tcp"}, randomShareMatch(backendCount-backendIndex)...)
+		choosingRules = append(choosingRules, append(choosing, "-m", "recent", "--name", listName, "--set",
+			"-j", "DNAT", "--to-destination", destination))
 	}
 
-	listName := hashedFirewallName(recentListPrefix, routeConfig.RouteName)
-	for backendIndex, backend := range routeConfig.Backends {
-		destination := fmt.Sprintf("%s:%d", backend.Address, backend.Port)
-		recentListName := fmt.Sprintf("%s_%d", listName, backendIndex)
-
-		if err := runIptablesStrict("-t", "nat", "-A", chainName,
-			"-p", "tcp",
-			"-m", "recent", "--name", recentListName, "--rcheck", "--seconds", "1800",
-			"-j", "DNAT", "--to-destination", destination); err != nil {
-			return fmt.Errorf("adding recent-check rule for %s: %w", destination, err)
-		}
-	}
-
-	for backendIndex, backend := range routeConfig.Backends {
-		destination := fmt.Sprintf("%s:%d", backend.Address, backend.Port)
-		recentListName := fmt.Sprintf("%s_%d", listName, backendIndex)
-
-		ruleArgs := append([]string{"-t", "nat", "-A", chainName, "-p", "tcp"},
-			randomShareMatch(len(routeConfig.Backends)-backendIndex)...)
-		ruleArgs = append(ruleArgs, "-m", "recent", "--name", recentListName, "--set",
-			"-j", "DNAT", "--to-destination", destination)
-		if err := runIptablesStrict(ruleArgs...); err != nil {
-			return fmt.Errorf("adding sticky DNAT rule for %s: %w", destination, err)
-		}
+	if err := replaceChain(chainName, append(rememberedRules, choosingRules...)); err != nil {
+		return err
 	}
 
 	if err := ensureJumpFromMainToService(routeConfig.VirtualIP, routeConfig.Port, "tcp", chainName); err != nil {
@@ -245,17 +258,9 @@ func (iptablesDataPlane *IptablesDataPlane) reconcileCookieStickyChain(routeConf
 		return proxyError
 	}
 
-	_ = runIptables("-t", "nat", "-N", chainName)
-
-	if err := runIptablesStrict("-t", "nat", "-F", chainName); err != nil {
-		return fmt.Errorf("flushing chain %s: %w", chainName, err)
-	}
-
 	proxyDestination := fmt.Sprintf("127.0.0.1:%d", proxyPort)
-	if err := runIptablesStrict("-t", "nat", "-A", chainName,
-		"-p", "tcp",
-		"-j", "DNAT", "--to-destination", proxyDestination); err != nil {
-		return fmt.Errorf("adding cookie proxy DNAT rule for %s: %w", proxyDestination, err)
+	if err := replaceChain(chainName, [][]string{{"-p", "tcp", "-j", "DNAT", "--to-destination", proxyDestination}}); err != nil {
+		return err
 	}
 
 	if err := ensureJumpFromMainToService(routeConfig.VirtualIP, routeConfig.Port, "tcp", chainName); err != nil {
@@ -293,66 +298,87 @@ func (iptablesDataPlane *IptablesDataPlane) Cleanup(_ context.Context) error {
 
 	deleteDummyInterface()
 	iptablesDataPlane.initialized = false
+	iptablesDataPlane.sharedRulesSetUp = false
 	return nil
 }
 
-// ensureGlobalChainAndJumpRules creates CCA_SERVICES, its jumps, the masquerade rule and the isolation rules.
-// Each is attempted, and it counts as initialized only when all of them are in place.
+// ensureGlobalChainAndJumpRules checks CCA_SERVICES, its jumps, the masquerade rule and the isolation rules,
+// and adds what is missing. Each is attempted, and it counts as initialized only when all of them are in place.
 func (iptablesDataPlane *IptablesDataPlane) ensureGlobalChainAndJumpRules() error {
-	if iptablesDataPlane.initialized {
-		return nil
+	var restored []string
+	var failures []error
+	for _, rule := range sharedIptablesRules() {
+		added, err := ensureIptablesRule(rule.check, rule.add)
+		if added {
+			restored = append(restored, rule.name)
+		}
+		failures = append(failures, err)
+	}
+	if iptablesDataPlane.sharedRulesSetUp && len(restored) > 0 {
+		logging.Default().Warn("restored missing iptables rules", "rules", strings.Join(restored, ", "))
 	}
 
-	_ = runIptables("-t", "nat", "-N", iptablesMainChain)
-
-	failure := errors.Join(
-		ensureJumpToChain("PREROUTING", iptablesMainChain),
-		ensureJumpToChain("OUTPUT", iptablesMainChain),
-		ensureMasqueradeForDNAT(),
-		ensureContainerIsolationRules(),
-	)
+	failure := errors.Join(failures...)
+	iptablesDataPlane.initialized = failure == nil
 	if failure != nil {
 		return fmt.Errorf("setting up global chain: %w", failure)
 	}
-
-	iptablesDataPlane.initialized = true
+	iptablesDataPlane.sharedRulesSetUp = true
 	return nil
 }
 
-// ensureContainerIsolationRules blocks container bridge traffic to the etcd ports with a rate-limited LOG and
-// an unconditional DROP in INPUT. Each rule is added only when it is missing, so a retry adds nothing twice.
-func ensureContainerIsolationRules() error {
-	matchArgs := []string{"-i", ContainerBridgeInterface, "-p", "tcp",
+// iptablesSharedRule is a chain or rule that every node has, whatever its services.
+type iptablesSharedRule struct {
+	name  string   // name says which it is in the log.
+	check []string // check are the arguments that look for it.
+	add   []string // add are the arguments that add it at its place.
+}
+
+// sharedIptablesRules returns, in the order they are set up: the main chain, the jumps to it, the masquerade,
+// and the rate-limited LOG and the DROP that keep the container bridge from the etcd ports.
+func sharedIptablesRules() []iptablesSharedRule {
+	etcdTraffic := []string{"-i", ContainerBridgeInterface, "-p", "tcp",
 		"-m", "multiport", "--dports", fmt.Sprintf("%d,%d", etcdClientPort, etcdPeerPort)}
-	logArgs := append(slices.Clone(matchArgs),
-		"-m", "limit", "--limit", "1/min", "-j", "LOG", "--log-prefix", "cca:etcd-blocked: ")
-	dropArgs := append(slices.Clone(matchArgs), "-j", "DROP")
+	logArgs := slices.Concat([]string{"INPUT"}, etcdTraffic,
+		[]string{"-m", "limit", "--limit", "1/min", "-j", "LOG", "--log-prefix", "cca:etcd-blocked: "})
+	dropArgs := slices.Concat([]string{"INPUT"}, etcdTraffic, []string{"-j", "DROP"})
+	jump := []string{"-j", iptablesMainChain}
 
-	return errors.Join(
-		ensureInputRule("-I", logArgs),
-		ensureInputRule("-A", dropArgs),
-	)
+	return []iptablesSharedRule{
+		{"main chain", []string{"-t", "nat", "-S", iptablesMainChain}, []string{"-t", "nat", "-N", iptablesMainChain}},
+		{"PREROUTING jump", append([]string{"-t", "nat", "-C", "PREROUTING"}, jump...),
+			append([]string{"-t", "nat", "-I", "PREROUTING", "1"}, jump...)},
+		{"OUTPUT jump", append([]string{"-t", "nat", "-C", "OUTPUT"}, jump...),
+			append([]string{"-t", "nat", "-I", "OUTPUT", "1"}, jump...)},
+		{"masquerade", masqueradeRuleArgs("-C"), masqueradeRuleArgs("-A")},
+		{"etcd log rule", append([]string{"-C"}, logArgs...), append([]string{"-I"}, logArgs...)},
+		{"etcd drop rule", append([]string{"-C"}, dropArgs...), append([]string{"-A"}, dropArgs...)},
+	}
 }
 
-// ensureInputRule adds a rule to the filter table's INPUT chain with addAction unless it is already there.
-func ensureInputRule(addAction string, ruleArgs []string) error {
-	if runIptablesFilter("-C", "INPUT", ruleArgs) == nil {
-		return nil
-	}
-	if err := runIptablesFilter(addAction, "INPUT", ruleArgs); err != nil {
-		return fmt.Errorf("adding etcd isolation rule: %w", err)
-	}
-	return nil
+// masqueradeRuleArgs are the arguments that do action with the POSTROUTING rule that masquerades DNAT'd
+// packets leaving other interfaces than loopback. Without it a remote host cannot answer the VIP source
+// address. This mirrors kube-proxy's masquerade.
+func masqueradeRuleArgs(action string) []string {
+	return []string{"-t", "nat", action, "POSTROUTING",
+		"!", "-o", "lo", "-m", "conntrack", "--ctstate", "DNAT", "-j", "MASQUERADE"}
 }
 
-// runIptablesFilter runs an iptables command in the filter table.
-func runIptablesFilter(action string, chain string, ruleArgs []string) error {
-	fullArgs := append([]string{action, chain}, ruleArgs...)
-	output, err := exec.Command("iptables", fullArgs...).CombinedOutput() //nolint:gosec // iptables commands with validated arguments
-	if err != nil {
-		return fmt.Errorf("iptables %s %s: %s: %w", action, chain, strings.TrimSpace(string(output)), err)
+// ensureIptablesRule runs add when check says that what it looks for is missing, and reports whether it did.
+// A check that fails in another way adds nothing, or every such pass would add a copy.
+func ensureIptablesRule(check, add []string) (bool, error) {
+	output, checkError := exec.Command("iptables", check...).CombinedOutput() //nolint:gosec // iptables commands with validated arguments
+	if checkError == nil {
+		return false, nil
 	}
-	return nil
+	var exitError *exec.ExitError
+	if !errors.As(checkError, &exitError) || exitError.ExitCode() != iptablesMissingStatus {
+		return false, fmt.Errorf("iptables %s: %s: %w", strings.Join(check, " "), strings.TrimSpace(string(output)), checkError)
+	}
+	if err := runIptablesStrict(add...); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ensureDummyInterface creates the cca-vip0 dummy interface (VIPs) and brings it up.
@@ -389,28 +415,61 @@ func randomShareMatch(remainingBackends int) []string {
 	return []string{"-m", "statistic", "--mode", "random", "--probability", probability}
 }
 
-// reconcileServiceChain creates or updates the per-service iptables chain with DNAT rules that choose one
-// of the backends at random. The chain is flushed and rebuilt on every call to ensure convergence.
+// dnatDestination is the address and port of a backend as a rule names them. Only an IPv4 address and a port
+// number pass, so a stored value cannot add to or break a line of iptables-restore.
+func dnatDestination(backend DataPlaneBackend) (string, error) {
+	address, err := netip.ParseAddr(backend.Address)
+	if err != nil || !address.Is4() {
+		return "", fmt.Errorf("backend address %q is not an IPv4 address", backend.Address)
+	}
+	if backend.Port < 1 || backend.Port > math.MaxUint16 {
+		return "", fmt.Errorf("backend %s has no valid port: %d", address, backend.Port)
+	}
+	return netip.AddrPortFrom(address, uint16(backend.Port)).String(), nil //nolint:gosec // range checked above
+}
+
+// replaceChain gives a chain of the nat table exactly these rules in one step, creating it when missing: the
+// kernel takes all or nothing, so no packet meets an empty chain and the client lists in use stay. Every
+// word of a rule must be made or checked here: the input is lines of text.
+func replaceChain(chainName string, rules [][]string) error {
+	var input strings.Builder
+	fmt.Fprintf(&input, "*nat\n:%s - [0:0]\n", chainName)
+	for _, rule := range rules {
+		fmt.Fprintf(&input, "-A %s %s\n", chainName, strings.Join(rule, " "))
+	}
+	input.WriteString("COMMIT\n")
+
+	restore := exec.Command("iptables-restore", "--noflush", //nolint:gosec // constant arguments
+		fmt.Sprintf("--wait=%d", iptablesRestoreWaitSeconds))
+	restore.Stdin = strings.NewReader(input.String())
+	if output, err := restore.CombinedOutput(); err != nil {
+		return fmt.Errorf("replacing chain %s: %s: %w", chainName, strings.TrimSpace(string(output)), err)
+	}
+	return nil
+}
+
+// reconcileServiceChain gives the per-service chain DNAT rules that choose one of the backends at random.
+// The chain is replaced on every call to ensure convergence.
 func (iptablesDataPlane *IptablesDataPlane) reconcileServiceChain(serviceConfig ServiceVIPConfig, chainName string) error {
-	_ = runIptables("-t", "nat", "-N", chainName)
-
-	if err := runIptablesStrict("-t", "nat", "-F", chainName); err != nil {
-		return fmt.Errorf("flushing chain %s: %w", chainName, err)
-	}
-
 	protocol := serviceConfig.EffectiveProtocol()
-	for backendIndex, backend := range serviceConfig.Backends {
-		destination := fmt.Sprintf("%s:%d", backend.Address, backend.Port)
-
-		ruleArgs := append([]string{"-t", "nat", "-A", chainName, "-p", protocol},
-			randomShareMatch(len(serviceConfig.Backends)-backendIndex)...)
-		ruleArgs = append(ruleArgs, "-j", "DNAT", "--to-destination", destination)
-		if err := runIptablesStrict(ruleArgs...); err != nil {
-			return fmt.Errorf("adding DNAT rule for %s: %w", destination, err)
-		}
+	if protocol != "tcp" && protocol != "udp" {
+		return fmt.Errorf("replacing chain %s: protocol %q is neither tcp nor udp", chainName, protocol)
 	}
 
-	if err := ensureJumpFromMainToService(serviceConfig.VirtualIP, serviceConfig.Port, serviceConfig.EffectiveProtocol(), chainName); err != nil {
+	rules := make([][]string, 0, len(serviceConfig.Backends))
+	for backendIndex, backend := range serviceConfig.Backends {
+		destination, err := dnatDestination(backend)
+		if err != nil {
+			return fmt.Errorf("replacing chain %s: %w", chainName, err)
+		}
+		rule := append([]string{"-p", protocol}, randomShareMatch(len(serviceConfig.Backends)-backendIndex)...)
+		rules = append(rules, append(rule, "-j", "DNAT", "--to-destination", destination))
+	}
+	if err := replaceChain(chainName, rules); err != nil {
+		return err
+	}
+
+	if err := ensureJumpFromMainToService(serviceConfig.VirtualIP, serviceConfig.Port, protocol, chainName); err != nil {
 		return fmt.Errorf("adding jump to %s: %w", chainName, err)
 	}
 
@@ -468,55 +527,20 @@ func (iptablesDataPlane *IptablesDataPlane) removeStaleVIPAddresses(desiredAddre
 	}
 }
 
-// ensureMasqueradeForDNAT adds a POSTROUTING MASQUERADE rule for DNAT'd
-// packets leaving non-loopback interfaces. Without this, cross-host DNAT'd
-// packets retain the VIP source address which the remote host cannot route
-// back to. This mirrors kube-proxy's masquerade behavior.
-func ensureMasqueradeForDNAT() error {
-	masqueradeArgs := []string{"-t", "nat", "-C", "POSTROUTING",
-		"!", "-o", "lo", "-m", "conntrack", "--ctstate", "DNAT",
-		"-j", "MASQUERADE"}
-	if runIptables(masqueradeArgs...) == nil {
-		return nil
-	}
-	insertArgs := []string{"-t", "nat", "-A", "POSTROUTING",
-		"!", "-o", "lo", "-m", "conntrack", "--ctstate", "DNAT",
-		"-j", "MASQUERADE"}
-	return runIptablesStrict(insertArgs...)
-}
-
 // removeMasqueradeForDNAT removes the POSTROUTING MASQUERADE rule added
-// by ensureMasqueradeForDNAT.
+// with the shared rules.
 func removeMasqueradeForDNAT() {
-	_ = runIptables("-t", "nat", "-D", "POSTROUTING",
-		"!", "-o", "lo", "-m", "conntrack", "--ctstate", "DNAT",
-		"-j", "MASQUERADE")
+	_ = runIptables(masqueradeRuleArgs("-D")...)
 }
 
-// ensureJumpToChain inserts a jump rule from a builtin chain (PREROUTING or
-// OUTPUT) to the target chain if one does not already exist.
-func ensureJumpToChain(builtinChain string, targetChain string) error {
-	checkResult := runIptables("-t", "nat", "-C", builtinChain, "-j", targetChain)
-	if checkResult == nil {
-		return nil
-	}
-	return runIptablesStrict("-t", "nat", "-I", builtinChain, "1", "-j", targetChain)
-}
-
-// ensureJumpFromMainToService adds a rule in CCA_SERVICES that jumps to
-// the per-service chain when the destination matches the VIP:port:protocol.
-// Uses -C to check first so duplicates are not created.
+// ensureJumpFromMainToService adds a rule in CCA_SERVICES that jumps to the per-service chain when the
+// destination matches the VIP:port:protocol, unless it is there.
 func ensureJumpFromMainToService(virtualIP string, port int, protocol string, serviceChain string) error {
-	ruleArgs := []string{"-t", "nat", "-C", iptablesMainChain,
-		"-d", virtualIP + "/32", "-p", protocol, "--dport", fmt.Sprintf("%d", port),
-		"-j", serviceChain}
-	if runIptables(ruleArgs...) == nil {
-		return nil
-	}
-	insertArgs := []string{"-t", "nat", "-A", iptablesMainChain,
-		"-d", virtualIP + "/32", "-p", protocol, "--dport", fmt.Sprintf("%d", port),
-		"-j", serviceChain}
-	return runIptablesStrict(insertArgs...)
+	ruleArgs := []string{iptablesMainChain,
+		"-d", virtualIP + "/32", "-p", protocol, "--dport", strconv.Itoa(port), "-j", serviceChain}
+	_, err := ensureIptablesRule(append([]string{"-t", "nat", "-C"}, ruleArgs...),
+		append([]string{"-t", "nat", "-A"}, ruleArgs...))
+	return err
 }
 
 // removeJumpRuleFromMainChain removes all rules in CCA_SERVICES that jump
@@ -611,9 +635,7 @@ func sanitizeChainName(serviceName string) string {
 	return sanitized.String()
 }
 
-// runIptables executes an iptables command, ignoring errors (used for
-// idempotent operations like -N on an existing chain). Returns the error
-// for callers that need to check existence via -C.
+// runIptables executes an iptables command for callers that ignore its failure, as the removals at cleanup do.
 func runIptables(arguments ...string) error {
 	return exec.Command("iptables", arguments...).Run() //nolint:gosec // iptables commands with validated arguments
 }

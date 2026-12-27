@@ -14,20 +14,21 @@ func (nftablesDataPlane *NftablesDataPlane) GenerateVIPRuleset(serviceConfigs []
 	return nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nftablesRouteChains{})
 }
 
-// CountIptablesVIPCommands returns the number of sequential iptables command
-// invocations needed to reconcile the given service configurations.
-// Per service: 1 create-chain + 1 flush + N DNAT rules + 1 jump = N+3.
-// Plus 4 global setup commands (create main chain, PREROUTING jump, OUTPUT
-// jump, masquerade). Each command is a separate exec — this count directly
-// represents the minimum wall-clock cost.
+const (
+	// iptablesCommandsPerService are the restore that replaces its chain and the check of the jump to it.
+	iptablesCommandsPerService = 2
+	// iptablesCommandsPerPass is the listing of the main chain that looks for chains of an earlier release.
+	iptablesCommandsPerPass = 1
+)
+
+// CountIptablesVIPCommands returns how many iptables commands a repeated pass runs for the services, each a
+// process of its own. The checks of the shared rules are the same for any services and are not counted.
 func CountIptablesVIPCommands(serviceConfigs []ServiceVIPConfig) int {
-	// Global: create CCA_SERVICES (1) + PREROUTING jump (1) + OUTPUT jump (1) + masquerade (1)
-	commandCount := 4
+	commandCount := iptablesCommandsPerPass
 	for _, serviceConfig := range serviceConfigs {
-		if len(serviceConfig.Backends) == 0 {
-			continue
+		if len(serviceConfig.Backends) > 0 {
+			commandCount += iptablesCommandsPerService
 		}
-		commandCount += len(serviceConfig.Backends) + 3
 	}
 	return commandCount
 }

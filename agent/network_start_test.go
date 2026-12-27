@@ -486,13 +486,13 @@ func TestFirewallFailureIsFailedSetup(t *testing.T) {
 	}
 }
 
-// breakableFirewall puts stand-ins for ip, nft and iptables on the PATH. The firewall commands fail while the
+// breakableFirewall puts stand-ins for ip, nft, iptables and iptables-restore on the PATH. The firewall commands fail while the
 // returned file exists.
 func breakableFirewall(t *testing.T) string {
 	t.Helper()
 	binaries := t.TempDir()
 	broken := filepath.Join(binaries, "broken")
-	for _, name := range []string{"ip", "nft", "iptables"} {
+	for _, name := range []string{"ip", "nft", "iptables", "iptables-restore"} {
 		script := "#!/bin/sh\n"
 		if name != "ip" {
 			script += "if [ -f '" + broken + "' ]; then echo 'Operation not permitted' >&2; exit 1; fi\n"

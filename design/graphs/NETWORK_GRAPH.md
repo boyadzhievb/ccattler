@@ -525,8 +525,8 @@ DataPlanePolicyReconciler                                      :125
 
 | Type | File | Mode |
 |---|---|---|
-| `NftablesDataPlane` | `network/nftables_dataplane.go:63` | Production: verdict map O(1) |
-| `IptablesDataPlane` | `network/iptables_dataplane.go:64` | Production: linear chain walk |
+| `NftablesDataPlane` | `network/nftables_dataplane.go:72` | Production: verdict map O(1) |
+| `IptablesDataPlane` | `network/iptables_dataplane.go:81` | Production: linear chain walk |
 | `EbpfDataPlane` | `network/ebpf_dataplane.go` | Production: BPF maps + TC programs |
 | `ShadowDataPlane` | `network/shadow_dataplane.go:26` | Validation: iptables active + nftables shadow |
 | `SimulatorDataPlane` | `network/simulator_dataplane.go:15` | Testing: records calls, no-op |
@@ -535,40 +535,36 @@ DataPlanePolicyReconciler                                      :125
 
 ## 9. NftablesDataPlane (network/nftables_dataplane.go)
 
-### NftablesDataPlane.ReconcileVIPDataPlane :98
+### NftablesDataPlane.ReconcileVIPDataPlane :109
 ```
 NftablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
-├── ensureDummyInterface()                                     :426
+├── ensureDummyInterface()                                     :575
 │   ├── ip link add cca-vip0 type dummy
 │   └── ip link set cca-vip0 up
 ├── buildDesiredRuleset()  [lastServiceConfigs, lastRouteConfigs; also ReconcileRouteDataPlane, which
-│   applies only when the ruleset differs from appliedRuleset]
-│   ├── buildRouteChains(lastRouteConfigs)                          :165
-│   │   ├── source-ip: writeSourceIPStickyChain(&builder, config, chain)  :394
-│   │   ├── cookie: cookieProxy.requiredListenPort → writeCookieProxyChain  :419
+│   applies only when the wanted table differs from appliedRuleset]                :133
+│   ├── buildRouteChains(lastRouteConfigs)                          :218
+│   │   ├── source-ip: writeSourceIPStickyChain(&builder, config, chain)  :560
+│   │   │   └── one rule per instance, jhash ip saddr mod N seed 0xcca
+│   │   ├── cookie: cookieProxy.requiredListenPort → writeCookieProxyChain  :570
 │   │   │   └── no proxy: no chain and no dispatch entry; the route pass returns the gate's name
 │   │   └── map["{vip}:{port}"] → a chain that was written
-│   └── buildVIPRuleset(configs, desiredChains, desiredVIPs, routeChains)  :246
-│       ├── table ip cca { delete + recreate }
-│       ├── map vip_dispatch { type verdict }
-│       ├── chain prerouting { nat hook, vmap @vip_dispatch }
-│       ├── chain output { nat hook, vmap @vip_dispatch }
-│       ├── writePostRoutingChain(&builder)                        :343
-│       │   └── chain postrouting { ct status dnat masquerade }
-│       ├── writeContainerIsolationChain(&builder)                 :330
-│       │   └── chain container_isolation { filter hook, drop cca0→etcd 2379/2380 }
-│       ├── writeServiceChains (sorted)                             :286
-│       │   └── chain svc_{hash} { writeBackendDNATRules }         :373
-│       │       ├── single backend: meta l4proto {proto} dnat to {ip}:{port}
-│       │       └── multi-backend: dnat to numgen random mod N map { 0: ip.port, ... }
-│       ├── routeChains.definitions
-│       └── writeVerdictMapWithElements(&builder, entries)          :352
-│           └── map vip_dispatch { elements = { {vip} . {proto} . {port} : goto {chain} } }
-├── applyDesiredRuleset → applyNftablesRuleset(ruleset)        :463
-│   └── write temp file → nft -f {tempFile} (atomic); a failure is returned, the addresses still follow
-├── FOR EACH service: ensureVIPAddress(vip)                    :437
+│   ├── buildTable(configs, desiredChains, desiredVIPs, routeChains)  :483
+│   │   └── writeServiceChains (sorted)                             :501
+│   │       ├── chain svc_{hash} { randomDNATRules → dnatRules }       :553, :539
+│   │       │   └── numgen random mod {left} 0 dnat to {ip}:{port} per instance, the last unconditional
+│   │       └── dispatch[{vip, proto, port}] → chain
+│   └── replacementText (delete + recreate; chains: prerouting, output, postrouting, container_isolation
+│       drop cca0 → etcd 2379-2380, svc_, rt_; map vip_dispatch with elements)        :386
+├── applyDesiredRuleset(ruleset, table)                          :166
+│   ├── checkDistinctAddresses: two services on one address, protocol, port → error, no nft   :145
+│   ├── initialized: applyNftablesRuleset(table.updateText(active chains and entries))  :405
+│   │   └── declare → flush chains → rules → delete/add elements → delete unwanted chains; table and map stay
+│   ├── first pass or refused update: applyNftablesRuleset(ruleset), the whole table   :612
+│   └── write temp file → nft -f {tempFile} (one transaction); a failure is returned, the addresses still follow
+├── FOR EACH service: ensureVIPAddress(vip)                    :586
 │   └── ip addr add {vip}/32 dev cca-vip0
-└── removeStaleVIPAddresses(desired)                           :450
+└── removeStaleVIPAddresses(desired)                           :599
     └── ip addr del {staleVip}/32 dev cca-vip0
 ```
 
@@ -576,47 +572,43 @@ NftablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
 
 ## 10. IptablesDataPlane (network/iptables_dataplane.go)
 
-### IptablesDataPlane.ReconcileVIPDataPlane :113
+### IptablesDataPlane.ReconcileVIPDataPlane :132
 ```
 IptablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
-├── ensureGlobalChainAndJumpRules()                            :301
-│   ├── iptables -t nat -N CCA_SERVICES
-│   ├── ensureJumpToChain("PREROUTING", "CCA_SERVICES")       :498
-│   ├── ensureJumpToChain("OUTPUT", "CCA_SERVICES")
-│   ├── ensureMasqueradeForDNAT()                              :475
-│   │   └── iptables -t nat -A POSTROUTING ! -o lo -m conntrack --ctstate DNAT -j MASQUERADE
-│   └── ensureContainerIsolationRules()                        :324
-│       └── ensureInputRule: -C, then -I LOG / -A DROP for cca0 → 2379,2380
-│           (all failures returned by both reconciles; initialized only without any)
-├── ensureDummyInterface()                                     :361
+├── ensureGlobalChainAndJumpRules()                            :307  [checks on every pass]
+│   ├── FOR EACH sharedIptablesRules() :339  [main chain, PREROUTING and OUTPUT jumps, masquerade,
+│   │       LOG and DROP for cca0 → 2379,2380]
+│   │   └── ensureIptablesRule(check, add) :369  [adds only on exit 1; other failures are returned]
+│   └── one log line when something was restored; initialized only without any failure
+├── ensureDummyInterface()                                     :387
 ├── FOR EACH service:
-│   ├── ensureVIPAddress(vip)                                  :374
-│   └── reconcileServiceChain(config, chainName)               :394
-│       ├── iptables -t nat -N CCA-S-{hash}
-│       ├── iptables -t nat -F CCA-S-{hash}
-│       ├── FOR EACH backend: -A chain -p proto [randomShareMatch :384: -m statistic --mode random] -j DNAT
-│       └── ensureJumpFromMainToService(vip, port, proto, chain)  :509
-│           └── iptables -t nat -A CCA_SERVICES -d {vip}/32 -p {proto} --dport {port} -j {chain}
-├── removeLegacyChains(legacyServiceChains, "CCA_SVC_", unreplaced)  :424  [before M372's names]
-├── removeStaleChains(activeServiceChains, desired)            :439  [failed chain stays active]
-│   ├── removeJumpRuleFromMainChain(chain)                     :524  [exact jump target]
-│   └── flushAndDeleteChain(chain)                             :579
-└── removeStaleVIPAddresses(desired)                           :461
+│   ├── ensureVIPAddress(vip)                                  :400
+│   └── reconcileServiceChain(config, chainName)               :453
+│       ├── FOR EACH backend: dnatDestination :420; rule -p proto [randomShareMatch :410] -j DNAT
+│       ├── replaceChain(CCA-S-{hash}, rules) :434  [one iptables-restore --noflush, all or nothing]
+│       └── ensureJumpFromMainToService(vip, port, proto, chain)  :538
+│           └── ensureIptablesRule: -C CCA_SERVICES, then -A ... -d {vip}/32 -p {proto} --dport {port} -j {chain}
+├── removeLegacyChains(legacyServiceChains, "CCA_SVC_", unreplaced)  :483  [before M372's names]
+├── removeStaleChains(activeServiceChains, desired)            :498  [failed chain stays active]
+│   ├── removeJumpRuleFromMainChain(chain)                     :548  [exact jump target]
+│   └── flushAndDeleteChain(chain)                             :603
+└── removeStaleVIPAddresses(desired)                           :520
 ```
 
-### IptablesDataPlane.ReconcileRouteDataPlane :155
+### IptablesDataPlane.ReconcileRouteDataPlane :174
 ```
 IptablesDataPlane.ReconcileRouteDataPlane(ctx, routeConfigs)
-├── ensureGlobalChainAndJumpRules()
+├── IF NOT initialized: ensureGlobalChainAndJumpRules()        [the service part has just checked]
 ├── cookieProxy.ReconcileRoutes(routeConfigs)                  [see §12]
 ├── FOR EACH route:
-│   ├── "source-ip": reconcileSourceIPStickyChain(config, chain)  :198
-│   │   ├── -A chain -m recent --name {list} --rcheck --seconds 1800 -j DNAT
-│   │   └── -A chain [-m statistic --mode random --probability 1/remaining] -m recent --set -j DNAT
-│   └── "cookie": reconcileCookieStickyChain(config, chain)    :242
-│       └── -A chain -p tcp -j DNAT --to-destination 127.0.0.1:{proxyPort}
-├── removeLegacyChains(legacyRouteChains, "CCA_RT_", unreplaced)     :424
-└── removeStaleChains(activeRouteChains, desired)              :439
+│   ├── "source-ip": reconcileSourceIPStickyChain(config, chain)  :220
+│   │   ├── list per instance: hash(gate + "\x00" + address:port)
+│   │   ├── rules: --rcheck --seconds 1800 per list, then random --set per list
+│   │   └── replaceChain(chain, rules), then the jump
+│   └── "cookie": reconcileCookieStickyChain(config, chain)    :255
+│       └── replaceChain(chain, DNAT --to-destination 127.0.0.1:{proxyPort}), then the jump
+├── removeLegacyChains(legacyRouteChains, "CCA_RT_", unreplaced)     :483
+└── removeStaleChains(activeRouteChains, desired)              :498
 ```
 
 ---

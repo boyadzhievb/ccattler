@@ -221,7 +221,7 @@ func TestNftablesBuildRouteRulesetSourceIPSticky(t *testing.T) {
 	if !strings.Contains(ruleset, "chain "+chainName+" {") {
 		t.Error("should contain the route chain")
 	}
-	if !strings.Contains(ruleset, "jhash ip saddr mod 2") {
+	if !strings.Contains(ruleset, "jhash ip saddr mod 2 seed 0xcca") {
 		t.Error("source-ip sticky should use jhash on source address")
 	}
 	if !routeChains.names[chainName] {
@@ -271,7 +271,7 @@ func TestNftablesRouteOverridesVIPDispatch(t *testing.T) {
 	if !strings.Contains(ruleset, "chain "+routeChain+" {") {
 		t.Error("route chain should be included in the same atomic ruleset")
 	}
-	if !strings.Contains(ruleset, "jhash ip saddr mod 2") {
+	if !strings.Contains(ruleset, "jhash ip saddr mod 2 seed 0xcca") {
 		t.Error("route chain should use jhash for source-ip sticky")
 	}
 	if !routeChains.names[routeChain] {
@@ -365,7 +365,7 @@ func TestNftablesContainerIsolationChainPresent(t *testing.T) {
 	if !strings.Contains(ruleset, "type filter hook input priority 0") {
 		t.Error("container_isolation chain should be an input filter chain")
 	}
-	if !strings.Contains(ruleset, `iifname "cca0" tcp dport { 2379, 2380 }`) {
+	if !strings.Contains(ruleset, `iifname "cca0" tcp dport 2379-2380`) {
 		t.Error("container_isolation should block etcd ports from the container bridge")
 	}
 	if !strings.Contains(ruleset, "counter drop") {

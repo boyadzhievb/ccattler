@@ -43,16 +43,12 @@ func TestCountIptablesVIPCommandsScaling(t *testing.T) {
 	tenCount := CountIptablesVIPCommands(tenServices)
 	hundredCount := CountIptablesVIPCommands(hundredServices)
 
-	// 10 services × (3+3) + 4 global = 64
-	expectedTen := 10*(3+3) + 4
-	if tenCount != expectedTen {
-		t.Errorf("10 services: expected %d commands, got %d", expectedTen, tenCount)
+	// 10 services × (restore + jump check) + 1 listing of the main chain = 21
+	if tenCount != 21 {
+		t.Errorf("10 services: expected 21 commands, got %d", tenCount)
 	}
-
-	// 100 services × (3+3) + 4 global = 604
-	expectedHundred := 100*(3+3) + 4
-	if hundredCount != expectedHundred {
-		t.Errorf("100 services: expected %d commands, got %d", expectedHundred, hundredCount)
+	if hundredCount != 201 {
+		t.Errorf("100 services: expected 201 commands, got %d", hundredCount)
 	}
 
 	// Must scale linearly
@@ -108,8 +104,8 @@ func TestCountIptablesVIPCommandsEmptyBackends(t *testing.T) {
 		{ServiceName: "empty", VirtualIP: "10.200.0.1", Port: 80},
 	}
 	commandCount := CountIptablesVIPCommands(serviceConfigs)
-	// Only global setup commands when no backends
-	if commandCount != 4 {
-		t.Errorf("expected 4 global commands for empty service, got %d", commandCount)
+	// A service without backends costs nothing: only the listing of the main chain is left.
+	if commandCount != 1 {
+		t.Errorf("expected 1 command for an empty service, got %d", commandCount)
 	}
 }

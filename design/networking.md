@@ -59,6 +59,14 @@ This ensures DNS resolves immediately after `cca apply`, so init containers can 
 
 The `NftablesDataPlane` (`network/nftables_dataplane.go`) programs DNAT rules on each node so that traffic to a VIP is forwarded to backend container endpoints. The `cca-vip0` dummy interface holds VIP addresses so the kernel accepts traffic destined for them.
 
+The rules are written on every pass, so removed ones come back. The first pass of an agent replaces the table. Later
+passes keep the table and its verdict map and rewrite their content in one `nft -f` transaction: declare what is
+missing, empty and fill every chain, delete the entries that are gone or lead elsewhere, add the wanted ones, delete
+unwanted chains. A connection that looks into a map while that map is replaced can be refused, so no rule holds a map or
+set of its own: each instance has its own rule, `numgen random mod <left> 0` for a service and `jhash ip saddr mod N
+seed 0xcca <index>` for a source-ip gate. What the table holds is remembered from the last accepted pass, not read back.
+If nft refuses the rewrite, the whole table is replaced; if that fails too, the old rules stay and the pass fails.
+
 DNS: the built-in DNS server (`network/dns.go`) resolves `<service>.cca.local` to the service's VIP by reading the `network/vip/service/{service}` fact; there is no separate service DNS fact (M230 D10; the network controller deletes the `network/dns/{service}` facts older releases wrote, at most 30 per cycle, and never touches the `hostname/` and `instance/` sub-namespaces).
 
 Service names are one DNS label (M230 D14): the DNS server strips the cluster domain and looks up a VIP only when one label remains, so `checkout.cca.local` answers `checkout`'s VIP and `checkout.payments.cca.local` is never mapped to a service. A container's hostname is `{service}-{first 10 ID characters}` (`types.ContainerHostname`, e.g. `web-abc1234567`); the hostname-dns controller records it under `network/dns/hostname/{hostname}`, and the DNS server tries the name as queried there when no VIP matches. A service stored with a nested name before M230 keeps its VIP (`network/vip/service/payments/checkout`) but has no DNS name. Per-ordinal names of stateful services (`network/dns/instance/`) are not resolved yet (M295).

@@ -117,6 +117,14 @@ Do not rely on strict turns: a few connections in a row can reach the same insta
 gate on iptables is placed at random too, and then stays. The first pass after the upgrade writes the new rules; open
 connections stay where they are.
 
+With nftables, clients of a source-ip sticky gate are placed anew once, at the upgrade, and then stay while the gate has
+the same number of instances. Before, the agent's rewrites could move them every second.
+
+With iptables, clients that a source-ip sticky gate had placed are forgotten once, at the upgrade: the client lists have
+new names. From then on they are remembered through every rewrite, for 30 minutes from a client's first connection, at
+most 100 clients for each instance of a gate with the kernel's default (see
+[Networking](../concepts/networking.md)). Before, the agent's rewrites made a gate forget them every second.
+
 ## The service address range is checked and used fully
 
 **Changed behaviour** for `--vip-cidr`:

@@ -4,9 +4,11 @@
 package network
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -41,6 +43,10 @@ const etcdClientPort = 2379
 // etcdPeerPort is the etcd peer communication port, blocked from containers.
 const etcdPeerPort = 2380
 
+// nftablesStickyHashSeed is the seed of every source-ip gate on every node. Without one the kernel draws a new
+// seed for each rule it is given, and every rewrite would move the clients (M373, design D8).
+const nftablesStickyHashSeed = 0xcca
+
 // maxNftablesMessageLength bounds how much of nft's output an error carries.
 const maxNftablesMessageLength = 500
 
@@ -57,9 +63,12 @@ const maxNftablesMessageLength = 500
 //	    chain output     { type nat hook output priority dstnat; }
 //	    chain postrouting { type nat hook postrouting priority srcnat; masquerade }
 //	    map vip_dispatch { type ipv4_addr . inet_proto . inet_service : verdict }
-//	    chain svc_<hash of "web"> { dnat to numgen random mod N map { ... } }
-//	    chain rt_<hash of route> { jhash ip saddr ... }
+//	    chain svc_<hash of "web"> { numgen random mod N 0 dnat to ...; dnat to ... }
+//	    chain rt_<hash of route> { jhash ip saddr mod N seed S I dnat to ... }
 //	}
+//
+// The first pass replaces the table. Later passes keep it and its map and rewrite their content in one
+// transaction: a connection that looks into a map that is being replaced can be refused.
 type NftablesDataPlane struct {
 	// mutex serializes reconciliation calls.
 	mutex sync.Mutex
@@ -67,6 +76,8 @@ type NftablesDataPlane struct {
 	activeServiceChains map[string]bool
 	// activeRouteChains tracks which per-route chains currently exist.
 	activeRouteChains map[string]bool
+	// activeDispatch is the verdict map's entries as nft last accepted them: the chain of each address.
+	activeDispatch map[nftablesDispatchKey]string
 	// activeVIPAddresses tracks VIP addresses assigned to the dummy interface.
 	activeVIPAddresses map[string]bool
 	// lastRouteConfigs stores the most recent route configs so VIP reconcile
@@ -74,11 +85,11 @@ type NftablesDataPlane struct {
 	lastRouteConfigs []RouteDataPlaneConfig
 	// lastServiceConfigs stores the most recent service configs, to build the ruleset when the routes change.
 	lastServiceConfigs []ServiceVIPConfig
-	// appliedRuleset is the ruleset nft last accepted.
+	// appliedRuleset is the wanted table of the last accepted pass, written as a whole replacement.
 	appliedRuleset string
 	// cookieProxy manages per-route cookie-sticky reverse proxy listeners.
 	cookieProxy *CookieStickyProxy
-	// initialized tracks whether the nftables table has been created.
+	// initialized tracks whether the table is as the active fields say, so that a pass can rewrite it in place.
 	initialized bool
 }
 
@@ -93,7 +104,7 @@ func NewNftablesDataPlane() *NftablesDataPlane {
 	}
 }
 
-// ReconcileVIPDataPlane applies the complete ruleset for the desired services and routes atomically, then
+// ReconcileVIPDataPlane writes the rules of the desired services and routes in one transaction, then
 // assigns the VIP addresses and removes stale ones. Every failure is returned.
 func (nftablesDataPlane *NftablesDataPlane) ReconcileVIPDataPlane(ctx context.Context, serviceConfigs []ServiceVIPConfig) error {
 	nftablesDataPlane.mutex.Lock()
@@ -105,8 +116,8 @@ func (nftablesDataPlane *NftablesDataPlane) ReconcileVIPDataPlane(ctx context.Co
 
 	nftablesDataPlane.lastServiceConfigs = serviceConfigs
 	// A gate without a proxy is reported by the route pass, which knows the current gates.
-	ruleset, desiredServiceChains, routeChains, desiredVIPAddresses := nftablesDataPlane.buildDesiredRuleset()
-	failures := []error{nftablesDataPlane.applyDesiredRuleset(ruleset, desiredServiceChains, routeChains.names)}
+	ruleset, table, _, desiredVIPAddresses := nftablesDataPlane.buildDesiredRuleset()
+	failures := []error{nftablesDataPlane.applyDesiredRuleset(ruleset, table)}
 
 	for _, serviceConfig := range serviceConfigs {
 		failures = append(failures, nftablesDataPlane.ensureVIPAddress(serviceConfig.VirtualIP))
@@ -117,33 +128,75 @@ func (nftablesDataPlane *NftablesDataPlane) ReconcileVIPDataPlane(ctx context.Co
 	return errors.Join(failures...)
 }
 
-// buildDesiredRuleset builds the one ruleset of the last service and route configs, and returns it with the
-// service chains, route chains and VIP addresses it stands for.
-func (nftablesDataPlane *NftablesDataPlane) buildDesiredRuleset() (string, map[string]bool, nftablesRouteChains, map[string]bool) {
-	desiredServiceChains := make(map[string]bool)
+// buildDesiredRuleset builds the one table of the last service and route configs, and returns it written as a
+// whole replacement, with its parts, its route chains and its VIP addresses.
+func (nftablesDataPlane *NftablesDataPlane) buildDesiredRuleset() (string, nftablesTable, nftablesRouteChains, map[string]bool) {
 	desiredVIPAddresses := make(map[string]bool)
 
 	routeChains := nftablesDataPlane.buildRouteChains(nftablesDataPlane.lastRouteConfigs)
-	ruleset := nftablesDataPlane.buildVIPRuleset(
-		nftablesDataPlane.lastServiceConfigs, desiredServiceChains, desiredVIPAddresses, routeChains)
+	table := nftablesDataPlane.buildTable(
+		nftablesDataPlane.lastServiceConfigs, make(map[string]bool), desiredVIPAddresses, routeChains)
 
-	return ruleset, desiredServiceChains, routeChains, desiredVIPAddresses
+	return table.replacementText(), table, routeChains, desiredVIPAddresses
 }
 
-// applyDesiredRuleset applies the ruleset and, once nft accepted it, records what it holds.
-func (nftablesDataPlane *NftablesDataPlane) applyDesiredRuleset(
-	ruleset string, desiredServiceChains, desiredRouteChains map[string]bool,
-) error {
+// checkDistinctAddresses fails when two services with instances share an address, protocol and port: the map
+// holds one entry for them, and neither may win.
+func checkDistinctAddresses(serviceConfigs []ServiceVIPConfig) error {
+	holders := make(map[nftablesDispatchKey]string)
+	sortedConfigs := slices.SortedFunc(slices.Values(serviceConfigs), func(first, second ServiceVIPConfig) int {
+		return strings.Compare(first.ServiceName, second.ServiceName)
+	})
+	for _, serviceConfig := range sortedConfigs {
+		if len(serviceConfig.Backends) == 0 {
+			continue
+		}
+		key := nftablesDispatchKey{serviceConfig.VirtualIP, serviceConfig.EffectiveProtocol(), serviceConfig.Port}
+		if holder, taken := holders[key]; taken {
+			return fmt.Errorf("services %s and %s are both on %s, the rules are left as they are",
+				holder, serviceConfig.ServiceName, key)
+		}
+		holders[key] = serviceConfig.ServiceName
+	}
+	return nil
+}
+
+// applyDesiredRuleset rewrites the content of the table that is there. On the first pass, and when nft refuses
+// that, it replaces the table with ruleset. Only what nft accepted is recorded.
+func (nftablesDataPlane *NftablesDataPlane) applyDesiredRuleset(ruleset string, table nftablesTable) error {
+	if err := checkDistinctAddresses(nftablesDataPlane.lastServiceConfigs); err != nil {
+		return err
+	}
+	if nftablesDataPlane.initialized {
+		updateError := applyNftablesRuleset(table.updateText(nftablesTable{
+			serviceChains: nftablesDataPlane.activeServiceChains,
+			routeChains:   nftablesDataPlane.activeRouteChains,
+			dispatch:      nftablesDataPlane.activeDispatch,
+		}))
+		if updateError == nil {
+			nftablesDataPlane.recordAppliedTable(ruleset, table)
+			return nil
+		}
+		logging.Default().Warn("nftables refused the rewrite, replacing the table", "error", updateError.Error())
+	} else {
+		logging.Default().Info("replacing the nftables table", "table", nftablesTableName)
+	}
+
 	if err := applyNftablesRuleset(ruleset); err != nil {
 		return fmt.Errorf("applying nftables ruleset: %w", err)
 	}
-
-	nftablesDataPlane.initialized = true
-	nftablesDataPlane.appliedRuleset = ruleset
-	nftablesDataPlane.activeServiceChains = desiredServiceChains
-	nftablesDataPlane.activeRouteChains = desiredRouteChains
+	nftablesDataPlane.recordAppliedTable(ruleset, table)
 
 	return nil
+}
+
+// recordAppliedTable remembers what the table holds now that nft accepted it.
+func (nftablesDataPlane *NftablesDataPlane) recordAppliedTable(ruleset string, table nftablesTable) {
+	nftablesDataPlane.initialized = true
+	nftablesDataPlane.appliedRuleset = ruleset
+	nftablesDataPlane.activeServiceChains = table.serviceChains
+	nftablesDataPlane.activeRouteChains = table.routeChains
+	nftablesDataPlane.activeDispatch = table.dispatch
 }
 
 // vipPortKey builds a lookup key for VIP+port dispatch overrides.
@@ -199,8 +252,8 @@ func (nftablesDataPlane *NftablesDataPlane) buildRouteChains(routeConfigs []Rout
 	return chains
 }
 
-// ReconcileRouteDataPlane updates the cookie proxy and applies the ruleset again when the routes changed it.
-// Route chains stay part of the one atomic ruleset, so the next table recreate keeps them.
+// ReconcileRouteDataPlane updates the cookie proxy and writes the rules again when the routes changed them.
+// Route chains are part of the one table, so every later pass writes them too.
 func (nftablesDataPlane *NftablesDataPlane) ReconcileRouteDataPlane(ctx context.Context, routeConfigs []RouteDataPlaneConfig) error {
 	nftablesDataPlane.mutex.Lock()
 	defer nftablesDataPlane.mutex.Unlock()
@@ -208,13 +261,13 @@ func (nftablesDataPlane *NftablesDataPlane) ReconcileRouteDataPlane(ctx context.
 	nftablesDataPlane.cookieProxy.ReconcileRoutes(routeConfigs)
 	nftablesDataPlane.lastRouteConfigs = routeConfigs
 
-	ruleset, desiredServiceChains, routeChains, _ := nftablesDataPlane.buildDesiredRuleset()
-	if ruleset == nftablesDataPlane.appliedRuleset {
+	ruleset, table, routeChains, _ := nftablesDataPlane.buildDesiredRuleset()
+	// Services on one address can give the text of the applied table, and still have to fail the pass.
+	if ruleset == nftablesDataPlane.appliedRuleset && checkDistinctAddresses(nftablesDataPlane.lastServiceConfigs) == nil {
 		return routeChains.missingProxy
 	}
 
-	return errors.Join(routeChains.missingProxy,
-		nftablesDataPlane.applyDesiredRuleset(ruleset, desiredServiceChains, routeChains.names))
+	return errors.Join(routeChains.missingProxy, nftablesDataPlane.applyDesiredRuleset(ruleset, table))
 }
 
 // Cleanup removes all nftables state managed by CCattler: the entire cca
@@ -234,6 +287,7 @@ func (nftablesDataPlane *NftablesDataPlane) Cleanup(ctx context.Context) error {
 
 	nftablesDataPlane.activeServiceChains = make(map[string]bool)
 	nftablesDataPlane.activeRouteChains = make(map[string]bool)
+	nftablesDataPlane.activeDispatch = nil
 	nftablesDataPlane.activeVIPAddresses = make(map[string]bool)
 	nftablesDataPlane.initialized = false
 	nftablesDataPlane.appliedRuleset = ""
@@ -241,44 +295,205 @@ func (nftablesDataPlane *NftablesDataPlane) Cleanup(ctx context.Context) error {
 	return nil
 }
 
-// buildVIPRuleset generates a complete nftables ruleset for the given services. The VIP+port of a route chain
-// goes to that chain instead of the service chain.
+// nftablesDispatchKey is the key of one verdict map entry.
+type nftablesDispatchKey struct {
+	address  string // address is the VIP.
+	protocol string // protocol is "tcp" or "udp".
+	port     int    // port is the port on the VIP.
+}
+
+// String is the key as nft writes it.
+func (key nftablesDispatchKey) String() string {
+	return fmt.Sprintf("%s . %s . %d", key.address, key.protocol, key.port)
+}
+
+// sortedDispatchKeys returns the entries' keys by address, port and protocol.
+func sortedDispatchKeys(dispatch map[nftablesDispatchKey]string) []nftablesDispatchKey {
+	return slices.SortedFunc(maps.Keys(dispatch), func(first, second nftablesDispatchKey) int {
+		return cmp.Or(strings.Compare(first.address, second.address), cmp.Compare(first.port, second.port),
+			strings.Compare(first.protocol, second.protocol))
+	})
+}
+
+// nftablesTable is what the CCattler table holds, apart from its fixed chains.
+type nftablesTable struct {
+	gateAndServiceRules string                         // gateAndServiceRules holds the chain blocks with their rules.
+	serviceChains       map[string]bool                // serviceChains are the per-service chains.
+	routeChains         map[string]bool                // routeChains are the sticky gate chains.
+	dispatch            map[nftablesDispatchKey]string // dispatch is the chain each address leads to.
+}
+
+// nftablesBaseChain is a chain every table has.
+type nftablesBaseChain struct {
+	name  string   // name is the chain's name.
+	hook  string   // hook attaches the chain to the kernel.
+	rules []string // rules are the same on every pass.
+}
+
+// nftablesBaseChains returns the hooked chains: dispatch for arriving and local connections, masquerade, and
+// the isolation of etcd from containers, which logs at most once a minute and counts what it drops. The ports
+// are a range: a set would be replaced at every pass, like a map.
+func nftablesBaseChains() []nftablesBaseChain {
+	dispatchRule := []string{"ip daddr . ip protocol . th dport vmap @" + nftablesVIPDispatchMap}
+	etcdTraffic := fmt.Sprintf("iifname \"%s\" tcp dport %d-%d ", ContainerBridgeInterface, etcdClientPort, etcdPeerPort)
+	return []nftablesBaseChain{
+		{"prerouting", "type nat hook prerouting priority -100; policy accept;", dispatchRule},
+		{"output", "type nat hook output priority -100; policy accept;", dispatchRule},
+		{"postrouting", "type nat hook postrouting priority 100; policy accept;", []string{"ct status dnat masquerade"}},
+		{"container_isolation", "type filter hook input priority 0; policy accept;", []string{
+			etcdTraffic + "limit rate 1/minute log prefix \"cca:etcd-blocked: \"",
+			etcdTraffic + "counter drop",
+		}},
+	}
+}
+
+// writeChain writes one chain block with the given lines.
+func writeChain(rulesetBuilder *strings.Builder, chainName string, lines ...string) {
+	fmt.Fprintf(rulesetBuilder, "    chain %s {\n", chainName)
+	for _, line := range lines {
+		fmt.Fprintf(rulesetBuilder, "        %s\n", line)
+	}
+	rulesetBuilder.WriteString("    }\n\n")
+}
+
+// writeTableStart opens the table block and declares the verdict map, without entries.
+func writeTableStart(rulesetBuilder *strings.Builder) {
+	fmt.Fprintf(rulesetBuilder, "table ip %s {\n", nftablesTableName)
+	fmt.Fprintf(rulesetBuilder, "    map %s {\n", nftablesVIPDispatchMap)
+	rulesetBuilder.WriteString("        type ipv4_addr . inet_proto . inet_service : verdict\n")
+	rulesetBuilder.WriteString("    }\n\n")
+}
+
+// writeAllChains writes the table block with every chain and its rules, and leaves it open.
+func (table nftablesTable) writeAllChains(rulesetBuilder *strings.Builder) {
+	writeTableStart(rulesetBuilder)
+	for _, baseChain := range nftablesBaseChains() {
+		writeChain(rulesetBuilder, baseChain.name, append([]string{baseChain.hook}, baseChain.rules...)...)
+	}
+	rulesetBuilder.WriteString(table.gateAndServiceRules)
+}
+
+// entryElements lists the entries of the keys as elements of the verdict map.
+func (table nftablesTable) entryElements(keys []nftablesDispatchKey) string {
+	elements := make([]string, len(keys))
+	for index, key := range keys {
+		elements[index] = fmt.Sprintf("        %s : goto %s", key, table.dispatch[key])
+	}
+	return strings.Join(elements, ",\n")
+}
+
+// replacementText is the transaction that puts this table in the place of whatever table there is.
+func (table nftablesTable) replacementText() string {
+	var rulesetBuilder strings.Builder
+
+	fmt.Fprintf(&rulesetBuilder, "table ip %s {}\n", nftablesTableName)
+	fmt.Fprintf(&rulesetBuilder, "delete table ip %s\n", nftablesTableName)
+	table.writeAllChains(&rulesetBuilder)
+	if keys := sortedDispatchKeys(table.dispatch); len(keys) > 0 {
+		fmt.Fprintf(&rulesetBuilder, "    map %s {\n", nftablesVIPDispatchMap)
+		rulesetBuilder.WriteString("        type ipv4_addr . inet_proto . inet_service : verdict\n")
+		fmt.Fprintf(&rulesetBuilder, "        elements = {\n%s\n        }\n", table.entryElements(keys))
+		rulesetBuilder.WriteString("    }\n\n")
+	}
+	rulesetBuilder.WriteString("}\n")
+
+	return rulesetBuilder.String()
+}
+
+// updateText is the transaction that turns the previous table into this one and keeps the table and its map:
+// declare what is missing, empty and fill every chain, then change the entries, then drop unwanted chains.
+func (table nftablesTable) updateText(previous nftablesTable) string {
+	var rulesetBuilder strings.Builder
+
+	table.writeEmptiedChains(&rulesetBuilder)
+	table.writeAllChains(&rulesetBuilder)
+	rulesetBuilder.WriteString("}\n")
+	table.writeEntryChanges(&rulesetBuilder, previous.dispatch)
+	table.writeChainRemovals(&rulesetBuilder, previous)
+
+	return rulesetBuilder.String()
+}
+
+// writeEmptiedChains declares the table, its map and its chains, which creates the missing ones, and empties
+// every chain.
+func (table nftablesTable) writeEmptiedChains(rulesetBuilder *strings.Builder) {
+	chainNames := slices.Concat(slices.Sorted(maps.Keys(table.serviceChains)), slices.Sorted(maps.Keys(table.routeChains)))
+
+	writeTableStart(rulesetBuilder)
+	for _, baseChain := range nftablesBaseChains() {
+		writeChain(rulesetBuilder, baseChain.name, baseChain.hook)
+	}
+	for _, chainName := range chainNames {
+		writeChain(rulesetBuilder, chainName)
+	}
+	rulesetBuilder.WriteString("}\n")
+
+	for _, baseChain := range nftablesBaseChains() {
+		chainNames = append(chainNames, baseChain.name)
+	}
+	for _, chainName := range chainNames {
+		fmt.Fprintf(rulesetBuilder, "flush chain ip %s %s\n", nftablesTableName, chainName)
+	}
+}
+
+// writeEntryChanges deletes the entries that are no longer wanted or lead elsewhere now, and adds every wanted
+// one: adding an entry that is there is no error, and a missing one comes back.
+func (table nftablesTable) writeEntryChanges(rulesetBuilder *strings.Builder, previous map[nftablesDispatchKey]string) {
+	var outdated []string
+	for _, key := range sortedDispatchKeys(previous) {
+		if table.dispatch[key] != previous[key] {
+			outdated = append(outdated, key.String())
+		}
+	}
+	if len(outdated) > 0 {
+		fmt.Fprintf(rulesetBuilder, "delete element ip %s %s { %s }\n",
+			nftablesTableName, nftablesVIPDispatchMap, strings.Join(outdated, ", "))
+	}
+	if keys := sortedDispatchKeys(table.dispatch); len(keys) > 0 {
+		fmt.Fprintf(rulesetBuilder, "add element ip %s %s {\n%s\n}\n",
+			nftablesTableName, nftablesVIPDispatchMap, table.entryElements(keys))
+	}
+}
+
+// writeChainRemovals deletes the chains of the previous table that are no longer wanted. It comes after the
+// entry changes: the kernel keeps a chain an entry leads to.
+func (table nftablesTable) writeChainRemovals(rulesetBuilder *strings.Builder, previous nftablesTable) {
+	for _, chains := range []map[string]bool{previous.serviceChains, previous.routeChains} {
+		for _, chainName := range slices.Sorted(maps.Keys(chains)) {
+			if !table.serviceChains[chainName] && !table.routeChains[chainName] {
+				fmt.Fprintf(rulesetBuilder, "flush chain ip %s %s\n", nftablesTableName, chainName)
+				fmt.Fprintf(rulesetBuilder, "delete chain ip %s %s\n", nftablesTableName, chainName)
+			}
+		}
+	}
+}
+
+// buildVIPRuleset writes the whole replacement of the table for the given services. The VIP+port of a route
+// chain goes to that chain instead of the service chain.
 func (nftablesDataPlane *NftablesDataPlane) buildVIPRuleset(
 	serviceConfigs []ServiceVIPConfig,
 	desiredServiceChains map[string]bool,
 	desiredVIPAddresses map[string]bool,
 	routeChains nftablesRouteChains,
 ) string {
-	var rulesetBuilder strings.Builder
+	return nftablesDataPlane.buildTable(serviceConfigs, desiredServiceChains, desiredVIPAddresses, routeChains).replacementText()
+}
 
-	fmt.Fprintf(&rulesetBuilder, "table ip %s {}\n", nftablesTableName)
-	fmt.Fprintf(&rulesetBuilder, "delete table ip %s\n", nftablesTableName)
-	fmt.Fprintf(&rulesetBuilder, "table ip %s {\n", nftablesTableName)
+// buildTable returns the table for the given services and route chains.
+func (nftablesDataPlane *NftablesDataPlane) buildTable(
+	serviceConfigs []ServiceVIPConfig,
+	desiredServiceChains map[string]bool,
+	desiredVIPAddresses map[string]bool,
+	routeChains nftablesRouteChains,
+) nftablesTable {
+	var rulesBuilder strings.Builder
 
-	fmt.Fprintf(&rulesetBuilder, "    map %s {\n", nftablesVIPDispatchMap)
-	rulesetBuilder.WriteString("        type ipv4_addr . inet_proto . inet_service : verdict\n")
-	rulesetBuilder.WriteString("    }\n\n")
+	dispatch := writeServiceChains(
+		&rulesBuilder, serviceConfigs, desiredServiceChains, desiredVIPAddresses, routeChains.dispatch)
+	rulesBuilder.WriteString(routeChains.definitions)
 
-	rulesetBuilder.WriteString("    chain prerouting {\n")
-	rulesetBuilder.WriteString("        type nat hook prerouting priority -100; policy accept;\n")
-	fmt.Fprintf(&rulesetBuilder, "        ip daddr . ip protocol . th dport vmap @%s\n", nftablesVIPDispatchMap)
-	rulesetBuilder.WriteString("    }\n\n")
-
-	rulesetBuilder.WriteString("    chain output {\n")
-	rulesetBuilder.WriteString("        type nat hook output priority -100; policy accept;\n")
-	fmt.Fprintf(&rulesetBuilder, "        ip daddr . ip protocol . th dport vmap @%s\n", nftablesVIPDispatchMap)
-	rulesetBuilder.WriteString("    }\n\n")
-
-	writePostRoutingChain(&rulesetBuilder)
-	writeContainerIsolationChain(&rulesetBuilder)
-
-	dispatchEntries := writeServiceChains(
-		&rulesetBuilder, serviceConfigs, desiredServiceChains, desiredVIPAddresses, routeChains.dispatch)
-	rulesetBuilder.WriteString(routeChains.definitions)
-	writeVerdictMapWithElements(&rulesetBuilder, dispatchEntries)
-
-	rulesetBuilder.WriteString("}\n")
-	return rulesetBuilder.String()
+	return nftablesTable{gateAndServiceRules: rulesBuilder.String(), serviceChains: desiredServiceChains,
+		routeChains: routeChains.names, dispatch: dispatch}
 }
 
 // writeServiceChains writes a chain per service with backends, in name order, and returns their dispatch
@@ -288,8 +503,8 @@ func writeServiceChains(
 	serviceConfigs []ServiceVIPConfig,
 	desiredServiceChains, desiredVIPAddresses map[string]bool,
 	routeDispatch map[string]string,
-) []string {
-	var dispatchEntries []string
+) map[nftablesDispatchKey]string {
+	dispatch := make(map[nftablesDispatchKey]string)
 
 	sortedConfigs := make([]ServiceVIPConfig, len(serviceConfigs))
 	copy(sortedConfigs, serviceConfigs)
@@ -311,115 +526,49 @@ func writeServiceChains(
 		if routeChain, hasRoute := routeDispatch[vipPortKey(serviceConfig.VirtualIP, serviceConfig.Port)]; hasRoute {
 			dispatchTarget = routeChain
 		}
-		dispatchEntries = append(dispatchEntries,
-			fmt.Sprintf("        %s . %s . %d : goto %s",
-				serviceConfig.VirtualIP, protocol, serviceConfig.Port, dispatchTarget))
+		dispatch[nftablesDispatchKey{serviceConfig.VirtualIP, protocol, serviceConfig.Port}] = dispatchTarget
 
-		fmt.Fprintf(rulesetBuilder, "    chain %s {\n", serviceChainName)
-		writeBackendDNATRules(rulesetBuilder, serviceConfig.Backends, protocol)
-		rulesetBuilder.WriteString("    }\n\n")
+		writeChain(rulesetBuilder, serviceChainName, randomDNATRules(serviceConfig.Backends, protocol)...)
 	}
 
-	return dispatchEntries
+	return dispatch
 }
 
-// writeContainerIsolationChain writes an input filter chain that blocks
-// container-originated traffic from reaching etcd ports. Logs drops at
-// rate 1/minute to avoid journal flooding, and unconditionally drops with
-// a counter so `nft list table ip cca` shows blocked packet counts.
-func writeContainerIsolationChain(rulesetBuilder *strings.Builder) {
-	rulesetBuilder.WriteString("    chain container_isolation {\n")
-	rulesetBuilder.WriteString("        type filter hook input priority 0; policy accept;\n")
-	fmt.Fprintf(rulesetBuilder,
-		"        iifname \"%s\" tcp dport { %d, %d } limit rate 1/minute log prefix \"cca:etcd-blocked: \"\n",
-		ContainerBridgeInterface, etcdClientPort, etcdPeerPort)
-	fmt.Fprintf(rulesetBuilder,
-		"        iifname \"%s\" tcp dport { %d, %d } counter drop\n",
-		ContainerBridgeInterface, etcdClientPort, etcdPeerPort)
-	rulesetBuilder.WriteString("    }\n\n")
-}
-
-// writePostRoutingChain writes the postrouting masquerade chain.
-func writePostRoutingChain(rulesetBuilder *strings.Builder) {
-	rulesetBuilder.WriteString("    chain postrouting {\n")
-	rulesetBuilder.WriteString("        type nat hook postrouting priority 100; policy accept;\n")
-	rulesetBuilder.WriteString("        ct status dnat masquerade\n")
-	rulesetBuilder.WriteString("    }\n\n")
-}
-
-// writeVerdictMapWithElements writes the populated verdict map when there
-// are dispatch entries to include.
-func writeVerdictMapWithElements(rulesetBuilder *strings.Builder, dispatchEntries []string) {
-	if len(dispatchEntries) == 0 {
-		return
-	}
-	fmt.Fprintf(rulesetBuilder, "    map %s {\n", nftablesVIPDispatchMap)
-	rulesetBuilder.WriteString("        type ipv4_addr . inet_proto . inet_service : verdict\n")
-	rulesetBuilder.WriteString("        elements = {\n")
-	for entryIndex, entry := range dispatchEntries {
-		if entryIndex < len(dispatchEntries)-1 {
-			rulesetBuilder.WriteString(entry + ",\n")
-		} else {
-			rulesetBuilder.WriteString(entry + "\n")
-		}
-	}
-	rulesetBuilder.WriteString("        }\n")
-	rulesetBuilder.WriteString("    }\n\n")
-}
-
-// writeBackendDNATRules writes nftables DNAT rules for the given backends
-// choosing at random per connection: a counter would start again at every pass. The explicit protocol
-// match lets older nftables (1.0.2) accept the :port syntax.
-func writeBackendDNATRules(rulesetBuilder *strings.Builder, backends []DataPlaneBackend, protocol string) {
-	if len(backends) == 1 {
-		fmt.Fprintf(rulesetBuilder, "        meta l4proto %s dnat to %s:%d\n",
-			protocol, backends[0].Address, backends[0].Port)
-		return
-	}
-
-	fmt.Fprintf(rulesetBuilder, "        meta l4proto %s dnat to numgen random mod %d map {\n", protocol, len(backends))
+// dnatRules writes one rule per backend; all but the last take the connections their condition matches. The
+// explicit protocol match lets older nftables (1.0.2) accept the :port syntax.
+func dnatRules(backends []DataPlaneBackend, protocol string, condition func(backendIndex int) string) []string {
+	rules := make([]string, len(backends))
 	for backendIndex, backend := range backends {
-		separator := ","
-		if backendIndex == len(backends)-1 {
-			separator = ""
+		matched := ""
+		if backendIndex < len(backends)-1 {
+			matched = condition(backendIndex) + " "
 		}
-		fmt.Fprintf(rulesetBuilder, "            %d : %s . %d%s\n",
-			backendIndex, backend.Address, backend.Port, separator)
+		rules[backendIndex] = fmt.Sprintf("meta l4proto %s %sdnat to %s:%d", protocol, matched, backend.Address, backend.Port)
 	}
-	rulesetBuilder.WriteString("        }\n")
+	return rules
 }
 
-// writeSourceIPStickyChain writes an nftables chain that uses jhash on
-// the source IP for consistent backend selection.
+// randomDNATRules chooses at random for each connection with equal shares: rule i takes one of the backends
+// still left. No rule holds a counter or a map, which a rewrite would start again or replace.
+func randomDNATRules(backends []DataPlaneBackend, protocol string) []string {
+	return dnatRules(backends, protocol, func(backendIndex int) string {
+		return fmt.Sprintf("numgen random mod %d 0", len(backends)-backendIndex)
+	})
+}
+
+// writeSourceIPStickyChain writes a chain that chooses the backend by a hash of the client's address.
 func writeSourceIPStickyChain(rulesetBuilder *strings.Builder, routeConfig RouteDataPlaneConfig, chainName string) {
-	fmt.Fprintf(rulesetBuilder, "    chain %s {\n", chainName)
-
-	if len(routeConfig.Backends) == 1 {
-		fmt.Fprintf(rulesetBuilder, "        meta l4proto tcp dnat to %s:%d\n",
-			routeConfig.Backends[0].Address, routeConfig.Backends[0].Port)
-	} else {
-		fmt.Fprintf(rulesetBuilder, "        meta l4proto tcp dnat to jhash ip saddr mod %d map {\n", len(routeConfig.Backends))
-		for backendIndex, backend := range routeConfig.Backends {
-			separator := ","
-			if backendIndex == len(routeConfig.Backends)-1 {
-				separator = ""
-			}
-			fmt.Fprintf(rulesetBuilder, "            %d : %s . %d%s\n",
-				backendIndex, backend.Address, backend.Port, separator)
-		}
-		rulesetBuilder.WriteString("        }\n")
-	}
-
-	rulesetBuilder.WriteString("    }\n\n")
+	writeChain(rulesetBuilder, chainName, dnatRules(routeConfig.Backends, "tcp", func(backendIndex int) string {
+		return fmt.Sprintf("jhash ip saddr mod %d seed %#x %d",
+			len(routeConfig.Backends), nftablesStickyHashSeed, backendIndex)
+	})...)
 }
 
 // writeCookieProxyChain writes an nftables chain that redirects traffic
 // to the local cookie proxy port. The protocol match is required because
 // nftables needs a transport protocol context for the port in redirect.
 func writeCookieProxyChain(rulesetBuilder *strings.Builder, chainName string, proxyPort int) {
-	fmt.Fprintf(rulesetBuilder, "    chain %s {\n", chainName)
-	fmt.Fprintf(rulesetBuilder, "        meta l4proto tcp redirect to :%d\n", proxyPort)
-	rulesetBuilder.WriteString("    }\n\n")
+	writeChain(rulesetBuilder, chainName, fmt.Sprintf("meta l4proto tcp redirect to :%d", proxyPort))
 }
 
 // ensureDummyInterface creates the cca-vip0 dummy interface (VIPs) and brings it up.

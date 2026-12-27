@@ -287,10 +287,14 @@ before M372 and passes with M372. **Not yet validated in a Deploy Testbed run.**
   it says that they are in BPF maps). The service is scaled to 0 on every way out. Self-test:
   `network_start_checks_selftest.sh`, in CI through `TestE2ENetworkStartJudgementReadsTheEvidence`.
 
-**Service traffic (M373, `network/service_traffic_test.go`)** runs the real `ip`, `nft` and `iptables` in an
+**Service traffic (M373, `network/service_traffic_linux_test.go`, Linux only)** runs the real `ip`, `nft` and `iptables` in an
 unprivileged network namespace, with every instance in a namespace of its own. Where such namespaces are not allowed
 (Ubuntu 24.04 restricts them by default) these tests are skipped with a message;
-`TestServiceRulesChooseAtRandom` and `TestStickyFirstChoiceIsRandom` always run.
+`TestServiceRulesChooseAtRandom`, `TestStickyFirstChoiceIsRandom` and the stand-in part of
+`TestRefusedChainKeepsItsRules` always run. To run them with `iptables-legacy`, put links named `iptables`,
+`iptables-restore` and `iptables-save` to the legacy tools in a directory first on `PATH`.
+`network/nftables_lifecycle_linux_test.go` changes services, instances and addresses while connections are made, and
+damages the nftables table by hand; `TestRepeatedPassKeepsTableAndMap` checks the rewrite's text and always runs.
 
 **Airflow startup contention check (M336, `test/e2e/airflow_startup_contention.sh`, by hand, never in CI).** Run it
 after any change to the Airflow workload's CPU, workers or timeouts. It restarts the webserver three times under a

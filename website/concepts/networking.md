@@ -74,6 +74,25 @@ a few in a row can reach the same backend.
 
 Per-service iptables chains (`CCA-S-*`, and `CCA-R-*` for sticky gate routes) are managed by the agent. iptables allows 28 characters for a chain name, so the name is a hash of the service or gate name (nftables chains are named the same way); see [Troubleshooting](../operations/troubleshooting.md#finding-a-service-s-iptables-chain). A `cca-vip0` dummy interface holds VIP addresses.
 
+The agent replaces each chain in one step (`iptables-restore --noflush`), so a new connection never meets an empty or
+half-written chain.
+
+Every pass also checks the rules that all services share (the `CCA_SERVICES` chain, the jumps to it, the masquerade and
+the rules that keep containers from etcd) and adds any that are missing, for example after `iptables -F`. A pass that
+cannot check or add one of them fails.
+
+With nftables the agent keeps its table and rewrites the content in one transaction, so connections made at that
+moment are not refused. Only the first pass of an agent, and a repair after something else changed the rules so that the
+rewrite is refused, replace the whole table; a connection made at that very moment can be refused.
+
+**Source-ip sticky gates with nftables.** The instance follows from a hash of the client's address, the same on every
+node. A client stays while the gate has the same number of instances; adding or removing one can move clients.
+
+**What a source-ip sticky gate remembers (iptables).** The kernel module `xt_recent` keeps one list of clients for
+each instance of the gate. A client is remembered for 30 minutes from its first connection, not from its latest one.
+A list holds 100 clients with the module's default (`ip_list_tot`); when another client is placed on that instance,
+the one added longest ago is forgotten and its next connection is placed at random again.
+
 **Scale characteristics:** iptables rules grow linearly with service count — each service adds one chain with N rules (one per backend). This is the same approach Kubernetes' kube-proxy uses in iptables mode. At tens of services it's fine; at hundreds, the linear chain walk on every packet becomes a bottleneck.
 
 ### How other systems solve this
