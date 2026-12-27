@@ -3147,6 +3147,7 @@ Found on 2026-12-27 in Deploy Testbed run 52096075868 (657d75a2); the order in t
 
 ## Unscheduled work
 
+- [ ] Test bug, not identified: one `go test -race ./controllers/...` run failed on 2026-12-27 during M370's final review (45e6f634) and passed three times after it without a code change. The name of the test was not kept. Next time it fails: keep the whole output.
 - [ ] Test bug: `TestScheduledScalingSetsMinimumDuringWindow` (`integration/phase10_test.go`) fails when it runs between 23:59 and midnight: its window ends at `23:59`, which `isWithinScheduleWindow` excludes. Seen 2026-12-26, 23:59:19.
 - [ ] `website/operations/disaster-recovery.md`, "Verifying the active leader", reads the key `/ccattler/leader`; the leader is in `/ccattler/leader/controlplane/holder`.
 
