@@ -35,6 +35,11 @@ SHALL be made once per connection. A sample is judged statistically: a few conne
   and a failure shows the node's rules and which instances answered
 - **Test:** E2E `deploy-run:network-before-init`
 
+#### Scenario: Slow requests on a cluster
+- **WHEN** 12 connections are made to a service with instances on two nodes, each more than one second after the last
+- **THEN** at least two instances answer
+- **Test:** E2E `deploy-run:network-before-init` (its last part), self-test `network_start_checks` cases
+
 ### Requirement: Writing the rules again keeps what works
 The node SHALL go on writing its rules on every pass, so that removed rules come back, without moving open connections and
 without touching firewall rules of others.

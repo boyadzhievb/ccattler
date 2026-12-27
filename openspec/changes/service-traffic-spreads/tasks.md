@@ -7,7 +7,7 @@
 ## 2. Implementation
 - [ ] 2.1 Random choice in the nftables and iptables service rules, and in the iptables sticky first choice (D1)
 - [ ] 2.2 `shadow_dataplane.go` compares with the new rule text; existing tests that name `numgen inc` updated, reason recorded
-- [ ] 2.3 The E2E check asks up to five times per attempt (D4); saves rules and answers on failure; its self-tests extended; limit unchanged
+- [ ] 2.3 The E2E check makes up to five connections per round under one shared deadline, then the slow sample (D4); saves rules and answers on failure; its self-tests extended; limit unchanged
 - [ ] 2.4 Docs: `design/dsl-reference.md`, `design/TESTING.md`, network graph, website networking and upgrade pages
 
 ## 3. Verification

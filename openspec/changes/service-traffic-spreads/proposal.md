@@ -19,15 +19,16 @@ firewall rules. M372 stays open until this fix is in, independently verified, an
 - The instance is chosen once per connection, by its first packet; the kernel's connection tracking keeps it from then on,
   also while the rules are rewritten. Rewriting them every second stays: it repairs rules removed from outside.
 - Connections are no longer taken strictly in turn: a few connections in a row can reach the same instance.
-- The E2E check `deploy-run:network-before-init` asks the service address up to five times per attempt, because one
-  random answer can come from the local instance. Its 15-second limit and what it requires do not change. When it fails, it now saves the
+- The E2E check `deploy-run:network-before-init` makes up to five connections per round, because one random answer can
+  come from the local instance; all rounds share one 15-second deadline. A slow sample added after it fails on the old
+  rules every time (design D4). Its 15-second limit and what it requires do not change. When it fails, it now saves the
   firewall rules of the node and which instance answered each request.
 
 Kubernetes does the same: kube-proxy chooses at random with both iptables (`--mode random --probability`) and nftables
 (`numgen random`).
 
 **Separate from M372** (user decision 2026-12-27), and ahead of closing it. Proposal approved to be written on
-2026-12-27; no implementation before the user approves it.
+2026-12-27, implementation approved by the user the same day.
 
 **Out of scope:** writing the rules only when something changed (design D2); weights or least-connections; what sticky gates promise; cookie gates,
 whose proxy keeps its own turn; the jump order that keeps iptables sticky gates from being reached at the service

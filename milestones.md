@@ -274,7 +274,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M370 — A Restarted Agent Ends a Drain or a Disable | 370 | Bug (found 2026-12-26 with M368, seen on cca-iso): when the agent of a drained or disabled node restarts, for example by a reboot, the node becomes `alive` and gets instances again, without `cca enable-node`. | 0S | **approved 2026-12-26**, includes M366 |
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
 | M372 — A Slow Init Step Keeps a Restarted Node Off the Network | 372 | Bug fix (found 2026-12-27 in Deploy Testbed run 52096075868): after an agent restart or a reboot, a node reached no service address and no container on another node until its first pass over the instances had ended, which a waiting init step could delay for minutes. | 0S | **approved 2026-12-27** |
-| M373 — A Service With Little Traffic Uses Only One Instance | 373 | Bug fix (found 2026-12-27 after E2E run 52145267728): with nftables and iptables, connections about a second or more apart all went to a service's first instance, because every rewrite of the rules started the turn-taking again. New connections are now spread at random, as with eBPF. | 0S | **proposed 2026-12-27** |
+| M373 — A Service With Little Traffic Uses Only One Instance | 373 | Bug fix (found 2026-12-27 after E2E run 52145267728): with nftables and iptables, connections about a second or more apart all went to a service's first instance, because every rewrite of the rules started the turn-taking again. New connections are now spread at random, as with eBPF. | 0S | **approved 2026-12-27** |
 
 ### Future (unscheduled)
 
@@ -3167,11 +3167,11 @@ Found on 2026-12-27 in Deploy Testbed run 52096075868 (657d75a2); the order in t
 
 ### M373 — A Service With Little Traffic Uses Only One Instance
 
-**Tier:** 0S · **Status:** proposed 2026-12-27, waits for approval · **Change:** [service-traffic-spreads](openspec/changes/service-traffic-spreads/proposal.md)
+**Tier:** 0S · **Status:** approved 2026-12-27, in progress · **Change:** [service-traffic-spreads](openspec/changes/service-traffic-spreads/proposal.md)
 
 #### Phase 373 — A Service With Little Traffic Uses Only One Instance (M373, product bug)
 
-Checklist: [tasks.md](openspec/changes/service-traffic-spreads/tasks.md). Older than M372 (v1.121.1-beta has it with nftables). That it caused E2E run 52145267728 to fail is strongly supported, not directly proven. No implementation before the user approves the proposal.
+Checklist: [tasks.md](openspec/changes/service-traffic-spreads/tasks.md). Older than M372 (v1.121.1-beta has it with nftables). That it caused E2E run 52145267728 to fail is strongly supported, not directly proven.
 
 ## Unscheduled work
 

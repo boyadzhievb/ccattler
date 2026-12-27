@@ -29,11 +29,17 @@ removed by something else, which today takes one second.
 **D3. Rejected: keep the counter outside the rule or restore it.** More state to keep correct, for strict turns that
 eBPF does not give either.
 
-**D4. The E2E check asks more often, not longer.** One attempt asks the service address up to five times and stops at
-the first answer from the other node, or at the first request without any answer. With two instances one attempt misses
-by chance in 1 of 32 cases, and several attempts fit in the unchanged 15 seconds. This makes the check about the
-network again. It no longer detects this defect reliably, because five requests in a row are spread by a counter too;
-that is what `TestConnectionsSpreadWhilePassesRun` is for, which fails on the old rules every time.
+**D4. The E2E check asks more often, not longer** (user decision 2026-12-27: up to five distinct connections, one
+shared 15-second deadline). One round makes up to five new connections to the service address and stops at the first
+answer from the other node, or at the first connection without any answer. All rounds share the one deadline, counted
+from the agent's restart; an answer that comes after it is a failure, also when its round began before it. With two
+instances one round misses by chance in 1 of 32 cases, and several rounds fit. The same holds while the init step runs.
+
+Five connections in a row are spread by a counter too, so the timed part alone would pass with the old fault. "Keep the
+check capable of detecting the original failure" (user, same day): after the timed answers the check therefore makes 12
+single connections, each more than one agent pass (1 s) after the one before, and at least two instances must answer.
+The old rules fail this every time; a random choice between two instances fails it by chance in 1 of 2,048 runs. It is
+an addition: nothing timed depends on it. Recorded by the main session as following from the user's requirement.
 
 On failure it prints the node's rules (`nft list table ip cca`, or the `CCA` chains of `iptables-save -t nat`) and which
 instance answered each request. Run 52145267728 had neither, so its cause is strongly supported, not directly proven.
