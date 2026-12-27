@@ -27,6 +27,7 @@ type LintDiagnostic struct {
 func Lint(file *File) []LintDiagnostic {
 	var diagnostics []LintDiagnostic
 	diagnostics = append(diagnostics, lintServiceNames(file)...)
+	diagnostics = append(diagnostics, lintGateNames(file)...)
 	diagnostics = append(diagnostics, lintDuplicateNames(file)...)
 	diagnostics = append(diagnostics, lintMissingRequiredFields(file)...)
 	diagnostics = append(diagnostics, lintPortRanges(file)...)
@@ -53,6 +54,17 @@ func lintServiceNames(file *File) []LintDiagnostic {
 			if referenceError := validateNetworkRuleReferences(rule); referenceError != nil {
 				diagnostics = append(diagnostics, LintDiagnostic{Severity: "error", Message: referenceError.Error(), Line: rule.Line})
 			}
+		}
+	}
+	return diagnostics
+}
+
+// lintGateNames reports, as an error, each gate name apply would refuse (types.ValidateGateName).
+func lintGateNames(file *File) []LintDiagnostic {
+	var diagnostics []LintDiagnostic
+	for _, routeDecl := range file.Routes {
+		if nameError := types.ValidateGateName(routeDecl.Name); nameError != nil {
+			diagnostics = append(diagnostics, LintDiagnostic{Severity: "error", Message: nameError.Error(), Line: routeDecl.Line})
 		}
 	}
 	return diagnostics

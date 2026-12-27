@@ -342,11 +342,12 @@ func TestIptablesCleanupRemovesEarlierChains(t *testing.T) {
 	assertForeignUntouched(t, fake)
 }
 
-// TestNftablesLongNames: a 63-character name is a chain name nftables takes (its limit is 255).
+// TestNftablesLongNames: a 63-character service has a chain that the ruleset defines and dispatches to.
 func TestNftablesLongNames(t *testing.T) {
 	name := strings.Repeat("s", 63)
 	ruleset := NewNftablesDataPlane().GenerateVIPRuleset([]ServiceVIPConfig{namedService(name, 1)})
-	if !strings.Contains(ruleset, "chain svc_"+name+" {") || !strings.Contains(ruleset, "goto svc_"+name) {
+	chain := hashedFirewallName(nftablesServiceChainPrefix, name)
+	if !strings.Contains(ruleset, "chain "+chain+" {") || !strings.Contains(ruleset, "goto "+chain) || len(chain) > 255 {
 		t.Errorf("the chain of the service is missing:\n%s", ruleset)
 	}
 }

@@ -86,6 +86,18 @@ A restarted container's process starts only after its network answered the node.
 
 **Changed behaviour.** After an agent starts, the node's network is set up beside its first pass over the instances, not after it, and no init step runs before that setup has succeeded once. On a node whose network cannot be set up at all, for example because a kernel module for eBPF is missing, instances with init steps now stay `pending` and say why; before, their init steps ran without the network. See [Troubleshooting](troubleshooting.md#pending-waiting-for-the-nodes-network). No step is needed for the upgrade or a rollback.
 
+## Gate names are limited to 252 bytes
+
+**Changed behaviour.** `cca apply`, `cca diff` and `cca lint` refuse a configuration with a gate name longer than 252 bytes, and nothing of it is stored. A gate that is already stored with a longer name keeps running. To apply its configuration again, rename the gate in the file.
+
+Applying the new name does **not** remove the old gate: there is no command that deletes a gate yet. The old one keeps running beside the new one, with the same service and host.
+
+## Firewall chains have new names
+
+nftables chains are now `svc_<hash>` and `rt_<hash>` ([how to find one](troubleshooting.md#finding-a-service-s-iptables-chain)). The whole `cca` table is replaced in one step, so nothing is left to you. Change scripts of your own that read the old names.
+
+For the iptables (and shadow) data plane, sticky `source-ip` clients may be sent to another backend once after the upgrade, because the client lists have new names too.
+
 ## iptables chains have new names
 
 Only for the iptables (and shadow) data plane. Chain names were built from the service or route name, which iptables refuses from 21 characters on. They are now `CCA-S-<hash>` and `CCA-R-<hash>` ([how to find one](troubleshooting.md#finding-a-service-s-iptables-chain)). On its first passes the new agent adds the new chains and then removes the old `CCA_SVC_*` and `CCA_RT_*` chains that `CCA_SERVICES` jumps to; a service address keeps working meanwhile. Two things are left to you:

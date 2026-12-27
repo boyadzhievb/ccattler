@@ -92,8 +92,8 @@ func compareShadowServices(serviceConfigs []ServiceVIPConfig, nftablesRuleset st
 		if len(serviceConfig.Backends) == 0 {
 			continue
 		}
-		expectedChain := fmt.Sprintf("chain %s%s",
-			nftablesServiceChainPrefix, sanitizeNftablesChainName(serviceConfig.ServiceName))
+		expectedChain := fmt.Sprintf("chain %s {",
+			hashedFirewallName(nftablesServiceChainPrefix, serviceConfig.ServiceName))
 		if !strings.Contains(nftablesRuleset, expectedChain) {
 			divergences = append(divergences,
 				fmt.Sprintf("service %s: missing nftables chain %s", serviceConfig.ServiceName, expectedChain))

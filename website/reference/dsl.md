@@ -193,6 +193,17 @@ A volume is exclusive unless it is on shared storage (NFS). An exclusive volume 
 - A rollout of a service with 2 instances on one local volume stalls with the old container still running, so set
   `instances 1` before you update it.
 
+### gate
+
+Exposes a service to external HTTP traffic. A gate name may be at most 252 bytes long; a longer one is refused when the configuration is applied.
+
+```hcl
+gate web-public {
+    host "app.example.com"
+    service web port 8080
+}
+```
+
 ### group
 
 Co-located containers sharing network and volumes.

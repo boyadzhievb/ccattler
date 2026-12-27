@@ -358,8 +358,8 @@ LookupDataPlaneFactory(name) → factory               (:28)  [called at agent s
 
 | Data Plane | File | Build Tag | Mechanism |
 |---|---|---|---|
-| `NftablesDataPlane` | `network/nftables_dataplane.go:60` | (none) | `nft -f` atomic ruleset |
-| `IptablesDataPlane` | `network/iptables_dataplane.go:49` | (none) | iptables nat chains |
+| `NftablesDataPlane` | `network/nftables_dataplane.go:63` | (none) | `nft -f` atomic ruleset |
+| `IptablesDataPlane` | `network/iptables_dataplane.go:60` | (none) | iptables nat chains |
 | `EbpfDataPlane` | `network/ebpf_dataplane.go:83` | `ebpf` | XDP/TC BPF programs |
 | `ShadowDataPlane` | `network/shadow_dataplane.go` | (none) | Dual-write canary compare |
 | `SimulatorDataPlane` | `network/simulator_dataplane.go` | (none) | In-memory recording |
@@ -399,25 +399,25 @@ Agent.Run(ctx)                                       (agent/agent.go:291)
 
 | Constant | Value | Line |
 |---|---|---|
-| `nftablesTableName` | `"cca"` | `:19` |
-| `nftablesVIPDispatchMap` | `"vip_dispatch"` | `:23` |
-| `nftablesServiceChainPrefix` | `"svc_"` | `:27` |
-| `nftablesRouteChainPrefix` | `"rt_"` | `:32` |
-| `ContainerBridgeInterface` | `"cca0"` | `:37` |
-| `etcdClientPort` | `2379` | `:40` |
+| `nftablesTableName` | `"cca"` | `:21` |
+| `nftablesVIPDispatchMap` | `"vip_dispatch"` | `:25` |
+| `nftablesServiceChainPrefix` | `"svc_"` | `:28` |
+| `nftablesRouteChainPrefix` | `"rt_"` | `:31` |
+| `ContainerBridgeInterface` | `"cca0"` | `:36` |
+| `etcdClientPort` | `2379` | `:39` |
 
 ### iptables constants (network/iptables_dataplane.go)
 
 | Constant | Value | Line |
 |---|---|---|
-| `iptablesMainChain` | `"CCA_SERVICES"` | `:23` |
-| `iptablesServiceChainPrefix` | `"CCA-S-"` | `:26` |
-| `iptablesRouteChainPrefix` | `"CCA-R-"` | `:50` |
-| `chainNameHashBytes` | `8` | `:30` |
-| `legacyServiceChainPrefix` | `"CCA_SVC_"` | `:35` |
-| `legacyRouteChainPrefix` | `"CCA_RT_"` | `:36` |
-| `vipDummyInterface` | `"cca-vip0"` | `:41` |
-| `maxJumpRuleRemovalAttempts` | `20` | `:47` |
+| `iptablesMainChain` | `"CCA_SERVICES"` | `:21` |
+| `iptablesServiceChainPrefix` | `"CCA-S-"` | `:24` |
+| `iptablesRouteChainPrefix` | `"CCA-R-"` | `:47` |
+| `recentListPrefix` | `"cca_rt_"` | `:27` |
+| `legacyServiceChainPrefix` | `"CCA_SVC_"` | `:32` |
+| `legacyRouteChainPrefix` | `"CCA_RT_"` | `:33` |
+| `vipDummyInterface` | `"cca-vip0"` | `:38` |
+| `maxJumpRuleRemovalAttempts` | `20` | `:44` |
 
 ---
 

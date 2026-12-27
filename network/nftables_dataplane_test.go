@@ -25,7 +25,7 @@ func TestNftablesBuildVIPRulesetSingleService(t *testing.T) {
 
 	desiredServiceChains := make(map[string]bool)
 	desiredVIPAddresses := make(map[string]bool)
-	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nil)
+	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nftablesRouteChains{})
 
 	if !strings.Contains(ruleset, "table ip cca") {
 		t.Error("ruleset should contain table declaration")
@@ -42,18 +42,18 @@ func TestNftablesBuildVIPRulesetSingleService(t *testing.T) {
 	if !strings.Contains(ruleset, "ct status dnat masquerade") {
 		t.Error("ruleset should contain masquerade rule for DNAT'd packets")
 	}
-	if !strings.Contains(ruleset, "chain svc_web") {
-		t.Error("ruleset should contain per-service chain svc_web")
+	if !strings.Contains(ruleset, "chain "+hashedFirewallName(nftablesServiceChainPrefix, "web")) {
+		t.Error("ruleset should contain the per-service chain of web")
 	}
 	if !strings.Contains(ruleset, "numgen inc mod 2") {
 		t.Error("ruleset should contain numgen round-robin with mod 2 for 2 backends")
 	}
-	if !strings.Contains(ruleset, "10.200.0.1 . tcp . 80 : goto svc_web") {
+	if !strings.Contains(ruleset, "10.200.0.1 . tcp . 80 : goto "+hashedFirewallName(nftablesServiceChainPrefix, "web")) {
 		t.Error("ruleset should contain verdict map entry dispatching VIP to service chain")
 	}
 
-	if !desiredServiceChains["svc_web"] {
-		t.Error("desiredServiceChains should contain svc_web")
+	if !desiredServiceChains[hashedFirewallName(nftablesServiceChainPrefix, "web")] {
+		t.Error("desiredServiceChains should contain the chain of web")
 	}
 	if !desiredVIPAddresses["10.200.0.1"] {
 		t.Error("desiredVIPAddresses should contain 10.200.0.1")
@@ -75,7 +75,7 @@ func TestNftablesBuildVIPRulesetSingleBackend(t *testing.T) {
 
 	desiredServiceChains := make(map[string]bool)
 	desiredVIPAddresses := make(map[string]bool)
-	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nil)
+	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nftablesRouteChains{})
 
 	if strings.Contains(ruleset, "numgen") {
 		t.Error("single-backend service should use direct dnat, not numgen")
@@ -98,9 +98,9 @@ func TestNftablesBuildVIPRulesetEmptyBackendsSkipped(t *testing.T) {
 
 	desiredServiceChains := make(map[string]bool)
 	desiredVIPAddresses := make(map[string]bool)
-	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nil)
+	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nftablesRouteChains{})
 
-	if strings.Contains(ruleset, "svc_empty") {
+	if strings.Contains(ruleset, hashedFirewallName(nftablesServiceChainPrefix, "empty")) {
 		t.Error("service with no backends should not generate a chain")
 	}
 	if len(desiredServiceChains) != 0 {
@@ -132,13 +132,13 @@ func TestNftablesBuildVIPRulesetMultipleServices(t *testing.T) {
 
 	desiredServiceChains := make(map[string]bool)
 	desiredVIPAddresses := make(map[string]bool)
-	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nil)
+	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nftablesRouteChains{})
 
-	if !strings.Contains(ruleset, "chain svc_web") {
-		t.Error("should contain svc_web chain")
+	if !strings.Contains(ruleset, "chain "+hashedFirewallName(nftablesServiceChainPrefix, "web")) {
+		t.Error("should contain the chain of web")
 	}
-	if !strings.Contains(ruleset, "chain svc_api") {
-		t.Error("should contain svc_api chain")
+	if !strings.Contains(ruleset, "chain "+hashedFirewallName(nftablesServiceChainPrefix, "api")) {
+		t.Error("should contain the chain of api")
 	}
 	if !strings.Contains(ruleset, "numgen inc mod 3") {
 		t.Error("api service with 3 backends should have numgen mod 3")
@@ -161,13 +161,13 @@ func TestNftablesBuildVIPRulesetDeterministicOrder(t *testing.T) {
 
 	desiredServiceChains := make(map[string]bool)
 	desiredVIPAddresses := make(map[string]bool)
-	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nil)
+	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nftablesRouteChains{})
 
-	alphaIndex := strings.Index(ruleset, "chain svc_alpha")
-	midIndex := strings.Index(ruleset, "chain svc_mid")
-	zetaIndex := strings.Index(ruleset, "chain svc_zeta")
+	alphaIndex := strings.Index(ruleset, "chain "+hashedFirewallName(nftablesServiceChainPrefix, "alpha"))
+	midIndex := strings.Index(ruleset, "chain "+hashedFirewallName(nftablesServiceChainPrefix, "mid"))
+	zetaIndex := strings.Index(ruleset, "chain "+hashedFirewallName(nftablesServiceChainPrefix, "zeta"))
 
-	if alphaIndex > midIndex || midIndex > zetaIndex {
+	if alphaIndex < 0 || alphaIndex > midIndex || midIndex > zetaIndex {
 		t.Error("service chains should be ordered alphabetically by service name")
 	}
 }
@@ -188,9 +188,9 @@ func TestNftablesBuildVIPRulesetUDPProtocol(t *testing.T) {
 
 	desiredServiceChains := make(map[string]bool)
 	desiredVIPAddresses := make(map[string]bool)
-	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nil)
+	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nftablesRouteChains{})
 
-	if !strings.Contains(ruleset, "10.200.0.10 . udp . 53 : goto svc_dns") {
+	if !strings.Contains(ruleset, "10.200.0.10 . udp . 53 : goto "+hashedFirewallName(nftablesServiceChainPrefix, "dns")) {
 		t.Error("UDP service should have udp in the verdict map entry")
 	}
 }
@@ -211,30 +211,29 @@ func TestNftablesBuildRouteRulesetSourceIPSticky(t *testing.T) {
 		},
 	}
 
-	desiredRouteChains := make(map[string]bool)
-	ruleset := nftablesDataPlane.buildRouteRuleset(routeConfigs, desiredRouteChains)
+	nftablesDataPlane.lastRouteConfigs = routeConfigs
+	ruleset, _, routeChains, _ := nftablesDataPlane.buildDesiredRuleset()
+	chainName := hashedFirewallName(nftablesRouteChainPrefix, "web-public")
 
 	if !strings.Contains(ruleset, "table ip cca {") {
 		t.Error("route ruleset must be wrapped in table ip cca block")
 	}
-	if !strings.Contains(ruleset, "chain rt_web_public") {
-		t.Error("should contain route chain with hyphen replaced by underscore")
+	if !strings.Contains(ruleset, "chain "+chainName+" {") {
+		t.Error("should contain the route chain")
 	}
 	if !strings.Contains(ruleset, "jhash ip saddr mod 2") {
 		t.Error("source-ip sticky should use jhash on source address")
 	}
-	if !desiredRouteChains["rt_web_public"] {
-		t.Error("desiredRouteChains should contain rt_web_public")
+	if !routeChains.names[chainName] {
+		t.Error("the route chain names should contain the chain")
 	}
 }
 
 func TestNftablesBuildRouteRulesetEmptyReturnsEmpty(t *testing.T) {
-	nftablesDataPlane := NewNftablesDataPlane()
-	desiredRouteChains := make(map[string]bool)
-	ruleset := nftablesDataPlane.buildRouteRuleset(nil, desiredRouteChains)
+	routeChains := NewNftablesDataPlane().buildRouteChains(nil)
 
-	if ruleset != "" {
-		t.Errorf("empty route config should produce empty ruleset, got %q", ruleset)
+	if routeChains.definitions != "" || len(routeChains.names) != 0 || len(routeChains.dispatch) != 0 {
+		t.Errorf("empty route config should produce no chains, got %+v", routeChains)
 	}
 }
 
@@ -258,28 +257,25 @@ func TestNftablesRouteOverridesVIPDispatch(t *testing.T) {
 		},
 	}
 
-	desiredServiceChains := make(map[string]bool)
-	desiredRouteChains := make(map[string]bool)
-	desiredVIPAddresses := make(map[string]bool)
+	nftablesDataPlane.lastServiceConfigs, nftablesDataPlane.lastRouteConfigs = serviceConfigs, routeConfigs
+	ruleset, _, routeChains, _ := nftablesDataPlane.buildDesiredRuleset()
+	serviceChain := hashedFirewallName(nftablesServiceChainPrefix, "web")
+	routeChain := hashedFirewallName(nftablesRouteChainPrefix, "web-public")
 
-	routeOverrides := buildRouteDispatchOverrides(routeConfigs)
-	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, routeOverrides)
-	nftablesDataPlane.appendRouteChains(&ruleset, routeConfigs, desiredRouteChains)
-
-	if !strings.Contains(ruleset, "10.200.0.1 . tcp . 80 : goto rt_web_public") {
-		t.Error("dispatch map should route to rt_web_public instead of svc_web when route exists")
+	if !strings.Contains(ruleset, "10.200.0.1 . tcp . 80 : goto "+routeChain) {
+		t.Error("dispatch map should use the route chain instead of the service chain when a route exists")
 	}
-	if !strings.Contains(ruleset, "chain svc_web") {
+	if !strings.Contains(ruleset, "chain "+serviceChain+" {") {
 		t.Error("service chain should still be generated for fallback")
 	}
-	if !strings.Contains(ruleset, "chain rt_web_public") {
+	if !strings.Contains(ruleset, "chain "+routeChain+" {") {
 		t.Error("route chain should be included in the same atomic ruleset")
 	}
 	if !strings.Contains(ruleset, "jhash ip saddr mod 2") {
 		t.Error("route chain should use jhash for source-ip sticky")
 	}
-	if !desiredRouteChains["rt_web_public"] {
-		t.Error("desiredRouteChains should track rt_web_public")
+	if !routeChains.names[routeChain] {
+		t.Error("the route chain names should contain the chain")
 	}
 }
 
@@ -292,7 +288,7 @@ func TestNftablesBuildVIPRulesetAtomicFlush(t *testing.T) {
 
 	desiredServiceChains := make(map[string]bool)
 	desiredVIPAddresses := make(map[string]bool)
-	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nil)
+	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nftablesRouteChains{})
 
 	if !strings.HasPrefix(ruleset, "table ip cca {}\ndelete table ip cca\n") {
 		t.Error("ruleset should begin with create+delete for safe table replacement")
@@ -325,7 +321,7 @@ func TestNftablesBuildVIPRulesetVerdictMapHooksPresent(t *testing.T) {
 
 	desiredServiceChains := make(map[string]bool)
 	desiredVIPAddresses := make(map[string]bool)
-	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nil)
+	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nftablesRouteChains{})
 
 	if !strings.Contains(ruleset, "hook prerouting priority -100") {
 		t.Error("prerouting chain should hook at dstnat priority (-100)")
@@ -361,7 +357,7 @@ func TestNftablesContainerIsolationChainPresent(t *testing.T) {
 
 	desiredServiceChains := make(map[string]bool)
 	desiredVIPAddresses := make(map[string]bool)
-	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nil)
+	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, nftablesRouteChains{})
 
 	if !strings.Contains(ruleset, "chain container_isolation") {
 		t.Error("ruleset should contain container_isolation filter chain")
@@ -383,28 +379,11 @@ func TestNftablesContainerIsolationChainPresent(t *testing.T) {
 	}
 }
 
-func TestSanitizeNftablesChainNameReplacesHyphens(t *testing.T) {
-	testCases := []struct {
-		input    string
-		expected string
-	}{
-		{"web", "web"},
-		{"my-service", "my_service"},
-		{"whoami-sticky", "whoami_sticky"},
-		{"api_v2", "api_v2"},
-		{"frontend/web", "frontend_web"},
-		{"service.name", "service_name"},
-		{"has spaces", "has_spaces"},
-		{"a-b-c-d", "a_b_c_d"},
-		{"UPPERCASE", "UPPERCASE"},
-	}
-
-	for _, testCase := range testCases {
-		result := sanitizeNftablesChainName(testCase.input)
-		if result != testCase.expected {
-			t.Errorf("sanitizeNftablesChainName(%q) = %q, want %q",
-				testCase.input, result, testCase.expected)
-		}
+// TestFirewallNamesMatchTheDocumentedCommand: a name is what the command in the troubleshooting page prints,
+// printf %s <name> | openssl dgst -sha256 -binary | base32 | cut -c1-22.
+func TestFirewallNamesMatchTheDocumentedCommand(t *testing.T) {
+	if got := hashedFirewallName("svc_", "shop"); got != "svc_RWIADUZMNJYD3FMSDJ3RCU" {
+		t.Errorf("hashedFirewallName(svc_, shop) = %q", got)
 	}
 }
 
@@ -422,21 +401,17 @@ func TestNftablesDeletingLastRouteRestoresServiceDispatch(t *testing.T) {
 	_ = nftablesDataPlane.ReconcileRouteDataPlane(ctx, []RouteDataPlaneConfig{stickyRoute})
 	_ = nftablesDataPlane.ReconcileRouteDataPlane(ctx, nil)
 
-	serviceConfigs := []ServiceVIPConfig{{
+	nftablesDataPlane.lastServiceConfigs = []ServiceVIPConfig{{
 		ServiceName: "web", VirtualIP: "10.200.0.1", Port: 80,
 		Backends: []DataPlaneBackend{{Address: "10.0.0.1", Port: 8080}},
 	}}
-	desiredRouteChains := make(map[string]bool)
-	routeOverrides := buildRouteDispatchOverrides(nftablesDataPlane.lastRouteConfigs)
-	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs,
-		make(map[string]bool), make(map[string]bool), routeOverrides)
-	nftablesDataPlane.appendRouteChains(&ruleset,
-		nftablesDataPlane.lastRouteConfigs, desiredRouteChains)
+	ruleset, _, routeChains, _ := nftablesDataPlane.buildDesiredRuleset()
 
-	if strings.Contains(ruleset, "rt_web_public") || len(desiredRouteChains) != 0 {
+	routeChain := hashedFirewallName(nftablesRouteChainPrefix, "web-public")
+	if strings.Contains(ruleset, routeChain) || len(routeChains.names) != 0 {
 		t.Fatalf("deleted route must leave no dispatch or chain:\n%s", ruleset)
 	}
-	if !strings.Contains(ruleset, "10.200.0.1 . tcp . 80 : goto svc_web") {
+	if !strings.Contains(ruleset, "10.200.0.1 . tcp . 80 : goto "+hashedFirewallName(nftablesServiceChainPrefix, "web")) {
 		t.Fatalf("VIP must dispatch to the service chain again:\n%s", ruleset)
 	}
 }

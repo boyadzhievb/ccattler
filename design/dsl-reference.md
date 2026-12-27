@@ -225,6 +225,9 @@ gate web-public {
 Without `sticky` or `tls`, a gate is pure L4 DNAT with round-robin across
 backends.
 
+A gate name may be at most 252 bytes long. `cca lint`, `cca apply` and
+`cca diff` refuse a longer one before anything is stored.
+
 Re-applying a config replaces each gate it declares: an option removed from
 the gate block (for example `tls` or `sticky`) is removed from the cluster
 (`cca diff` lists it as `- key`). Gates the config no longer declares are not

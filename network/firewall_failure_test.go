@@ -153,8 +153,8 @@ func assertFailedUntilRepaired(t *testing.T, fake *fakeFirewall, provider DataPl
 
 // TestFirewallFailureIsFailedSetup: spec node-network, "A firewall operation fails".
 func TestFirewallFailureIsFailedSetup(t *testing.T) {
-	apiChain, webChain := iptablesChainName(iptablesServiceChainPrefix, "api"), iptablesChainName(iptablesServiceChainPrefix, "web")
-	routeChain := iptablesChainName(iptablesRouteChainPrefix, "public")
+	apiChain, webChain := hashedFirewallName(iptablesServiceChainPrefix, "api"), hashedFirewallName(iptablesServiceChainPrefix, "web")
+	routeChain := hashedFirewallName(iptablesRouteChainPrefix, "public")
 	iptablesCases := map[string]firewallFailure{
 		"a service address":    {fail: []string{"^ip addr add 10.200.0.1"}, rest: "-A " + webChain},
 		"a service chain":      {fail: []string{"-A " + apiChain}, rest: "-A " + webChain},
@@ -179,7 +179,7 @@ func TestFirewallFailureIsFailedSetup(t *testing.T) {
 	nftablesCases := map[string]firewallFailure{
 		"a service address": {fail: []string{"^ip addr add 10.200.0.1"}, rest: "addr add 10.200.0.2"},
 		"the ruleset":       {fail: []string{"^nft -f"}},
-		"a source-ip chain": {sticky: "source-ip", fail: []string{"chain rt_public"}},
+		"a source-ip chain": {sticky: "source-ip", fail: []string{"chain " + hashedFirewallName(nftablesRouteChainPrefix, "public")}},
 		"a cookie chain":    {sticky: "cookie", fail: []string{"redirect to"}},
 	}
 	for name, failure := range nftablesCases {

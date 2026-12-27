@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -23,12 +24,10 @@ const nftablesTableName = "cca"
 // to per-service chains with O(1) hash lookup.
 const nftablesVIPDispatchMap = "vip_dispatch"
 
-// nftablesServiceChainPrefix is prepended to the sanitized service name
-// to form per-service chain names (e.g. "svc_web").
+// nftablesServiceChainPrefix begins the name of a per-service chain (hashedFirewallName).
 const nftablesServiceChainPrefix = "svc_"
 
-// nftablesRouteChainPrefix is prepended to the sanitized route name
-// to form per-route chain names (e.g. "rt_web_public").
+// nftablesRouteChainPrefix begins the name of a per-route chain (hashedFirewallName).
 const nftablesRouteChainPrefix = "rt_"
 
 // ContainerBridgeInterface is the Linux bridge that containers attach to
@@ -58,8 +57,8 @@ const maxNftablesMessageLength = 500
 //	    chain output     { type nat hook output priority dstnat; }
 //	    chain postrouting { type nat hook postrouting priority srcnat; masquerade }
 //	    map vip_dispatch { type ipv4_addr . inet_proto . inet_service : verdict }
-//	    chain svc_web { dnat to numgen inc mod N map { ... } }
-//	    chain rt_web_public { jhash ip saddr ... }
+//	    chain svc_<hash of "web"> { dnat to numgen inc mod N map { ... } }
+//	    chain rt_<hash of route> { jhash ip saddr ... }
 //	}
 type NftablesDataPlane struct {
 	// mutex serializes reconciliation calls.
@@ -105,8 +104,9 @@ func (nftablesDataPlane *NftablesDataPlane) ReconcileVIPDataPlane(ctx context.Co
 	}
 
 	nftablesDataPlane.lastServiceConfigs = serviceConfigs
-	ruleset, desiredServiceChains, desiredRouteChains, desiredVIPAddresses := nftablesDataPlane.buildDesiredRuleset()
-	failures := []error{nftablesDataPlane.applyDesiredRuleset(ruleset, desiredServiceChains, desiredRouteChains)}
+	// A gate without a proxy is reported by the route pass, which knows the current gates.
+	ruleset, desiredServiceChains, routeChains, desiredVIPAddresses := nftablesDataPlane.buildDesiredRuleset()
+	failures := []error{nftablesDataPlane.applyDesiredRuleset(ruleset, desiredServiceChains, routeChains.names)}
 
 	for _, serviceConfig := range serviceConfigs {
 		failures = append(failures, nftablesDataPlane.ensureVIPAddress(serviceConfig.VirtualIP))
@@ -119,17 +119,15 @@ func (nftablesDataPlane *NftablesDataPlane) ReconcileVIPDataPlane(ctx context.Co
 
 // buildDesiredRuleset builds the one ruleset of the last service and route configs, and returns it with the
 // service chains, route chains and VIP addresses it stands for.
-func (nftablesDataPlane *NftablesDataPlane) buildDesiredRuleset() (string, map[string]bool, map[string]bool, map[string]bool) {
+func (nftablesDataPlane *NftablesDataPlane) buildDesiredRuleset() (string, map[string]bool, nftablesRouteChains, map[string]bool) {
 	desiredServiceChains := make(map[string]bool)
-	desiredRouteChains := make(map[string]bool)
 	desiredVIPAddresses := make(map[string]bool)
 
-	routeDispatchOverrides := buildRouteDispatchOverrides(nftablesDataPlane.lastRouteConfigs)
+	routeChains := nftablesDataPlane.buildRouteChains(nftablesDataPlane.lastRouteConfigs)
 	ruleset := nftablesDataPlane.buildVIPRuleset(
-		nftablesDataPlane.lastServiceConfigs, desiredServiceChains, desiredVIPAddresses, routeDispatchOverrides)
-	nftablesDataPlane.appendRouteChains(&ruleset, nftablesDataPlane.lastRouteConfigs, desiredRouteChains)
+		nftablesDataPlane.lastServiceConfigs, desiredServiceChains, desiredVIPAddresses, routeChains)
 
-	return ruleset, desiredServiceChains, desiredRouteChains, desiredVIPAddresses
+	return ruleset, desiredServiceChains, routeChains, desiredVIPAddresses
 }
 
 // applyDesiredRuleset applies the ruleset and, once nft accepted it, records what it holds.
@@ -153,67 +151,52 @@ func vipPortKey(virtualIP string, port int) string {
 	return fmt.Sprintf("%s:%d", virtualIP, port)
 }
 
-// buildRouteDispatchOverrides creates a map from VIP:port to route chain name.
-// When a route exists for a VIP+port, the VIP dispatch map should goto the
-// route chain instead of the service chain.
-func buildRouteDispatchOverrides(routeConfigs []RouteDataPlaneConfig) map[string]string {
-	overrides := make(map[string]string, len(routeConfigs))
-	for _, routeConfig := range routeConfigs {
-		if len(routeConfig.Backends) == 0 || routeConfig.VirtualIP == "" || routeConfig.StickyMethod == "" {
-			continue
-		}
-		chainName := nftablesRouteChainPrefix + sanitizeNftablesChainName(routeConfig.RouteName)
-		overrides[vipPortKey(routeConfig.VirtualIP, routeConfig.Port)] = chainName
-	}
-	return overrides
+// nftablesRouteChains are the sticky gate chains of one ruleset. They are built before the dispatch map, and
+// the map takes its targets from them, so it names no chain that is not defined.
+type nftablesRouteChains struct {
+	definitions  string            // definitions holds the chain blocks.
+	names        map[string]bool   // names are the chains defined.
+	dispatch     map[string]string // dispatch maps "VIP:port" to a chain in definitions.
+	missingProxy error             // missingProxy names the cookie gates left out for want of a proxy.
 }
 
-// appendRouteChains appends route chain definitions to an existing ruleset
-// string, inserting them before the closing table brace. This keeps route
-// chains in the same atomic ruleset as VIP chains.
-func (nftablesDataPlane *NftablesDataPlane) appendRouteChains(
-	ruleset *string, routeConfigs []RouteDataPlaneConfig, desiredRouteChains map[string]bool,
-) {
-	if len(routeConfigs) == 0 {
-		return
-	}
+// buildRouteChains writes the chain of every sticky route that can have one, in route name order. The address
+// of a route without a chain stays with its service's own chain.
+func (nftablesDataPlane *NftablesDataPlane) buildRouteChains(routeConfigs []RouteDataPlaneConfig) nftablesRouteChains {
+	chains := nftablesRouteChains{names: make(map[string]bool), dispatch: make(map[string]string)}
+	var definitions strings.Builder
+	var missingProxies []error
 
-	var chainsBuilder strings.Builder
-	sortedRoutes := make([]RouteDataPlaneConfig, len(routeConfigs))
-	copy(sortedRoutes, routeConfigs)
-	sort.Slice(sortedRoutes, func(i, j int) bool {
-		return sortedRoutes[i].RouteName < sortedRoutes[j].RouteName
+	sortedRoutes := slices.Clone(routeConfigs)
+	slices.SortFunc(sortedRoutes, func(first, second RouteDataPlaneConfig) int {
+		return strings.Compare(first.RouteName, second.RouteName)
 	})
 
 	for _, routeConfig := range sortedRoutes {
 		if len(routeConfig.Backends) == 0 || routeConfig.VirtualIP == "" {
 			continue
 		}
+		chainName := hashedFirewallName(nftablesRouteChainPrefix, routeConfig.RouteName)
 		switch routeConfig.StickyMethod {
 		case "source-ip":
-			chainName := nftablesRouteChainPrefix + sanitizeNftablesChainName(routeConfig.RouteName)
-			desiredRouteChains[chainName] = true
-			writeSourceIPStickyChain(&chainsBuilder, routeConfig, chainName)
+			writeSourceIPStickyChain(&definitions, routeConfig, chainName)
 		case "cookie":
-			chainName := nftablesRouteChainPrefix + sanitizeNftablesChainName(routeConfig.RouteName)
-			desiredRouteChains[chainName] = true
-			proxyPort := nftablesDataPlane.cookieProxy.ListenPort(routeConfig.RouteName)
-			if proxyPort > 0 {
-				writeCookieProxyChain(&chainsBuilder, chainName, proxyPort)
+			proxyPort, proxyError := nftablesDataPlane.cookieProxy.requiredListenPort(routeConfig)
+			if proxyPort == 0 {
+				missingProxies = append(missingProxies, proxyError)
+				continue
 			}
+			writeCookieProxyChain(&definitions, chainName, proxyPort)
+		default:
+			continue
 		}
+		chains.names[chainName] = true
+		chains.dispatch[vipPortKey(routeConfig.VirtualIP, routeConfig.Port)] = chainName
 	}
 
-	chainContent := chainsBuilder.String()
-	if chainContent == "" {
-		return
-	}
-
-	// Insert route chains before the closing "}\n" of the table block.
-	closingBrace := "}\n"
-	if idx := strings.LastIndex(*ruleset, closingBrace); idx >= 0 {
-		*ruleset = (*ruleset)[:idx] + chainContent + closingBrace
-	}
+	chains.definitions = definitions.String()
+	chains.missingProxy = errors.Join(missingProxies...)
+	return chains
 }
 
 // ReconcileRouteDataPlane updates the cookie proxy and applies the ruleset again when the routes changed it.
@@ -225,12 +208,13 @@ func (nftablesDataPlane *NftablesDataPlane) ReconcileRouteDataPlane(ctx context.
 	nftablesDataPlane.cookieProxy.ReconcileRoutes(routeConfigs)
 	nftablesDataPlane.lastRouteConfigs = routeConfigs
 
-	ruleset, desiredServiceChains, desiredRouteChains, _ := nftablesDataPlane.buildDesiredRuleset()
+	ruleset, desiredServiceChains, routeChains, _ := nftablesDataPlane.buildDesiredRuleset()
 	if ruleset == nftablesDataPlane.appliedRuleset {
-		return nil
+		return routeChains.missingProxy
 	}
 
-	return nftablesDataPlane.applyDesiredRuleset(ruleset, desiredServiceChains, desiredRouteChains)
+	return errors.Join(routeChains.missingProxy,
+		nftablesDataPlane.applyDesiredRuleset(ruleset, desiredServiceChains, routeChains.names))
 }
 
 // Cleanup removes all nftables state managed by CCattler: the entire cca
@@ -257,14 +241,13 @@ func (nftablesDataPlane *NftablesDataPlane) Cleanup(ctx context.Context) error {
 	return nil
 }
 
-// buildVIPRuleset generates a complete nftables ruleset for the given
-// service configurations. Route dispatch overrides redirect VIP+port
-// entries to route chains instead of service chains when routes are active.
+// buildVIPRuleset generates a complete nftables ruleset for the given services. The VIP+port of a route chain
+// goes to that chain instead of the service chain.
 func (nftablesDataPlane *NftablesDataPlane) buildVIPRuleset(
 	serviceConfigs []ServiceVIPConfig,
 	desiredServiceChains map[string]bool,
 	desiredVIPAddresses map[string]bool,
-	routeDispatchOverrides map[string]string,
+	routeChains nftablesRouteChains,
 ) string {
 	var rulesetBuilder strings.Builder
 
@@ -289,6 +272,23 @@ func (nftablesDataPlane *NftablesDataPlane) buildVIPRuleset(
 	writePostRoutingChain(&rulesetBuilder)
 	writeContainerIsolationChain(&rulesetBuilder)
 
+	dispatchEntries := writeServiceChains(
+		&rulesetBuilder, serviceConfigs, desiredServiceChains, desiredVIPAddresses, routeChains.dispatch)
+	rulesetBuilder.WriteString(routeChains.definitions)
+	writeVerdictMapWithElements(&rulesetBuilder, dispatchEntries)
+
+	rulesetBuilder.WriteString("}\n")
+	return rulesetBuilder.String()
+}
+
+// writeServiceChains writes a chain per service with backends, in name order, and returns their dispatch
+// entries. It records the chains and every service's VIP address.
+func writeServiceChains(
+	rulesetBuilder *strings.Builder,
+	serviceConfigs []ServiceVIPConfig,
+	desiredServiceChains, desiredVIPAddresses map[string]bool,
+	routeDispatch map[string]string,
+) []string {
 	var dispatchEntries []string
 
 	sortedConfigs := make([]ServiceVIPConfig, len(serviceConfigs))
@@ -303,28 +303,24 @@ func (nftablesDataPlane *NftablesDataPlane) buildVIPRuleset(
 			continue
 		}
 
-		serviceChainName := nftablesServiceChainPrefix + sanitizeNftablesChainName(serviceConfig.ServiceName)
+		serviceChainName := hashedFirewallName(nftablesServiceChainPrefix, serviceConfig.ServiceName)
 		desiredServiceChains[serviceChainName] = true
 
 		protocol := serviceConfig.EffectiveProtocol()
 		dispatchTarget := serviceChainName
-		overrideKey := vipPortKey(serviceConfig.VirtualIP, serviceConfig.Port)
-		if routeChain, hasOverride := routeDispatchOverrides[overrideKey]; hasOverride {
+		if routeChain, hasRoute := routeDispatch[vipPortKey(serviceConfig.VirtualIP, serviceConfig.Port)]; hasRoute {
 			dispatchTarget = routeChain
 		}
 		dispatchEntries = append(dispatchEntries,
 			fmt.Sprintf("        %s . %s . %d : goto %s",
 				serviceConfig.VirtualIP, protocol, serviceConfig.Port, dispatchTarget))
 
-		fmt.Fprintf(&rulesetBuilder, "    chain %s {\n", serviceChainName)
-		writeBackendDNATRules(&rulesetBuilder, serviceConfig.Backends, protocol)
+		fmt.Fprintf(rulesetBuilder, "    chain %s {\n", serviceChainName)
+		writeBackendDNATRules(rulesetBuilder, serviceConfig.Backends, protocol)
 		rulesetBuilder.WriteString("    }\n\n")
 	}
 
-	writeVerdictMapWithElements(&rulesetBuilder, dispatchEntries)
-
-	rulesetBuilder.WriteString("}\n")
-	return rulesetBuilder.String()
+	return dispatchEntries
 }
 
 // writeContainerIsolationChain writes an input filter chain that blocks
@@ -394,57 +390,6 @@ func writeBackendDNATRules(rulesetBuilder *strings.Builder, backends []DataPlane
 	rulesetBuilder.WriteString("        }\n")
 }
 
-// buildRouteRuleset generates nftables rules for route-specific chains.
-// Chains are wrapped in the cca table block so nft -f accepts them.
-func (nftablesDataPlane *NftablesDataPlane) buildRouteRuleset(
-	routeConfigs []RouteDataPlaneConfig,
-	desiredRouteChains map[string]bool,
-) string {
-	if len(routeConfigs) == 0 {
-		return ""
-	}
-
-	var chainsBuilder strings.Builder
-
-	sortedRoutes := make([]RouteDataPlaneConfig, len(routeConfigs))
-	copy(sortedRoutes, routeConfigs)
-	sort.Slice(sortedRoutes, func(i, j int) bool {
-		return sortedRoutes[i].RouteName < sortedRoutes[j].RouteName
-	})
-
-	for _, routeConfig := range sortedRoutes {
-		if len(routeConfig.Backends) == 0 || routeConfig.VirtualIP == "" {
-			continue
-		}
-
-		switch routeConfig.StickyMethod {
-		case "source-ip":
-			chainName := nftablesRouteChainPrefix + sanitizeNftablesChainName(routeConfig.RouteName)
-			desiredRouteChains[chainName] = true
-			writeSourceIPStickyChain(&chainsBuilder, routeConfig, chainName)
-
-		case "cookie":
-			chainName := nftablesRouteChainPrefix + sanitizeNftablesChainName(routeConfig.RouteName)
-			desiredRouteChains[chainName] = true
-			proxyPort := nftablesDataPlane.cookieProxy.ListenPort(routeConfig.RouteName)
-			if proxyPort > 0 {
-				writeCookieProxyChain(&chainsBuilder, chainName, proxyPort)
-			}
-		}
-	}
-
-	chainContent := chainsBuilder.String()
-	if chainContent == "" {
-		return ""
-	}
-
-	var rulesetBuilder strings.Builder
-	fmt.Fprintf(&rulesetBuilder, "table ip %s {\n", nftablesTableName)
-	rulesetBuilder.WriteString(chainContent)
-	rulesetBuilder.WriteString("}\n")
-	return rulesetBuilder.String()
-}
-
 // writeSourceIPStickyChain writes an nftables chain that uses jhash on
 // the source IP for consistent backend selection.
 func writeSourceIPStickyChain(rulesetBuilder *strings.Builder, routeConfig RouteDataPlaneConfig, chainName string) {
@@ -476,24 +421,6 @@ func writeCookieProxyChain(rulesetBuilder *strings.Builder, chainName string, pr
 	fmt.Fprintf(rulesetBuilder, "    chain %s {\n", chainName)
 	fmt.Fprintf(rulesetBuilder, "        meta l4proto tcp redirect to :%d\n", proxyPort)
 	rulesetBuilder.WriteString("    }\n\n")
-}
-
-// sanitizeNftablesChainName replaces characters that are invalid in nftables
-// chain names with underscores. Unlike iptables, nftables treats hyphens as
-// the subtraction operator, so only letters, digits, and underscores are safe.
-func sanitizeNftablesChainName(serviceName string) string {
-	var sanitized strings.Builder
-	for _, character := range serviceName {
-		if (character >= 'a' && character <= 'z') ||
-			(character >= 'A' && character <= 'Z') ||
-			(character >= '0' && character <= '9') ||
-			character == '_' {
-			sanitized.WriteRune(character)
-		} else {
-			sanitized.WriteRune('_')
-		}
-	}
-	return sanitized.String()
 }
 
 // ensureDummyInterface creates the cca-vip0 dummy interface (VIPs) and brings it up.

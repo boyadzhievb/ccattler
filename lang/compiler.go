@@ -1086,6 +1086,12 @@ func compileRouteDeclaration(routeDecl RouteDecl, fileSource referencedFileSourc
 			SourceLine: sourceLineAt(sourceLines, routeDecl.Line),
 		}
 	}
+	if nameError := types.ValidateGateName(routeDecl.Name); nameError != nil {
+		return nil, &ParseError{
+			Line: routeDecl.Line, Message: nameError.Error(),
+			SourceLine: sourceLineAt(sourceLines, routeDecl.Line),
+		}
+	}
 	if routeDecl.ServiceName == "" {
 		return nil, &ParseError{
 			Line: routeDecl.Line, Message: "gate must specify a target service",

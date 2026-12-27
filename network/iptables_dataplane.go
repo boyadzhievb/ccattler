@@ -5,8 +5,6 @@ package network
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -22,12 +20,11 @@ import (
 // All VIP DNAT rules live in per-service sub-chains jumped to from here.
 const iptablesMainChain = "CCA_SERVICES"
 
-// iptablesServiceChainPrefix begins the name of a per-service chain; a hash of the service name follows.
+// iptablesServiceChainPrefix begins the name of a per-service chain (hashedFirewallName).
 const iptablesServiceChainPrefix = "CCA-S-"
 
-// chainNameHashBytes is how much of the name's SHA-256 a chain name keeps (16 hex characters). With the
-// prefix that is 22 characters; iptables allows 28.
-const chainNameHashBytes = 8
+// recentListPrefix begins the name of an xt_recent client list of a source-ip sticky route.
+const recentListPrefix = "cca_rt_"
 
 // legacyServiceChainPrefix and legacyRouteChainPrefix began the chain names before M372, followed by the
 // service or route name. Such chains are removed once their replacement is in place.
@@ -46,7 +43,7 @@ const vipDummyInterface = "cca-vip0"
 // removes only one matching rule per invocation.
 const maxJumpRuleRemovalAttempts = 20
 
-// iptablesRouteChainPrefix begins the name of a per-route chain; a hash of the route name follows.
+// iptablesRouteChainPrefix begins the name of a per-route chain (hashedFirewallName).
 const iptablesRouteChainPrefix = "CCA-R-"
 
 // IptablesDataPlane programs iptables nat-table DNAT rules for VIP-based
@@ -130,7 +127,7 @@ func (iptablesDataPlane *IptablesDataPlane) ReconcileVIPDataPlane(ctx context.Co
 			continue
 		}
 
-		chainName := iptablesChainName(iptablesServiceChainPrefix, serviceConfig.ServiceName)
+		chainName := hashedFirewallName(iptablesServiceChainPrefix, serviceConfig.ServiceName)
 		desiredServiceChains[chainName] = true
 		if err := iptablesDataPlane.reconcileServiceChain(serviceConfig, chainName); err != nil {
 			failures = append(failures, err)
@@ -166,7 +163,7 @@ func (iptablesDataPlane *IptablesDataPlane) ReconcileRouteDataPlane(ctx context.
 			continue
 		}
 
-		chainName := iptablesChainName(iptablesRouteChainPrefix, routeConfig.RouteName)
+		chainName := hashedFirewallName(iptablesRouteChainPrefix, routeConfig.RouteName)
 		var err error
 		switch routeConfig.StickyMethod {
 		case "source-ip":
@@ -201,9 +198,10 @@ func (iptablesDataPlane *IptablesDataPlane) reconcileSourceIPStickyChain(routeCo
 		return fmt.Errorf("flushing chain %s: %w", chainName, err)
 	}
 
+	listName := hashedFirewallName(recentListPrefix, routeConfig.RouteName)
 	for backendIndex, backend := range routeConfig.Backends {
 		destination := fmt.Sprintf("%s:%d", backend.Address, backend.Port)
-		recentListName := fmt.Sprintf("cca_rt_%s_%d", sanitizeChainName(routeConfig.RouteName), backendIndex)
+		recentListName := fmt.Sprintf("%s_%d", listName, backendIndex)
 
 		if err := runIptablesStrict("-t", "nat", "-A", chainName,
 			"-p", "tcp",
@@ -216,7 +214,7 @@ func (iptablesDataPlane *IptablesDataPlane) reconcileSourceIPStickyChain(routeCo
 	backendCount := len(routeConfig.Backends)
 	for backendIndex, backend := range routeConfig.Backends {
 		destination := fmt.Sprintf("%s:%d", backend.Address, backend.Port)
-		recentListName := fmt.Sprintf("cca_rt_%s_%d", sanitizeChainName(routeConfig.RouteName), backendIndex)
+		recentListName := fmt.Sprintf("%s_%d", listName, backendIndex)
 		remainingBackends := backendCount - backendIndex
 
 		if remainingBackends > 1 {
@@ -250,12 +248,9 @@ func (iptablesDataPlane *IptablesDataPlane) reconcileSourceIPStickyChain(routeCo
 // VIP:port traffic to the local cookie proxy listener port. The cookie proxy
 // handles L7 sticky session logic (reading/writing cookies, selecting backends).
 func (iptablesDataPlane *IptablesDataPlane) reconcileCookieStickyChain(routeConfig RouteDataPlaneConfig, chainName string) error {
-	proxyPort := iptablesDataPlane.cookieProxy.ListenPort(routeConfig.RouteName)
+	proxyPort, proxyError := iptablesDataPlane.cookieProxy.requiredListenPort(routeConfig)
 	if proxyPort == 0 {
-		if routeConfig.CookieConfig == nil {
-			return nil
-		}
-		return fmt.Errorf("no cookie proxy is listening for route %s", routeConfig.RouteName)
+		return proxyError
 	}
 
 	_ = runIptables("-t", "nat", "-N", chainName)
@@ -606,13 +601,6 @@ func removeVIPAddressFromInterface(virtualIP string) {
 // deleteDummyInterface removes the cca-vip0 dummy network interface.
 func deleteDummyInterface() {
 	runCommand("ip", "link", "del", vipDummyInterface)
-}
-
-// iptablesChainName returns the chain of a service or route: the prefix and a hash of the full name, so it
-// fits iptables' limit, is the same after a restart and differs for names that only look alike.
-func iptablesChainName(prefix, fullName string) string {
-	digest := sha256.Sum256([]byte(fullName))
-	return prefix + hex.EncodeToString(digest[:chainNameHashBytes])
 }
 
 // sanitizeChainName replaces characters that are invalid in iptables chain

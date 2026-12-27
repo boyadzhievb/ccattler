@@ -36,6 +36,8 @@ type CookieStickyProxy struct {
 	mutex sync.Mutex
 	// activeRoutes maps route name to its running proxy instance.
 	activeRoutes map[string]*cookieRouteProxy
+	// listen opens a route's listener; net.Listen, replaced by tests of a proxy that cannot listen.
+	listen func(network, address string) (net.Listener, error)
 }
 
 // cookieRouteProxy holds the state for a single route's cookie-sticky proxy.
@@ -56,6 +58,7 @@ type cookieRouteProxy struct {
 func NewCookieStickyProxy() *CookieStickyProxy {
 	return &CookieStickyProxy{
 		activeRoutes: make(map[string]*cookieRouteProxy),
+		listen:       net.Listen,
 	}
 }
 
@@ -103,6 +106,16 @@ func (cookieStickyProxy *CookieStickyProxy) ListenPort(routeName string) int {
 	return 0
 }
 
+// requiredListenPort returns the port of the route's proxy, with an error while none is listening. A route
+// without cookie settings expects no proxy: 0 and no error.
+func (cookieStickyProxy *CookieStickyProxy) requiredListenPort(routeConfig RouteDataPlaneConfig) (int, error) {
+	proxyPort := cookieStickyProxy.ListenPort(routeConfig.RouteName)
+	if proxyPort == 0 && routeConfig.CookieConfig != nil {
+		return 0, fmt.Errorf("no cookie proxy is listening for route %s", routeConfig.RouteName)
+	}
+	return proxyPort, nil
+}
+
 // Cleanup stops all active route proxy listeners.
 func (cookieStickyProxy *CookieStickyProxy) Cleanup() {
 	cookieStickyProxy.mutex.Lock()
@@ -117,7 +130,7 @@ func (cookieStickyProxy *CookieStickyProxy) Cleanup() {
 // startRouteProxy allocates a port, starts a listener, and registers the
 // proxy in the active routes map.
 func (cookieStickyProxy *CookieStickyProxy) startRouteProxy(routeName string, routeConfig RouteDataPlaneConfig) {
-	listener, listenError := net.Listen("tcp", "127.0.0.1:0")
+	listener, listenError := cookieStickyProxy.listen("tcp", "127.0.0.1:0")
 	if listenError != nil {
 		logging.Default().Error("cookie proxy: failed to allocate port", "route", routeName, "error", listenError.Error())
 		return

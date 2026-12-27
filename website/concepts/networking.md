@@ -67,7 +67,7 @@ VIP 10.200.0.1:80 → DNAT to:
   10.100.3.2:8080 (34%)
 ```
 
-Per-service iptables chains (`CCA-S-*`, and `CCA-R-*` for sticky gate routes) are managed by the agent. iptables allows 28 characters for a chain name, so the name is a hash of the service or route name; see [Troubleshooting](../operations/troubleshooting.md#finding-a-service-s-iptables-chain). A `cca-vip0` dummy interface holds VIP addresses.
+Per-service iptables chains (`CCA-S-*`, and `CCA-R-*` for sticky gate routes) are managed by the agent. iptables allows 28 characters for a chain name, so the name is a hash of the service or gate name (nftables chains are named the same way); see [Troubleshooting](../operations/troubleshooting.md#finding-a-service-s-iptables-chain). A `cca-vip0` dummy interface holds VIP addresses.
 
 **Scale characteristics:** iptables rules grow linearly with service count — each service adds one chain with N rules (one per backend). This is the same approach Kubernetes' kube-proxy uses in iptables mode. At tens of services it's fine; at hundreds, the linear chain walk on every packet becomes a bottleneck.
 

@@ -898,16 +898,15 @@ NftablesDataPlane.ReconcileVIPDataPlane(serviceConfigs)
 │   └── ip addr del {stale_vip}/32 dev cca-vip0
 │
 ├── buildDesiredRuleset
-│   ├── buildRouteDispatchOverrides
+│   ├── buildRouteChains                          [sticky gate chains, before the dispatch map]
 │   ├── buildVIPRuleset
 │   │   ├── writePostRoutingChain                 [masquerade for DNAT]
 │   │   ├── writeContainerIsolationChain          [blocks cca0→etcd 2379/2380]
 │   │   │   ├── filter hook input priority 0
 │   │   │   ├── rate-limited log (1/min)          [journal: "cca:etcd-blocked:"]
 │   │   │   └── counter drop                     [visible via nft list table ip cca]
-│   │   ├── writeVerdictMapWithElements           [dispatch VIP:port → chain]
-│   │   └── writeBackendDNATRules                 [DNAT to backends]
-│   └── appendRouteChains
+│   │   ├── writeServiceChains → writeBackendDNATRules [DNAT to backends]
+│   │   └── writeVerdictMapWithElements           [dispatch VIP:port → chain]
 │
 └── applyNftablesRuleset(ruleset)
     └── nft -f (atomic replace)
@@ -927,7 +926,7 @@ IptablesDataPlane.ReconcileVIPDataPlane(serviceConfigs)
 │
 ├── FOR EACH service VIP:
 │   ├── ensureVIPAddress(virtualIP)
-│   ├── iptablesChainName → CCA-S-{hash of the service name}
+│   ├── hashedFirewallName → CCA-S-{hash of the service name}
 │   ├── reconcileServiceChain                 [DNAT rules per backend]
 │   └── ensureJumpFromMainToService           [CCA_SERVICES → chain]
 │

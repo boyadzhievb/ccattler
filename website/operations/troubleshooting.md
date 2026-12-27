@@ -195,14 +195,22 @@ While an init step holds the agent's first pass over its instances after a start
 
 ### Finding a service's iptables chain
 
-With the iptables data plane a service has the chain `CCA-S-` and a sticky gate route `CCA-R-`, each followed by the first 16 characters of the SHA-256 of its name:
+Chain names do not contain the service or gate name. They are a prefix and the first 22 characters of the base32 SHA-256 of the full name: `CCA-S-` for a service and `CCA-R-` for a sticky gate with the iptables data plane, `svc_` and `rt_` with nftables. Print the part after the prefix with:
 
 ```bash
-echo "CCA-S-$(printf %s <service> | sha256sum | cut -c1-16)"
-sudo iptables -t nat -L <chain> -n
+printf %s <name> | openssl dgst -sha256 -binary | base32 | cut -c1-22
 ```
 
-`sudo iptables -t nat -S CCA_SERVICES` shows which chain each service address and port jumps to.
+Then list the chain:
+
+```bash
+sudo iptables -t nat -L CCA-S-<that> -n        # iptables
+sudo nft list chain ip cca svc_<that>          # nftables
+```
+
+`sudo iptables -t nat -S CCA_SERVICES` or `sudo nft list map ip cca vip_dispatch` shows which chain each service address and port goes to.
+
+`no cookie proxy is listening for route <gate>` means the node could not start the proxy of that sticky gate (look for `cookie proxy` in the agent's log). Every other rule is still programmed and the gate's service answers without stickiness, but the node counts as not set up until the proxy listens.
 
 `removing chain CCA_SVC_<name>` (or `CCA_RT_<name>`) with `Device or resource busy` means a rule of your own still jumps to a chain of an earlier release. CCattler empties the chain and keeps trying to delete it, and the node counts as not set up until it can. Find the rule with `sudo iptables -t nat -S | grep CCA_SVC_` and remove it; do not point rules of your own at CCattler's chains, their names and contents are not an interface.
 
