@@ -36,6 +36,12 @@ func KeyNetworkVIPServicePort(serviceName string) string {
 	return fmt.Sprintf("%s/vip/service/%s/port", PrefixNetwork, serviceName)
 }
 
+// KeyNetworkVIPUnassigned returns the store path for the reason a service has no virtual IP.
+// Path: network/vip/unassigned/service/{serviceName}
+func KeyNetworkVIPUnassigned(serviceName string) string {
+	return fmt.Sprintf("%s/vip/unassigned/service/%s", PrefixNetwork, serviceName)
+}
+
 // KeyNetworkDNSInstance returns the store path for a per-instance DNS name
 // used by stateful services. The name resolves to the instance's IP address
 // (e.g. "postgres-0.cca.local" → "10.0.1.4").

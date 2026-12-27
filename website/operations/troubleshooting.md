@@ -531,6 +531,18 @@ journalctl -u cca-server | grep "tls:"
 3. For cross-host: is `--advertise-address` set on agents?
 4. Is the overlay network working? Can containers on different nodes ping each other?
 
+### A service has no address
+
+**Symptom:** the service's name does not resolve, and `cca get networking` shows `-` as its VIP with a reason such as
+`no free address in the service address pool 10.200.0.0/29`.
+
+**Check:** `cca get networking` lists every service that has an address and every one that waits for one. The server
+log says `service has no address`.
+
+**What to do:** delete a service you no longer need; the waiting one gets the address within seconds. Or restart the
+server with a larger `--vip-cidr` (the services that have an address keep it). Make sure the range does not overlap
+`--cluster-cidr` or your network. Services that already have an address are not affected.
+
 ### DNS not resolving
 
 **Symptom:** Container can't resolve service names.

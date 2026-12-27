@@ -160,6 +160,13 @@ func SplitServiceVIPKey(factKey string) (serviceName string, isPortKey bool, isS
 	return serviceName, false, isServiceKey
 }
 
+// SplitServiceVIPUnassignedKey returns the service name of a key under
+// ScanNetworkVIPUnassigned, and false for any other key.
+func SplitServiceVIPUnassignedKey(factKey string) (serviceName string, isServiceKey bool) {
+	serviceName, _, isServiceKey = SplitServiceKeyFromEnd(factKey, ScanNetworkVIPUnassigned, 0)
+	return serviceName, isServiceKey
+}
+
 // endpointTrailingSegmentCount is the number of segments after the service
 // name in endpoint/service/{name}/{instance}/{port}.
 const endpointTrailingSegmentCount = 2

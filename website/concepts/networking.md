@@ -16,7 +16,9 @@ Instance disappears → endpoint set updates automatically. No manual service re
 
 ## Service VIPs
 
-Each service gets a virtual IP from the `10.200.0.0/24` pool. VIPs are stable across instance changes — clients connect to the VIP and traffic is distributed to healthy backends.
+Each service with an exposed port gets a virtual IP. VIPs are stable across instance changes — clients connect to the VIP and traffic is distributed to healthy backends.
+
+The addresses come from the range given with `--vip-cidr` (default `10.200.0.0/24`). Every address in it can be used except the first and the last, and addresses of deleted services are used again. A service keeps its address as long as it exists, also if you change `--vip-cidr`. When no address is free, the new service gets none and `cca get networking` says why; see [Troubleshooting](../operations/troubleshooting.md#a-service-has-no-address).
 
 ## DNS resolution
 

@@ -99,6 +99,9 @@ func parseInitCommandArgs(args []string) (initCommandConfig, error) {
 	if parseError := parseDaemonFlagSet(flagSet, args); parseError != nil {
 		return parsedConfig, parseError
 	}
+	if _, vipPoolError := parseServiceAddressPoolFlag(parsedConfig.vipCIDR); vipPoolError != nil {
+		return parsedConfig, vipPoolError
+	}
 	if caFlagsError := checkInitExistingCAFlags(parsedConfig); caFlagsError != nil {
 		return parsedConfig, caFlagsError
 	}

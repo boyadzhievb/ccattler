@@ -117,6 +117,11 @@ The store schema for CCattler. Every key lives under a top-level prefix that sep
 ├── placement/                      # scheduling decisions (written by scheduler)
 │   └── instance/{instance-id}      # value = node-id
 │
+├── network/vip/                    # service virtual addresses (written only by the network controller, M213)
+│   ├── service/{name}              # the address, from --vip-cidr; DNS and the agents read it
+│   ├── service/{name}/port         # the service's first exposed port
+│   └── unassigned/service/{name}   # why a service has no address (pool full); goes once it has one, is deleted or exposes no port
+│
 ├── endpoint/                       # derived network state (written by network controller)
 │   └── service/{name}/{instance-id}  # value = {ip, port}
 │

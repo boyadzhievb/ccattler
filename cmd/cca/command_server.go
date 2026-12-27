@@ -262,6 +262,10 @@ func finalizeServerCommandConfig(parsedConfig serverCommandConfig, explicitListe
 		return parsedConfig, errors.New("--etcd-access-ca-key needs --etcd-ca, the etcd access CA certificate")
 	}
 
+	if _, vipPoolError := parseServiceAddressPoolFlag(parsedConfig.vipCIDR); vipPoolError != nil {
+		return parsedConfig, vipPoolError
+	}
+
 	if parsedConfig.apiOnly && parsedConfig.controllersOnly {
 		return parsedConfig, errors.New("--api-only and --controllers-only are mutually exclusive")
 	}
@@ -442,9 +446,14 @@ func startControllersWithLeaderElection(ctx context.Context, factStore store.Sta
 			fmt.Printf("Cloud controllers enabled (provider: %s)\n", parsedConfig.cloudProviderName)
 		}
 	}
+	vipPool, vipPoolError := parseServiceAddressPoolFlag(parsedConfig.vipCIDR)
+	if vipPoolError != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", vipPoolError)
+		os.Exit(1)
+	}
 	controllerList := serverControllers(leaderElectedRunner, serverControllerDependencies{
 		factStore:          factStore,
-		vipCIDR:            parsedConfig.vipCIDR,
+		vipPool:            vipPool,
 		keyringCodec:       keyringCodec,
 		keyringRetireGrace: parsedConfig.keyringRetireGrace,
 		routeTLSController: buildRouteTLSController(parsedConfig, clusterCertificateAuthority, keyringCodec),

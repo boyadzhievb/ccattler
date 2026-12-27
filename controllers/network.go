@@ -5,11 +5,7 @@ package controllers
 
 import (
 	"context"
-	"fmt"
-	"net"
-	"os"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/boyadzhievb/ccattler/logging"
@@ -23,43 +19,20 @@ import (
 // handles instance-to-endpoint mapping; this controller handles the
 // service-to-VIP aggregation layer above it.
 type NetworkController struct {
-	// vipBaseFirstOctet is the first octet of the VIP CIDR pool (default 10).
-	vipBaseFirstOctet int
-	// vipBaseSecondOctet is the second octet of the VIP CIDR pool (default 200).
-	vipBaseSecondOctet int
-	// vipBaseThirdOctet is the third octet of the VIP CIDR pool (default 0).
-	vipBaseThirdOctet int
+	// addressPool is the range service addresses are allocated from.
+	addressPool ServiceAddressPool
 }
 
 // NewNetworkController returns a NetworkController that allocates VIPs from
-// the default 10.200.0.0/24 pool.
+// the default pool, network.DefaultVIPCIDR.
 func NewNetworkController() *NetworkController {
-	return &NetworkController{
-		vipBaseFirstOctet:  10,
-		vipBaseSecondOctet: 200,
-		vipBaseThirdOctet:  0,
-	}
+	return NewNetworkControllerWithPool(defaultServiceAddressPool())
 }
 
-// NewNetworkControllerWithCIDR returns a NetworkController that allocates VIPs
-// from the given CIDR (e.g. "10.200.0.0/24"). The first three octets of the
-// network address define the VIP base. Falls back to defaults on parse error.
-func NewNetworkControllerWithCIDR(vipCIDR string) *NetworkController {
-	networkIP, _, parseError := net.ParseCIDR(vipCIDR)
-	if parseError != nil {
-		fmt.Fprintf(os.Stderr, "warning: invalid --vip-cidr %q, using default\n", vipCIDR)
-		return NewNetworkController()
-	}
-	ipv4Address := networkIP.To4()
-	if ipv4Address == nil {
-		fmt.Fprintf(os.Stderr, "warning: --vip-cidr %q is not IPv4, using default\n", vipCIDR)
-		return NewNetworkController()
-	}
-	return &NetworkController{
-		vipBaseFirstOctet:  int(ipv4Address[0]),
-		vipBaseSecondOctet: int(ipv4Address[1]),
-		vipBaseThirdOctet:  int(ipv4Address[2]),
-	}
+// NewNetworkControllerWithPool returns a NetworkController that allocates VIPs
+// from a pool ParseServiceAddressPool accepted.
+func NewNetworkControllerWithPool(addressPool ServiceAddressPool) *NetworkController {
+	return &NetworkController{addressPool: addressPool}
 }
 
 // Name returns "network", identifying this controller in logs and runner
@@ -68,11 +41,13 @@ func (networkController *NetworkController) Name() string { return "network" }
 
 // Watch returns the fact prefixes the network controller monitors: desired
 // services (for exposed port info), existing VIPs (to avoid re-allocation),
-// and network/dns/ (to delete the service DNS facts of releases before M230).
+// reasons of services without one, and network/dns/ (to delete the service DNS
+// facts of releases before M230).
 func (networkController *NetworkController) Watch() []string {
 	return []string{
 		types.ScanDesiredServices,
 		types.ScanNetworkVIPs,
+		types.ScanNetworkVIPUnassigned,
 		types.ScanNetworkDNS,
 	}
 }
@@ -84,49 +59,14 @@ func (networkController *NetworkController) Watch() []string {
 // allocated when the service is defined, not when endpoints appear, so DNS
 // resolves before backends are ready.
 func (networkController *NetworkController) Reconcile(_ context.Context, facts []store.Fact) ([]Change, error) {
-	servicePorts := extractServiceExposedPorts(facts)
 	definedServiceNames := collectDefinedServiceNamesFromFacts(facts)
 	existingVIPs, _ := collectExistingVIPAllocations(facts)
-	nextVIPFourthOctet := determineNextVIPFourthOctet(existingVIPs)
 
-	var changes []Change
-
-	sortedServiceNames := make([]string, 0, len(servicePorts))
-	for serviceName := range servicePorts {
-		sortedServiceNames = append(sortedServiceNames, serviceName)
-	}
-	sort.Strings(sortedServiceNames)
-
-	for _, serviceName := range sortedServiceNames {
-		exposedPort := servicePorts[serviceName][0]
-
-		if _, hasVIP := existingVIPs[serviceName]; !hasVIP {
-			vipAddress := fmt.Sprintf("%d.%d.%d.%d",
-				networkController.vipBaseFirstOctet,
-				networkController.vipBaseSecondOctet,
-				networkController.vipBaseThirdOctet,
-				nextVIPFourthOctet,
-			)
-			nextVIPFourthOctet++
-
-			logging.Default().Info("allocating VIP for service",
-				"service", serviceName, "vip", vipAddress,
-				"port", strconv.Itoa(exposedPort))
-			changes = append(changes, groupedChanges("vip-create/"+serviceName,
-				Change{
-					Type:  store.OpPut,
-					Key:   types.KeyNetworkVIPService(serviceName),
-					Value: []byte(vipAddress),
-				},
-				Change{
-					Type:  store.OpPut,
-					Key:   types.KeyNetworkVIPServicePort(serviceName),
-					Value: []byte(strconv.Itoa(exposedPort)),
-				},
-			)...)
-		}
-	}
-
+	changes := networkController.buildServiceAddressChanges(serviceAddressFacts{
+		exposedPorts: extractServiceExposedPorts(facts),
+		addresses:    existingVIPs,
+		reasons:      collectUnassignedServiceReasons(facts),
+	}, definedServiceNames)
 	changes = append(changes, buildStaleVIPRemovalChanges(existingVIPs, definedServiceNames)...)
 	changes = append(changes, buildLegacyServiceDNSDeletions(facts)...)
 	return changes, nil
@@ -189,22 +129,6 @@ func buildLegacyServiceDNSDeletions(facts []store.Fact) []Change {
 		}
 	}
 	return deletions
-}
-
-// determineNextVIPFourthOctet finds the highest fourth-octet value among
-// existing VIPs and returns the next available value for allocation.
-func determineNextVIPFourthOctet(existingVIPs map[string]string) int {
-	nextVIPFourthOctet := 1
-	for _, vipAddress := range existingVIPs {
-		vipParts := strings.Split(vipAddress, ".")
-		if len(vipParts) == 4 {
-			fourthOctet, _ := strconv.Atoi(vipParts[3])
-			if fourthOctet >= nextVIPFourthOctet {
-				nextVIPFourthOctet = fourthOctet + 1
-			}
-		}
-	}
-	return nextVIPFourthOctet
 }
 
 // collectDefinedServiceNamesFromFacts extracts the set of service names

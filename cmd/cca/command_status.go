@@ -7,12 +7,14 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1756,24 +1758,29 @@ func printVolumeContentionNotes(volumes []api.VolumeStatus) {
 	}
 }
 
+// printNetworkingTableWithOptions prints the service addresses; a REASON column
+// appears when a service has none (M213).
 func printNetworkingTableWithOptions(networking []api.NetworkStatus, options getOutputOptions) {
 	if len(networking) == 0 {
 		fmt.Println("No networking entries found.")
 		return
 	}
 	header := []string{"SERVICE", "VIP", "PORT", "DNS"}
+	showReason := slices.ContainsFunc(networking, func(entry api.NetworkStatus) bool { return entry.Reason != "" })
+	if showReason {
+		header = append(header, "REASON")
+	}
 	var rows [][]string
 	for _, entry := range networking {
-		dnsDisplay := entry.DNS
-		if dnsDisplay == "" {
-			dnsDisplay = "-"
+		portDisplay := "-"
+		if entry.Port > 0 {
+			portDisplay = strconv.Itoa(entry.Port)
 		}
-		rows = append(rows, []string{
-			entry.ServiceName,
-			entry.VIP,
-			fmt.Sprintf("%d", entry.Port),
-			dnsDisplay,
-		})
+		row := []string{entry.ServiceName, cmp.Or(entry.VIP, "-"), portDisplay, cmp.Or(entry.DNS, "-")}
+		if showReason {
+			row = append(row, cmp.Or(entry.Reason, "-"))
+		}
+		rows = append(rows, row)
 	}
 	printAlignedTableFiltered(header, rows, options.noHeaders)
 }

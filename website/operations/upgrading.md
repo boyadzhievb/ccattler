@@ -86,6 +86,18 @@ A restarted container's process starts only after its network answered the node.
 
 **Changed behaviour.** After an agent starts, the node's network is set up beside its first pass over the instances, not after it, and no init step runs before that setup has succeeded once. On a node whose network cannot be set up at all, for example because a kernel module for eBPF is missing, instances with init steps now stay `pending` and say why; before, their init steps ran without the network. See [Troubleshooting](troubleshooting.md#pending-waiting-for-the-nodes-network). No step is needed for the upgrade or a rollback.
 
+## The service address range is checked and used fully
+
+**Changed behaviour** for `--vip-cidr`:
+
+- `cca server` and `cca init` now stop with an error when the value is not an IPv4 range with at least one usable
+  address. Before, the server warned and used the default range. Check the value in your server unit before you
+  restart.
+- A range larger than `/24`, for example a `/16`, is now used fully, and a smaller one is no longer exceeded. Addresses
+  of deleted services are used again.
+- A stored address that no machine can use, such as `10.200.0.256`, is replaced with a free one and the server logs a
+  warning. Other addresses do not change, also those outside the range.
+
 ## A drained or disabled node stays so until you enable it
 
 Before, restarting a node's agent, for example by rebooting the machine, silently ended a drain or a disable, and a disabled node that died was never noticed. Now only `cca enable-node` ends them, and a dead node is `unreachable` whatever you decided about it.

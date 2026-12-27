@@ -658,7 +658,7 @@ handleHealthz(w, r)                                  (api/server.go:426)
 
 ### buildStatusFromStore → cluster status (M175 bulk reads)
 
-Called by `handleStatus` (`api/server.go:1157`, 2s cache for cluster scope) and `handleMetrics` (`api/server.go:399`). Store round-trips are constant (16, one per `statusScanPrefixes` entry) in instance, node and service count; `TestStatusBuildRoundTripsConstantInClusterSize` and `BenchmarkStatusBuildWithDeployClusterLatency` (api/status_benchmark_test.go) guard it.
+Called by `handleStatus` (`api/server.go:1157`, 2s cache for cluster scope) and `handleMetrics` (`api/server.go:399`). Store round-trips are constant (19, one per `statusScanPrefixes` entry) in instance, node and service count; `TestStatusBuildRoundTripsConstantInClusterSize` and `BenchmarkStatusBuildWithDeployClusterLatency` (api/status_benchmark_test.go) guard it.
 ```
 buildStatusFromStore(ctx, factStore, visibility, includeAll)   (api/status.go:183)
 ├── loadStatusFactSnapshot(ctx, factStore)                       (api/status_snapshot.go:61)
@@ -667,7 +667,7 @@ buildStatusFromStore(ctx, factStore, visibility, includeAll)   (api/status.go:18
 │   │   observed/node/, observed/volume/, desired/service/, desired/cloud_identity/,
 │   │   desired/route/, derived/route/, derived/crash-loop/, derived/service/,
 │   │   derived/scheduler/invalid_resource_request/ (M243: cca status "Resources:" line), placement/instance/,
-│   │   network/vip/service/, endpoint/service/  (required → error)
+│   │   network/vip/service/, network/vip/unassigned/service/, endpoint/service/  (required → error)
 │   │   secrets/  (optional: api-server role denies it → empty secret list)
 │   └── index: sortedFacts (prefix ranges via factsUnder), factValueByKey (value)
 ├── listSortedInstancesFromSnapshot → types.GroupFactFieldsByID + InstancesFromFields
@@ -678,7 +678,7 @@ buildStatusFromStore(ctx, factStore, visibility, includeAll)   (api/status.go:18
 └── collectServiceStatus (types.ServiceFromFacts, tags, crash loops, rollout and invalid_resource_request fields)   :290
     collectInstanceStatus → buildInstanceStatus (placement, telemetry, probes, progress)   :361, :374
     collectNodeStatus (types.NodesFromFields, placed counts, utilization)   :519
-    collectNetworkingStatus :406 · collectVolumeStatus (types.VolumesFromFields) :439
+    collectNetworkingStatus :454 (addresses, and services without one with their reason, M213) · collectVolumeStatus (types.VolumesFromFields) :439
     collectSecretStatus (names + grants, never values) :465 · collectConfigStatus (redacted) :492
     collectCloudIdentityStatus :546 · collectEndpointStatus (overlay IP, node address) :583
 ```

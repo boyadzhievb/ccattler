@@ -567,26 +567,25 @@ EvictionController.Reconcile(ctx, facts)                     :81
 ### network (controllers/network.go)
 
 ```
-NetworkController.Reconcile(ctx, facts)                      :86
-├── extractServiceExposedPorts(facts)                        [shared helper]
-├── collectDefinedServiceNamesFromFacts(facts)               :215
+NetworkController.Reconcile(ctx, facts)                      :60
+├── collectDefinedServiceNamesFromFacts(facts)               :138
 │   └── reads desired/service/ keys (types.SplitServiceFactKey)
-├── collectExistingVIPAllocations(facts)                     :137
+├── collectExistingVIPAllocations(facts)                     :76
 │   └── reads network/vip/service/{svc}, network/vip/service/{svc}/port
-├── determineNextVIPFourthOctet(existingVIPs)                :196
-│
-├── FOR EACH service with an exposed port but no VIP:
-│   ├── PUT network/vip/service/{svc} = "10.200.0.{N}"
-│   └── PUT network/vip/service/{svc}/port = portNumber
-│
-├── buildStaleVIPRemovalChanges(vips, defined)               :229
+├── buildServiceAddressChanges(...)                          (service_address_assignment.go:50)
+│   ├── extractServiceExposedPorts, collectUnassignedServiceReasons
+│   ├── newServiceAddressAllocator → takeFreeAddress        (service_address_pool.go:74, :98)
+│   ├── free: PUT network/vip/service/{svc}, …/port; DELETE network/vip/unassigned/service/{svc}
+│   ├── full: PUT network/vip/unassigned/service/{svc} (only when changed)
+│   └── DELETE reasons that no longer apply
+├── buildStaleVIPRemovalChanges(vips, defined)               :152
 │   └── DELETE stale VIPs for removed services
-└── buildLegacyServiceDNSDeletions(facts)                    :181
+└── buildLegacyServiceDNSDeletions(facts)                    :120
     └── DELETE pre-M230 network/dns/{svc} (not hostname/ or instance/), ≤ 30 per cycle (D10)
 ```
 
-**Watch:** `desired/service/`, `network/vip/service/`, `network/dns/`
-**Writes:** `network/vip/service/{svc}`, `network/vip/service/{svc}/port`; deletes pre-M230 `network/dns/{svc}`
+**Watch:** `desired/service/`, `network/vip/service/`, `network/vip/unassigned/service/`, `network/dns/`
+**Writes:** `network/vip/service/{svc}`, `network/vip/service/{svc}/port`, `network/vip/unassigned/service/{svc}`; deletes pre-M230 `network/dns/{svc}`
 
 ---
 

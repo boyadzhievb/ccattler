@@ -32,6 +32,7 @@ Which splitter for which family:
 |---|---|---|
 | `{desired,effective,derived,observed,intent/user,intent/autoscaler}/service/{name}/{field}` | `SplitServiceFactKey` (controllers: `splitServiceFieldKey`, `collectService*ValuesByField`; scheduler: `splitDesiredServiceFieldKey`) | field starts at the first later field root |
 | `network/vip/service/{name}`, `…/port` | `SplitServiceVIPKey` | `port` reserved; split from the end |
+| `network/vip/unassigned/service/{name}` | `SplitServiceVIPUnassignedKey` | whole rest is the name |
 | `endpoint/service/{name}/{instance}/{port}` | `SplitServiceEndpointKey` | 2 trailing segments |
 | `observed/cloud/loadbalancer/service/{name}/{address,state}` | `SplitServiceKeyFromEnd(…, 1)` | 1 trailing segment |
 | `derived/cloud/loadbalancer/service/{name}/{applied_hash,pending_operation}/…`, `export/{name}[/allow/{tenant}]` | `SplitServiceKeyAtSubKey` | sub-key segment is reserved (`allow`) or not a DNS label |
@@ -83,8 +84,9 @@ empty value, D4), or "any" when the reader only needs the name.
 | collectServiceResourceValues (intent.go) | 320 | any service prefix | SplitServiceResourceKey | resources/{cpu,memory} | extractEffectiveResources, extractAutoscalerRecommendations |
 | extractDesiredPlacementModes (intent.go) | 332 | desired | splitServiceFieldKey | placement/mode | IntentResolver.Reconcile |
 | extractEffectivePlacementModes (intent.go) | 346 | effective | splitServiceFieldKey | placement_mode | IntentResolver.Reconcile |
-| collectExistingVIPAllocations (network.go) | 145 | network/vip | SplitServiceVIPKey | — | NetworkController.Reconcile |
-| collectDefinedServiceNamesFromFacts (network.go) | 216 | desired | SplitServiceFactKey | any | NetworkController.Reconcile |
+| collectExistingVIPAllocations (network.go) | 76 | network/vip | SplitServiceVIPKey | — | NetworkController.Reconcile |
+| collectDefinedServiceNamesFromFacts (network.go) | 138 | desired | SplitServiceFactKey | any | NetworkController.Reconcile |
+| collectUnassignedServiceReasons (service_address_assignment.go) | 126 | network/vip/unassigned | SplitServiceVIPUnassignedKey | — | NetworkController.Reconcile |
 | parseEndpointFact (network_policy.go) | 153 | endpoint | SplitServiceEndpointKey | — | buildServiceEndpointMapFromFacts |
 | collectRecommendedResources (resource_migration.go) | 92 | intent/autoscaler | SplitServiceResourceKey | resources/* | planUnitlessResourceRewrites |
 | planLayerRewrites (resource_migration.go) | 115 | intent/autoscaler, effective | SplitServiceResourceKey | resources/* | planUnitlessResourceRewrites |
@@ -123,7 +125,7 @@ stateful_dns.go, rollout.go, failure.go (scan-prefix lists).
 | buildServiceDescribe (api/describe.go) | 205 | endpoint | SplitServiceEndpointKey | — | handleDescribe |
 | parseGCEffectiveServiceCounts (api/handler_gc.go) | 175 | effective | SplitServiceFactKey | instances | executeInstanceGarbageCollection |
 | discoverSortedServiceNames (api/status.go) | 299 | desired | SplitServiceFactKey | marker | buildStatusFromStore |
-| collectNetworkingStatus (api/status.go) | 438 | network/vip | SplitServiceVIPKey | — | buildStatusFromStore |
+| collectNetworkingStatus (api/status.go) | 454 | network/vip | SplitServiceVIPKey, SplitServiceVIPUnassignedKey | — | buildStatusFromStore |
 | collectCloudIdentityStatus (api/status.go) | 583 | desired | SplitServiceFactKey | cloud_identity/{id} | buildStatusFromStore |
 | collectEndpointStatus (api/status.go) | 618 | endpoint | SplitServiceEndpointKey | — | buildStatusFromStore |
 | auditTargetService (api/audit_tenant_filter.go) | 54 | desired (audit target; or "service/{name}") | SplitServiceFactKey | any | auditTenantFilter.allowsEntry |
@@ -139,7 +141,7 @@ stateful_dns.go, rollout.go, failure.go (scan-prefix lists).
 
 | Function | Line | Prefix | Splitter | Field | Callers |
 |---|---|---|---|---|---|
-| classifyFactKey (fact_attribution.go) | 136 | desired, effective, observed, derived, intent/user, intent/autoscaler (service/); endpoint; network/vip | SplitServiceFactKey, SplitServiceEndpointKey, SplitServiceVIPKey (per family in attributableKeyFamilies) | any | IsFactVisibleToTeams (M296 D1) |
+| classifyFactKey (fact_attribution.go) | 136 | desired, effective, observed, derived, intent/user, intent/autoscaler (service/); endpoint; network/vip, network/vip/unassigned | SplitServiceFactKey, SplitServiceEndpointKey, SplitServiceVIPKey, SplitServiceVIPUnassignedKey (per family in attributableKeyFamilies) | any | IsFactVisibleToTeams (M296 D1) |
 | IsFactVisibleToTeams (scoped_query.go) | 98 | every attributed family (through classifyFactKey) | — | any (owner through ServiceOwnerMemo, D12; instance service through InstanceAttributionMemo, M296) | ScanVisibleToTeams, workloadVisibility.allowsFactKey, TeamStreamFilter.AdmitEvent |
 | ownersInScannedFacts (service_owner_scan.go) | 68 | desired | SplitServiceFactKey | owner, any | RecordScannedFacts (ScanVisibleToTeams, NewStreamServiceOwnerMemo), scanServiceOwners |
 | scanServiceOwners (service_owner_scan.go) | 28 | desired | SplitServiceFactKey | any (keys by service) | discoverDirectChildren, DeleteTenant, countActiveTenantInstances, sumTenantServiceCPU |

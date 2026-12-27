@@ -75,6 +75,7 @@ var attributableKeyFamilies = []attributableKeyFamily{
 		serviceName, _, isVIPKey := types.SplitServiceVIPKey(factKey)
 		return serviceName, isVIPKey
 	}},
+	{prefix: types.ScanNetworkVIPUnassigned, kind: factServiceKeyed, splitServiceName: types.SplitServiceVIPUnassignedKey},
 	instanceFamily(types.ScanObservedInstances, 0),
 	instanceFamily(types.ScanDerivedInstances, 0),
 	instanceFamily(types.ScanPlacements, 0),

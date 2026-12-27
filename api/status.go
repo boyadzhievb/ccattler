@@ -97,6 +97,7 @@ type NetworkStatus struct {
 	VIP         string `json:"vip"`
 	Port        int    `json:"port"`
 	DNS         string `json:"dns"`
+	Reason      string `json:"reason,omitempty"` // Reason says why the service has no address (M213).
 }
 
 // VolumeStatus represents one persistent volume in the cluster status.
@@ -448,8 +449,8 @@ func buildInstanceStatus(snapshot *statusFactSnapshot, instance types.Instance) 
 	}
 }
 
-// collectNetworkingStatus reads VIP assignments and assembles a sorted list
-// of per-service network status entries.
+// collectNetworkingStatus reads VIP assignments and the reasons of services
+// without one, and assembles a sorted list of per-service entries.
 func collectNetworkingStatus(snapshot *statusFactSnapshot) []NetworkStatus {
 	vipByService := make(map[string]string)
 	vipPortByService := make(map[string]int)
@@ -475,6 +476,12 @@ func collectNetworkingStatus(snapshot *statusFactSnapshot) []NetworkStatus {
 			Port:        vipPortByService[serviceName],
 			DNS:         serviceName + "." + network.DefaultDNSDomain,
 		})
+	}
+	for _, reasonFact := range snapshot.factsUnder(types.ScanNetworkVIPUnassigned) {
+		serviceName, isReasonKey := types.SplitServiceVIPUnassignedKey(reasonFact.Key)
+		if _, hasAddress := vipByService[serviceName]; isReasonKey && !hasAddress {
+			networkingStatusList = append(networkingStatusList, NetworkStatus{ServiceName: serviceName, Reason: string(reasonFact.Value)})
+		}
 	}
 	sort.Slice(networkingStatusList, func(i, j int) bool {
 		return networkingStatusList[i].ServiceName < networkingStatusList[j].ServiceName

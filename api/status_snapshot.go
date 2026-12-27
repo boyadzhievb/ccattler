@@ -43,6 +43,7 @@ var statusScanPrefixes = []statusScanPrefix{
 	{prefix: types.ScanDerivedSchedulerInvalidResourceRequests, required: true},
 	{prefix: types.ScanPlacements, required: true},
 	{prefix: types.ScanNetworkVIPs, required: true},
+	{prefix: types.ScanNetworkVIPUnassigned, required: true},
 	{prefix: types.ScanEndpoints, required: true},
 	{prefix: security.SecretStorePrefix, required: false},
 }

@@ -377,9 +377,10 @@ func TestNetworkControllerWatchPrefixes(t *testing.T) {
 	watchPrefixes := networkController.Watch()
 
 	expectedPrefixes := map[string]bool{
-		types.ScanDesiredServices: false,
-		types.ScanNetworkVIPs:     false,
-		types.ScanNetworkDNS:      false,
+		types.ScanDesiredServices:      false,
+		types.ScanNetworkVIPs:          false,
+		types.ScanNetworkDNS:           false,
+		types.ScanNetworkVIPUnassigned: false,
 	}
 
 	for _, prefix := range watchPrefixes {

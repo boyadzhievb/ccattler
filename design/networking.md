@@ -50,8 +50,10 @@ Container IPs are written to the store as `observed/instance/{id}/ip` by the nod
 Each service with exposed ports gets a stable virtual IP from the VIP CIDR (default `10.200.0.0/24`). The `NetworkController` (`controllers/network.go`) allocates VIPs from **desired state** — as soon as a service declares an `expose` port, not when endpoints appear:
 
 1. Watches `desired/service/{name}/expose/{port}` for services with exposed ports
-2. Allocates the next free VIP from the pool
+2. Gives it a free address of the pool (see below)
 3. Writes `network/vip/service/{service}` and `network/vip/service/{service}/port` facts (DNS resolves the VIP key; no service DNS fact since M230)
+
+**The pool** (M213, spec `service-addresses`) is `--vip-cidr` itself, of any size: every IPv4 address in it except the first (network) and the last (broadcast). `cca server` and `cca init` refuse a value that has no such address. The used addresses are read from the facts on every run; there is no counter. A service gets the address after the highest one in use in the pool, else the lowest free one, so a released address is not handed out again at once where possible (clients may have it cached). The work is bounded by the number of used addresses, not by the pool's size. An address is never changed while its service is declared, also when the pool changes; only a stored value that is not an IPv4 address is replaced, with a warning. When no address is free the service gets none, `network/vip/unassigned/service/{service}` states why, `cca get networking` shows it, and every later run tries again.
 
 This ensures DNS resolves immediately after `cca apply`, so init containers can discover dependencies (e.g. `metadata-db`) before backend containers are running. Endpoints attach to the VIP later via the eBPF/nftables data plane when containers start.
 
@@ -295,6 +297,7 @@ observed/node/{node-id}/advertise_address          → "192.168.1.10"   (physica
 observed/instance/{id}/ip                          → "10.100.1.2"     (container IP)
 network/vip/service/{service}                      → "10.200.0.1"     (service VIP; DNS answers from it)
 network/vip/service/{service}/port                 → "80"             (VIP port)
+network/vip/unassigned/service/{service}           → reason           (no free address in the pool, M213)
 network/dns/hostname/{hostname}                    → "10.100.1.2"     (container hostname, e.g. db-abc1234567.payments)
 endpoint/service/{name}/{instance-id}              → "10.100.1.2:8080" (endpoint)
 endpoint/service/{name}/{instance-id}/{port}       → "10.100.1.2:8080" (multi-port endpoint)

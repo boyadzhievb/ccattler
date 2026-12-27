@@ -8,38 +8,32 @@ source files. Load this file instead.
 
 ## 1. NetworkController (controllers/network.go)
 
-### NetworkController.Reconcile :86
+Pool: `ParseServiceAddressPool` (service_address_pool.go:28) parses `--vip-cidr`; `cca server` and `cca init`
+call it through `parseServiceAddressPoolFlag` (cmd/cca/server_controllers.go) and refuse an unusable value.
+`NewNetworkController` :28 uses `network.DefaultVIPCIDR`, `NewNetworkControllerWithPool` :34 a parsed pool.
+
+### NetworkController.Reconcile :60
+
 ```
 NetworkController.Reconcile(ctx, facts)
-├── extractServiceExposedPorts(facts)                          [shared helper; splitServiceFieldKey, M230]
-│   └── returns map[serviceName][]int (nested names included)
-├── collectDefinedServiceNamesFromFacts(facts)                 :215
-│   └── store.FactsWithPrefix(facts, ScanDesiredServices) → types.SplitServiceFactKey
-│       └── returns map[serviceName]bool
-├── collectExistingVIPAllocations(facts)                       :137
-│   └── store.FactsWithPrefix(facts, ScanNetworkVIPs) → types.SplitServiceVIPKey
-│       └── returns (existingVIPs map[svc]vipAddr, existingVIPPorts map[svc]port)
-├── determineNextVIPFourthOctet(existingVIPs)                  :196
-│   └── scans existing VIP addresses → returns next available fourth octet
-│
-├── FOR EACH service with an exposed port (sorted):
-│   ├── IF no existing VIP:
-│   │   └── allocate VIP → groupedChanges("vip-create/{svc}"):
-│   │       ├── PUT network/vip/service/{name}       = "{vipAddress}"
-│   │       └── PUT network/vip/service/{name}/port  = "{port}"
-│   │       (no service DNS fact since M230 D10: DNS resolves the VIP key)
-│   └── ELSE: skip (VIP persists through zero-endpoint windows)
-│
-├── buildStaleVIPRemovalChanges(existingVIPs, definedServiceNames)  :229
-│   └── FOR EACH existing VIP (sorted) whose service definition is deleted:
-│       └── groupedChanges("vip-remove/{svc}"):
-│           ├── DELETE network/vip/service/{name}
-│           └── DELETE network/vip/service/{name}/port
-└── buildLegacyServiceDNSDeletions(facts)                      :181
-    └── store.FactsWithPrefix(facts, ScanNetworkDNS), key order, ≤ legacyServiceDNSDeletesPerCycle (30)
-        ├── skips isControllerOwnedDNSKey (:163): network/dns/hostname/ (hostname-dns),
-        │   network/dns/instance/ (stateful-dns)
-        └── DELETE network/dns/{name} written before M230 (D10); none left after a few cycles
+├── collectDefinedServiceNamesFromFacts(facts)                 :138
+├── collectExistingVIPAllocations(facts)                       :76
+├── buildServiceAddressChanges(serviceAddressFacts, defined)   service_address_assignment.go:50
+│   │   (facts: extractServiceExposedPorts, addresses, collectUnassignedServiceReasons :126)
+│   ├── newServiceAddressAllocator(pool, addresses)            service_address_pool.go:74
+│   │   └── used set + highest used, usable pool addresses only
+│   ├── servicesNeedingAddress                                 :33 (sorted: port without address,
+│   │                                                             or declared with a non-IPv4 value)
+│   ├── FOR EACH: takeFreeAddress (pool.go:98; after highest, else lowest free)
+│   │   ├── free → buildAddressAssignmentChanges :66, group "vip-create/{svc}":
+│   │   │         PUT vip/service/{name}, PUT …/port (if exposed), DELETE vip/unassigned/service/{name}
+│   │   └── full → buildUnassignedServiceChanges :86, same group:
+│   │             DELETE unusable address and port; PUT the reason if changed
+│   └── buildObsoleteReasonRemovals :110 (address, deleted or no port)
+├── buildStaleVIPRemovalChanges(existingVIPs, defined)         :152
+│   └── group "vip-remove/{svc}": DELETE vip/service/{name} and …/port
+└── buildLegacyServiceDNSDeletions(facts)                      :120
+    └── network/dns/{svc} of releases before M230 (D10), ≤ 30 per cycle, not hostname/ or instance/
 ```
 
 ### Store keys (NetworkController)
@@ -48,6 +42,7 @@ NetworkController.Reconcile(ctx, facts)
 |---|---|---|
 | `network/vip/service/{name}` | Write | VIP address for service; DNS resolves it directly |
 | `network/vip/service/{name}/port` | Write | Exposed port for VIP |
+| `network/vip/unassigned/service/{name}` | Write | Why the service has no address (M213) |
 | `network/dns/{name}` | Delete | Pre-M230 service DNS fact, deleted (D10) |
 | `network/dns/hostname/{hostname}` | — | Container hostname → overlay IP (HostnameDNSController; never touched here) |
 | `desired/service/{name}/*` | Read | Detect defined services, exposed ports |
