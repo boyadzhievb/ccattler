@@ -893,6 +893,8 @@ Found during the M210 review (2026-11-12): agents read an instance's image only 
 
 #### Phase 213 — VIP Pool Allocation (M213)
 
+OpenSpec change: [vip-pool-allocation](openspec/changes/vip-pool-allocation/proposal.md) (approved 2026-12-27, before M372's fixes and the full testbed run).
+
 Found in the `design/TESTING.md` triage (2026-11-11), scheduled 2026-11-12.
 
 - [ ] Failing tests first: exhaustion and reuse after 254 create/delete cycles
