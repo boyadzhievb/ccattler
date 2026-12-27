@@ -317,6 +317,30 @@ The testbed's remote calls go through `test/e2e/node_ssh.sh` (`ssh_vm`, used by 
 - **No push runs here** (user decision 2026-11-30): a code push runs the E2E workflow on testbed-100.77 instead (`e2e.yml`, whoami and wordpress on the LAN cluster; see "E2E cluster" and design/graphs/CI_GRAPH.md), so m4800 serves only runs started by hand.
 - **Full run**: at least the default workloads (airflow, whoami, whoami-multiport, gate-tls), no group skipped, every replay case. The job summary says `full run` only when the run was planned as full and both the deploy and the replay step passed; otherwise it names what it was (partial, or incomplete with each step's outcome). **The Deploy Testbed run that closes a milestone must be a full run**; partial runs are for iterating.
 
+### Docs test machine (m4800)
+
+`cca-docs` (Debian 13, 192.168.125.10) is for following the installation and getting-started pages by hand, as a
+new user would, and noting every gap. No CI job uses it. Herdfile: `test/e2e/vm-docs/Herdfile`. It installs
+nothing: a script or an Ansible role that installs CCattler would hide the gaps the test looks for.
+
+vmherd ties a machine to the folder it was created from, so always work in `~bojan/vmherd/cca-docs` on m4800, not
+in the repo. On a new host, create that folder and copy the Herdfile there first.
+
+```bash
+# as bojan on m4800
+cd ~/vmherd/cca-docs
+vmherd up             # start it, or create it when it does not exist
+vmherd ssh cca-docs   # log in; needs no key of your own
+vmherd down           # stop it, the disk stays
+vmherd reload         # delete the disk and create a fresh machine
+```
+
+- **An installation test needs a fresh machine.** `reload` erases everything on the old one: look at what it holds
+  and copy what is still needed first.
+- Keep it off otherwise: it shares the host with the Deploy Testbed VMs. vmherd marks new machines to start with
+  the host; `sudo virsh autostart --disable <name from "sudo virsh list --all">` turns that off.
+- The local HA set (`test/e2e/vm-ha/`) uses the same subnet, 192.168.125.0/24, so the two cannot run together.
+
 ### Resource requirements for workloads
 
 The Airflow stack (postgres + redis + webserver + scheduler + 2 workers) needs at minimum 4 GB per node. On 2 GB nodes the Celery workers alone consume 500 MB–1 GB each, pushing the system deep into swap and causing multi-minute startup times. Lightweight workloads (whoami) run fine on 2 GB.

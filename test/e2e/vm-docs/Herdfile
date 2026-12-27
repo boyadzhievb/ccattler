@@ -1,0 +1,24 @@
+# Fresh Debian 13 VM for following the installation guide as a new user (design/TESTING.md, "Docs test machine").
+# Nothing is installed here on purpose: the test is to follow the guide by hand. Own network, so it does not
+# clash with the Deploy Testbed VMs (192.168.124.0/24); the local HA set (vm-ha) uses the same subnet.
+
+images:
+  debian:13: https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2
+
+vms:
+  - name: cca-docs
+    image: debian:13
+    cpus: 2
+    memory: 4096
+    disk: 20G
+    console_log: true
+    network:
+      ip: 192.168.125.10
+
+network:
+  name: cca-docs
+  subnet: 192.168.125.0/24
+  dns: auto
+
+ssh:
+  user: vmherd
