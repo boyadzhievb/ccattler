@@ -539,9 +539,9 @@ journalctl -u cca-server | grep "tls:"
 **Check:** `cca get networking` lists every service that has an address and every one that waits for one. The server
 log says `service has no address`.
 
-**What to do:** delete a service you no longer need; the waiting one gets the address within seconds. Or restart the
-server with a larger `--vip-cidr` (the services that have an address keep it). Make sure the range does not overlap
-`--cluster-cidr` or your network. Services that already have an address are not affected.
+**What to do:** restart the server with a larger `--vip-cidr`; the waiting services get an address within seconds, and
+services that have one keep it. Make sure the range does not overlap `--cluster-cidr` or your network. Scaling a service
+to 0 does not release its address, and there is no command yet that deletes a service.
 
 ### DNS not resolving
 

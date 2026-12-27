@@ -493,6 +493,11 @@ work.
   an HA host with ufw active gets neither rules nor the printed commands. The controlplane role shows them (M291
   D2).
 - [ ] Leader election on an etcd lease (`GrantLease` exists) instead of wall-clock timestamps
+- [ ] (found with M213, 2026-12-27, in the code and with a test, not on a cluster) During a change of leader two servers
+  can give two services the same address: no controller write compares the leader lease (`controllers/leader.go`,
+  `runner.go` `buildReconciliationTransaction`), and a key that did not exist at the read is not compared. The duplicate
+  then stays. Older than M213. Priority and fix (compare the lease in every controller write, or one shared fact per
+  assignment) are the user's decision
 - [ ] Leader key revision compared in every controller transaction (fencing)
 - [x] Multi-prefix controller scans read at one pinned revision — **M265**: one read-only transaction per reconcile (`ScanPrefixesAtOneRevision`), runner commit 36725fe (2026-12-09; same item, found again in the M262 testbed check)
 - [ ] Controller snapshot reads across an etcd leader change (from M265 review round 1). clientv3 retries `Get` on `Unavailable` but not `Txn` (v3.7.2 retry.go). With multi-member etcd, a leader change during a read fails that reconcile attempt until the runner's back-off retries it. Measure how often this happens on HA etcd. If it matters, retry the read-only transaction whole in `EtcdStore` (safe: it writes nothing and keeps one revision).

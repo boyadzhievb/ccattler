@@ -52,6 +52,16 @@
   Read 2026-12-27: bounds, reuse only after the stored removal, kept addresses, reason, refusal at the start: as
   specified. The change-of-leader finding (2.5) confirmed in `leader.go` and `runner.go`; present before M213; goes to
   the user. Known limit: the text status of `cca run` does not list services that wait for an address.
-- [ ] 3.3 cca-iso with a small pool: full, release, reuse; existing addresses unchanged
+- [x] 3.3 cca-iso with a small pool: full, release, reuse; existing addresses unchanged
+  2026-12-27, build 385deb787968, commit 3eb05a93, server only (agents 68b32b73604b), pool `10.196.0.0/24`:
+  - old server, 240 services more: `10.196.0.256` to `.268` stored, `ip addr add` refused on the nodes in every pass;
+  - new server on that full pool: the 13 impossible values removed with a warning, reason shown and logged once each,
+    none of the 242 other addresses changed (also `.255`, which works on an interface);
+  - `--vip-cidr 10.196.0.0/31` refused, exit 1; with `/23` the 13 got `10.196.1.0` to `.12`, nothing else changed, no
+    more errors on the node;
+  - back on the full `/24`: three services waited, two were removed, two of the three got exactly the released `.33`
+    and `.228`, no address twice; `whoami` answered 118 of 118 requests during it, server restart included.
+  - There is no command that deletes a service (M206), so the test services were removed in the store with a small
+    program; the help text "delete a service" was corrected to "a larger pool".
 - [ ] 3.4 Independent review (correctness, patterns with data structures, security)
 - [ ] 3.5 Full Deploy Testbed run (user)
