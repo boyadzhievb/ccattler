@@ -104,7 +104,7 @@ Before, restarting a node's agent, for example by rebooting the machine, silentl
 - When the last earlier server stops, a new one takes over within 30 seconds. No controller runs during that pause. It then moves the `disabled` and `draining` nodes to the new form, before its controllers start, and logs `node state converted` for each.
 - **Until then, do not reboot a drained or disabled node or restart its agent of the earlier version.** That start writes `alive` over the old state, and the drain or disable is lost. The new agent writes no state at start, but upgrade agents after the servers all the same.
 - **Do not start a server of the earlier version again** after the upgrade: nothing prevents it, and it does not read the decisions.
-- **Rolling back loses the decisions**: the earlier version does not read them. See [Rolling back](#rolling-back).
+- **An earlier version ignores the decisions but does not delete them.** Before you roll back, read [Rolling back](#rolling-back).
 - `cca get nodes -o json` keeps `state` (now only `alive` or `unreachable`) and adds `administrative_state`. Scripts that looked for `disabled` or `draining` in `state` have to read the new field.
 
 A node of a terminated cloud machine may show `unreachable, draining` until it is enabled or removed.
@@ -138,7 +138,22 @@ If an upgrade causes issues:
 2. Replace with the previous binary
 3. Restart services
 
-Some state in etcd depends on the version. A version from before
-[drained and disabled nodes stay so](#a-drained-or-disabled-node-stays-so-until-you-enable-it) does not read those
-decisions: every drain and disable is lost, and it can place instances on those nodes and give them secrets. Drain or
-disable them again right after the rollback.
+Some state in etcd depends on the version. This concerns a rollback to a version from before
+[drained and disabled nodes stay so](#a-drained-or-disabled-node-stays-so-until-you-enable-it). That version does not
+read the stored drain and disable decisions: it can place instances on those nodes and give them secrets. **It does not
+delete them either.** Its `cca enable-node` changes only the node's observed state, so a stored decision applies again
+after the next upgrade.
+
+**Before you roll back**, while only the new version runs:
+
+1. Note the nodes with an `administrative_state` in `cca get nodes -o json`.
+2. Run the new version's `cca enable-node` on each node that is to be enabled. This deletes its stored decision. Do the
+   same on a node whose drain or disable you want to change. From then on the node can get instances.
+
+**After the rollback**, drain or disable the nodes that are to stay so again, with the earlier version. Do it at once:
+until then they can get instances and secrets.
+
+**If you already rolled back without this**, the stored decisions are still there, and nothing you run on the earlier
+version removes them. After the next upgrade a node you enabled in between is drained or disabled again, and a drained
+node loses its instances. To clear them, upgrade to a version that has `administrative_state`, run its
+`cca enable-node` on the nodes concerned, and then drain or disable again the nodes that are to stay so.
