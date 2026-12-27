@@ -223,7 +223,9 @@ Local commit approved by the user on 2026-12-28; no push. No further review roun
   - **Timing risks for 3.5** (user: record them): on cca-iso the strict check answered 14.8 s after the restart with nftables (10.9 s with
     iptables), limit 15 s; stopping the agent usually takes 3 to 4 s, but took 31 s twice, once with each build. A failure at the
     limit is diagnosed; it is not put down to M373, and the limit is not relaxed, without evidence.
-- [ ] 3.5 E2E run in which `deploy-run:network-before-init` passes, and a full Deploy Testbed run (user starts both); only then can M372 close
+- [x] 3.5 E2E run in which `deploy-run:network-before-init` passes, and a full Deploy Testbed run (user starts both); only then can M372 close
   - E2E run 52182505054 on 627ec52f (2026-12-28, nftables) passed: the other node's container answered directly and through the
     service address 6.5 s after the restart (limit 15 s), again while the init step ran, and 12 slow connections reached 2 instances.
-  - Still open: the full Deploy Testbed run.
+  - Full Deploy Testbed run 52187944306 on 627ec52f (2026-12-28) passed: run kind `full`, default workloads, no check group skipped, replay 22
+    cases, 51 passed, 0 failed, 0 skipped. `deploy-run:network-before-init`: 3.0 s after the restart, 12 slow connections reached 2 instances.
+    This cluster uses eBPF, so it does not exercise the changed rules: nftables is covered by the E2E run and cca-iso, iptables by cca-iso only.
