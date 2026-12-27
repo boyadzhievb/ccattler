@@ -97,9 +97,9 @@ network_start_check_instance_runs() {
     jq -e --arg id "$1" 'any(.instances[]?; .id == $id and .state == "running")' <<< "$status_json" >/dev/null
 }
 
-# network_start_check_fail_unanswered fails the check when the network did not answer in time. It waits for
-# the init step's end and asks again for as long, so the message tells "waited for the init step" from "network
-# down". Both fail: this verdict is the one place to change (the user is being asked about the first).
+# network_start_check_fail_unanswered fails the check when the network did not answer in time: the limit is
+# strict (user decision 2026-12-27), also while an init step runs and when the network answers later. It waits
+# for the step's end and asks again only so the message tells "waited for the init step" from "network down".
 # Arguments: what was missing, whether the init step ran then, node, instance, remote IP, address, port.
 network_start_check_fail_unanswered() {
     local missing="$1" init_then="$2" node_name="$3" instance_id="$4" later direct through ended=true

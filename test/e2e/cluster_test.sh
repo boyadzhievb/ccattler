@@ -1110,7 +1110,7 @@ count_dataplane_entries() {
     local vm="$1" backend="$2" entry_count
     case "$backend" in
         nftables) entry_count=$(ssh_vm "$vm" "sudo nft list map ip cca vip_dispatch 2>/dev/null | grep -c 'goto' || true" | tail -1) ;;
-        iptables) entry_count=$(ssh_vm "$vm" "sudo iptables -t nat -L CCA_SERVICES -n 2>/dev/null | grep -c 'CCA_SVC_' || true" | tail -1) ;;
+        iptables) entry_count=$(ssh_vm "$vm" "sudo iptables -t nat -L CCA_SERVICES -n 2>/dev/null | grep -c 'CCA-S-' || true" | tail -1) ;;
         ebpf)     entry_count=$(ssh_vm "$vm" "sudo bpftool -j map dump name cca_services 2>/dev/null | grep -o '\"service_id\"' | wc -l" | tail -1) ;;
     esac
     echo "${entry_count:-0}"
@@ -1121,7 +1121,7 @@ dump_dataplane() {
     local vm="$1" backend="$2"
     case "$backend" in
         nftables) ssh_vm "$vm" "sudo nft list table ip cca 2>/dev/null | head -40" 2>/dev/null || true ;;
-        iptables) ssh_vm "$vm" "for chain in \$(sudo iptables -t nat -L CCA_SERVICES -n 2>/dev/null | awk '/CCA_SVC_/{print \$1}'); do echo \"  \$chain:\"; sudo iptables -t nat -L \"\$chain\" -n 2>/dev/null | grep DNAT; done" 2>/dev/null || true ;;
+        iptables) ssh_vm "$vm" "for chain in \$(sudo iptables -t nat -L CCA_SERVICES -n 2>/dev/null | awk '/CCA-S-/{print \$1}'); do echo \"  \$chain:\"; sudo iptables -t nat -L \"\$chain\" -n 2>/dev/null | grep DNAT; done" 2>/dev/null || true ;;
         ebpf)     ssh_vm "$vm" "sudo bpftool map dump name cca_services 2>/dev/null | grep -A3 formatted | head -40" 2>/dev/null || true ;;
     esac
 }

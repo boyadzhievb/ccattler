@@ -189,9 +189,22 @@ The rest of the reason is the last error of the setup (`the first setup has not 
 | `applying nftables ruleset`, `removing chain`, `adding etcd isolation rule` | the node's firewall refused a rule. Every service address and rule that can be programmed still is; nothing is missing from the reason but later errors. Read the command's message (permissions, kernel modules, another program holding the tables); the setup is tried again every second |
 | `ebpf data plane not initialized` | the eBPF programs could not be loaded when the agent started (look for `data plane initialization failed` in its log, for example a missing kernel module). This is tried once per start: repair it, then **restart the agent** |
 
-An unreachable node, or one with an unusable recorded address, does not hold anything back.
+An unreachable node, or one whose recorded address or subnet is unusable or not IPv4, does not hold anything back. The tunnels need IPv4: a node whose own `--advertise-address` is not IPv4 cannot set up its network while there are other nodes.
 
 While an init step holds the agent's first pass over its instances after a start, **no probe runs on that node**. An instance there with a readiness probe may get no new result and stay out of its service until the step has ended.
+
+### Finding a service's iptables chain
+
+With the iptables data plane a service has the chain `CCA-S-` and a sticky gate route `CCA-R-`, each followed by the first 16 characters of the SHA-256 of its name:
+
+```bash
+echo "CCA-S-$(printf %s <service> | sha256sum | cut -c1-16)"
+sudo iptables -t nat -L <chain> -n
+```
+
+`sudo iptables -t nat -S CCA_SERVICES` shows which chain each service address and port jumps to.
+
+`removing chain CCA_SVC_<name>` (or `CCA_RT_<name>`) with `Device or resource busy` means a rule of your own still jumps to a chain of an earlier release. CCattler empties the chain and keeps trying to delete it, and the node counts as not set up until it can. Find the rule with `sudo iptables -t nat -S | grep CCA_SVC_` and remove it; do not point rules of your own at CCattler's chains, their names and contents are not an interface.
 
 ### `pending`: "the container's network does not answer at ... from this node"
 

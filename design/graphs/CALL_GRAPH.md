@@ -821,7 +821,7 @@ and use the system resolver instead.
 
 ## Data Plane Side (agent/dataplane.go, network/*_dataplane.go)
 
-### DataPlaneReconciler.Reconcile → called every 1s from dataPlaneLoop
+### DataPlaneReconciler.Reconcile → called by executeNetworkPass (dataPlaneLoop, every 1s)
 ```
 DataPlaneReconciler.Reconcile
 ├── identifyStaleNodes → network.StaleNodes   [once per build, for VIPs and routes, M356]
@@ -843,18 +843,19 @@ DataPlaneReconciler.Reconcile
 ├── DataPlaneProvider.ReconcileVIPDataPlane(serviceConfigs)
 │   [dispatches to one of: nftables, iptables, eBPF, simulator]
 │
-├── buildRouteDataPlaneConfigs
-│   ├── store.Scan(desired/route/)
-│   ├── store.Scan(derived/route/)
-│   ├── parseRouteFactsForDataPlane
-│   ├── withoutStaleBackends                  [M356; only with a stale node]
-│   │   ├── scanServiceEndpoints → store.Scan(endpoint/service/{svc}/)
-│   │   └── readInstanceNodes (cycle's reading); shared with a live instance or unknown → stays
-│   ├── buildRouteConfigFromEntry
-│   │   └── parseBackendAddressList
-│   └── → []RouteDataPlaneConfig
-│
-└── DataPlaneProvider.ReconcileRouteDataPlane(routeConfigs)
+└── reconcileRoutes                          [builds and programs the routes]
+    ├── buildRouteDataPlaneConfigs
+    │   ├── store.Scan(desired/route/)
+    │   ├── store.Scan(derived/route/)
+    │   ├── parseRouteFactsForDataPlane
+    │   ├── withoutStaleBackends                  [M356; only with a stale node]
+    │   │   ├── scanServiceEndpoints → store.Scan(endpoint/service/{svc}/)
+    │   │   └── readInstanceNodes (cycle's reading); shared with a live instance or unknown → stays
+    │   ├── buildRouteConfigFromEntry
+    │   │   └── parseBackendAddressList
+    │   └── → []RouteDataPlaneConfig
+    │
+    └── DataPlaneProvider.ReconcileRouteDataPlane(routeConfigs)
 ```
 
 ### Agent startup: registerAgentNode (node capacity)
@@ -896,14 +897,17 @@ NftablesDataPlane.ReconcileVIPDataPlane(serviceConfigs)
 ├── removeStaleVIPAddresses(desiredAddresses)
 │   └── ip addr del {stale_vip}/32 dev cca-vip0
 │
-├── buildVIPRuleset(serviceConfigs)
-│   ├── writePostRoutingChain                 [masquerade for DNAT]
-│   ├── writeContainerIsolationChain          [blocks cca0→etcd 2379/2380]
-│   │   ├── filter hook input priority 0
-│   │   ├── rate-limited log (1/min)          [journal: "cca:etcd-blocked:"]
-│   │   └── counter drop                     [visible via nft list table ip cca]
-│   ├── writeVerdictMapWithElements           [dispatch VIP:port → chain]
-│   └── writeBackendDNATRules                 [DNAT to backends]
+├── buildDesiredRuleset
+│   ├── buildRouteDispatchOverrides
+│   ├── buildVIPRuleset
+│   │   ├── writePostRoutingChain                 [masquerade for DNAT]
+│   │   ├── writeContainerIsolationChain          [blocks cca0→etcd 2379/2380]
+│   │   │   ├── filter hook input priority 0
+│   │   │   ├── rate-limited log (1/min)          [journal: "cca:etcd-blocked:"]
+│   │   │   └── counter drop                     [visible via nft list table ip cca]
+│   │   ├── writeVerdictMapWithElements           [dispatch VIP:port → chain]
+│   │   └── writeBackendDNATRules                 [DNAT to backends]
+│   └── appendRouteChains
 │
 └── applyNftablesRuleset(ruleset)
     └── nft -f (atomic replace)
@@ -923,12 +927,14 @@ IptablesDataPlane.ReconcileVIPDataPlane(serviceConfigs)
 │
 ├── FOR EACH service VIP:
 │   ├── ensureVIPAddress(virtualIP)
-│   ├── sanitizeChainName → CCA_SVC_{name}
+│   ├── iptablesChainName → CCA-S-{hash of the service name}
 │   ├── reconcileServiceChain                 [DNAT rules per backend]
 │   └── ensureJumpFromMainToService           [CCA_SERVICES → chain]
 │
-├── removeStaleServiceChains(desiredChains)
-│   ├── removeJumpRuleFromMainChain
+├── removeLegacyChains                        [CCA_SVC_* jumped to from CCA_SERVICES]
+│
+├── removeStaleChains(activeServiceChains, desired)
+│   ├── removeJumpRuleFromMainChain           [exact jump target]
 │   └── flushAndDeleteChain
 │
 └── removeStaleVIPAddresses(desiredAddresses)
@@ -959,7 +965,7 @@ Fix: renamed to `"cca-vip0"`. CNI bridge stays `"cca0"`.
 
 ## VXLAN Overlay Side (agent/vxlan.go)
 
-### VXLANReconciler.Reconcile → called every 1s from dataPlaneLoop
+### VXLANReconciler.Reconcile → called by executeNetworkPass (dataPlaneLoop, every 1s)
 ```
 VXLANReconciler.Reconcile
 ├── ensureVXLANInterfaceExists                [one-shot, guarded by `initialized` flag]
@@ -987,7 +993,7 @@ VXLANReconciler.Reconcile
 │   ├── buildNodeAddressMap
 │   └── buildNodeSubnetMap
 │
-├── programPeerRoutes                         [for each peer node]
+├── programPeerRoutes                         [each IPv4 peer; others skipped]
 │   ├── bridge fdb append                     [VTEP → peer address]
 │   └── ip route replace                      [peer subnet → vxlan0]
 │

@@ -356,8 +356,8 @@ VXLANReconciler.Reconcile(ctx)                                 [from executeNetw
 │   │       └── map[nodeID]subnetCIDR from network/node/{id}/subnet
 │   └── exclude self → sort → return []peerNodeInfo
 │
-├── programPeerRoutes(ctx, peerNodes) error                    :384
-│   └── FOR EACH usable peer (an unusable one is skipped, no failure) → programPeer:
+├── programPeerRoutes(ctx, peerNodes) error                    :386
+│   └── FOR EACH usable peer (unusable or not IPv4: skipped, no failure; own address not IPv4 with peers: failure) → programPeer:
 │       ├── deriveVXLANMACAddress(peer.nodeID)
 │       ├── executeIPNeighReplace(ctx, gateway, peerMAC)       :592
 │       │   └── ip neigh replace {subnet.0} dev cca-vxlan0 lladdr {mac} nud permanent
@@ -543,28 +543,28 @@ NftablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
 │   └── ip link set cca-vip0 up
 ├── buildDesiredRuleset()  [lastServiceConfigs, lastRouteConfigs; also ReconcileRouteDataPlane, which
 │   applies only when the ruleset differs from appliedRuleset]
-├── buildRouteDispatchOverrides(lastRouteConfigs)              :159
-│   └── map["{vip}:{port}"] → route chain name
-├── buildVIPRuleset(configs, desiredChains, desiredVIPs, overrides)  :263
-│   ├── table ip cca { delete + recreate }
-│   ├── map vip_dispatch { type verdict }
-│   ├── chain prerouting { nat hook, vmap @vip_dispatch }
-│   ├── chain output { nat hook, vmap @vip_dispatch }
-│   ├── writePostRoutingChain(&builder)                        :347
-│   │   └── chain postrouting { ct status dnat masquerade }
-│   ├── writeContainerIsolationChain(&builder)                 :334
-│   │   └── chain container_isolation { filter hook, drop cca0→etcd 2379/2380 }
-│   ├── FOR EACH service (sorted):
-│   │   └── chain svc_{name} { writeBackendDNATRules }         :349
-│   │       ├── single backend: meta l4proto {proto} dnat to {ip}:{port}
-│   │       └── multi-backend: dnat to numgen inc mod N map { 0: ip.port, ... }
-│   └── writeVerdictMapWithElements(&builder, entries)          :356
-│       └── map vip_dispatch { elements = { {vip} . {proto} . {port} : goto {chain} } }
-├── appendRouteChains(&ruleset, routeConfigs, desiredRouteChains)  :174
-│   ├── source-ip: writeSourceIPStickyChain(&builder, config, chain)  :450
-│   │   └── jhash ip saddr mod N map { ... }
-│   └── cookie: writeCookieProxyChain(&builder, chain, proxyPort)  :475
-│       └── meta l4proto tcp redirect to :{proxyPort}
+│   ├── buildRouteDispatchOverrides(lastRouteConfigs)              :159
+│   │   └── map["{vip}:{port}"] → route chain name
+│   ├── buildVIPRuleset(configs, desiredChains, desiredVIPs, overrides)  :263
+│   │   ├── table ip cca { delete + recreate }
+│   │   ├── map vip_dispatch { type verdict }
+│   │   ├── chain prerouting { nat hook, vmap @vip_dispatch }
+│   │   ├── chain output { nat hook, vmap @vip_dispatch }
+│   │   ├── writePostRoutingChain(&builder)                        :347
+│   │   │   └── chain postrouting { ct status dnat masquerade }
+│   │   ├── writeContainerIsolationChain(&builder)                 :334
+│   │   │   └── chain container_isolation { filter hook, drop cca0→etcd 2379/2380 }
+│   │   ├── FOR EACH service (sorted):
+│   │   │   └── chain svc_{name} { writeBackendDNATRules }         :378
+│   │   │       ├── single backend: meta l4proto {proto} dnat to {ip}:{port}
+│   │   │       └── multi-backend: dnat to numgen inc mod N map { 0: ip.port, ... }
+│   │   └── writeVerdictMapWithElements(&builder, entries)          :356
+│   │       └── map vip_dispatch { elements = { {vip} . {proto} . {port} : goto {chain} } }
+│   └── appendRouteChains(&ruleset, routeConfigs, desiredRouteChains)  :174
+│       ├── source-ip: writeSourceIPStickyChain(&builder, config, chain)  :450
+│       │   └── jhash ip saddr mod N map { ... }
+│       └── cookie: writeCookieProxyChain(&builder, chain, proxyPort)  :475
+│           └── meta l4proto tcp redirect to :{proxyPort}
 ├── applyDesiredRuleset → applyNftablesRuleset(ruleset)        :537
 │   └── write temp file → nft -f {tempFile} (atomic); a failure is returned, the addresses still follow
 ├── FOR EACH service: ensureVIPAddress(vip)                    :511
@@ -577,45 +577,47 @@ NftablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
 
 ## 10. IptablesDataPlane (network/iptables_dataplane.go)
 
-### IptablesDataPlane.ReconcileVIPDataPlane :95
+### IptablesDataPlane.ReconcileVIPDataPlane :112
 ```
 IptablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
-├── ensureGlobalChainAndJumpRules()                            :281
+├── ensureGlobalChainAndJumpRules()                            :314
 │   ├── iptables -t nat -N CCA_SERVICES
-│   ├── ensureJumpToChain("PREROUTING", "CCA_SERVICES")       :464
+│   ├── ensureJumpToChain("PREROUTING", "CCA_SERVICES")       :513
 │   ├── ensureJumpToChain("OUTPUT", "CCA_SERVICES")
-│   ├── ensureMasqueradeForDNAT()                              :441
+│   ├── ensureMasqueradeForDNAT()                              :490
 │   │   └── iptables -t nat -A POSTROUTING ! -o lo -m conntrack --ctstate DNAT -j MASQUERADE
-│   └── ensureContainerIsolationRules()                        :304
+│   └── ensureContainerIsolationRules()                        :337
 │       └── ensureInputRule: -C, then -I LOG / -A DROP for cca0 → 2379,2380
 │           (all failures returned by both reconciles; initialized only without any)
-├── ensureDummyInterface()                                     :341
+├── ensureDummyInterface()                                     :374
 ├── FOR EACH service:
-│   ├── ensureVIPAddress(vip)                                  :354
-│   └── reconcileServiceChain(config, chainName)               :365
-│       ├── iptables -t nat -N CCA_SVC_{name}
-│       ├── iptables -t nat -F CCA_SVC_{name}
+│   ├── ensureVIPAddress(vip)                                  :387
+│   └── reconcileServiceChain(config, chainName)               :398
+│       ├── iptables -t nat -N CCA-S-{hash}
+│       ├── iptables -t nat -F CCA-S-{hash}
 │       ├── FOR EACH backend: -A chain -p proto -m statistic --mode nth --every N -j DNAT
-│       └── ensureJumpFromMainToService(vip, port, proto, chain)  :475
+│       └── ensureJumpFromMainToService(vip, port, proto, chain)  :524
 │           └── iptables -t nat -A CCA_SERVICES -d {vip}/32 -p {proto} --dport {port} -j {chain}
-├── removeStaleChains(activeServiceChains, desired)            :405  [failed chain stays active]
-│   └── removeJumpRuleFromMainChain(chain)                     :490
-│   └── flushAndDeleteChain(chain)                             :533
-└── removeStaleVIPAddresses(desired)                           :427
+├── removeLegacyChains(legacyServiceChains, "CCA_SVC_", unreplaced)  :439  [before M372's names]
+├── removeStaleChains(activeServiceChains, desired)            :454  [failed chain stays active]
+│   ├── removeJumpRuleFromMainChain(chain)                     :539  [exact jump target]
+│   └── flushAndDeleteChain(chain)                             :594
+└── removeStaleVIPAddresses(desired)                           :476
 ```
 
-### IptablesDataPlane.ReconcileRouteDataPlane :131
+### IptablesDataPlane.ReconcileRouteDataPlane :154
 ```
 IptablesDataPlane.ReconcileRouteDataPlane(ctx, routeConfigs)
 ├── ensureGlobalChainAndJumpRules()
 ├── cookieProxy.ReconcileRoutes(routeConfigs)                  [see §12]
 ├── FOR EACH route:
-│   ├── "source-ip": reconcileSourceIPStickyChain(config, chain)  :166
+│   ├── "source-ip": reconcileSourceIPStickyChain(config, chain)  :197
 │   │   ├── -A chain -m recent --name {list} --rcheck --seconds 1800 -j DNAT
 │   │   └── -A chain -m statistic --mode nth -m recent --set -j DNAT
-│   └── "cookie": reconcileCookieStickyChain(config, chain)    :221
+│   └── "cookie": reconcileCookieStickyChain(config, chain)    :252
 │       └── -A chain -p tcp -j DNAT --to-destination 127.0.0.1:{proxyPort}
-└── removeStaleChains(activeRouteChains, desired)              :405
+├── removeLegacyChains(legacyRouteChains, "CCA_RT_", unreplaced)     :439
+└── removeStaleChains(activeRouteChains, desired)              :454
 ```
 
 ---

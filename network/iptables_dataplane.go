@@ -5,6 +5,8 @@ package network
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -20,9 +22,19 @@ import (
 // All VIP DNAT rules live in per-service sub-chains jumped to from here.
 const iptablesMainChain = "CCA_SERVICES"
 
-// iptablesServiceChainPrefix is prepended to the service name to form
-// the per-service iptables chain name (e.g. "CCA_SVC_web").
-const iptablesServiceChainPrefix = "CCA_SVC_"
+// iptablesServiceChainPrefix begins the name of a per-service chain; a hash of the service name follows.
+const iptablesServiceChainPrefix = "CCA-S-"
+
+// chainNameHashBytes is how much of the name's SHA-256 a chain name keeps (16 hex characters). With the
+// prefix that is 22 characters; iptables allows 28.
+const chainNameHashBytes = 8
+
+// legacyServiceChainPrefix and legacyRouteChainPrefix began the chain names before M372, followed by the
+// service or route name. Such chains are removed once their replacement is in place.
+const (
+	legacyServiceChainPrefix = "CCA_SVC_"
+	legacyRouteChainPrefix   = "CCA_RT_"
+)
 
 // vipDummyInterface is the name of the dummy network interface used to
 // assign VIP addresses so the kernel accepts packets destined for them.
@@ -34,9 +46,8 @@ const vipDummyInterface = "cca-vip0"
 // removes only one matching rule per invocation.
 const maxJumpRuleRemovalAttempts = 20
 
-// iptablesRouteChainPrefix is prepended to the route name to form
-// the per-route iptables chain name (e.g. "CCA_RT_web-public").
-const iptablesRouteChainPrefix = "CCA_RT_"
+// iptablesRouteChainPrefix begins the name of a per-route chain; a hash of the route name follows.
+const iptablesRouteChainPrefix = "CCA-R-"
 
 // IptablesDataPlane programs iptables nat-table DNAT rules for VIP-based
 // load balancing, analogous to kube-proxy in iptables mode. For each
@@ -46,9 +57,9 @@ const iptablesRouteChainPrefix = "CCA_RT_"
 //
 // Chain layout:
 //
-//	PREROUTING → CCA_SERVICES → CCA_SVC_web → DNAT to backends
-//	OUTPUT     → CCA_SERVICES → CCA_SVC_web → DNAT to backends
-//	                           → CCA_RT_web-public → DNAT with xt_recent (source-ip sticky)
+//	PREROUTING → CCA_SERVICES → CCA-S-<hash of "web"> → DNAT to backends
+//	OUTPUT     → CCA_SERVICES → CCA-S-<hash of "web"> → DNAT to backends
+//	                           → CCA-R-<hash of route> → DNAT with xt_recent (source-ip sticky)
 type IptablesDataPlane struct {
 	// mutex serializes reconciliation calls.
 	mutex sync.Mutex
@@ -57,6 +68,10 @@ type IptablesDataPlane struct {
 	activeServiceChains map[string]bool
 	// activeRouteChains tracks which per-route chains currently exist.
 	activeRouteChains map[string]bool
+	// legacyServiceChains holds the service chains of an earlier release that are still to be removed.
+	legacyServiceChains map[string]bool
+	// legacyRouteChains holds the route chains of an earlier release that are still to be removed.
+	legacyRouteChains map[string]bool
 	// activeVIPAddresses tracks which VIP addresses are currently assigned
 	// to the dummy interface, so stale addresses can be removed.
 	activeVIPAddresses map[string]bool
@@ -85,6 +100,8 @@ func NewIptablesDataPlane() *IptablesDataPlane {
 	return &IptablesDataPlane{
 		activeServiceChains: make(map[string]bool),
 		activeRouteChains:   make(map[string]bool),
+		legacyServiceChains: make(map[string]bool),
+		legacyRouteChains:   make(map[string]bool),
 		activeVIPAddresses:  make(map[string]bool),
 		cookieProxy:         NewCookieStickyProxy(),
 	}
@@ -104,6 +121,7 @@ func (iptablesDataPlane *IptablesDataPlane) ReconcileVIPDataPlane(ctx context.Co
 
 	desiredServiceChains := make(map[string]bool)
 	desiredVIPAddresses := make(map[string]bool)
+	unreplacedChains := make(map[string]bool)
 
 	for _, serviceConfig := range serviceConfigs {
 		desiredVIPAddresses[serviceConfig.VirtualIP] = true
@@ -112,12 +130,17 @@ func (iptablesDataPlane *IptablesDataPlane) ReconcileVIPDataPlane(ctx context.Co
 			continue
 		}
 
-		chainName := iptablesServiceChainPrefix + sanitizeChainName(serviceConfig.ServiceName)
+		chainName := iptablesChainName(iptablesServiceChainPrefix, serviceConfig.ServiceName)
 		desiredServiceChains[chainName] = true
-		failures = append(failures, iptablesDataPlane.reconcileServiceChain(serviceConfig, chainName))
+		if err := iptablesDataPlane.reconcileServiceChain(serviceConfig, chainName); err != nil {
+			failures = append(failures, err)
+			unreplacedChains[legacyServiceChainPrefix+sanitizeChainName(serviceConfig.ServiceName)] = true
+		}
 	}
 
-	failures = append(failures, removeStaleChains(iptablesDataPlane.activeServiceChains, desiredServiceChains))
+	failures = append(failures,
+		removeLegacyChains(iptablesDataPlane.legacyServiceChains, legacyServiceChainPrefix, unreplacedChains),
+		removeStaleChains(iptablesDataPlane.activeServiceChains, desiredServiceChains))
 	iptablesDataPlane.removeStaleVIPAddresses(desiredVIPAddresses)
 
 	return errors.Join(failures...)
@@ -136,25 +159,33 @@ func (iptablesDataPlane *IptablesDataPlane) ReconcileRouteDataPlane(ctx context.
 	iptablesDataPlane.cookieProxy.ReconcileRoutes(routeConfigs)
 
 	desiredRouteChains := make(map[string]bool)
+	unreplacedChains := make(map[string]bool)
 
 	for _, routeConfig := range routeConfigs {
 		if len(routeConfig.Backends) == 0 || routeConfig.VirtualIP == "" {
 			continue
 		}
 
-		chainName := iptablesRouteChainPrefix + sanitizeChainName(routeConfig.RouteName)
+		chainName := iptablesChainName(iptablesRouteChainPrefix, routeConfig.RouteName)
+		var err error
 		switch routeConfig.StickyMethod {
 		case "source-ip":
 			desiredRouteChains[chainName] = true
-			failures = append(failures, iptablesDataPlane.reconcileSourceIPStickyChain(routeConfig, chainName))
+			err = iptablesDataPlane.reconcileSourceIPStickyChain(routeConfig, chainName)
 
 		case "cookie":
 			desiredRouteChains[chainName] = true
-			failures = append(failures, iptablesDataPlane.reconcileCookieStickyChain(routeConfig, chainName))
+			err = iptablesDataPlane.reconcileCookieStickyChain(routeConfig, chainName)
+		}
+		if err != nil {
+			failures = append(failures, err)
+			unreplacedChains[legacyRouteChainPrefix+sanitizeChainName(routeConfig.RouteName)] = true
 		}
 	}
 
-	failures = append(failures, removeStaleChains(iptablesDataPlane.activeRouteChains, desiredRouteChains))
+	failures = append(failures,
+		removeLegacyChains(iptablesDataPlane.legacyRouteChains, legacyRouteChainPrefix, unreplacedChains),
+		removeStaleChains(iptablesDataPlane.activeRouteChains, desiredRouteChains))
 
 	return errors.Join(failures...)
 }
@@ -260,6 +291,8 @@ func (iptablesDataPlane *IptablesDataPlane) Cleanup(_ context.Context) error {
 	iptablesDataPlane.activeRouteChains = make(map[string]bool)
 	_ = removeStaleChains(iptablesDataPlane.activeServiceChains, nil)
 	iptablesDataPlane.activeServiceChains = make(map[string]bool)
+	_ = removeLegacyChains(iptablesDataPlane.legacyRouteChains, legacyRouteChainPrefix, nil)
+	_ = removeLegacyChains(iptablesDataPlane.legacyServiceChains, legacyServiceChainPrefix, nil)
 
 	removeJumpFromBuiltinChain("PREROUTING", iptablesMainChain)
 	removeJumpFromBuiltinChain("OUTPUT", iptablesMainChain)
@@ -400,6 +433,22 @@ func (iptablesDataPlane *IptablesDataPlane) reconcileServiceChain(serviceConfig 
 	return nil
 }
 
+// removeLegacyChains removes the chains of an earlier release that CCA_SERVICES jumps to with this prefix,
+// except those without a replacement yet. Only CCattler adds rules there, so their targets are its chains.
+// One that cannot be removed stays pending and fails every pass until it can.
+func removeLegacyChains(pendingChains map[string]bool, prefix string, unreplacedChains map[string]bool) error {
+	rules, err := listMainChainRules()
+	if err != nil {
+		return err
+	}
+	for _, rule := range rules {
+		if target := jumpTarget(rule); strings.HasPrefix(target, prefix) {
+			pendingChains[target] = true
+		}
+	}
+	return removeStaleChains(pendingChains, unreplacedChains)
+}
+
 // removeStaleChains removes the active chains that are not desired, in name order. A chain that cannot be
 // removed stays active, so the next pass tries again.
 func removeStaleChains(activeChains, desiredChains map[string]bool) error {
@@ -486,32 +535,44 @@ func ensureJumpFromMainToService(virtualIP string, port int, protocol string, se
 }
 
 // removeJumpRuleFromMainChain removes all rules in CCA_SERVICES that jump
-// to the given per-service chain.
+// to exactly the given chain.
 func removeJumpRuleFromMainChain(serviceChain string) error {
 	for attempt := 0; attempt < maxJumpRuleRemovalAttempts; attempt++ {
-		output, err := exec.Command("iptables", "-t", "nat", "-S", iptablesMainChain).CombinedOutput()
+		rules, err := listMainChainRules()
 		if err != nil {
-			failure := fmt.Errorf("listing %s: %s: %w", iptablesMainChain, strings.TrimSpace(string(output)), err)
-			return ignoreMissingChain(failure)
+			return err
 		}
-		found := false
-		for _, line := range strings.Split(string(output), "\n") {
-			if !strings.Contains(line, serviceChain) {
-				continue
-			}
-			ruleSpec := strings.TrimPrefix(line, "-A "+iptablesMainChain+" ")
-			deleteArgs := append([]string{"-t", "nat", "-D", iptablesMainChain}, strings.Fields(ruleSpec)...)
-			if err := runIptablesStrict(deleteArgs...); err != nil {
-				return err
-			}
-			found = true
-			break
-		}
-		if !found {
+		index := slices.IndexFunc(rules, func(rule string) bool { return jumpTarget(rule) == serviceChain })
+		if index < 0 {
 			return nil
+		}
+		ruleSpec := strings.TrimPrefix(rules[index], "-A "+iptablesMainChain+" ")
+		deleteArgs := append([]string{"-t", "nat", "-D", iptablesMainChain}, strings.Fields(ruleSpec)...)
+		if err := runIptablesStrict(deleteArgs...); err != nil {
+			return err
 		}
 	}
 	return fmt.Errorf("rules jumping to %s remain after %d removals", serviceChain, maxJumpRuleRemovalAttempts)
+}
+
+// listMainChainRules returns the lines that list CCA_SERVICES, none when the chain does not exist.
+func listMainChainRules() ([]string, error) {
+	output, err := exec.Command("iptables", "-t", "nat", "-S", iptablesMainChain).CombinedOutput()
+	if err != nil {
+		failure := fmt.Errorf("listing %s: %s: %w", iptablesMainChain, strings.TrimSpace(string(output)), err)
+		return nil, ignoreMissingChain(failure)
+	}
+	return strings.Split(string(output), "\n"), nil
+}
+
+// jumpTarget returns the chain or target a listed rule jumps to, "" without one.
+func jumpTarget(rule string) string {
+	fields := strings.Fields(rule)
+	index := slices.Index(fields, "-j")
+	if index < 0 || index+1 >= len(fields) {
+		return ""
+	}
+	return fields[index+1]
 }
 
 // ignoreMissingChain drops an error that only says the chain is already gone.
@@ -545,6 +606,13 @@ func removeVIPAddressFromInterface(virtualIP string) {
 // deleteDummyInterface removes the cca-vip0 dummy network interface.
 func deleteDummyInterface() {
 	runCommand("ip", "link", "del", vipDummyInterface)
+}
+
+// iptablesChainName returns the chain of a service or route: the prefix and a hash of the full name, so it
+// fits iptables' limit, is the same after a restart and differs for names that only look alike.
+func iptablesChainName(prefix, fullName string) string {
+	digest := sha256.Sum256([]byte(fullName))
+	return prefix + hex.EncodeToString(digest[:chainNameHashBytes])
 }
 
 // sanitizeChainName replaces characters that are invalid in iptables chain

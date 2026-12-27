@@ -76,6 +76,35 @@ After an agent starts, no init step SHALL run before the node's network was set 
 - **THEN** init steps still run, as before this change
 - Test: `TestLaterNetworkFailureHoldsNothing`
 
+### Requirement: A name or another node's address family does not fail the setup
+The network setup SHALL NOT fail because a service or gate route has a long name, because one name begins with another, or because another node's address or subnet is not IPv4. Chains of an earlier release SHALL be removed without leaving a service address unserved and without touching anybody else's rules. (M372.)
+
+#### Scenario: Long and similar names
+- **GIVEN** the iptables backend, a 63-character service name, a long gate route name and names that differ only late or only in punctuation
+- **WHEN** the network is set up, also after an agent restart
+- **THEN** each has its own chain that iptables accepts, under the same name as before
+- Test: `TestIptablesLongAndSimilarNames`, `TestLongNameAndIPv6PeerDoNotHoldInitSteps`, `TestNftablesLongNames`
+
+#### Scenario: One service removed
+- **GIVEN** services `shop`, `shop-01`, `shop-02` and twenty more of that kind
+- **WHEN** `shop` is removed
+- **THEN** every other service keeps its jump rule in every pass
+- Test: `TestIptablesRemovedServiceKeepsTheOthers/*`, `TestIptablesJumpRemovalMatchesTheExactChain`
+
+#### Scenario: Chains of an earlier release
+- **GIVEN** the chains an earlier agent left, and rules of somebody else
+- **WHEN** the network is set up
+- **THEN** they are removed once the new chains are in place, a chain without a replacement stays, and nothing else changes
+- **AND** a chain that a foreign rule still jumps to counts as a failed setup until the rule is gone
+- Test: `TestIptablesUpgradeReplacesEarlierChains`, `TestIptablesUpgradeKeepsAnEarlierChainWithoutReplacement`, `TestIptablesReferencedEarlierChain`, `TestIptablesCleanupRemovesEarlierChains`
+
+#### Scenario: Another node without IPv4
+- **GIVEN** nodes with IPv4 addresses and one with an IPv6 address
+- **WHEN** the tunnels are set up
+- **THEN** the IPv4 nodes are programmed, the other is skipped, and the setup succeeds
+- **AND** a node whose own address is not IPv4 and has other nodes reports a failed setup
+- Test: `TestUnusablePeerWithoutIPv4IsSkipped`, `TestUnusableOwnAddressStaysAFailure`, `TestLongNameAndIPv6PeerDoNotHoldInitSteps`
+
 ### Requirement: One network setup at a time
 A node SHALL run one network setup at a time, also during its first cycle, and it SHALL write no fact. When the agent stops, network setup SHALL have ended before the network is removed. (M372.)
 

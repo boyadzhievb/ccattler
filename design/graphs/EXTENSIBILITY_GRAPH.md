@@ -402,19 +402,22 @@ Agent.Run(ctx)                                       (agent/agent.go:291)
 | `nftablesTableName` | `"cca"` | `:19` |
 | `nftablesVIPDispatchMap` | `"vip_dispatch"` | `:23` |
 | `nftablesServiceChainPrefix` | `"svc_"` | `:27` |
-| `nftablesRouteChainPrefix` | `"rt_"` | `:31` |
-| `containerBridgeInterface` | `"cca0"` | `:35` |
+| `nftablesRouteChainPrefix` | `"rt_"` | `:32` |
+| `ContainerBridgeInterface` | `"cca0"` | `:37` |
 | `etcdClientPort` | `2379` | `:40` |
 
 ### iptables constants (network/iptables_dataplane.go)
 
 | Constant | Value | Line |
 |---|---|---|
-| `iptablesMainChain` | `"CCA_SERVICES"` | `:18` |
-| `iptablesServiceChainPrefix` | `"CCA_SVC_"` | `:22` |
-| `iptablesRouteChainPrefix` | `"CCA_RT_"` | `:37` |
-| `vipDummyInterface` | `"cca-vip0"` | `:26` |
-| `maxJumpRuleRemovalAttempts` | `20` | `:33` |
+| `iptablesMainChain` | `"CCA_SERVICES"` | `:23` |
+| `iptablesServiceChainPrefix` | `"CCA-S-"` | `:26` |
+| `iptablesRouteChainPrefix` | `"CCA-R-"` | `:50` |
+| `chainNameHashBytes` | `8` | `:30` |
+| `legacyServiceChainPrefix` | `"CCA_SVC_"` | `:35` |
+| `legacyRouteChainPrefix` | `"CCA_RT_"` | `:36` |
+| `vipDummyInterface` | `"cca-vip0"` | `:41` |
+| `maxJumpRuleRemovalAttempts` | `20` | `:47` |
 
 ---
 

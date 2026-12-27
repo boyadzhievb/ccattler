@@ -153,21 +153,23 @@ func assertFailedUntilRepaired(t *testing.T, fake *fakeFirewall, provider DataPl
 
 // TestFirewallFailureIsFailedSetup: spec node-network, "A firewall operation fails".
 func TestFirewallFailureIsFailedSetup(t *testing.T) {
+	apiChain, webChain := iptablesChainName(iptablesServiceChainPrefix, "api"), iptablesChainName(iptablesServiceChainPrefix, "web")
+	routeChain := iptablesChainName(iptablesRouteChainPrefix, "public")
 	iptablesCases := map[string]firewallFailure{
-		"a service address":    {fail: []string{"^ip addr add 10.200.0.1"}, rest: "-A CCA_SVC_web"},
-		"a service chain":      {fail: []string{"-A CCA_SVC_api"}, rest: "-A CCA_SVC_web"},
-		"a source-ip chain":    {sticky: "source-ip", fail: []string{"-A CCA_RT_public"}},
-		"a cookie chain":       {sticky: "cookie", fail: []string{"-A CCA_RT_public"}},
-		"the isolation rule":   {fail: []string{"-C INPUT .*DROP", "-A INPUT .*DROP"}, rest: "-A CCA_SVC_web"},
-		"the jump from output": {fail: []string{"-C OUTPUT", "-I OUTPUT"}, rest: "-A CCA_SVC_web"},
-		"a stale chain":        {fail: []string{"-X CCA_SVC_api"}, stale: true, rest: "-X CCA_SVC_web"},
-		"a stale route chain":  {sticky: "source-ip", fail: []string{"-X CCA_RT_public"}, stale: true},
+		"a service address":    {fail: []string{"^ip addr add 10.200.0.1"}, rest: "-A " + webChain},
+		"a service chain":      {fail: []string{"-A " + apiChain}, rest: "-A " + webChain},
+		"a source-ip chain":    {sticky: "source-ip", fail: []string{"-A " + routeChain}},
+		"a cookie chain":       {sticky: "cookie", fail: []string{"-A " + routeChain}},
+		"the isolation rule":   {fail: []string{"-C INPUT .*DROP", "-A INPUT .*DROP"}, rest: "-A " + webChain},
+		"the jump from output": {fail: []string{"-C OUTPUT", "-I OUTPUT"}, rest: "-A " + webChain},
+		"a stale chain":        {fail: []string{"-X " + apiChain}, stale: true, rest: "-X " + webChain},
+		"a stale route chain":  {sticky: "source-ip", fail: []string{"-X " + routeChain}, stale: true},
 		"a stale jump rule":    {fail: []string{"-t nat -D CCA_SERVICES"}, stale: true},
 	}
 	for name, failure := range iptablesCases {
 		t.Run("iptables/"+name, func(t *testing.T) {
 			fake := newFakeFirewall(t, "iptables", "ip")
-			fake.set(t, "rules", "-A CCA_SERVICES -d 10.200.0.1/32 -j CCA_SVC_api")
+			fake.set(t, "rules", "-A CCA_SERVICES -d 10.200.0.1/32 -j "+apiChain)
 			if name != "a stale jump rule" {
 				fake.set(t, "rules")
 			}
@@ -206,7 +208,7 @@ func TestFirewallFailureIsFailedSetupWithoutPilingUpRules(t *testing.T) {
 	if passError := runFirewallPass(provider, firewallServices, nil); passError != nil {
 		t.Fatal(passError)
 	}
-	fake.set(t, "gone", "-[FX] CCA_SVC_")
+	fake.set(t, "gone", "-[FX] "+iptablesServiceChainPrefix)
 	if passError := runFirewallPass(provider, nil, nil); passError != nil {
 		t.Errorf("a chain that is already gone failed the pass: %v", passError)
 	}

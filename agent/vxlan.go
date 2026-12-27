@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net"
+	"net/netip"
 	"os/exec"
 	"sort"
 	"strings"
@@ -379,18 +380,22 @@ func buildNodeSubnetMap(subnetFacts []store.Fact) map[string]string {
 	return nodeSubnetMap
 }
 
-// programPeerRoutes programs each remote node. A peer whose recorded subnet or address cannot be used is
-// skipped and is no failure; a command that fails on this machine is one (M372).
+// programPeerRoutes programs each remote node. A peer whose subnet or address is unusable or not IPv4 is
+// skipped and is no failure; a command that fails on this machine, or no IPv4 address of its own, is (M372).
 func (vxlanReconciler *VXLANReconciler) programPeerRoutes(ctx context.Context, peerNodes []peerNodeInfo) error {
+	if len(peerNodes) > 0 && !isIPv4Address(vxlanReconciler.advertiseAddress) {
+		return fmt.Errorf("this node's advertise address %q is not IPv4: the tunnels to other nodes need one",
+			vxlanReconciler.advertiseAddress)
+	}
 	var failures []error
 	for _, peer := range peerNodes {
 		_, parsedSubnet, cidrError := net.ParseCIDR(peer.subnetCIDR)
-		if cidrError != nil {
+		if cidrError != nil || !isIPv4Address(parsedSubnet.IP.String()) {
 			logging.Default().Error("vxlan: invalid peer subnet CIDR, skipping",
 				"peer", peer.nodeID, "subnet", peer.subnetCIDR)
 			continue
 		}
-		if net.ParseIP(peer.advertiseAddress) == nil {
+		if !isIPv4Address(peer.advertiseAddress) {
 			logging.Default().Error("vxlan: invalid peer address, skipping",
 				"peer", peer.nodeID, "address", peer.advertiseAddress)
 			continue
@@ -398,6 +403,12 @@ func (vxlanReconciler *VXLANReconciler) programPeerRoutes(ctx context.Context, p
 		failures = append(failures, vxlanReconciler.programPeer(ctx, peer, parsedSubnet.IP.String()))
 	}
 	return errors.Join(failures...)
+}
+
+// isIPv4Address reports whether the text is an IPv4 address; an IPv4-mapped IPv6 address is not one.
+func isIPv4Address(text string) bool {
+	address, parseError := netip.ParseAddr(text)
+	return parseError == nil && address.Is4()
 }
 
 // programPeer programs one remote node using the Flannel model: an onlink route via the subnet's base address

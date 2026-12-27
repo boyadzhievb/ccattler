@@ -86,6 +86,15 @@ A restarted container's process starts only after its network answered the node.
 
 **Changed behaviour.** After an agent starts, the node's network is set up beside its first pass over the instances, not after it, and no init step runs before that setup has succeeded once. On a node whose network cannot be set up at all, for example because a kernel module for eBPF is missing, instances with init steps now stay `pending` and say why; before, their init steps ran without the network. See [Troubleshooting](troubleshooting.md#pending-waiting-for-the-nodes-network). No step is needed for the upgrade or a rollback.
 
+## iptables chains have new names
+
+Only for the iptables (and shadow) data plane. Chain names were built from the service or route name, which iptables refuses from 21 characters on. They are now `CCA-S-<hash>` and `CCA-R-<hash>` ([how to find one](troubleshooting.md#finding-a-service-s-iptables-chain)). On its first passes the new agent adds the new chains and then removes the old `CCA_SVC_*` and `CCA_RT_*` chains that `CCA_SERVICES` jumps to; a service address keeps working meanwhile. Two things are left to you:
+
+- A rule of your own that jumps to an old chain keeps the node's network setup failing until you remove it.
+- An old chain that nothing in `CCA_SERVICES` jumps to is not removed. It has no effect.
+
+**Rolling back** (iptables only): stop the agent with `systemctl stop cca-agent`, which removes its chains, before installing the earlier release. If the newer agent ended without that (crash, `kill -9`), the earlier one adds its rules after the newer ones, which keep winning with backends that no longer change. Run `sudo iptables -t nat -F CCA_SERVICES` once; the earlier agent adds its rules again within seconds. Unused `CCA-S-*` and `CCA-R-*` chains may stay; nothing jumps to them.
+
 ## The service address range is checked and used fully
 
 **Changed behaviour** for `--vip-cidr`:
