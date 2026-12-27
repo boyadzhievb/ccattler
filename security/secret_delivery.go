@@ -175,9 +175,9 @@ func checkInstanceIsServiceInstance(ctx context.Context, readStore store.StateSt
 	return nil
 }
 
-// checkDeliveryNode refuses a delivery to a node that is not enrolled, or that the
-// administrator disabled: only a draining node keeps getting secrets, an unknown value gets
-// none (M370 D8, Flows 27 and 28), nor does the old `disabled` not converted yet (D12).
+// checkDeliveryNode refuses a delivery to a node not enrolled or disabled: only draining keeps
+// secrets, an unknown value gets none (M370 D8, D12). Observed is read before the decision: the
+// upgrade conversion moves it from there, so a commit between the reads cannot hide it from both.
 // Store errors are returned unwrapped so the request fails with a server error.
 func checkDeliveryNode(ctx context.Context, readStore store.StateStore, nodeID string) error {
 	if nodeID == "" {
@@ -187,16 +187,16 @@ func checkDeliveryNode(ctx context.Context, readStore store.StateStore, nodeID s
 	if enrolledError != nil || enrolledFact == nil {
 		return firstError(enrolledError, &SecretDeliveryRefusal{Reason: SecretDeliveryNotAuthorized, Detail: "node is not enrolled"})
 	}
+	observedFact, observedError := getOptionalDeliveryFact(ctx, readStore, types.KeyObservedNodeState(nodeID))
+	if observedError != nil {
+		return observedError
+	}
 	stateFact, stateError := getOptionalDeliveryFact(ctx, readStore, types.KeyDesiredNodeAdministrativeState(nodeID))
 	if stateError != nil {
 		return stateError
 	}
 	if stateFact != nil && types.NodeAdministrativeState(stateFact.Value) != types.NodeAdministrativeDraining {
 		return &SecretDeliveryRefusal{Reason: SecretDeliveryNotAuthorized, Detail: "node is disabled"}
-	}
-	observedFact, observedError := getOptionalDeliveryFact(ctx, readStore, types.KeyObservedNodeState(nodeID))
-	if observedError != nil {
-		return observedError
 	}
 	if observedFact != nil && types.NodeAdministrativeState(observedFact.Value) == types.NodeAdministrativeDisabled {
 		return &SecretDeliveryRefusal{Reason: SecretDeliveryNotAuthorized, Detail: "node is disabled"}

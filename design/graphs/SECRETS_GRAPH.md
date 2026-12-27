@@ -239,7 +239,9 @@ Server.handleNodeSecretDelivery  POST /api/node/secrets {instance_id}
 │   │   ├── getOptionalDeliveryFact                           [missing → refusal; other store error → 500, not audited]
 │   │   ├── checkDeliveryNode (shared with gate-key delivery)
 │   │   │   ├── Get("enrollment/node/{node}")                  [not enrolled → not_authorized]
-│   │   │   └── Get("desired/node/{node}/administrative_state") present and != draining  [→ not_authorized]
+│   │   │   ├── Get("observed/node/{node}/state")               [read before the decision: the upgrade conversion moves it]
+│   │   │   ├── Get("desired/node/{node}/administrative_state") present and != draining  [→ not_authorized]
+│   │   │   └── observed value still the old "disabled"         [→ not_authorized]
 │   │   ├── Get("placement/instance/{id}") == node             [→ not_authorized]
 │   │   ├── Get("observed/instance/{id}/service") → service    [agent-writable until M181]
 │   │   └── checkInstanceIsServiceInstance

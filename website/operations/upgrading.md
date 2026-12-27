@@ -8,6 +8,9 @@ CCattler is a single binary (`cca`). To upgrade:
 2. Replace the binary on each node
 3. Restart services
 
+Upgrade and restart every control plane server first, then the agents. With several servers, do the standby servers
+first and the leader last (see [drained and disabled nodes](#a-drained-or-disabled-node-stays-so-until-you-enable-it)).
+
 ### Control plane
 
 ```bash
@@ -94,10 +97,14 @@ Before, restarting a node's agent, for example by rebooting the machine, silentl
     --cacert=/etc/ccattler/pki/etcd-access-ca.pem
   ```
 
-- The servers enforce this order themselves. While a server of the earlier version runs, a new server does not take the leadership (it logs `not taking the leadership` with that server's name) and refuses `cca drain`, `disable-node` and `enable-node` with the same name. It also gives no secrets to a node the earlier version disabled.
-- When the last earlier server stops, a new one takes over within 30 seconds. No controller runs during that pause. It then moves the `disabled` and `draining` nodes to the new form, before its controllers start.
+- An `--api-only` and a `--controllers-only` server on one host need different `--node-id`s. The default is the host name, and a server does not look at the report under its own ID.
+- The servers enforce part of this order. While another server of the earlier version reports, a new server does not take the leadership (it logs `not taking the leadership` with that server's name) and refuses `cca drain`, `disable-node` and `enable-node` with the same name. It also gives no secrets to a node the earlier version disabled.
+- They do not enforce that the leader is upgraded last. If you upgrade it earlier, an earlier standby takes over, and the upgraded servers wait for it.
+- A server's report ends 30 seconds after the server loses the store, so an earlier server that is cut off no longer holds a new one back. **Stop or upgrade it at once when it returns**: it does not read the decisions, so it can give secrets to a disabled node, and it can place instances on drained and disabled nodes if it leads.
+- When the last earlier server stops, a new one takes over within 30 seconds. No controller runs during that pause. It then moves the `disabled` and `draining` nodes to the new form, before its controllers start, and logs `node state converted` for each.
+- **Until then, do not reboot a drained or disabled node or restart its agent of the earlier version.** That start writes `alive` over the old state, and the drain or disable is lost. The new agent writes no state at start, but upgrade agents after the servers all the same.
 - **Do not start a server of the earlier version again** after the upgrade: nothing prevents it, and it does not read the decisions.
-- **Rolling back loses the decisions**: the earlier version does not read them. Drain or disable those nodes again after a rollback.
+- **Rolling back loses the decisions**: the earlier version does not read them. See [Rolling back](#rolling-back).
 - `cca get nodes -o json` keeps `state` (now only `alive` or `unreachable`) and adds `administrative_state`. Scripts that looked for `disabled` or `draining` in `state` have to read the new field.
 
 A node of a terminated cloud machine may show `unreachable, draining` until it is enabled or removed.
@@ -110,15 +117,12 @@ Before, `cca enable-node` left the eviction marks of an earlier drain, so a stat
 
 **Changed behaviour** for services with a disruption budget: a drain now counts only running instances as available. Before, it also counted instances that were still waiting to start, and could leave fewer running than the budget asks for. A drain that now stays `draining` is explained in [Draining and enabling a node](troubleshooting.md#draining-and-enabling-a-node).
 
-## Ansible upgrade
+## Ansible deployments
 
-If you deployed with Ansible, re-run the deployment script with the updated release:
-
-```bash
-DEMO_MODE=inventory curl -fsSL https://github.com/boyadzhievb/ccattler/releases/latest/download/install-demo.sh | bash
-```
-
-This updates the local binary, downloads the latest playbooks, and re-deploys across all nodes in your inventory.
+**Do not re-run the deployment script (`install-demo.sh`) to upgrade.** Its playbook starts with a cleanup that removes
+the cluster's certificates, secret keys and etcd data, and the local volumes on every node. It also does not upgrade
+the servers in the order above. Upgrade an
+Ansible deployment with the [binary upgrade](#binary-upgrade) steps.
 
 ## Version compatibility
 
@@ -134,4 +138,7 @@ If an upgrade causes issues:
 2. Replace with the previous binary
 3. Restart services
 
-State in etcd is not version-dependent — the previous binary can read and write the same keys.
+Some state in etcd depends on the version. A version from before
+[drained and disabled nodes stay so](#a-drained-or-disabled-node-stays-so-until-you-enable-it) does not read those
+decisions: every drain and disable is lost, and it can place instances on those nodes and give them secrets. Drain or
+disable them again right after the rollback.
