@@ -66,4 +66,4 @@
 - [x] 3.4 Independent review (correctness, patterns with data structures, security)
   2026-12-27 on be248344: all three approve, no finding. Codex failed once and gave no result. The change-of-leader gap
   (2.5) is worse than first recorded, confirmed with real nft: see the entry under M180 in `milestones.md`.
-- [ ] 3.5 Full Deploy Testbed run (user)
+- [x] 3.5 Full Deploy Testbed run (user) **Passed 2026-12-27: run 52145298232 on a628071a**, run kind `full`, default workloads, no check group skipped, eBPF; replay 22 cases, 51 passed, 0 failed, 0 skipped.
