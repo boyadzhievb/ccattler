@@ -10,7 +10,7 @@ Alters Flow 13 "Goroutine isolation" (`design/runtime-invariant-flows.md`). Call
 | 2 | register, data plane `Initialize` and `RegisterNode` | the same |
 | 3 | DNS forwarder, heartbeats | the same |
 | 4 | first cycle over the instances | **network loop starts, its first pass runs at once** |
-| 5 | probe loop | **first cycle, after the first pass has ended or 10 s have gone** |
+| 5 | probe loop | **first cycle, once a pass has succeeded or 10 s have gone; init steps only once a pass has succeeded** |
 | 6 | network loop, first pass after 1 s | probe loop |
 | 7 | watch loop | the same |
 
@@ -18,19 +18,30 @@ Alters Flow 13 "Goroutine isolation" (`design/runtime-invariant-flows.md`). Call
 
 **D1. The network loop starts before the first cycle.** It stays one goroutine, started once in `Run`. The first cycle neither starts nor restarts it.
 
-**D2. The first pass runs at once, and the first cycle waits for its end, at most 10 s** (`firstNetworkPassTimeout`). Starting the loop earlier is not enough. Init steps run in the host's network (`buildInitContainerSpecOptions`), and there eBPF replaces the service address only at the moment of `connect()`. A connection opened before the entry exists goes to an address that nobody has, and retries of the same connection go there too. The init step would hang until its own timeout, only more rarely.
-- "Ended" means that the pass returned, not that it succeeded. A pass with errors is repeated every second, as today.
-- Why a limit: a store that does not answer must not keep the node's containers down. Heartbeats already run in that time.
-- Rejected: wait until every peer is reachable. A dead peer would then keep this node's instances down.
+**D2. The first pass runs at once, and the first cycle waits for the first *successful* pass, at most 10 s** (`firstNetworkWaitTimeout`). Starting the loop earlier is not enough. Init steps run in the host's network (`buildInitContainerSpecOptions`), and there eBPF replaces the service address only at the moment of `connect()`. A connection opened before the entry exists goes to an address that nobody has, and retries of the same connection go there too.
 
-**D3. `Run` returns only after the network loop has ended.** Today it does not wait. On a stop, `performAgentShutdownCleanup` removes the VXLAN interface and the eBPF programs, while a pass that is still running could create the interface again and reads `initialized` at the same time. During the first cycle this could not happen, because the loop did not run yet; D1 would open that case, so it is closed here. The stop's present limit of 5 s (`agentLoopStopTimeout`) stays.
+**D3. No init step runs before the first successful pass** (user, 2026-12-27: "The timeout must bound the wait, not convert network unavailability into permission to start"). After the 10 s the cycle goes on with the other instances. An instance with an init step that has not succeeded yet:
+- stays `pending`, with the reason that it waits for the node's network and the last error of the setup;
+- uses up none of the step's retries, and no fact says that the step runs;
+- keeps its place, ID, address and volume claim, and is not marked failed;
+- is looked at again in every cycle and starts in the first one after the success.
+
+The check returns at once, so the instance holds up no other. It applies to every kind of init step, because the agent cannot know whether a command needs the network. It does not apply to instances without init steps or with all of them done: they start as today.
+
+*A pass has succeeded* when the service addresses, the routes of the gates and the policies were read and programmed without an error, and the VXLAN interface is up and the routes to all known nodes are set. Whether another node **answers** does not count, else one dead node would keep this node's instances down. A peer whose recorded address or subnet cannot be used is skipped as today and does not count either; a command that fails on this machine does. Without a data plane and without VXLAN there is nothing to set up, and nothing waits.
+
+*First* means once: after a success, a later failed pass closes nothing again. Running nodes behave as today.
+
+**D4. `Run` returns only after the network loop has ended.** Today it does not wait. On a stop, `performAgentShutdownCleanup` removes the VXLAN interface and the eBPF programs, while a pass that is still running could create the interface again and reads `initialized` at the same time. During the first cycle this could not happen, because the loop did not run yet; D1 would open that case, so it is closed here. The stop's present limit of 5 s (`agentLoopStopTimeout`) stays.
+
+**D5. Probes keep their place after the first cycle** (user, 2026-12-27). Before it, they would also test containers that have not been started again yet, and could count failures against them (M339, M367). **Known limit, to be documented for users:** while the first cycle is held by an init step, probes on this node do not run. An instance with a readiness probe there may get no new result and stay out of its service until the cycle has ended.
 
 ## No duplicate and no conflicting work
 
 | What | Who changes it | Why there is no conflict |
 |---|---|---|
 | service addresses, routes, stale backends | the network loop only | one goroutine, passes one after another; each provider also has a lock |
-| VXLAN interface, routes to other nodes | the network loop only (`initialized` is its own) | created if missing, else repaired; D3 keeps the clean-up apart |
+| VXLAN interface, routes to other nodes | the network loop only (`initialized` is its own) | created if missing, else repaired; D4 keeps the clean-up apart |
 | attachment to the container bridge `cca0` | first cycle, `RetryBridgeAttachment` | under the provider's lock; it already runs beside the loop from the second cycle on |
 | the node's subnet | written once, before `Run` | unchanged, compare-and-swap |
 | facts in the store | a network pass writes none | proven by a test, so there is no new writer and no change budget to state |
@@ -41,7 +52,7 @@ The first cycle and the loop now run at the same time. All later cycles always h
 
 ## Safeguards that stay
 
-- **M358 (volumes):** the network loop has no access to the runtime or to volume claims. `ClaimContainerOwner` still ends a second agent process before `Run`, and every cycle still begins with it. A start or a stop can come up to 10 s later than today, never earlier. A claim is still released only with proof.
+- **M358 (volumes):** the network loop has no access to the runtime or to volume claims. `ClaimContainerOwner` still ends a second agent process before `Run`, and every cycle still begins with it. A start or a stop can come up to 10 s later than today, an init step later still, never earlier. An instance that waits for the network keeps its claim, as one between two tries of an init step does today. A claim is still released only with proof.
 - **M360 (addresses):** no container starts before the node's subnet is known. The loop gives out, reserves and releases no address. It removes routes to other nodes' subnets only, never the bridge, a namespace or a reservation.
 - **M367:** a container's process still starts only after its own network answered the node.
 - **M370:** a node's administrative state is neither read nor written here. A disabled node also gets its network, because its instances keep running.
@@ -51,21 +62,23 @@ The first cycle and the loop now run at the same time. All later cycles always h
 | Case | What happens |
 |---|---|
 | an init step hangs in the first cycle | network and service addresses work and follow changes; other instances of the node wait, as today |
-| the store does not answer at the start | the first cycle begins after 10 s at the latest; passes go on every second |
-| the data plane cannot be initialized (kernel module missing) | logged as today; the pass ends with an error, the instances start |
-| the VXLAN interface cannot be created | logged and tried again every second; the instances start |
+| the store does not answer at the start | the first cycle begins after 10 s at the latest; passes go on every second; no init step runs until one has succeeded |
+| the setup takes longer than 10 s, or fails and succeeds later | instances with init steps are `pending` with the reason, all others start; the init steps run in the first cycle after the success |
+| the data plane cannot be initialized (kernel module missing) | logged as today, and it is tried only once per agent start, as today: every pass ends with an error. Instances without init steps start; the others stay `pending` and name the error until it is repaired and the agent restarted |
+| the VXLAN interface cannot be created | logged and tried again every second; init steps wait for it |
 | agent restart, orderly | containers and network were removed; network first, then the instances |
 | agent killed and started again | containers still run; the network is repaired within the first pass, not after the first cycle |
 | full reboot | nothing is left on the machine; network, then instances. Until a local container runs again, its old address may still be among a service's backends, so some requests from this node fail. Today all of them fail in that time |
 | all nodes reboot | each node's network comes up alone and needs no other node |
-| stop during the first pass or the first cycle | both end with the context, then the network is removed (D3) |
+| stop during the first pass or the first cycle | both end with the context, then the network is removed (D4) |
 
 ## Tests
 
 - **In-process:** the agent with the memory store, the recording data plane and a runtime whose `ExecInit` is held by the test. The VXLAN part calls `ip` and is not covered here.
 - **Real machines:** VXLAN, eBPF and connections to another node are covered on cca-iso and by the testbed check `deploy-run:network-before-init`. It applies a service whose init step sleeps for 75 s, restarts the agent of the node it was placed on, and asks from there, **while the init step still runs**, for a container on another node by its own address and through a service address. Both have to answer within 15 s. If the init step has already ended, the check fails as not proven instead of passing.
 
-## Open decisions for the user
+## Decisions of the user, 2026-12-27
 
-1. **The wait in D2:** at most 10 s, then start anyway (recommended). The alternative is no wait: a simpler change, but an init step in the first second can still hang.
-2. **Probes** start after the first cycle too. While it is held, an instance with a readiness probe on *this* node may get no new readiness result and so stay out of its service. Recommended: not in this change. Probes that run before the first cycle would also test containers that have not been started again yet, and could count failures against them (M339, M367). If you want it fixed, it should be its own milestone.
+The proposal was approved with two decisions:
+1. **Wait, with an important timeout rule** (D2, D3): "Instances must wait for the first successful network setup, with a 10-second initial wait limit. If networking is not ready after 10 seconds, the agent must not proceed into an init step that may hang because of missing connectivity. Keep that instance pending and retry when networking becomes ready. The network loop must continue independently." This replaces the proposed rule that the first cycle goes on whatever the pass did.
+2. **Probes** stay where they are (D5): "Keep probe ordering unchanged and document the temporary readiness limitation."

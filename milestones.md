@@ -271,7 +271,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone | 369 | Suspected product bug (found 2026-12-26 by reading the code, not reproduced): with the eBPF data plane, a client pinned by `sticky source-ip` may be sent to its earlier backend for up to 5 minutes after that backend is gone. | 0S | open, **not reproduced**, no OpenSpec change yet, priority not set |
 | M370 — A Restarted Agent Ends a Drain or a Disable | 370 | Bug (found 2026-12-26 with M368, seen on cca-iso): when the agent of a drained or disabled node restarts, for example by a reboot, the node becomes `alive` and gets instances again, without `cca enable-node`. | 0S | **approved 2026-12-26**, includes M366 |
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
-| M372 — A Slow Init Step Keeps a Restarted Node Off the Network | 372 | Bug fix (found 2026-12-27 in Deploy Testbed run 52096075868): after an agent restart or a reboot, a node reached no service address and no container on another node until its first pass over the instances had ended, which a waiting init step could delay for minutes. | 0S | **proposal written 2026-12-27, waits for approval** |
+| M372 — A Slow Init Step Keeps a Restarted Node Off the Network | 372 | Bug fix (found 2026-12-27 in Deploy Testbed run 52096075868): after an agent restart or a reboot, a node reached no service address and no container on another node until its first pass over the instances had ended, which a waiting init step could delay for minutes. | 0S | **approved 2026-12-27** |
 
 ### Future (unscheduled)
 
@@ -3139,11 +3139,11 @@ Filed on 2026-12-26 by the user's decision: recorded only, no design or implemen
 
 ### M372 — A Slow Init Step Keeps a Restarted Node Off the Network
 
-**Tier:** 0S · **Status:** proposal written, waits for approval · **Change:** [network-before-first-cycle](openspec/changes/network-before-first-cycle/proposal.md)
+**Tier:** 0S · **Status:** approved 2026-12-27, in progress · **Change:** [network-before-first-cycle](openspec/changes/network-before-first-cycle/proposal.md)
 
 #### Phase 372 — A Slow Init Step Keeps a Restarted Node Off the Network (M372, product bug)
 
-Found on 2026-12-27 in Deploy Testbed run 52096075868 (657d75a2); the order in the code is from 15d41b54 (2026-10-21). Checklist: [tasks.md](openspec/changes/network-before-first-cycle/tasks.md). User, 2026-12-27: strictly separate from M370, no implementation before the proposal is approved. That run is incomplete and closes nothing.
+Found on 2026-12-27 in Deploy Testbed run 52096075868 (657d75a2); the order in the code is from 15d41b54 (2026-10-21). Checklist: [tasks.md](openspec/changes/network-before-first-cycle/tasks.md). User, 2026-12-27: strictly separate from M370; approved the same day with the rule that the end of the wait never permits an init step. That run is incomplete and closes nothing.
 
 ## Unscheduled work
 

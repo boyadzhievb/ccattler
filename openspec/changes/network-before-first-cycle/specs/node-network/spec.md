@@ -28,18 +28,41 @@ After an agent starts, the node SHALL program its service addresses and its netw
 - **THEN** the same holds after its agent has started
 - Test: on cca-iso by hand, task 3.2
 
-### Requirement: Init steps find the network
-The first pass over a node's instances SHALL begin only after the first network pass has ended, or after 10 seconds. Failed or unfinished network setup SHALL NOT keep instances down longer than that. (M372.)
+### Requirement: No init step before the network is set up
+After an agent starts, no init step SHALL run before the node's network was set up successfully once. The first pass over the instances SHALL wait for that at most 10 seconds. The end of this wait SHALL NOT permit an init step. (M372.)
 
 #### Scenario: Order
 - **WHEN** the agent starts with an instance that has an init step
-- **THEN** the init step begins after the service addresses were programmed once
-- Test: `TestFirstInitStepStartsAfterNetworkPass`
+- **THEN** the init step begins after the network was set up successfully
+- Test: `TestInitStepWaitsForNetworkSetup`
 
-#### Scenario: Network setup does not end
-- **WHEN** the first network pass is held or fails
-- **THEN** the instances start after 10 seconds, or at once after the failure, and the network setup is tried again
-- Test: `TestInstancesStartWithoutNetworkPass/*`
+#### Scenario: Setup takes longer than 10 seconds
+- **GIVEN** an instance with an init step and one without, both placed on the node
+- **WHEN** the network setup is held or fails for longer than 10 seconds
+- **THEN** the first is `pending` with a reason that names the network, no init step has run, and none of its retries is used
+- **AND** the second runs, and network setup is still tried
+- Test: `TestSlowNetworkHoldsOnlyInitSteps/*`
+
+#### Scenario: Setup succeeds later
+- **WHEN** the network setup then succeeds
+- **THEN** the init step runs and the instance starts, with the same ID, without another command
+- Test: `TestInitStepRunsOnceNetworkIsReady`
+
+#### Scenario: Init steps already done
+- **WHEN** the agent restarts and all init steps of an instance have succeeded before
+- **THEN** the instance does not wait for the network longer than the 10 seconds
+- Test: `TestFinishedInitStepsNeedNoNetwork`
+
+#### Scenario: One known node cannot be used
+- **WHEN** another node does not answer, or its recorded address cannot be used
+- **THEN** the setup still counts as successful
+- Test: `TestUnusablePeerDoesNotHoldInitSteps/*`
+
+#### Scenario: Later failure
+- **GIVEN** a network setup that has succeeded once
+- **WHEN** a later one fails
+- **THEN** init steps still run, as before this change
+- Test: `TestLaterNetworkFailureHoldsNothing`
 
 ### Requirement: One network setup at a time
 A node SHALL run one network setup at a time, also during its first cycle, and it SHALL write no fact. When the agent stops, network setup SHALL have ended before the network is removed. (M372.)
