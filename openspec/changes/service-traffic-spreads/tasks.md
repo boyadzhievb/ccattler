@@ -61,4 +61,21 @@
   - Build 3d1f06bed779 (this change): passes with nftables (answers 10.6 s after the restart) and with iptables (10.5 s);
     the slow sample reached both instances each time. The times include about 0.5 s per request through `vmherd ssh`.
 - [ ] 3.4 Independent review: correctness, and patterns against `design/Anti-pattern.md` with data structures and algorithms
+  - **Round 1 (81690c1b), 2026-12-27.** Correctness: approve, no findings; Codex tried once and ended by the reviewer's
+    time limit, so **no Codex result**. Patterns with the data structures and algorithms list: approve. Security: one
+    Medium finding, everything else clean. Checked in the code and with real tools by the main session; **nothing fixed
+    yet, waits for the user**:
+  - S1 (Medium, confirmed): on iptables a source-ip sticky gate forgets its clients at every pass. The flush removes the
+    last rules that use the `xt_recent` lists, and the kernel drops the lists. Two clients, a pass before each round:
+    `abababab`/`babababa` before M373, `bbbbacba`/`bccacbac` with it; without passes both stay. Older, but a lone client
+    always began again at the first instance, which hid it; the random choice shows it. Reached when the service's own
+    jump does not cover the gate's port (two `expose` ports, the gate on the second). The spec's "a remembered one is
+    kept" is not met; `TestStickyFirstChoiceIsRandom` reads only the rules.
+  - Option for S1 and the gap of 3.2 together: write each chain in one step (`iptables-restore --noflush`). Prototype
+    with real iptables: 5000 connections during 400 replacements back to back, none failed, the client stayed every time.
+  - P1 (Low, confirmed): `service_traffic_net_test.go` uses a Linux-only constant without a `_linux` file name, so the
+    package's tests do not compile on macOS. To fix by renaming both test files.
+  - P2 (for the user): `runInPrivateNetwork` exists in `network` and `agent`, about 17 equal lines. A shared package needs
+    an entry in the exception list of `design/Anti-pattern.md`.
+  - Noted, no finding: no committed test for UDP; the reviewer's own (1, 3, 40 instances) passed.
 - [ ] 3.5 E2E run in which `deploy-run:network-before-init` passes, and a full Deploy Testbed run (user starts both); only then can M372 close
