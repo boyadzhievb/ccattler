@@ -65,3 +65,9 @@ func TestE2ENodeStateJudgementReadsTheEvidence(testContext *testing.T) {
 	testContext.Parallel()
 	runShellSelfTest(testContext, "test/e2e/node_state_checks_selftest.sh")
 }
+
+// TestE2ENetworkStartJudgementReadsTheEvidence runs the self-test of the network start deploy check (M372).
+func TestE2ENetworkStartJudgementReadsTheEvidence(testContext *testing.T) {
+	testContext.Parallel()
+	runShellSelfTest(testContext, "test/e2e/network_start_checks_selftest.sh")
+}

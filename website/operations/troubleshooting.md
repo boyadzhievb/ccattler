@@ -176,6 +176,23 @@ A network namespace, interface or NAT rules of an earlier container still exist 
 
 `cca describe node <node>` lists under "Network leftovers" what the node could not release, what waits for its turn to be released and what it keeps without proof of ownership (at most 10 entries, with the three totals). The agent looks for leftovers once a minute; what two readings in a row show is removed, at most five per cycle.
 
+### `pending`: "waiting for the node's network"
+
+The instance has an init step to run, and its node has not set up its network since the agent started: the service addresses, or the tunnels to other nodes. No init step runs before that has succeeded once, because a step that needs a database on another node would hang. The instance keeps its ID, address and volumes, uses no retry and is looked at again every few seconds. Instances without init steps start after 10 seconds at the latest.
+
+The rest of the reason is the last error of the setup (`the first setup has not finished` while the first attempt runs).
+
+| What the error says | What to do |
+|---|---|
+| reading facts fails | check that the node reaches etcd (`journalctl -u cca-agent`) |
+| `ip`, `bridge`, `nft` or `iptables` commands fail, or the VXLAN interface cannot be created | read the command's message; check the node's advertise address and kernel modules; the setup is tried again every second |
+| `applying nftables ruleset`, `removing chain`, `adding etcd isolation rule` | the node's firewall refused a rule. Every service address and rule that can be programmed still is; nothing is missing from the reason but later errors. Read the command's message (permissions, kernel modules, another program holding the tables); the setup is tried again every second |
+| `ebpf data plane not initialized` | the eBPF programs could not be loaded when the agent started (look for `data plane initialization failed` in its log, for example a missing kernel module). This is tried once per start: repair it, then **restart the agent** |
+
+An unreachable node, or one with an unusable recorded address, does not hold anything back.
+
+While an init step holds the agent's first pass over its instances after a start, **no probe runs on that node**. An instance there with a readiness probe may get no new result and stay out of its service until the step has ended.
+
 ### `pending`: "the container's network does not answer at ... from this node"
 
 After a restart an instance gets its IP and MAC address back. Before its process is started, the node connects to that address; the new network must answer. When it does not, no process is started, the instance waits and keeps its ID, node and addresses, and CCattler tries again with growing pauses, at most 5 minutes. It is not replaced or moved.

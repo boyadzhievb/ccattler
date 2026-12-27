@@ -249,6 +249,8 @@ Each agent reads heartbeat lease timestamps for all nodes (`lease/node/{id}`). I
 
 **Goroutine isolation:** The data plane reconciler runs in its own goroutine (`dataPlaneLoop`) with an independent ticker (`dataPlaneReconcileInterval`), decoupled from the main agent reconciliation loop. This prevents slow etcd calls in the main loop (reconcile, telemetry) from stalling VIP rule updates and stale-node eviction.
 
+**The network does not wait for the instances (M372).** The loop starts before the agent's first cycle and runs its first pass at once; a node's service addresses and tunnels do not depend on how long an init step takes. The first cycle waits for the first **successful** pass, at most `firstNetworkWaitTimeout` (10 s). The limit ends the wait, it permits no init step: until one pass has succeeded, an instance that still has an init step to run stays `pending` with the reason `waiting for the node's network: …`, uses no retry and is looked at again in every cycle; other instances start. A pass succeeds when everything was read and programmed on this machine; an unreachable or unusable peer does not count. A later failure closes nothing again. A pass cut off by the agent's stop counts neither way, and `Run` returns only after the loop has ended, so the network is removed with no pass running. Probes still start after the first cycle.
+
 ### Phase 2 — Slow path (control plane, 1–3 minutes)
 
 **Owner:** Node failure controller → instance controller → endpoint controller → network controller.

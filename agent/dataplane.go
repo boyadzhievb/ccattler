@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -48,9 +49,10 @@ func NewDataPlaneReconciler(nodeID string, factStore store.StateStore, dataPlane
 // For remote instances with VXLAN overlay, the backend is the container's
 // overlay IP:port (routable cross-node via VXLAN tunnel). Falls back to
 // node advertise address + host port when overlay IPs are unavailable.
-func (dataPlaneReconciler *DataPlaneReconciler) Reconcile(ctx context.Context) {
+// The error joins everything that could not be read or programmed (M372).
+func (dataPlaneReconciler *DataPlaneReconciler) Reconcile(ctx context.Context) error {
 	if dataPlaneReconciler.dataPlaneProvider == nil {
-		return
+		return nil
 	}
 
 	staleNodeSet := dataPlaneReconciler.identifyStaleNodes(ctx)
@@ -58,37 +60,57 @@ func (dataPlaneReconciler *DataPlaneReconciler) Reconcile(ctx context.Context) {
 	serviceVIPConfigs, err := dataPlaneReconciler.buildServiceVIPConfigs(ctx, staleNodeSet, reading)
 	if err != nil {
 		logging.Default().Error("dataplane: failed to build VIP configs", "agent", dataPlaneReconciler.nodeID, "error", err.Error())
-		return
+		return errors.Join(reading.failure(), err)
 	}
 
-	if vipReconcileError := dataPlaneReconciler.dataPlaneProvider.ReconcileVIPDataPlane(ctx, serviceVIPConfigs); vipReconcileError != nil {
-		logging.Default().Error("dataplane: reconcile error", "agent", dataPlaneReconciler.nodeID, "error", vipReconcileError.Error())
+	vipError := dataPlaneReconciler.dataPlaneProvider.ReconcileVIPDataPlane(ctx, serviceVIPConfigs)
+	if vipError != nil {
+		logging.Default().Error("dataplane: reconcile error", "agent", dataPlaneReconciler.nodeID, "error", vipError.Error())
 	}
 
+	routeError := dataPlaneReconciler.reconcileRoutes(ctx, serviceVIPConfigs, staleNodeSet, reading)
+	return errors.Join(vipError, routeError, reading.failure())
+}
+
+// reconcileRoutes programs the routes of the gates and then the policies.
+func (dataPlaneReconciler *DataPlaneReconciler) reconcileRoutes(ctx context.Context, serviceVIPConfigs []network.ServiceVIPConfig,
+	staleNodeSet map[string]bool, reading *instanceNodeReading) error {
 	routeConfigs, err := dataPlaneReconciler.buildRouteDataPlaneConfigs(ctx, serviceVIPConfigs, staleNodeSet, reading)
 	if err != nil {
 		logging.Default().Error("dataplane: failed to build route configs", "agent", dataPlaneReconciler.nodeID, "error", err.Error())
-		return
+		return err
 	}
 
 	// Always reconcile, also with no routes: providers clear deleted routes
 	// (nftables dispatch overrides, iptables chains, cookie proxy listeners)
 	// only when they are given the current, possibly empty, list.
-	if err := dataPlaneReconciler.dataPlaneProvider.ReconcileRouteDataPlane(ctx, routeConfigs); err != nil {
-		logging.Default().Error("dataplane: route reconcile error", "agent", dataPlaneReconciler.nodeID, "error", err.Error())
+	routeError := dataPlaneReconciler.dataPlaneProvider.ReconcileRouteDataPlane(ctx, routeConfigs)
+	if routeError != nil {
+		logging.Default().Error("dataplane: route reconcile error", "agent", dataPlaneReconciler.nodeID, "error", routeError.Error())
 	}
 
-	if policyReconciler, supportsPolicy := dataPlaneReconciler.dataPlaneProvider.(network.DataPlanePolicyReconciler); supportsPolicy {
-		if policyError := policyReconciler.ReconcilePolicies(ctx); policyError != nil {
-			logging.Default().Error("dataplane: policy reconcile error", "agent", dataPlaneReconciler.nodeID, "error", policyError.Error())
-		}
+	policyReconciler, supportsPolicy := dataPlaneReconciler.dataPlaneProvider.(network.DataPlanePolicyReconciler)
+	if !supportsPolicy {
+		return routeError
 	}
+	policyError := policyReconciler.ReconcilePolicies(ctx)
+	if policyError != nil {
+		logging.Default().Error("dataplane: policy reconcile error", "agent", dataPlaneReconciler.nodeID, "error", policyError.Error())
+	}
+	return errors.Join(routeError, policyError)
 }
 
 // instanceNodeReading is one cycle's reading of the observed nodes of instances.
 type instanceNodeReading struct {
 	asked map[string]bool   // asked holds the instances already read, also without a result
 	nodes map[string]string // nodes holds the node of each instance that has a readable node fact
+	// readErrors are the reads that failed: the cycle programs what it could, and reports them (M372).
+	readErrors []error
+}
+
+// failure joins the failed reads, nil without one.
+func (reading *instanceNodeReading) failure() error {
+	return errors.Join(reading.readErrors...)
 }
 
 // readInstanceNodes reads, all at once, the nodes of the instances the cycle has not asked for yet. After a
@@ -105,6 +127,7 @@ func (dataPlaneReconciler *DataPlaneReconciler) readInstanceNodes(ctx context.Co
 	if readError != nil {
 		logging.Default().Warn("dataplane: keeping backends with unread nodes", "agent", dataPlaneReconciler.nodeID,
 			"error", readError.Error())
+		reading.readErrors = append(reading.readErrors, readError)
 	}
 	maps.Copy(reading.nodes, instanceNodes)
 }
@@ -135,6 +158,9 @@ func (dataPlaneReconciler *DataPlaneReconciler) buildServiceVIPConfigs(ctx conte
 
 		parsedPort := 0
 		portFact, portErr := dataPlaneReconciler.factStore.Get(ctx, types.KeyNetworkVIPServicePort(serviceName))
+		if portErr != nil && !errors.Is(portErr, store.ErrKeyNotFound) {
+			reading.readErrors = append(reading.readErrors, fmt.Errorf("reading the port of %s: %w", serviceName, portErr))
+		}
 		if portErr == nil {
 			portValue, parseError := strconv.Atoi(string(portFact.Value))
 			if parseError != nil {
@@ -164,6 +190,7 @@ func (dataPlaneReconciler *DataPlaneReconciler) buildServiceVIPConfigs(ctx conte
 		backends, resolveError := dataPlaneReconciler.resolveServiceBackends(ctx, serviceName, vipConfig.Port, staleNodeSet, reading)
 		if resolveError != nil {
 			logging.Default().Error("dataplane: failed to resolve backends", "agent", dataPlaneReconciler.nodeID, "service", serviceName, "error", resolveError.Error())
+			reading.readErrors = append(reading.readErrors, resolveError)
 		}
 		vipConfig.Backends = backends
 		serviceVIPConfigs = append(serviceVIPConfigs, *vipConfig)
@@ -240,6 +267,7 @@ func (dataPlaneReconciler *DataPlaneReconciler) withoutStaleBackends(ctx context
 	if scanError != nil {
 		logging.Default().Error("dataplane: failed to read route endpoints", "agent", dataPlaneReconciler.nodeID,
 			"service", route.serviceName, "error", scanError.Error())
+		reading.readErrors = append(reading.readErrors, scanError)
 		return route.backendAddresses
 	}
 	dataPlaneReconciler.readInstanceNodes(ctx, reading, endpointInstanceIDs(endpoints))

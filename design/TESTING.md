@@ -211,7 +211,7 @@ VM state: `test/e2e/vm-deploy/.vmherd/`. Health check of this cluster, by hand o
 
 | Group | What it does | Time (run 43876417058) |
 |---|---|---|
-| `node-failure` | stops the agent on worker-1, VIP must keep serving; then `deploy-run:disabled-node-after-agent-restart` (M370) | 44 s plus about 2 min |
+| `node-failure` | stops the agent on worker-1, VIP must keep serving; then `deploy-run:disabled-node-after-agent-restart` (M370) and `deploy-run:network-before-init` (M372) | 44 s plus about 2 min, plus about 3 min |
 | `multiport` | whoami-multiport per-port VIP rules and cross-node traffic | 3 s |
 | `warmzero` | scale to zero and cold start (warmzero workload) | — (not in the default workloads) |
 | `gate-tls` | gate TLS T1–T19 (T19 = `deploy-run:gate-cert-not-client`, M280: a gate certificate, and a ClientAuth certificate minted from the gate CA on the control node, are refused as clients at the handshake by etcd and the API, judged by the peer certificate alert that `openssl s_client` reports after verifying the server (M287); T12's cca-server restart also runs `deploy-run:user-token-survives-restart`, M283: an `e2e-admin` user token works before and after it) | 1 min 20 s |
@@ -260,6 +260,24 @@ whenever `whoami` is deployed. **Not yet validated there:** no Deploy Testbed ru
   instances asked for. The node must still be `disabled` and `alive`, run the instances it ran and no other. It is
   enabled again on every way out, also after a failure. Self-test: `node_state_checks_selftest.sh`, in CI through
   `TestE2ENodeStateJudgementReadsTheEvidence`.
+
+**A node's network does not wait for its instances (M372, Step 5.11c, `network_start_checks.sh`)** is part of the
+`node-failure` group and runs whenever `whoami` is deployed. Run on cca-iso on 2026-12-27: it fails with the build from
+before M372 and passes with M372. **Not yet validated in a Deploy Testbed run.** When a run on any cluster reports
+`process did not end within 10s after SIGKILL`, read the node's kernel log first
+([kernel-crashes-cca-iso.md](plans/kernel-crashes-cca-iso.md)).
+- `deploy-run:network-before-init`: a throwaway service (`workloads/network-start-check.cca`) with the init step
+  `sleep 75` is applied, and the agent of its node is restarted while the step runs. That node must then reach a
+  `whoami` container on another node by its own address and through the `whoami` service address, with an answer that
+  names that container, twice:
+  1. within 15 s of the restart, whether or not the init step runs yet. If not, the check fails; it first waits for the
+     instance to run (its init step over, at most 180 s) and asks again for up to 15 s, and the message says whether the network
+     answered then (waited for the init step) or not (network down);
+  2. again while the restarted agent's init step runs (its process younger than the restart), which it waits for at
+     most 120 s. The message tells a step that did not begin, a step that ended before the answer (both not proven) and
+     a network lost while the step ran.
+  The service is scaled to 0 on every way out. Self-test: `network_start_checks_selftest.sh`, in CI through
+  `TestE2ENetworkStartJudgementReadsTheEvidence`.
 
 **Airflow startup contention check (M336, `test/e2e/airflow_startup_contention.sh`, by hand, never in CI).** Run it
 after any change to the Airflow workload's CPU, workers or timeouts. It restarts the webserver three times under a

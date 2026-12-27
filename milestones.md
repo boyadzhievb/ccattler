@@ -2769,7 +2769,14 @@ Filed on 2026-12-24 (user decision), found during M336's option G trial on cca-i
 - **Suspected, not proven:** init steps run in the host's network. There the service address is local, so the connection starts with
   the local interface's large packet size, and full-size packets are dropped at the tunnel. To be verified independently, with a
   packet capture.
-- **Not known:** whether containers, probes from the host and other host programs are affected, and why other clusters do not show it.
+- **Mechanism proven (2026-12-27, cca-iso, nftables, during M372's checks, with a capture):** a process on the node connects to a
+  service address, which is local there, so the kernel gives the connection the local packet size (`ss`: pmtu 65535). The container
+  on the other machine has an MTU of 1500 and offers 1460-byte segments; the tunnel takes 1450-byte packets. The step's message of
+  1,571 bytes was never acknowledged (`backoff:8`). Reproduced on two machines with one HTTP request each: by the service address a
+  body of 100 and of 5,000 bytes answers in milliseconds, one of 1,300 bytes never; by the container's own address all three answer.
+  M372 changes nothing here: it neither causes nor repairs it.
+- **Not known:** whether containers and probes from the host are affected. The eBPF data plane replaces the address at `connect()`, so
+  it should not be affected; not measured.
 - [ ] A reproduction first: messages on both sides of the observed size boundary, from an init step and from a container, to a service on
   the same and on another machine, with an empty route cache.
 - [ ] The mechanism verified, and the affected setup and networking path named.
@@ -3148,6 +3155,9 @@ Found on 2026-12-27 in Deploy Testbed run 52096075868 (657d75a2); the order in t
 ## Unscheduled work
 
 - [ ] Test bug, not identified: one `go test -race ./controllers/...` run failed on 2026-12-27 during M370's final review (45e6f634) and passed three times after it without a code change. The name of the test was not kept. Next time it fails: keep the whole output.
+- [ ] Kernel crashes on cca-iso-worker-1 (Ubuntu 7.0.0-48), twice on 2026-12-27, separate from M372, cause not known: [record with both logs](design/plans/kernel-crashes-cca-iso.md). On `process did not end within 10s after SIGKILL` read the kernel log first.
+- [ ] Test bug: `TestServiceWithoutVolumeUnaffected` (`integration/storage_test.go`) gives four instances 5 s to run; in one full `-race` run on 2026-12-27 (M372) that was too short on a loaded machine. It passed alone five times and in a whole integration run. No integration test sets a data plane or VXLAN, so M372's wait does not apply to it.
+- [ ] Test bug: `TestE2EAirflowDagLoadJudgementReadsTheEvidence` expects a pass at exactly second 120 and got 119 in the same run (`airflow_dag_load_selftest.sh`, untouched by M372).
 - [ ] Test bug: `TestScheduledScalingSetsMinimumDuringWindow` (`integration/phase10_test.go`) fails when it runs between 23:59 and midnight: its window ends at `23:59`, which `isWithinScheduleWindow` excludes. Seen 2026-12-26, 23:59:19.
 - [ ] `website/operations/disaster-recovery.md`, "Verifying the active leader", reads the key `/ccattler/leader`; the leader is in `/ccattler/leader/controlplane/holder`.
 

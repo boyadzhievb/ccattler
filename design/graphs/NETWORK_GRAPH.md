@@ -318,9 +318,9 @@ StoreBackedResolver.ResolveEndpoints(ctx, serviceName)
 
 ## 7. VXLAN Overlay (agent/vxlan.go)
 
-### VXLANReconciler.Reconcile :71
+### VXLANReconciler.Reconcile :78
 ```
-VXLANReconciler.Reconcile(ctx)                                 [called every 1s from dataPlaneLoop]
+VXLANReconciler.Reconcile(ctx)                                 [from executeNetworkPass: at once, then every 1s; returns error, M372]
 ├── IF not initialized:
 │   └── ensureVXLANInterfaceExists(ctx)                        :160
 │       ├── interfaceAlreadyExists(ctx, "cca-vxlan0")          :476  [exists → ensureInterfaceUpWithMTU]
@@ -338,7 +338,8 @@ VXLANReconciler.Reconcile(ctx)                                 [called every 1s 
 │
 ├── disableReversePathFilter(ctx, "cca-vxlan0")                [re-apply every pass]
 │
-├── interfaceAlreadyExists(ctx, "cca-vxlan0")                  [missing → initialized=false, recreate next pass]
+├── interfaceAlreadyExists(ctx, "cca-vxlan0")                  [missing → initialized=false, recreate next pass;
+│                                                               ctx ended → return, nothing changed, M372]
 │
 ├── ensureCorrectMACAddress(ctx)                               [re-check every pass]
 │   ├── readInterfaceMACAddress("cca-vxlan0")
@@ -360,8 +361,8 @@ VXLANReconciler.Reconcile(ctx)                                 [called every 1s 
 │   │       └── map[nodeID]subnetCIDR from network/node/{id}/subnet
 │   └── exclude self → sort → return []peerNodeInfo
 │
-├── programPeerRoutes(ctx, peerNodes)                          :283
-│   └── FOR EACH peer:
+├── programPeerRoutes(ctx, peerNodes) error                    :384
+│   └── FOR EACH usable peer (an unusable one is skipped, no failure) → programPeer:
 │       ├── deriveVXLANMACAddress(peer.nodeID)
 │       ├── executeIPNeighReplace(ctx, gateway, peerMAC)       :592
 │       │   └── ip neigh replace {subnet.0} dev cca-vxlan0 lladdr {mac} nud permanent
@@ -372,12 +373,18 @@ VXLANReconciler.Reconcile(ctx)                                 [called every 1s 
 │       └── executeBridgeFDBReplaceUnicast(ctx, peerMAC, peerAddress)  :671
 │           └── bridge fdb replace {mac} dev cca-vxlan0 dst {peerIP}
 │
-└── removeStaleRoutes(ctx, peerNodes)                          :329
+└── removeStaleRoutes(ctx, peerNodes)                          [its failures do not count]
     ├── listVXLANRouteSubnets(ctx)                             :694
     │   └── ip route show dev cca-vxlan0 → []subnet
     └── FOR EACH installed subnet not in active peers:
         ├── executeIPRouteDelete(ctx, subnet)                  :624
         └── executeIPNeighDelete(ctx, subnetBaseAddress)       :601
+```
+
+### VXLANReconciler.Cleanup (agent/vxlan.go)
+```
+performAgentShutdownCleanup → Cleanup(ctx)   [after Run returned, so after the network loop ended]
+└── initialized OR interfaceAlreadyExists → executeIPLinkDelete   [a cut-off pass may not have recorded it, M372]
 ```
 
 ### VXLANReconciler.EnsureSubnetPublished (agent/vxlan.go)
@@ -533,39 +540,41 @@ DataPlanePolicyReconciler                                      :125
 
 ## 9. NftablesDataPlane (network/nftables_dataplane.go)
 
-### NftablesDataPlane.ReconcileVIPDataPlane :92
+### NftablesDataPlane.ReconcileVIPDataPlane :99
 ```
 NftablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
-├── ensureDummyInterface()                                     :471
+├── ensureDummyInterface()                                     :500
 │   ├── ip link add cca-vip0 type dummy
 │   └── ip link set cca-vip0 up
-├── buildRouteDispatchOverrides(lastRouteConfigs)              :135
+├── buildDesiredRuleset()  [lastServiceConfigs, lastRouteConfigs; also ReconcileRouteDataPlane, which
+│   applies only when the ruleset differs from appliedRuleset]
+├── buildRouteDispatchOverrides(lastRouteConfigs)              :159
 │   └── map["{vip}:{port}"] → route chain name
-├── buildVIPRuleset(configs, desiredChains, desiredVIPs, overrides)  :234
+├── buildVIPRuleset(configs, desiredChains, desiredVIPs, overrides)  :263
 │   ├── table ip cca { delete + recreate }
 │   ├── map vip_dispatch { type verdict }
 │   ├── chain prerouting { nat hook, vmap @vip_dispatch }
 │   ├── chain output { nat hook, vmap @vip_dispatch }
-│   ├── writePostRoutingChain(&builder)                        :318
+│   ├── writePostRoutingChain(&builder)                        :347
 │   │   └── chain postrouting { ct status dnat masquerade }
-│   ├── writeContainerIsolationChain(&builder)                 :305
+│   ├── writeContainerIsolationChain(&builder)                 :334
 │   │   └── chain container_isolation { filter hook, drop cca0→etcd 2379/2380 }
 │   ├── FOR EACH service (sorted):
 │   │   └── chain svc_{name} { writeBackendDNATRules }         :349
 │   │       ├── single backend: meta l4proto {proto} dnat to {ip}:{port}
 │   │       └── multi-backend: dnat to numgen inc mod N map { 0: ip.port, ... }
-│   └── writeVerdictMapWithElements(&builder, entries)          :327
+│   └── writeVerdictMapWithElements(&builder, entries)          :356
 │       └── map vip_dispatch { elements = { {vip} . {proto} . {port} : goto {chain} } }
-├── appendRouteChains(&ruleset, routeConfigs, desiredRouteChains)  :150
-│   ├── source-ip: writeSourceIPStickyChain(&builder, config, chain)  :421
+├── appendRouteChains(&ruleset, routeConfigs, desiredRouteChains)  :174
+│   ├── source-ip: writeSourceIPStickyChain(&builder, config, chain)  :450
 │   │   └── jhash ip saddr mod N map { ... }
-│   └── cookie: writeCookieProxyChain(&builder, chain, proxyPort)  :446
+│   └── cookie: writeCookieProxyChain(&builder, chain, proxyPort)  :475
 │       └── meta l4proto tcp redirect to :{proxyPort}
-├── applyNftablesRuleset(ruleset)                              :508
-│   └── write temp file → nft -f {tempFile} (atomic)
-├── FOR EACH service: ensureVIPAddress(vip)                    :482
+├── applyDesiredRuleset → applyNftablesRuleset(ruleset)        :537
+│   └── write temp file → nft -f {tempFile} (atomic); a failure is returned, the addresses still follow
+├── FOR EACH service: ensureVIPAddress(vip)                    :511
 │   └── ip addr add {vip}/32 dev cca-vip0
-└── removeStaleVIPAddresses(desired)                           :495
+└── removeStaleVIPAddresses(desired)                           :524
     └── ip addr del {staleVip}/32 dev cca-vip0
 ```
 
@@ -573,44 +582,45 @@ NftablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
 
 ## 10. IptablesDataPlane (network/iptables_dataplane.go)
 
-### IptablesDataPlane.ReconcileVIPDataPlane :80
+### IptablesDataPlane.ReconcileVIPDataPlane :95
 ```
 IptablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
-├── ensureGlobalChainAndJumpRules()                            :297
+├── ensureGlobalChainAndJumpRules()                            :281
 │   ├── iptables -t nat -N CCA_SERVICES
-│   ├── ensureJumpToChain("PREROUTING", "CCA_SERVICES")       :469
+│   ├── ensureJumpToChain("PREROUTING", "CCA_SERVICES")       :464
 │   ├── ensureJumpToChain("OUTPUT", "CCA_SERVICES")
-│   ├── ensureMasqueradeForDNAT()                              :446
+│   ├── ensureMasqueradeForDNAT()                              :441
 │   │   └── iptables -t nat -A POSTROUTING ! -o lo -m conntrack --ctstate DNAT -j MASQUERADE
-│   └── ensureContainerIsolationRules()                        :326
-│       └── iptables -I INPUT -i cca0 -p tcp --dports 2379,2380 -j LOG/DROP
-├── ensureDummyInterface()                                     :356
+│   └── ensureContainerIsolationRules()                        :304
+│       └── ensureInputRule: -C, then -I LOG / -A DROP for cca0 → 2379,2380
+│           (all failures returned by both reconciles; initialized only without any)
+├── ensureDummyInterface()                                     :341
 ├── FOR EACH service:
-│   ├── ensureVIPAddress(vip)                                  :369
-│   └── reconcileServiceChain(config, chainName)               :380
+│   ├── ensureVIPAddress(vip)                                  :354
+│   └── reconcileServiceChain(config, chainName)               :365
 │       ├── iptables -t nat -N CCA_SVC_{name}
 │       ├── iptables -t nat -F CCA_SVC_{name}
 │       ├── FOR EACH backend: -A chain -p proto -m statistic --mode nth --every N -j DNAT
-│       └── ensureJumpFromMainToService(vip, port, proto, chain)  :480
+│       └── ensureJumpFromMainToService(vip, port, proto, chain)  :475
 │           └── iptables -t nat -A CCA_SERVICES -d {vip}/32 -p {proto} --dport {port} -j {chain}
-├── removeStaleServiceChains(desired)                          :418
-│   └── removeJumpRuleFromMainChain(chain)                     :495
-│   └── flushAndDeleteChain(chain)                             :524
-└── removeStaleVIPAddresses(desired)                           :432
+├── removeStaleChains(activeServiceChains, desired)            :405  [failed chain stays active]
+│   └── removeJumpRuleFromMainChain(chain)                     :490
+│   └── flushAndDeleteChain(chain)                             :533
+└── removeStaleVIPAddresses(desired)                           :427
 ```
 
-### IptablesDataPlane.ReconcileRouteDataPlane :124
+### IptablesDataPlane.ReconcileRouteDataPlane :131
 ```
 IptablesDataPlane.ReconcileRouteDataPlane(ctx, routeConfigs)
 ├── ensureGlobalChainAndJumpRules()
+├── cookieProxy.ReconcileRoutes(routeConfigs)                  [see §12]
 ├── FOR EACH route:
 │   ├── "source-ip": reconcileSourceIPStickyChain(config, chain)  :166
 │   │   ├── -A chain -m recent --name {list} --rcheck --seconds 1800 -j DNAT
 │   │   └── -A chain -m statistic --mode nth -m recent --set -j DNAT
 │   └── "cookie": reconcileCookieStickyChain(config, chain)    :221
 │       └── -A chain -p tcp -j DNAT --to-destination 127.0.0.1:{proxyPort}
-├── cookieProxy.ReconcileRoutes(routeConfigs)                  [see §12]
-└── removeStaleRouteChains(desired)                            :249
+└── removeStaleChains(activeRouteChains, desired)              :405
 ```
 
 ---
@@ -934,7 +944,7 @@ it connected to. The `bpf_skb_ct_lookup` direction check enforces this.
 | `waitForDNSPacket`, `readDNSPacket` | `readMatchingDNSResponse` |
 | `answersDNSQuery` | `readDNSPacket` |
 | `StoreBackedResolver.ResolveEndpoints` | `SimulatorProxy.RouteRequest`, `UserSpaceProxy` |
-| `VXLANReconciler.Reconcile` | `Agent.dataPlaneLoop` (1s ticker) |
+| `VXLANReconciler.Reconcile` | `Agent.executeNetworkPass` (`dataPlaneLoop`) |
 | `VXLANReconciler.EnsureSubnetPublished` | `Agent.Run` (startup), `AwaitSubnet` (`executeAgentCommand`) |
 | `NftablesDataPlane.ReconcileVIPDataPlane` | `Agent.dataPlaneLoop` via `DataPlaneProvider` |
 | `IptablesDataPlane.ReconcileVIPDataPlane` | `Agent.dataPlaneLoop` via `DataPlaneProvider` |

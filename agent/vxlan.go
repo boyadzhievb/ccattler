@@ -74,16 +74,17 @@ func NewVXLANReconciler(nodeID string, factStore store.StateStore, advertiseAddr
 // Reconcile performs a single VXLAN reconciliation pass. It ensures the VXLAN
 // interface exists, discovers peer nodes from the fact store, programs routes
 // and FDB entries for each remote node's subnet, and removes stale routes.
-func (vxlanReconciler *VXLANReconciler) Reconcile(ctx context.Context) {
+// The error joins what failed on this machine; rp_filter and leftovers do not count (M372).
+func (vxlanReconciler *VXLANReconciler) Reconcile(ctx context.Context) error {
 	if vxlanReconciler.advertiseAddress == "" {
-		return
+		return nil
 	}
 
 	if !vxlanReconciler.initialized {
 		if initError := vxlanReconciler.ensureVXLANInterfaceExists(ctx); initError != nil {
 			logging.Default().Error("vxlan: failed to create interface",
 				"node", vxlanReconciler.nodeID, "error", initError.Error())
-			return
+			return fmt.Errorf("creating the VXLAN interface: %w", initError)
 		}
 		vxlanReconciler.initialized = true
 	}
@@ -97,14 +98,18 @@ func (vxlanReconciler *VXLANReconciler) Reconcile(ctx context.Context) {
 	}
 
 	if !interfaceAlreadyExists(ctx, vxlanInterfaceName) {
+		if ctx.Err() != nil {
+			return ctx.Err() // the command was cut off: nothing is known about the interface (M372)
+		}
 		logging.Default().Warn("vxlan: interface missing, recreating on the next pass",
 			"node", vxlanReconciler.nodeID, "interface", vxlanInterfaceName)
 		vxlanReconciler.initialized = false
-		return
+		return fmt.Errorf("the VXLAN interface %s is missing", vxlanInterfaceName)
 	}
 
-	vxlanReconciler.ensureCorrectMACAddress(ctx)
-	if repairError := vxlanReconciler.ensureInterfaceUpWithMTU(ctx); repairError != nil {
+	macError := vxlanReconciler.ensureCorrectMACAddress(ctx)
+	repairError := vxlanReconciler.ensureInterfaceUpWithMTU(ctx)
+	if repairError != nil {
 		logging.Default().Error("vxlan: failed to repair interface",
 			"node", vxlanReconciler.nodeID, "error", repairError.Error())
 	}
@@ -113,17 +118,18 @@ func (vxlanReconciler *VXLANReconciler) Reconcile(ctx context.Context) {
 	if discoverError != nil {
 		logging.Default().Error("vxlan: failed to discover peer nodes",
 			"node", vxlanReconciler.nodeID, "error", discoverError.Error())
-		return
+		return errors.Join(macError, repairError, discoverError)
 	}
 
-	vxlanReconciler.programPeerRoutes(ctx, peerNodes)
+	peerError := vxlanReconciler.programPeerRoutes(ctx, peerNodes)
 	vxlanReconciler.removeStaleRoutes(ctx, peerNodes)
+	return errors.Join(macError, repairError, peerError)
 }
 
-// Cleanup removes the VXLAN interface from the host. Called during agent
-// shutdown to clean up network resources.
+// Cleanup removes the VXLAN interface from the host. Called during agent shutdown. An interface that a
+// cut-off pass left behind without recording it is removed too (M372).
 func (vxlanReconciler *VXLANReconciler) Cleanup(ctx context.Context) {
-	if !vxlanReconciler.initialized {
+	if !vxlanReconciler.initialized && !interfaceAlreadyExists(ctx, vxlanInterfaceName) {
 		return
 	}
 	if deleteError := executeIPLinkDelete(ctx, vxlanInterfaceName); deleteError != nil {
@@ -277,21 +283,23 @@ func (vxlanReconciler *VXLANReconciler) ensureInterfaceUpWithMTU(ctx context.Con
 // and corrects it if it does not match the deterministic MAC derived from the
 // node ID. Agent restarts can race during cleanup/creation, leaving the device
 // with a random kernel-assigned MAC while peers expect the deterministic one.
-func (vxlanReconciler *VXLANReconciler) ensureCorrectMACAddress(ctx context.Context) {
+func (vxlanReconciler *VXLANReconciler) ensureCorrectMACAddress(ctx context.Context) error {
 	expectedMAC := deriveVXLANMACAddress(vxlanReconciler.nodeID)
 	currentMAC, readError := readInterfaceMACAddress(vxlanInterfaceName)
 	if readError != nil {
-		return
+		return nil // the repair that follows reports a missing interface
 	}
 	if strings.EqualFold(currentMAC, expectedMAC) {
-		return
+		return nil
 	}
 	logging.Default().Warn("vxlan: VTEP MAC mismatch, correcting",
 		"node", vxlanReconciler.nodeID, "current", currentMAC, "expected", expectedMAC)
-	if macError := executeIPLinkSetAddress(ctx, vxlanInterfaceName, expectedMAC); macError != nil {
+	macError := executeIPLinkSetAddress(ctx, vxlanInterfaceName, expectedMAC)
+	if macError != nil {
 		logging.Default().Error("vxlan: failed to correct VTEP MAC address",
 			"node", vxlanReconciler.nodeID, "expected", expectedMAC, "error", macError.Error())
 	}
+	return macError
 }
 
 // readInterfaceMACAddress returns the hardware address of the named interface.
@@ -371,13 +379,10 @@ func buildNodeSubnetMap(subnetFacts []store.Fact) map[string]string {
 	return nodeSubnetMap
 }
 
-// programPeerRoutes programs routes, static neighbors, and FDB entries for
-// each remote node using the Flannel model: an onlink route via the subnet's
-// base address as gateway, a permanent neighbor mapping that gateway to the
-// peer's deterministic VXLAN MAC, and FDB entries for both BUM flooding and
-// unicast encapsulation. This eliminates reliance on proxy ARP for cross-node
-// L2 resolution.
-func (vxlanReconciler *VXLANReconciler) programPeerRoutes(ctx context.Context, peerNodes []peerNodeInfo) {
+// programPeerRoutes programs each remote node. A peer whose recorded subnet or address cannot be used is
+// skipped and is no failure; a command that fails on this machine is one (M372).
+func (vxlanReconciler *VXLANReconciler) programPeerRoutes(ctx context.Context, peerNodes []peerNodeInfo) error {
+	var failures []error
 	for _, peer := range peerNodes {
 		_, parsedSubnet, cidrError := net.ParseCIDR(peer.subnetCIDR)
 		if cidrError != nil {
@@ -390,33 +395,44 @@ func (vxlanReconciler *VXLANReconciler) programPeerRoutes(ctx context.Context, p
 				"peer", peer.nodeID, "address", peer.advertiseAddress)
 			continue
 		}
-
-		peerVXLANMAC := deriveVXLANMACAddress(peer.nodeID)
-		gatewayAddress := parsedSubnet.IP.String()
-
-		if neighError := executeIPNeighReplace(ctx, gatewayAddress, peerVXLANMAC); neighError != nil {
-			logging.Default().Error("vxlan: failed to program neighbor",
-				"node", vxlanReconciler.nodeID, "peer", peer.nodeID,
-				"gateway", gatewayAddress, "mac", peerVXLANMAC,
-				"error", neighError.Error())
-		}
-		if routeError := executeIPRouteReplaceOnlink(ctx, peer.subnetCIDR, gatewayAddress); routeError != nil {
-			logging.Default().Error("vxlan: failed to program route",
-				"node", vxlanReconciler.nodeID, "peer", peer.nodeID,
-				"subnet", peer.subnetCIDR, "error", routeError.Error())
-		}
-		if fdbError := executeBridgeFDBAppend(ctx, peer.advertiseAddress); fdbError != nil {
-			logging.Default().Error("vxlan: failed to program FDB flood entry",
-				"node", vxlanReconciler.nodeID, "peer", peer.nodeID,
-				"dst", peer.advertiseAddress, "error", fdbError.Error())
-		}
-		if unicastFDBError := executeBridgeFDBReplaceUnicast(ctx, peerVXLANMAC, peer.advertiseAddress); unicastFDBError != nil {
-			logging.Default().Error("vxlan: failed to program unicast FDB entry",
-				"node", vxlanReconciler.nodeID, "peer", peer.nodeID,
-				"mac", peerVXLANMAC, "dst", peer.advertiseAddress,
-				"error", unicastFDBError.Error())
-		}
+		failures = append(failures, vxlanReconciler.programPeer(ctx, peer, parsedSubnet.IP.String()))
 	}
+	return errors.Join(failures...)
+}
+
+// programPeer programs one remote node using the Flannel model: an onlink route via the subnet's base address
+// as gateway, a permanent neighbor mapping it to the peer's deterministic VXLAN MAC, and FDB entries for both
+// BUM flooding and unicast encapsulation. This eliminates reliance on proxy ARP.
+func (vxlanReconciler *VXLANReconciler) programPeer(ctx context.Context, peer peerNodeInfo, gatewayAddress string) error {
+	peerVXLANMAC := deriveVXLANMACAddress(peer.nodeID)
+
+	neighError := executeIPNeighReplace(ctx, gatewayAddress, peerVXLANMAC)
+	if neighError != nil {
+		logging.Default().Error("vxlan: failed to program neighbor",
+			"node", vxlanReconciler.nodeID, "peer", peer.nodeID,
+			"gateway", gatewayAddress, "mac", peerVXLANMAC,
+			"error", neighError.Error())
+	}
+	routeError := executeIPRouteReplaceOnlink(ctx, peer.subnetCIDR, gatewayAddress)
+	if routeError != nil {
+		logging.Default().Error("vxlan: failed to program route",
+			"node", vxlanReconciler.nodeID, "peer", peer.nodeID,
+			"subnet", peer.subnetCIDR, "error", routeError.Error())
+	}
+	floodError := executeBridgeFDBAppend(ctx, peer.advertiseAddress)
+	if floodError != nil {
+		logging.Default().Error("vxlan: failed to program FDB flood entry",
+			"node", vxlanReconciler.nodeID, "peer", peer.nodeID,
+			"dst", peer.advertiseAddress, "error", floodError.Error())
+	}
+	unicastError := executeBridgeFDBReplaceUnicast(ctx, peerVXLANMAC, peer.advertiseAddress)
+	if unicastError != nil {
+		logging.Default().Error("vxlan: failed to program unicast FDB entry",
+			"node", vxlanReconciler.nodeID, "peer", peer.nodeID,
+			"mac", peerVXLANMAC, "dst", peer.advertiseAddress,
+			"error", unicastError.Error())
+	}
+	return errors.Join(neighError, routeError, floodError, unicastError)
 }
 
 // removeStaleRoutes removes routes and associated neighbor entries for remote

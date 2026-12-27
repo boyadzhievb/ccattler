@@ -82,3 +82,12 @@ The first cycle and the loop now run at the same time. All later cycles always h
 The proposal was approved with two decisions:
 1. **Wait, with an important timeout rule** (D2, D3): "Instances must wait for the first successful network setup, with a 10-second initial wait limit. If networking is not ready after 10 seconds, the agent must not proceed into an init step that may hang because of missing connectivity. Keep that instance pending and retry when networking becomes ready. The network loop must continue independently." This replaces the proposed rule that the first cycle goes on whatever the pass did.
 2. **Probes** stay where they are (D5): "Keep probe ordering unchanged and document the temporary readiness limitation."
+
+## Decisions of the user during implementation, 2026-12-27
+
+3. **Firewall failures count as failed setup.** D3 ("a command that fails on this machine does") and the proposal ("no change in the data plane providers") contradicted each other: the nftables and iptables providers logged some failures and reported success. User: "nftables or iptables errors must count as failed network setup. The agent must not report networking ready or allow dependent instance initialization to proceed after a firewall operation fails. Preserve M360's support for either backend independently; an unavailable, unselected backend is not itself an error." So the two providers change:
+   - every service address, chain and rule that cannot be programmed is returned; the others are still programmed;
+   - iptables is not marked as initialized when its isolation rules failed, else the second pass would report success; a stale rule that could not be removed is returned and tried again;
+   - nftables applies changed gate routes in the same pass. Before, it stored them for the next pass, so the first success could come before their rules, and a failure of theirs after it.
+   - only the selected provider's tools are used. M360's own choice of tools (`runtime/network_host.go`) is not touched.
+4. **Testbed check.** The 15 s from the agent's restart stay the limit for the network answers. The agent starts instances one after another, so on a busy node the init step begins later than that (cca-iso: 12 to 30 s after the restart). The check therefore asks twice: within the 15 s, and again once the init step runs, before it ends. A step that has not begun yet is reported as such, not as a network failure.

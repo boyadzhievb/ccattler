@@ -1,0 +1,14 @@
+# Throwaway service of the network start check (M372, network_start_checks.sh): its init step holds the node
+# agent's first pass over the instances for 75 s. The check scales it to 0 when it is done.
+service network-start-check {
+    image "{{ default "docker.io" .registry }}/redis:7"
+    instances 1
+    resources {
+        cpu 50m
+        memory 64Mi
+    }
+    init {
+        exec "sleep 75"
+        timeout 120s
+    }
+}

@@ -20,7 +20,8 @@ After an agent starts, the node SHALL program its service addresses and its netw
 #### Scenario: Connection to another node
 - **GIVEN** three nodes and an init step held on one of them
 - **WHEN** that node's agent is restarted
-- **THEN** within 15 s, with the init step still running, the node reaches a container on another node by its address and through a service address
+- **THEN** within 15 s the node reaches a container on another node by its address and through a service address
+- **AND** it still does while the init step runs
 - Test: e2e check `deploy-run:network-before-init`
 
 #### Scenario: Full reboot
@@ -57,6 +58,17 @@ After an agent starts, no init step SHALL run before the node's network was set 
 - **WHEN** another node does not answer, or its recorded address cannot be used
 - **THEN** the setup still counts as successful
 - Test: `TestUnusablePeerDoesNotHoldInitSteps/*`
+
+#### Scenario: A firewall operation fails
+- **GIVEN** the selected backend is nftables or iptables
+- **WHEN** a service address, chain or rule cannot be programmed
+- **THEN** the setup counts as failed, everything else is still programmed, and the instance stays `pending` until a later try succeeds
+- Test: `TestFirewallFailureIsFailedSetup/*`
+
+#### Scenario: The other backend is missing
+- **WHEN** the tool of a backend that is not selected is not installed
+- **THEN** the setup still counts as successful
+- Test: `TestUnselectedFirewallBackendIsNoFailure/*`
 
 #### Scenario: Later failure
 - **GIVEN** a network setup that has succeeded once

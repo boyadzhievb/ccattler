@@ -1425,6 +1425,10 @@ if [[ "$WHOAMI_DEPLOYED" == "true" ]] && ! check_skipped node-failure; then
     # shellcheck source=test/e2e/node_state_checks.sh
     source "$SCRIPT_DIR/node_state_checks.sh"
     run_node_state_check
+    # Step 5.11c: a node's network does not wait for its agent's first pass over the instances (M372).
+    # shellcheck source=test/e2e/network_start_checks.sh
+    source "$SCRIPT_DIR/network_start_checks.sh"
+    run_network_start_check
 fi
 
 # ---- Step 5.12: Sticky session validation (--extended only) ----

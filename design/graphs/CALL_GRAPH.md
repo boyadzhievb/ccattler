@@ -16,9 +16,14 @@ Agent.Run
 ├── initializeDataPlaneIfSupported
 ├── dnsForwarder.Start                          [goroutine]
 ├── heartbeatLoop                               [goroutine, 5s; before the first cycle, which may block in a stop, M358]
+├── startNetworkLoop                            [before the first cycle, M372; Run returns only after it has ended]
+│   ├── newNetworkReadiness                     [only with a data plane provider or VXLAN]
+│   └── dataPlaneLoop                           [goroutine; first pass at once, then every 1s]
+│       └── executeNetworkPass → dataPlaneReconciler.Reconcile, vxlanReconciler.Reconcile
+│           └── networkSetup.record(error)      [latched by the first success; a cut-off pass records nothing]
+├── networkSetup.awaitFirstSuccess              [at most firstNetworkWaitTimeout, 10s; permits no init step]
 ├── executeReconciliationCycle                  [initial]
 ├── probeScheduler.Run                          [goroutine]
-├── dataPlaneLoop                               [goroutine, 1s]
 └── runWatchLoop                                [retry loop]
     └── executeReconciliationCycle              [on 1s ticker OR watch event]
 ```
@@ -163,6 +168,7 @@ reconcileDesiredInstance(instanceInfo)
 │   │   ├── readCurrentInitPhase                 [skip if already complete]
 │   │   ├── FOR EACH step (sequential):
 │   │   │   ├── readInitStepState                [skip if succeeded]
+│   │   │   ├── networkSetup.waitingReason       [non-empty → publishNetworkWait (pending + reason; init_progress and a running/failed step record cleared), BAIL, M372]
 │   │   │   └── executeInitStep
 │   │   │       ├── check backoff (attemptCount, nextRetryAt)
 │   │   │       ├── publishInitProgress
@@ -398,6 +404,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `ensureImageAvailable` | `reconcileDesiredInstance` |
 | `executeInitializationSteps` | `reconcileDesiredInstance` (if hasInitSteps) |
 | `executeInitStep` | `executeInitializationSteps` (for each step, sequential) |
+| `publishNetworkWait` | `executeInitializationSteps` (network not set up yet, M372) |
 | `runConnectionProbe` | `executeInitStep` (if connection type) |
 | `resolveConnectionAddress` | `runConnectionProbe` |
 | `buildCCattlerResolver` | `resolveConnectionAddress` |

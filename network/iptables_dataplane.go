@@ -5,8 +5,11 @@ package network
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 
@@ -87,19 +90,16 @@ func NewIptablesDataPlane() *IptablesDataPlane {
 	}
 }
 
-// ReconcileVIPDataPlane ensures iptables rules and VIP addresses match the
-// desired service configurations. Stale chains and addresses are removed.
-// The method is idempotent — calling with the same input twice is safe.
+// ReconcileVIPDataPlane ensures iptables rules and VIP addresses match the desired service configurations,
+// removing stale ones. Idempotent. Everything that can be programmed is, and every failure is returned.
 func (iptablesDataPlane *IptablesDataPlane) ReconcileVIPDataPlane(ctx context.Context, serviceConfigs []ServiceVIPConfig) error {
 	iptablesDataPlane.mutex.Lock()
 	defer iptablesDataPlane.mutex.Unlock()
 
-	if err := iptablesDataPlane.ensureGlobalChainAndJumpRules(); err != nil {
-		return fmt.Errorf("setting up global chain: %w", err)
-	}
+	failures := []error{iptablesDataPlane.ensureGlobalChainAndJumpRules()}
 
 	if err := iptablesDataPlane.ensureDummyInterface(); err != nil {
-		return fmt.Errorf("setting up dummy interface: %w", err)
+		return errors.Join(append(failures, fmt.Errorf("setting up dummy interface: %w", err))...)
 	}
 
 	desiredServiceChains := make(map[string]bool)
@@ -107,26 +107,20 @@ func (iptablesDataPlane *IptablesDataPlane) ReconcileVIPDataPlane(ctx context.Co
 
 	for _, serviceConfig := range serviceConfigs {
 		desiredVIPAddresses[serviceConfig.VirtualIP] = true
-		if err := iptablesDataPlane.ensureVIPAddress(serviceConfig.VirtualIP); err != nil {
-			logging.Default().Error("failed to add VIP", "vip", serviceConfig.VirtualIP, "error", err.Error())
-		}
+		failures = append(failures, iptablesDataPlane.ensureVIPAddress(serviceConfig.VirtualIP))
 		if len(serviceConfig.Backends) == 0 {
 			continue
 		}
 
 		chainName := iptablesServiceChainPrefix + sanitizeChainName(serviceConfig.ServiceName)
 		desiredServiceChains[chainName] = true
-
-		if err := iptablesDataPlane.reconcileServiceChain(serviceConfig, chainName); err != nil {
-			logging.Default().Error("failed to reconcile chain", "chain", chainName, "error", err.Error())
-			continue
-		}
+		failures = append(failures, iptablesDataPlane.reconcileServiceChain(serviceConfig, chainName))
 	}
 
-	iptablesDataPlane.removeStaleServiceChains(desiredServiceChains)
+	failures = append(failures, removeStaleChains(iptablesDataPlane.activeServiceChains, desiredServiceChains))
 	iptablesDataPlane.removeStaleVIPAddresses(desiredVIPAddresses)
 
-	return nil
+	return errors.Join(failures...)
 }
 
 // ReconcileRouteDataPlane programs iptables chains for route-based traffic
@@ -138,9 +132,8 @@ func (iptablesDataPlane *IptablesDataPlane) ReconcileRouteDataPlane(ctx context.
 	iptablesDataPlane.mutex.Lock()
 	defer iptablesDataPlane.mutex.Unlock()
 
-	if err := iptablesDataPlane.ensureGlobalChainAndJumpRules(); err != nil {
-		return fmt.Errorf("setting up global chain for routes: %w", err)
-	}
+	failures := []error{iptablesDataPlane.ensureGlobalChainAndJumpRules()}
+	iptablesDataPlane.cookieProxy.ReconcileRoutes(routeConfigs)
 
 	desiredRouteChains := make(map[string]bool)
 
@@ -149,27 +142,21 @@ func (iptablesDataPlane *IptablesDataPlane) ReconcileRouteDataPlane(ctx context.
 			continue
 		}
 
+		chainName := iptablesRouteChainPrefix + sanitizeChainName(routeConfig.RouteName)
 		switch routeConfig.StickyMethod {
 		case "source-ip":
-			chainName := iptablesRouteChainPrefix + sanitizeChainName(routeConfig.RouteName)
 			desiredRouteChains[chainName] = true
-			if err := iptablesDataPlane.reconcileSourceIPStickyChain(routeConfig, chainName); err != nil {
-				logging.Default().Error("failed to reconcile source-ip route chain", "chain", chainName, "error", err.Error())
-			}
+			failures = append(failures, iptablesDataPlane.reconcileSourceIPStickyChain(routeConfig, chainName))
 
 		case "cookie":
-			chainName := iptablesRouteChainPrefix + sanitizeChainName(routeConfig.RouteName)
 			desiredRouteChains[chainName] = true
-			if err := iptablesDataPlane.reconcileCookieStickyChain(routeConfig, chainName); err != nil {
-				logging.Default().Error("failed to reconcile cookie route chain", "chain", chainName, "error", err.Error())
-			}
+			failures = append(failures, iptablesDataPlane.reconcileCookieStickyChain(routeConfig, chainName))
 		}
 	}
 
-	iptablesDataPlane.cookieProxy.ReconcileRoutes(routeConfigs)
-	iptablesDataPlane.removeStaleRouteChains(desiredRouteChains)
+	failures = append(failures, removeStaleChains(iptablesDataPlane.activeRouteChains, desiredRouteChains))
 
-	return nil
+	return errors.Join(failures...)
 }
 
 // reconcileSourceIPStickyChain creates a per-route iptables chain that uses
@@ -234,7 +221,10 @@ func (iptablesDataPlane *IptablesDataPlane) reconcileSourceIPStickyChain(routeCo
 func (iptablesDataPlane *IptablesDataPlane) reconcileCookieStickyChain(routeConfig RouteDataPlaneConfig, chainName string) error {
 	proxyPort := iptablesDataPlane.cookieProxy.ListenPort(routeConfig.RouteName)
 	if proxyPort == 0 {
-		return nil
+		if routeConfig.CookieConfig == nil {
+			return nil
+		}
+		return fmt.Errorf("no cookie proxy is listening for route %s", routeConfig.RouteName)
 	}
 
 	_ = runIptables("-t", "nat", "-N", chainName)
@@ -258,18 +248,6 @@ func (iptablesDataPlane *IptablesDataPlane) reconcileCookieStickyChain(routeConf
 	return nil
 }
 
-// removeStaleRouteChains removes per-route chains that are no longer needed.
-func (iptablesDataPlane *IptablesDataPlane) removeStaleRouteChains(desiredChains map[string]bool) {
-	for chainName := range iptablesDataPlane.activeRouteChains {
-		if !desiredChains[chainName] {
-			removeJumpRuleFromMainChain(chainName)
-			flushAndDeleteChain(chainName)
-			delete(iptablesDataPlane.activeRouteChains, chainName)
-			logging.Default().Info("removed stale route chain", "chain", chainName)
-		}
-	}
-}
-
 // Cleanup removes all CCattler-managed iptables chains, rules, and the
 // dummy interface. Safe to call even if nothing was set up.
 func (iptablesDataPlane *IptablesDataPlane) Cleanup(_ context.Context) error {
@@ -278,21 +256,14 @@ func (iptablesDataPlane *IptablesDataPlane) Cleanup(_ context.Context) error {
 
 	iptablesDataPlane.cookieProxy.Cleanup()
 
-	for chainName := range iptablesDataPlane.activeRouteChains {
-		removeJumpRuleFromMainChain(chainName)
-		flushAndDeleteChain(chainName)
-	}
+	_ = removeStaleChains(iptablesDataPlane.activeRouteChains, nil)
 	iptablesDataPlane.activeRouteChains = make(map[string]bool)
-
-	for chainName := range iptablesDataPlane.activeServiceChains {
-		removeJumpRuleFromMainChain(chainName)
-		flushAndDeleteChain(chainName)
-	}
+	_ = removeStaleChains(iptablesDataPlane.activeServiceChains, nil)
 	iptablesDataPlane.activeServiceChains = make(map[string]bool)
 
 	removeJumpFromBuiltinChain("PREROUTING", iptablesMainChain)
 	removeJumpFromBuiltinChain("OUTPUT", iptablesMainChain)
-	flushAndDeleteChain(iptablesMainChain)
+	_ = flushAndDeleteChain(iptablesMainChain)
 	removeMasqueradeForDNAT()
 
 	for vipAddress := range iptablesDataPlane.activeVIPAddresses {
@@ -305,8 +276,8 @@ func (iptablesDataPlane *IptablesDataPlane) Cleanup(_ context.Context) error {
 	return nil
 }
 
-// ensureGlobalChainAndJumpRules creates the CCA_SERVICES chain in the nat
-// table and inserts jump rules from PREROUTING and OUTPUT. Idempotent.
+// ensureGlobalChainAndJumpRules creates CCA_SERVICES, its jumps, the masquerade rule and the isolation rules.
+// Each is attempted, and it counts as initialized only when all of them are in place.
 func (iptablesDataPlane *IptablesDataPlane) ensureGlobalChainAndJumpRules() error {
 	if iptablesDataPlane.initialized {
 		return nil
@@ -314,41 +285,42 @@ func (iptablesDataPlane *IptablesDataPlane) ensureGlobalChainAndJumpRules() erro
 
 	_ = runIptables("-t", "nat", "-N", iptablesMainChain)
 
-	if err := ensureJumpToChain("PREROUTING", iptablesMainChain); err != nil {
-		return err
-	}
-	if err := ensureJumpToChain("OUTPUT", iptablesMainChain); err != nil {
-		return err
-	}
-
-	if err := ensureMasqueradeForDNAT(); err != nil {
-		return err
-	}
-
-	if err := iptablesDataPlane.ensureContainerIsolationRules(); err != nil {
-		logging.Default().Error("failed to add container isolation rules", "error", err.Error())
+	failure := errors.Join(
+		ensureJumpToChain("PREROUTING", iptablesMainChain),
+		ensureJumpToChain("OUTPUT", iptablesMainChain),
+		ensureMasqueradeForDNAT(),
+		ensureContainerIsolationRules(),
+	)
+	if failure != nil {
+		return fmt.Errorf("setting up global chain: %w", failure)
 	}
 
 	iptablesDataPlane.initialized = true
 	return nil
 }
 
-// ensureContainerIsolationRules adds iptables INPUT rules to block container
-// bridge traffic from reaching etcd ports. Prevents rogue containers from
-// flooding or manipulating cluster state. Rate-limited LOG + unconditional DROP.
-func (iptablesDataPlane *IptablesDataPlane) ensureContainerIsolationRules() error {
-	dropArgs := []string{"-i", ContainerBridgeInterface, "-p", "tcp",
-		"-m", "multiport", "--dports", fmt.Sprintf("%d,%d", etcdClientPort, etcdPeerPort),
-		"-j", "DROP"}
-	if err := runIptablesFilter("-C", "INPUT", dropArgs); err != nil {
-		logArgs := []string{"-i", ContainerBridgeInterface, "-p", "tcp",
-			"-m", "multiport", "--dports", fmt.Sprintf("%d,%d", etcdClientPort, etcdPeerPort),
-			"-m", "limit", "--limit", "1/min",
-			"-j", "LOG", "--log-prefix", "cca:etcd-blocked: "}
-		_ = runIptablesFilter("-I", "INPUT", logArgs)
-		if insertErr := runIptablesFilter("-A", "INPUT", dropArgs); insertErr != nil {
-			return fmt.Errorf("adding etcd isolation drop rule: %w", insertErr)
-		}
+// ensureContainerIsolationRules blocks container bridge traffic to the etcd ports with a rate-limited LOG and
+// an unconditional DROP in INPUT. Each rule is added only when it is missing, so a retry adds nothing twice.
+func ensureContainerIsolationRules() error {
+	matchArgs := []string{"-i", ContainerBridgeInterface, "-p", "tcp",
+		"-m", "multiport", "--dports", fmt.Sprintf("%d,%d", etcdClientPort, etcdPeerPort)}
+	logArgs := append(slices.Clone(matchArgs),
+		"-m", "limit", "--limit", "1/min", "-j", "LOG", "--log-prefix", "cca:etcd-blocked: ")
+	dropArgs := append(slices.Clone(matchArgs), "-j", "DROP")
+
+	return errors.Join(
+		ensureInputRule("-I", logArgs),
+		ensureInputRule("-A", dropArgs),
+	)
+}
+
+// ensureInputRule adds a rule to the filter table's INPUT chain with addAction unless it is already there.
+func ensureInputRule(addAction string, ruleArgs []string) error {
+	if runIptablesFilter("-C", "INPUT", ruleArgs) == nil {
+		return nil
+	}
+	if err := runIptablesFilter(addAction, "INPUT", ruleArgs); err != nil {
+		return fmt.Errorf("adding etcd isolation rule: %w", err)
 	}
 	return nil
 }
@@ -358,7 +330,7 @@ func runIptablesFilter(action string, chain string, ruleArgs []string) error {
 	fullArgs := append([]string{action, chain}, ruleArgs...)
 	output, err := exec.Command("iptables", fullArgs...).CombinedOutput() //nolint:gosec // iptables commands with validated arguments
 	if err != nil {
-		return fmt.Errorf("iptables %s %s: %w (output: %s)", action, chain, err, string(output))
+		return fmt.Errorf("iptables %s %s: %s: %w", action, chain, strings.TrimSpace(string(output)), err)
 	}
 	return nil
 }
@@ -428,16 +400,26 @@ func (iptablesDataPlane *IptablesDataPlane) reconcileServiceChain(serviceConfig 
 	return nil
 }
 
-// removeStaleServiceChains removes per-service chains that are no longer needed.
-func (iptablesDataPlane *IptablesDataPlane) removeStaleServiceChains(desiredChains map[string]bool) {
-	for chainName := range iptablesDataPlane.activeServiceChains {
-		if !desiredChains[chainName] {
-			removeJumpRuleFromMainChain(chainName)
-			flushAndDeleteChain(chainName)
-			delete(iptablesDataPlane.activeServiceChains, chainName)
-			logging.Default().Info("removed stale chain", "chain", chainName)
+// removeStaleChains removes the active chains that are not desired, in name order. A chain that cannot be
+// removed stays active, so the next pass tries again.
+func removeStaleChains(activeChains, desiredChains map[string]bool) error {
+	var failures []error
+	for _, chainName := range slices.Sorted(maps.Keys(activeChains)) {
+		if desiredChains[chainName] {
+			continue
 		}
+		err := removeJumpRuleFromMainChain(chainName)
+		if err == nil {
+			err = flushAndDeleteChain(chainName)
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("removing chain %s: %w", chainName, err))
+			continue
+		}
+		delete(activeChains, chainName)
+		logging.Default().Info("removed stale chain", "chain", chainName)
 	}
+	return errors.Join(failures...)
 }
 
 // removeStaleVIPAddresses removes VIP addresses from the dummy interface
@@ -505,11 +487,12 @@ func ensureJumpFromMainToService(virtualIP string, port int, protocol string, se
 
 // removeJumpRuleFromMainChain removes all rules in CCA_SERVICES that jump
 // to the given per-service chain.
-func removeJumpRuleFromMainChain(serviceChain string) {
+func removeJumpRuleFromMainChain(serviceChain string) error {
 	for attempt := 0; attempt < maxJumpRuleRemovalAttempts; attempt++ {
 		output, err := exec.Command("iptables", "-t", "nat", "-S", iptablesMainChain).CombinedOutput()
 		if err != nil {
-			return
+			failure := fmt.Errorf("listing %s: %s: %w", iptablesMainChain, strings.TrimSpace(string(output)), err)
+			return ignoreMissingChain(failure)
 		}
 		found := false
 		for _, line := range strings.Split(string(output), "\n") {
@@ -518,14 +501,26 @@ func removeJumpRuleFromMainChain(serviceChain string) {
 			}
 			ruleSpec := strings.TrimPrefix(line, "-A "+iptablesMainChain+" ")
 			deleteArgs := append([]string{"-t", "nat", "-D", iptablesMainChain}, strings.Fields(ruleSpec)...)
-			_ = runIptables(deleteArgs...)
+			if err := runIptablesStrict(deleteArgs...); err != nil {
+				return err
+			}
 			found = true
 			break
 		}
 		if !found {
-			return
+			return nil
 		}
 	}
+	return fmt.Errorf("rules jumping to %s remain after %d removals", serviceChain, maxJumpRuleRemovalAttempts)
+}
+
+// ignoreMissingChain drops an error that only says the chain is already gone.
+func ignoreMissingChain(err error) error {
+	if err == nil || strings.Contains(err.Error(), "No chain/target/match by that name") ||
+		strings.Contains(err.Error(), "does not exist") {
+		return nil
+	}
+	return err
 }
 
 // removeJumpFromBuiltinChain removes a jump rule from a builtin chain.
@@ -534,9 +529,12 @@ func removeJumpFromBuiltinChain(builtinChain string, targetChain string) {
 }
 
 // flushAndDeleteChain flushes and deletes an iptables chain from the nat table.
-func flushAndDeleteChain(chainName string) {
-	_ = runIptables("-t", "nat", "-F", chainName)
-	_ = runIptables("-t", "nat", "-X", chainName)
+// A chain that is already gone is no failure.
+func flushAndDeleteChain(chainName string) error {
+	if err := ignoreMissingChain(runIptablesStrict("-t", "nat", "-F", chainName)); err != nil {
+		return err
+	}
+	return ignoreMissingChain(runIptablesStrict("-t", "nat", "-X", chainName))
 }
 
 // removeVIPAddressFromInterface removes a /32 VIP address from the dummy interface.
@@ -580,7 +578,7 @@ func runIptables(arguments ...string) error {
 func runIptablesStrict(arguments ...string) error {
 	output, err := exec.Command("iptables", arguments...).CombinedOutput() //nolint:gosec // iptables commands with validated arguments
 	if err != nil {
-		return fmt.Errorf("iptables %s: %s: %w", strings.Join(arguments, " "), string(output), err)
+		return fmt.Errorf("iptables %s: %s: %w", strings.Join(arguments, " "), strings.TrimSpace(string(output)), err)
 	}
 	return nil
 }
@@ -595,7 +593,7 @@ func runCommand(name string, arguments ...string) {
 func runCommandStrict(name string, arguments ...string) error {
 	output, err := exec.Command(name, arguments...).CombinedOutput() //nolint:gosec // iptables commands with validated arguments
 	if err != nil {
-		return fmt.Errorf("%s %s: %s: %w", name, strings.Join(arguments, " "), string(output), err)
+		return fmt.Errorf("%s %s: %s: %w", name, strings.Join(arguments, " "), strings.TrimSpace(string(output)), err)
 	}
 	return nil
 }
@@ -611,7 +609,7 @@ func runCommandIdempotent(name string, arguments ...string) error {
 		if strings.Contains(outputString, "File exists") || strings.Contains(outputString, "already assigned") {
 			return nil
 		}
-		return fmt.Errorf("%s %s: %s: %w", name, strings.Join(arguments, " "), outputString, err)
+		return fmt.Errorf("%s %s: %s: %w", name, strings.Join(arguments, " "), strings.TrimSpace(outputString), err)
 	}
 	return nil
 }

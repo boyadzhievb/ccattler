@@ -375,14 +375,15 @@ Agent.Run(ctx)                                       (agent/agent.go:291)
 │   └── DataPlaneNodeRegistrar.RegisterNode(ctx, nodeIP, podCIDR) [if supported]
 │       └── eBPF: program node map, attach TC to bridge
 │
-└── go dataPlaneLoop(ctx)                            (:504) [goroutine, 1s]
-    └── DataPlaneReconciler.Reconcile(ctx)
+└── startNetworkLoop(ctx) → go dataPlaneLoop(ctx)    [before the first cycle, M372; first pass at once, then 1s]
+    └── executeNetworkPass → DataPlaneReconciler.Reconcile(ctx) error
         ├── buildServiceVIPConfigs                   [from store facts]
         │   └── → []ServiceVIPConfig
         ├── DataPlaneProvider.ReconcileVIPDataPlane(serviceConfigs)
         ├── buildRouteDataPlaneConfigs               [from store facts]
         │   └── → []RouteDataPlaneConfig
         └── DataPlaneProvider.ReconcileRouteDataPlane(routeConfigs)
+        (the returned error decides whether init steps may run, M372)
 ```
 
 ### Key types (network/dataplane.go)

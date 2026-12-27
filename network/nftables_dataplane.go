@@ -5,6 +5,7 @@ package network
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -41,6 +42,9 @@ const etcdClientPort = 2379
 // etcdPeerPort is the etcd peer communication port, blocked from containers.
 const etcdPeerPort = 2380
 
+// maxNftablesMessageLength bounds how much of nft's output an error carries.
+const maxNftablesMessageLength = 500
+
 // NftablesDataPlane programs nftables nat-table rules for VIP-based load
 // balancing using hash set lookups. This replaces the iptables provider's
 // linear chain walk with O(1) verdict map dispatching. Full kernel
@@ -69,6 +73,10 @@ type NftablesDataPlane struct {
 	// lastRouteConfigs stores the most recent route configs so VIP reconcile
 	// can include route chains and dispatch overrides in the atomic ruleset.
 	lastRouteConfigs []RouteDataPlaneConfig
+	// lastServiceConfigs stores the most recent service configs, to build the ruleset when the routes change.
+	lastServiceConfigs []ServiceVIPConfig
+	// appliedRuleset is the ruleset nft last accepted.
+	appliedRuleset string
 	// cookieProxy manages per-route cookie-sticky reverse proxy listeners.
 	cookieProxy *CookieStickyProxy
 	// initialized tracks whether the nftables table has been created.
@@ -86,9 +94,8 @@ func NewNftablesDataPlane() *NftablesDataPlane {
 	}
 }
 
-// ReconcileVIPDataPlane generates a complete nftables ruleset from the
-// desired service configurations and applies it atomically. Stale chains
-// and VIP addresses are removed.
+// ReconcileVIPDataPlane applies the complete ruleset for the desired services and routes atomically, then
+// assigns the VIP addresses and removes stale ones. Every failure is returned.
 func (nftablesDataPlane *NftablesDataPlane) ReconcileVIPDataPlane(ctx context.Context, serviceConfigs []ServiceVIPConfig) error {
 	nftablesDataPlane.mutex.Lock()
 	defer nftablesDataPlane.mutex.Unlock()
@@ -97,27 +104,44 @@ func (nftablesDataPlane *NftablesDataPlane) ReconcileVIPDataPlane(ctx context.Co
 		return fmt.Errorf("setting up dummy interface: %w", err)
 	}
 
+	nftablesDataPlane.lastServiceConfigs = serviceConfigs
+	ruleset, desiredServiceChains, desiredRouteChains, desiredVIPAddresses := nftablesDataPlane.buildDesiredRuleset()
+	failures := []error{nftablesDataPlane.applyDesiredRuleset(ruleset, desiredServiceChains, desiredRouteChains)}
+
+	for _, serviceConfig := range serviceConfigs {
+		failures = append(failures, nftablesDataPlane.ensureVIPAddress(serviceConfig.VirtualIP))
+	}
+
+	nftablesDataPlane.removeStaleVIPAddresses(desiredVIPAddresses)
+
+	return errors.Join(failures...)
+}
+
+// buildDesiredRuleset builds the one ruleset of the last service and route configs, and returns it with the
+// service chains, route chains and VIP addresses it stands for.
+func (nftablesDataPlane *NftablesDataPlane) buildDesiredRuleset() (string, map[string]bool, map[string]bool, map[string]bool) {
 	desiredServiceChains := make(map[string]bool)
 	desiredRouteChains := make(map[string]bool)
 	desiredVIPAddresses := make(map[string]bool)
 
 	routeDispatchOverrides := buildRouteDispatchOverrides(nftablesDataPlane.lastRouteConfigs)
-	ruleset := nftablesDataPlane.buildVIPRuleset(serviceConfigs, desiredServiceChains, desiredVIPAddresses, routeDispatchOverrides)
+	ruleset := nftablesDataPlane.buildVIPRuleset(
+		nftablesDataPlane.lastServiceConfigs, desiredServiceChains, desiredVIPAddresses, routeDispatchOverrides)
 	nftablesDataPlane.appendRouteChains(&ruleset, nftablesDataPlane.lastRouteConfigs, desiredRouteChains)
 
+	return ruleset, desiredServiceChains, desiredRouteChains, desiredVIPAddresses
+}
+
+// applyDesiredRuleset applies the ruleset and, once nft accepted it, records what it holds.
+func (nftablesDataPlane *NftablesDataPlane) applyDesiredRuleset(
+	ruleset string, desiredServiceChains, desiredRouteChains map[string]bool,
+) error {
 	if err := applyNftablesRuleset(ruleset); err != nil {
 		return fmt.Errorf("applying nftables ruleset: %w", err)
 	}
 
 	nftablesDataPlane.initialized = true
-
-	for _, serviceConfig := range serviceConfigs {
-		if err := nftablesDataPlane.ensureVIPAddress(serviceConfig.VirtualIP); err != nil {
-			logging.Default().Error("failed to add VIP", "vip", serviceConfig.VirtualIP, "error", err.Error())
-		}
-	}
-
-	nftablesDataPlane.removeStaleVIPAddresses(desiredVIPAddresses)
+	nftablesDataPlane.appliedRuleset = ruleset
 	nftablesDataPlane.activeServiceChains = desiredServiceChains
 	nftablesDataPlane.activeRouteChains = desiredRouteChains
 
@@ -192,9 +216,8 @@ func (nftablesDataPlane *NftablesDataPlane) appendRouteChains(
 	}
 }
 
-// ReconcileRouteDataPlane stores route configs and updates the cookie proxy.
-// Route chains and dispatch overrides are included in the next VIP reconcile
-// cycle's atomic ruleset, ensuring they aren't wiped by the table recreate.
+// ReconcileRouteDataPlane updates the cookie proxy and applies the ruleset again when the routes changed it.
+// Route chains stay part of the one atomic ruleset, so the next table recreate keeps them.
 func (nftablesDataPlane *NftablesDataPlane) ReconcileRouteDataPlane(ctx context.Context, routeConfigs []RouteDataPlaneConfig) error {
 	nftablesDataPlane.mutex.Lock()
 	defer nftablesDataPlane.mutex.Unlock()
@@ -202,7 +225,12 @@ func (nftablesDataPlane *NftablesDataPlane) ReconcileRouteDataPlane(ctx context.
 	nftablesDataPlane.cookieProxy.ReconcileRoutes(routeConfigs)
 	nftablesDataPlane.lastRouteConfigs = routeConfigs
 
-	return nil
+	ruleset, desiredServiceChains, desiredRouteChains, _ := nftablesDataPlane.buildDesiredRuleset()
+	if ruleset == nftablesDataPlane.appliedRuleset {
+		return nil
+	}
+
+	return nftablesDataPlane.applyDesiredRuleset(ruleset, desiredServiceChains, desiredRouteChains)
 }
 
 // Cleanup removes all nftables state managed by CCattler: the entire cca
@@ -224,6 +252,7 @@ func (nftablesDataPlane *NftablesDataPlane) Cleanup(ctx context.Context) error {
 	nftablesDataPlane.activeRouteChains = make(map[string]bool)
 	nftablesDataPlane.activeVIPAddresses = make(map[string]bool)
 	nftablesDataPlane.initialized = false
+	nftablesDataPlane.appliedRuleset = ""
 
 	return nil
 }
@@ -523,10 +552,20 @@ func applyNftablesRuleset(ruleset string) error {
 
 	output, applyErr := exec.Command("nft", "-f", tempFilePath).CombinedOutput() //nolint:gosec // nft path comes from validated temp file
 	if applyErr != nil {
-		return fmt.Errorf("nft -f failed: %w\nruleset:\n%s\noutput: %s", applyErr, ruleset, string(output))
+		return fmt.Errorf("nft -f failed: %s: %w", nftablesMessage(string(output), tempFilePath), applyErr)
 	}
 
 	return nil
+}
+
+// nftablesMessage shortens nft's output to its start, without the temporary file's name, which would make
+// the same failure read differently on every pass.
+func nftablesMessage(output, rulesetPath string) string {
+	message := strings.TrimSpace(strings.ReplaceAll(output, rulesetPath, "ruleset"))
+	if len(message) > maxNftablesMessageLength {
+		message = message[:maxNftablesMessageLength] + "..."
+	}
+	return message
 }
 
 // runNft executes an nft command and returns any error.

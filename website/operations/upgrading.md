@@ -82,6 +82,10 @@ An instance now keeps its MAC address with its IP address. A container started b
 
 A restarted container's process starts only after its network answered the node. When it does not, the instance stays `pending` with the reason; see [Troubleshooting](troubleshooting.md). Rolling back needs no step: the earlier version ignores the new field.
 
+## Init steps wait for the node's network
+
+**Changed behaviour.** After an agent starts, the node's network is set up beside its first pass over the instances, not after it, and no init step runs before that setup has succeeded once. On a node whose network cannot be set up at all, for example because a kernel module for eBPF is missing, instances with init steps now stay `pending` and say why; before, their init steps ran without the network. See [Troubleshooting](troubleshooting.md#pending-waiting-for-the-nodes-network). No step is needed for the upgrade or a rollback.
+
 ## A drained or disabled node stays so until you enable it
 
 Before, restarting a node's agent, for example by rebooting the machine, silently ended a drain or a disable, and a disabled node that died was never noticed. Now only `cca enable-node` ends them, and a dead node is `unreachable` whatever you decided about it.

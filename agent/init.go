@@ -57,9 +57,9 @@ type initStepBackoffEntry struct {
 	nextRetryAt  time.Time // nextRetryAt is the earliest time the next attempt should be made.
 }
 
-// executeInitializationSteps runs all init steps for an instance sequentially.
-// Each step is executed via the runtime's ExecInit method against the service
-// image. Returns true if all steps succeeded, false if any step failed.
+// executeInitializationSteps runs all init steps for an instance sequentially, each through the runtime's
+// ExecInit against the service image. Returns true if all steps succeeded, false if one failed or if a step
+// still to run waits for the node's first network setup (M372).
 func (nodeAgent *Agent) executeInitializationSteps(ctx context.Context, instanceInfo placedInstanceInfo, image string) bool {
 	stepDefinitions := nodeAgent.loadInitStepDefinitions(ctx, instanceInfo.service)
 	if len(stepDefinitions) == 0 {
@@ -76,6 +76,10 @@ func (nodeAgent *Agent) executeInitializationSteps(ctx context.Context, instance
 		if existingState == string(types.InitStepSucceeded) {
 			continue
 		}
+		if waitingReason := nodeAgent.networkSetup.waitingReason(); waitingReason != "" {
+			nodeAgent.publishNetworkWait(ctx, instanceInfo, stepDefinition.index, existingState, waitingReason)
+			return false
+		}
 		if existingState == string(types.InitStepRunning) {
 			nodeAgent.instanceFacts.writeGuarded(ctx, instanceInfo, initStepChanges(instanceInfo.id, stepDefinition.index, types.InitStepFailed, "agent restarted during execution")...)
 		}
@@ -88,6 +92,27 @@ func (nodeAgent *Agent) executeInitializationSteps(ctx context.Context, instance
 
 	nodeAgent.clearInitProgress(ctx, instanceInfo)
 	return true
+}
+
+// publishNetworkWait shows the instance as pending with the reason it waits for, and removes what an earlier
+// run recorded of the step, which would hide that reason. No retry is used; the next cycle looks again (M372).
+func (nodeAgent *Agent) publishNetworkWait(ctx context.Context, instanceInfo placedInstanceInfo, stepIndex int,
+	recordedStepState string, reason string) {
+	changes := []store.Op{
+		statusReasonChange(instanceInfo.id, reason),
+		{Type: store.OpDelete, Key: types.KeyObservedInstanceInitProgress(instanceInfo.id)},
+	}
+	if recordedStepState == string(types.InitStepRunning) || recordedStepState == string(types.InitStepFailed) {
+		changes = append(changes, initStepChanges(instanceInfo.id, stepIndex, types.InitStepPending, "")...)
+		changes = append(changes, store.Op{Type: store.OpDelete, Key: types.KeyObservedInstanceInitStepReason(instanceInfo.id, stepIndex)})
+	}
+	stateFact, readError := nodeAgent.store.Get(ctx, types.KeyObservedInstanceState(instanceInfo.id))
+	if readError == nil && types.InstanceState(stateFact.Value) == types.InstancePending {
+		nodeAgent.instanceFacts.writeGuarded(ctx, instanceInfo, changes...) // writes only what differs
+		return
+	}
+	nodeAgent.publishInstanceStateUnlessStopped(ctx, instanceInfo, types.InstancePending,
+		dropNoOpChanges(ctx, nodeAgent.store, changes))
 }
 
 // executeInitStep attempts a single init step once per reconcile cycle. Backoff

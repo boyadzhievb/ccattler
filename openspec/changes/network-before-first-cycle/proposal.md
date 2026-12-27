@@ -38,7 +38,7 @@ None.
 
 ## Impact
 
-- Code: `agent/agent.go` (`Run`, `dataPlaneLoop`), `agent/init.go`, and `agent/dataplane.go` and `agent/vxlan.go`, whose passes now say whether they succeeded. No new command, option, fact or store key, and no change in the data plane providers.
+- Code: `agent/agent.go` (`Run`, `dataPlaneLoop`), `agent/init.go`, and `agent/dataplane.go` and `agent/vxlan.go`, whose passes now say whether they succeeded. No new command, option, fact or store key, and, by the user's decision 3 (design), `network/iptables_dataplane.go` and `network/nftables_dataplane.go`, which now return the failures they only logged.
 - Tests: `agent/`, one new testbed check in the node-failure group.
 - No step for an upgrade or a rollback.
 - An agent start takes as long as the first successful pass, usually well under a second, before it looks at its instances; 10 seconds at most.

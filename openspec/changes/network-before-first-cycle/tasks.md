@@ -4,19 +4,31 @@ Milestone M372. **Approved by the user on 2026-12-27** with two decisions (desig
 
 ## 1. Tests first
 
-- [ ] 1.1 The Go tests of the spec, in `agent/`. Verify: each test of new behaviour is recorded failing on the base commit for its stated reason. Tests of behaviour that already holds (`TestNetworkPassWritesNoFacts`, `TestNetworkPassesNeverOverlap`, `TestEarlyNetworkKeepsVolumeOwnership`) are named as such, and each is shown to catch one deliberately broken version.
-- [ ] 1.2 The testbed check `deploy-run:network-before-init` in the node-failure group, with its self-test. Verify: it FAILS on cca-iso with the build before this change.
+- [x] 1.1 The Go tests of the spec, in `agent/`. Verify: each test of new behaviour is recorded failing on the base commit for its stated reason. Tests of behaviour that already holds (`TestNetworkPassWritesNoFacts`, `TestNetworkPassesNeverOverlap`, `TestEarlyNetworkKeepsVolumeOwnership`) are named as such, and each is shown to catch one deliberately broken version.
+  - 2026-12-27: every test of new behaviour fails on the base commit for its reason. `TestNetworkPassesNeverOverlap` fails there too, because no pass runs during a held cycle. Six broken versions were each caught. A race in one new test (a reason read before the first failure was recorded) was reproduced under CPU load and fixed; 36 rounds under the same load pass.
+- [x] 1.2 The testbed check `deploy-run:network-before-init` in the node-failure group, with its self-test. Verify: it FAILS on cca-iso with the build before this change.
+  - cca-iso, build from before M372 (0240d873e104): fails; the answers come only after the init step has ended.
 
 ## 2. Implementation
 
-- [ ] 2.1 D1 and D2. Verify: `TestServiceAddressesWhileInitStepIsHeld`, `TestServiceAddressesFollowChangesWhileInitStepIsHeld/*`.
-- [ ] 2.1b D3. Verify: `TestInitStepWaitsForNetworkSetup`, `TestSlowNetworkHoldsOnlyInitSteps/*`, `TestInitStepRunsOnceNetworkIsReady`, `TestFinishedInitStepsNeedNoNetwork`, `TestUnusablePeerDoesNotHoldInitSteps/*`, `TestLaterNetworkFailureHoldsNothing`.
-- [ ] 2.2 D4. Verify: `TestNoNetworkPassAfterStop/*` with `-race`.
-- [ ] 2.3 Flow 13, `CALL_GRAPH.md`, `NETWORK_GRAPH.md`, `DATA_PLANE_GRAPH.md` and `EXTENSIBILITY_GRAPH.md` (start order), `design/TESTING.md` (the new check), and for users `website/operations/troubleshooting.md` (the waiting reason and what to do; the limit of D5) and `upgrading.md` (changed behaviour). Verify: `TestDocCrossCheck*`, read against the code.
+- [x] 2.1 D1 and D2. Verify: `TestServiceAddressesWhileInitStepIsHeld`, `TestServiceAddressesFollowChangesWhileInitStepIsHeld/*`.
+  - tests pass with `-race`.
+- [x] 2.1b D3. Verify: `TestInitStepWaitsForNetworkSetup`, `TestSlowNetworkHoldsOnlyInitSteps/*`, `TestInitStepRunsOnceNetworkIsReady`, `TestFinishedInitStepsNeedNoNetwork`, `TestUnusablePeerDoesNotHoldInitSteps/*`, `TestLaterNetworkFailureHoldsNothing`.
+  - tests pass with `-race`. Main-session finding, fixed: facts from before the restart (`init_progress`, step state) hid the network reason in `cca get instances`; they are now cleared once.
+- [x] 2.1c Decision 3: firewall failures of both backends count. Verify: `TestFirewallFailureIsFailedSetup/*`, `TestUnselectedFirewallBackendIsNoFailure/*`, each failing before the change; on cca-iso with nftables and with iptables, a failing command holds the init step, and it runs after the repair.
+  - the provider tests fail on the old providers. Of the two agent cases only nftables does (by its reason text); that iptables failure was returned before too. cca-iso, build 68b32b73604b, real commands failing for 20 s: nftables and iptables each hold the init step, another instance keeps running, the step starts 2 to 3 s after the repair.
+- [x] 2.1d Decision 4: the testbed check. Verify: it fails with the old build and passes with the new one on cca-iso.
+  - cca-iso: fails with the old build, passes with 68b32b73604b (network after 8 s, again while the step ran). Whether a timeout during a running init step may pass after a retry is an open question to the user; for now it fails, because the old build would pass otherwise.
+- [x] 2.2 D4. Verify: `TestNoNetworkPassAfterStop/*` with `-race`.
+  - tests pass with `-race`; also an interrupted pass no longer leaves the VXLAN interface behind.
+- [x] 2.3 Flow 13, `CALL_GRAPH.md`, `NETWORK_GRAPH.md`, `DATA_PLANE_GRAPH.md` and `EXTENSIBILITY_GRAPH.md` (start order), `design/TESTING.md` (the new check), and for users `website/operations/troubleshooting.md` (the waiting reason and what to do; the limit of D5) and `upgrading.md` (changed behaviour). Verify: `TestDocCrossCheck*`, read against the code.
+  - `TestDocCrossCheck*` pass.
 
 ## 3. Verification and closing (main session)
 
-- [ ] 3.1 Lint, `-race` for agent, network, runtime and cmd, all tests of M358, M360, M367 and M370 unchanged, every requirement read against the code.
-- [ ] 3.2 cca-iso, old build and new build with the same script and a held init step: agent restart, `kill -9` of the agent, full reboot of one node; and a network setup that is kept failing for longer than 10 s, then repaired. Measured each time: when the VXLAN interface, the first service address and a container on another node answer. Also compared: IDs, IP and MAC addresses, volume claims.
+- [x] 3.1 Lint, `-race` for agent, network, runtime and cmd, all tests of M358, M360, M367 and M370 unchanged, every requirement read against the code.
+  - 2026-12-27, final code: `go test -race -count=1` of agent, network, runtime and cmd, and the whole integration package pass; lint, gofmt and `go vet -tags ebpf` clean. controllers, api, types, store and security passed with `-race` before decision 3, which does not touch them. An earlier full run had two failures, both test bugs (milestones.md, unscheduled). Main-session findings, all fixed: leftover init facts hid the reason; an interrupted pass left the VXLAN interface; three firewall failures a plain "return the error" would have missed (decision 3).
+- [x] 3.2 cca-iso, old build and new build with the same script and a held init step: agent restart, `kill -9` of the agent, full reboot of one node; and a network setup that is kept failing for longer than 10 s, then repaired. Measured each time: when the VXLAN interface, the first service address and a container on another node answer. Also compared: IDs, IP and MAC addresses, volume claims.
+  - 2026-12-27, one init step held on worker-1, time without the network. Old build: agent restart 34 s (nftables), 33 s (eBPF); hard reboot at least 36 s after boot; `kill -9` no outage. M372: restart 2 to 4 s (nftables), under 3 s (eBPF); hard reboot about 2 s (both); `kill -9` no outage. Setup failing for 20 s: the old build ran the init step, M372 did not. IDs, IP and MAC addresses and volumes the same before and after. The eBPF and `kill -9` runs used e643de380685, from before decision 3, which changes neither the eBPF provider nor the start order. Two kernel crashes of the VM are recorded apart (`design/plans/kernel-crashes-cca-iso.md`); runs on a crashed machine were repeated. An Airflow init step hung meanwhile: M355, not touched here.
 - [ ] 3.3 `code-reviewer` (correctness, then patterns with data structures and algorithms) and `security-audit`. At most two rounds, stopping after each for the user.
 - [ ] 3.4 Full Deploy Testbed run, started by the user, with the adversarial replay. Verify: run ID and `full run`. Run 52096075868 (2026-12-27) is **incomplete** and closes nothing; passing CI and E2E runs do not replace it.

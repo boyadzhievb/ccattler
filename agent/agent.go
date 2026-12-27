@@ -162,6 +162,9 @@ type Agent struct {
 	stopRetryBaseDelay       time.Duration                        // stopRetryBaseDelay is the wait before the second attempt of such a stop.
 	networkLeftoversStored   []byte                               // networkLeftoversStored is this node's network_leftovers fact, nil without one.
 	networkLeftoversRead     bool                                 // networkLeftoversRead is set once that fact has been read from the store (M360).
+	networkSetup             *networkReadiness                    // networkSetup is latched by the first successful network pass; nil when nothing waits (M372).
+	firstNetworkWait         time.Duration                        // firstNetworkWait bounds the first cycle's wait for the network.
+	networkPassInterval      time.Duration                        // networkPassInterval is the time between two network passes.
 	testHookChannel          chan func()                          // testHookChannel lets tests inject closures that execute inside the agent goroutine, avoiding data races on agent-internal state.
 }
 
@@ -180,6 +183,8 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 		interval:                 defaultAgentReconcileInterval,
 		heartbeatFrequency:       heartbeatInterval,
 		heartbeatSlot:            make(chan struct{}, 1),
+		firstNetworkWait:         firstNetworkWaitTimeout,
+		networkPassInterval:      dataPlaneReconcileInterval,
 		appliedInstanceResources: make(map[string]appliedResourceAllocation),
 		imagePullBackoffs:        make(map[string]*imagePullBackoffEntry),
 		crashLoopBackoffs:        make(map[string]*crashLoopBackoffEntry),
@@ -379,6 +384,12 @@ func (nodeAgent *Agent) Run(ctx context.Context) error {
 	// Heartbeats start before the first cycle: a stop there can take as long as the node's lease (M358).
 	go nodeAgent.heartbeatLoop(ctx)
 
+	// The network is set up beside the first cycle, not after it: an init step there may need it (M372).
+	// Run returns only after the loop has ended, so that no pass meets the removal of the network.
+	networkLoopEnded := nodeAgent.startNetworkLoop(ctx)
+	defer func() { <-networkLoopEnded }()
+	nodeAgent.networkSetup.awaitFirstSuccess(ctx, nodeAgent.firstNetworkWait)
+
 	// Initial reconcile.
 	if err := nodeAgent.executeReconciliationCycle(ctx); err != nil {
 		logging.Default().Error("initial reconcile error", "agent", nodeAgent.nodeID, "error", err.Error())
@@ -386,11 +397,6 @@ func (nodeAgent *Agent) Run(ctx context.Context) error {
 
 	// Start the independent probe scheduler goroutine.
 	go nodeAgent.probeScheduler.Run(ctx, nodeAgent.findInstancesPlacedOnThisNode)
-
-	// Start the independent data plane goroutine so that slow etcd calls in
-	// the main reconciliation loop cannot stall VIP rule updates and
-	// stale-node eviction — the fast-path traffic shift.
-	go nodeAgent.dataPlaneLoop(ctx)
 
 	// Retry loop: re-establish watch on channel closure.
 	for {
@@ -569,25 +575,46 @@ func (nodeAgent *Agent) heartbeatLoop(ctx context.Context) {
 	}
 }
 
+// startNetworkLoop starts the one network loop and returns the channel that is closed when it has ended.
+// Init steps wait for its first success only when there is something to set up (M372).
+func (nodeAgent *Agent) startNetworkLoop(ctx context.Context) <-chan struct{} {
+	if nodeAgent.dataPlaneReconciler.dataPlaneProvider != nil || nodeAgent.vxlanReconciler != nil {
+		nodeAgent.networkSetup = newNetworkReadiness()
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		nodeAgent.dataPlaneLoop(ctx)
+	}()
+	return ended
+}
+
 // dataPlaneLoop runs independently of the main reconciliation ticker,
-// programming VIP DNAT rules and VXLAN tunnels at a fixed interval. This
-// decoupling is critical: the fast-path data plane must detect stale nodes
-// and shift traffic within seconds, even if the main loop is blocked on a
-// slow etcd call (reconcile, telemetry, etc.).
+// programming VIP DNAT rules and VXLAN tunnels, at once and then at a fixed
+// interval. The fast-path data plane must detect stale nodes and shift traffic
+// within seconds, even if the main loop is blocked on a slow call.
 func (nodeAgent *Agent) dataPlaneLoop(ctx context.Context) {
-	ticker := time.NewTicker(dataPlaneReconcileInterval)
+	ticker := time.NewTicker(nodeAgent.networkPassInterval)
 	defer ticker.Stop()
 
-	for {
+	for ctx.Err() == nil {
+		nodeAgent.executeNetworkPass(ctx)
 		select {
 		case <-ctx.Done():
-			return
 		case <-ticker.C:
-			nodeAgent.dataPlaneReconciler.Reconcile(ctx)
-			if nodeAgent.vxlanReconciler != nil {
-				nodeAgent.vxlanReconciler.Reconcile(ctx)
-			}
 		}
+	}
+}
+
+// executeNetworkPass programs the data plane and the tunnels once. A pass cut off by ctx proves nothing,
+// neither success nor failure (M372).
+func (nodeAgent *Agent) executeNetworkPass(ctx context.Context) {
+	passError := nodeAgent.dataPlaneReconciler.Reconcile(ctx)
+	if nodeAgent.vxlanReconciler != nil {
+		passError = errors.Join(passError, nodeAgent.vxlanReconciler.Reconcile(ctx))
+	}
+	if ctx.Err() == nil {
+		nodeAgent.networkSetup.record(passError)
 	}
 }
 
