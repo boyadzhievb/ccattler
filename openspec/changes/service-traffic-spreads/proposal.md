@@ -18,6 +18,8 @@ firewall rules. M372 stays open until this fix is in, independently verified, an
 - The same for the first choice of a source-ip sticky gate on iptables.
 - The instance is chosen once per connection, by its first packet; the kernel's connection tracking keeps it from then on,
   also while the rules are rewritten. Rewriting them every second stays: it repairs rules removed from outside.
+- iptables replaces each chain in one step (design D6): sticky clients are remembered through rewrites, and no new
+  connection meets an empty or half-written chain. Added after review round 1, approved by the user on 2026-12-27.
 - Connections are no longer taken strictly in turn: a few connections in a row can reach the same instance.
 - The E2E check `deploy-run:network-before-init` makes up to five connections per round, because one random answer can
   come from the local instance; all rounds share one 15-second deadline. A slow sample added after it fails on the old

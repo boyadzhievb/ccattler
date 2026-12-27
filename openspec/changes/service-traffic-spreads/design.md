@@ -48,14 +48,32 @@ instance answered each request. Run 52145267728 had neither, so its cause is str
 the "node" by veth pairs, one of them behind a second namespace that stands for another node. Where namespaces are not
 allowed these tests are skipped with a message; `TestServiceRulesChooseAtRandom` always runs.
 
+**D6. iptables replaces a chain in one step** (user decision 2026-12-27, after review round 1, finding S1: "replacing
+each iptables chain atomically"). Each service and gate chain is written with one `iptables-restore --noflush` that
+names the chain and all its rules; the kernel takes all of it or nothing. No chain is ever emptied first. The jump to a
+new chain is added after the chain is complete, and a chain that is no longer wanted loses its jump before its rules.
+Because the new rules hold the `xt_recent` lists before the old ones let go, the remembered clients stay. If the
+replacement fails, the old rules stay in force, the pass fails and says so (M372), and the other chains are still written.
+
+Now that the lists live on, they must mean the same instance on every pass: a list is named after the gate **and the
+instance's address and port**, not after its position. Adding or removing an instance then moves no client whose own
+instance is still there; a client of a removed instance chooses anew. (Main session, from the user's "existing
+sticky-client mappings survive replacement".) What the lists do today stays: a client is remembered for 30 minutes from
+its first connection, and the kernel module limits the clients per list; both are documented, not changed.
+
+This also closes the gap between emptying and refilling (task 3.2).
+
+**D7. Accepted exception: two copies of `runInPrivateNetwork`** (user decision 2026-12-27). About 17 equal lines in the
+tests of `network` and `agent` stay. No shared package only for them.
+
 ## Failure cases
 
 - `statistic` or `numgen` missing in the kernel: both were needed before, with the same modules; the pass fails and is
   reported as today (M372).
 - An instance disappears: it leaves the rules at the next pass, as today. A connection made in between can fail, as today.
-- iptables empties a service's chain and fills it again, which is not one step: a new connection in that moment may find
-  no rule. Older, read in the code, **not measured**; task 3.2 measures it. If real, it is reported to the user, not
-  fixed here.
+- iptables emptied a service's chain and filled it again: measured in task 3.2 (about 3% of connections under load
+  failed), fixed by D6.
+- `iptables-restore` fails or is missing: it comes with the same package as `iptables`; the pass fails, the old rules stay.
 - The same instance several times in a row: expected with a random choice.
 
 ## Store

@@ -40,6 +40,12 @@ SHALL be made once per connection. A sample is judged statistically: a few conne
 - **THEN** at least two instances answer
 - **Test:** E2E `deploy-run:network-before-init` (its last part), self-test `network_start_checks` cases
 
+#### Scenario: UDP
+- **WHEN** 300 UDP sockets each send several datagrams to a service with three instances while the rules are rewritten
+- **THEN** each instance gets between 55 and 145 of the sockets, no socket changes its instance, and every datagram is
+  answered
+- **Test:** `TestUDPSocketsSpreadAndStay/nftables`, `/iptables`
+
 ### Requirement: Writing the rules again keeps what works
 The node SHALL go on writing its rules on every pass, so that removed rules come back, without moving open connections and
 without touching firewall rules of others.
@@ -54,3 +60,27 @@ without touching firewall rules of others.
 - **THEN** the next pass brings the rules back, new connections are spread again, the open connections still carry data,
   and the foreign rules are unchanged
 - **Test:** `TestRemovedServiceRulesComeBack/nftables`, `/iptables`
+
+#### Scenario: Connections during rewrites
+- **WHEN** 5000 new connections are made while the rules are rewritten without pause
+- **THEN** none fails
+- **Test:** `TestNoConnectionFailsDuringRewrites/nftables`, `/iptables`
+
+#### Scenario: A rewrite fails
+- **WHEN** the new rules of one iptables chain are refused
+- **THEN** the chain keeps its old rules, the pass fails and names the chain, and the other services' rules are written
+- **Test:** `TestRefusedChainKeepsItsRules`
+
+### Requirement: A sticky client stays through rewrites
+A client that a source-ip sticky gate has placed SHALL stay with its instance while that instance is available and the
+gate remembers it, however often the rules are written.
+
+#### Scenario: Rewrites between connections
+- **WHEN** 20 clients connect ten times each, in changing order, with the rules rewritten before each round
+- **THEN** every client reaches the same instance each time, and the clients are not all on one instance
+- **Test:** `TestStickyClientsStayThroughPasses/nftables`, `/iptables`
+
+#### Scenario: Another instance is removed or added
+- **WHEN** an instance is removed from the gate, or one is added, on iptables
+- **THEN** clients of the instances that remain stay where they are, and those of the removed one get another
+- **Test:** `TestStickyClientsStayWhenInstancesChange`

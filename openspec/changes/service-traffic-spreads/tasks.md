@@ -32,6 +32,13 @@
 - [x] 2.4 Docs: `design/dsl-reference.md`, `design/TESTING.md`, network graph, website networking and upgrade pages
   - Also `design/graphs/DATA_PLANE_GRAPH.md`.
 
+## 2b. After review round 1 (user, 2026-12-27)
+- [ ] 2b.1 The tests of the added scenarios first, recorded failing on 81690c1b's code or named as guards
+- [ ] 2b.2 One-step replacement of every service and gate chain; client lists named after gate and instance (D6)
+- [ ] 2b.3 Linux-only test files named `_linux_test.go`; `GOOS=darwin go vet ./network` passes
+- [ ] 2b.4 Docs and graphs; the limit of remembered clients per instance measured and documented
+- [ ] 2b.5 3.1 again on the result; main-session check; cca-iso with both firewalls again, sticky gate and UDP included
+
 ## 3. Verification
 - [x] 3.1 gofmt, golangci-lint, vet with `ebpf`, unit tests with `-race`, integration package alone, doc tests
   - All passed: gofmt clean, golangci-lint 0 issues, `go vet -tags ebpf ./...`, `go test -race -count=1` for
@@ -63,8 +70,8 @@
 - [ ] 3.4 Independent review: correctness, and patterns against `design/Anti-pattern.md` with data structures and algorithms
   - **Round 1 (81690c1b), 2026-12-27.** Correctness: approve, no findings; Codex tried once and ended by the reviewer's
     time limit, so **no Codex result**. Patterns with the data structures and algorithms list: approve. Security: one
-    Medium finding, everything else clean. Checked in the code and with real tools by the main session; **nothing fixed
-    yet, waits for the user**:
+    Medium finding, everything else clean. Checked in the code and with real tools by the main session; **decided by
+    the user the same day: S1 and the gap fixed with one-step writes (D6), P1 fixed, P2 accepted (D7)**:
   - S1 (Medium, confirmed): on iptables a source-ip sticky gate forgets its clients at every pass. The flush removes the
     last rules that use the `xt_recent` lists, and the kernel drops the lists. Two clients, a pass before each round:
     `abababab`/`babababa` before M373, `bbbbacba`/`bccacbac` with it; without passes both stay. Older, but a lone client
