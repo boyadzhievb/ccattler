@@ -275,6 +275,9 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
 | M372 — A Slow Init Step Keeps a Restarted Node Off the Network | 372 | Bug fix (found 2026-12-27 in Deploy Testbed run 52096075868): after an agent restart or a reboot, a node reached no service address and no container on another node until its first pass over the instances had ended, which a waiting init step could delay for minutes. | 0S | **approved 2026-12-27** |
 | M373 — A Service With Little Traffic Uses Only One Instance | 373 | Bug fix (found 2026-12-27 after E2E run 52145267728): with nftables and iptables, connections about a second or more apart all went to a service's first instance, because every rewrite of the rules started the turn-taking again. New connections are now spread at random, as with eBPF. | 0S | **approved 2026-12-27** |
+| M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug (found 2026-12-27 during M373's cluster tests): when an agent stops or restarts while it starts a container, a `runc init` process can stay behind in the instance's network, and the agent then refuses to start that instance until somebody ends the process. | 0S | open, no OpenSpec change yet, priority not set |
+| M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes | 375 | Bug (found 2026-12-27 during M373's cluster tests): on a node with an additional global address on its loopback interface, connections to containers on other nodes use that address as their source, and no answer comes back. | 0S | open, no OpenSpec change yet, priority not set |
+| M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, priority not set |
 
 ### Future (unscheduled)
 
@@ -3186,6 +3189,63 @@ Found on 2026-12-27 in Deploy Testbed run 52096075868 (657d75a2); the order in t
 #### Phase 373 — A Service With Little Traffic Uses Only One Instance (M373, product bug)
 
 Checklist: [tasks.md](openspec/changes/service-traffic-spreads/tasks.md). Older than M372 (v1.121.1-beta has it with nftables). That it caused E2E run 52145267728 to fail is strongly supported, not directly proven.
+
+### M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container (M374, product bug)
+
+Filed on 2026-12-27 by the user's decision, found during M373's cluster tests. Older than M373 and independent of it.
+- **Seen (cca-iso-worker-1, about 20 agent restarts within half an hour, some with the build before M373's nftables change):** three instances stayed
+  `pending` until the machine was shut down: `m356-new-2`, `redis-0` (stateful), `m373steady-e36ae46adc`. The agent tried again
+  every few seconds: "failed to start …: a process still lives in /var/run/netns/cca-…". In each network namespace was one `runc init` process,
+  started at a moment when the agent stopped; for `m356-new-2` the stopping agent logged "create task: context canceled".
+- **From the code:** `runtime/network_release.go` refuses to release a namespace in which a process lives (M360, on purpose). Nothing ends a
+  process that a cancelled container start left behind.
+- **Not known:** how often one restart causes it; whether containerd still knows the task; whether a killed agent causes it too.
+- **Evidence:** the log excerpt is in the main session's scratchpad only (`iso2/orphan-runc-init.txt`); what matters from it is above. The three
+  processes ended with the machine's shutdown.
+- [ ] Reproduce with one restart at the moment a container is created; a regression test first.
+- [ ] Decide: finish or undo a container start before the agent ends, remove the leftover at the next start, or both, without weakening M360's rule for
+  processes that are not provably ours.
+
+Related: M360 (network release), M367 (restarted containers), M364 (one owner for an instance's lifecycle).
+
+### M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes (M375, product bug)
+
+Filed on 2026-12-27 by the user's decision, found during M373's cluster tests. Older than M373 and independent of it.
+- **Seen (cca-iso-worker-1):** with `10.9.9.1/32` on `lo`, `ip route get` to a container on another node gives `src 10.9.9.1`, and the connection
+  gets no answer. Without it, or with the address on the network card, the source is the node's address and the container answers. The E2E check
+  `deploy-run:network-before-init` failed because of it.
+- **From the code:** `executeIPRouteReplaceOnlink` (`agent/vxlan.go`) adds the routes to other nodes without `src`, and `cca-vxlan0` has no
+  address of its own, so the kernel takes the first global address it finds, `lo` first. Masquerading for service addresses may choose the same way
+  (not checked).
+- **Who has this:** servers with a loopback address for routing protocols, anycast or a load balancer.
+- [ ] A regression test first: a second address on `lo`, containers and service addresses on another node answer.
+- [ ] Decide the source address: `src` in the route, or an address on `cca-vxlan0`; check masquerade, network policy and existing nodes at an upgrade.
+
+### M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster (M376, product bug)
+
+Filed on 2026-12-28 by the user's decision, found during M373's flush test. Older than M373 and independent of it.
+- **Seen (cca-iso-worker-1, 2026-12-27):** after `iptables -t nat -F` and `iptables -F`, and also after `nft flush ruleset` with the nftables data plane, a
+  running container reached services and containers on other nodes again within about 2 s, but not `192.168.126.1:5000`, which it had reached before.
+- **Cause:** the container network plugin (CNI) writes a masquerade chain per container (`CNI-...`) when the container's network is set up. A flush
+  removes these rules, and no pass of the agent looks for them.
+- **Not checked:** whether a restart of the agent or of the container brings them back.
+- [ ] A regression test first: flush all rules, the same container reaches a machine outside the cluster after the next pass.
+- [ ] Decide: one masquerade rule of our own for the node's container subnet, checked on every pass like the shared rules (M373, D10), or restoring
+  the plugin's rules per container.
+
+Related: M373 (shared rules come back), M360 (which network rules of a container are ours).
 
 ## Unscheduled work
 
