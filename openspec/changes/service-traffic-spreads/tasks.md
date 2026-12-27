@@ -53,7 +53,7 @@
   - Three runs, 400 clients, three instances: each list ends at no more than 100 entries; with 99 others on its
     instance a client is still remembered, after 100 it is out of the list and placed anew at random. The 30 minutes
     from the first connection are read from the rule (`--rcheck` does not renew), not timed.
-- [ ] 2b.5 3.1 again on the result; main-session check; cca-iso with both firewalls again, sticky gate and UDP included
+- [x] 2b.5 3.1 again on the result; main-session check; cca-iso with both firewalls again, sticky gate and UDP included
   - **Open, two nftables scenarios of the spec are not met; nftables is not changed (not approved; D1 and D6 leave it).**
     Both predate M373: its nftables change is only the random choice of a service's instance.
     1. `TestStickyClientsStayThroughPasses/nftables` fails every run. D1 says nftables keeps a sticky client by a hash;
@@ -189,7 +189,7 @@ Local commit approved by the user on 2026-12-28; no push. No further review roun
     the local instance came first. The link to E2E run 52145267728 stays strongly supported, not proven.
   - Build 3d1f06bed779 (this change): passes with nftables (answers 10.6 s after the restart) and with iptables (10.5 s);
     the slow sample reached both instances each time. The times include about 0.5 s per request through `vmherd ssh`.
-- [ ] 3.4 Independent review: correctness, and patterns against `design/Anti-pattern.md` with data structures and algorithms
+- [x] 3.4 Independent review: correctness, and patterns against `design/Anti-pattern.md` with data structures and algorithms
   - **Round 1 (81690c1b), 2026-12-27.** Correctness: approve, no findings; Codex tried once and ended by the reviewer's
     time limit, so **no Codex result**. Patterns with the data structures and algorithms list: approve. Security: one
     Medium finding, everything else clean. Checked in the code and with real tools by the main session; **decided by
@@ -224,3 +224,6 @@ Local commit approved by the user on 2026-12-28; no push. No further review roun
     iptables), limit 15 s; stopping the agent usually takes 3 to 4 s, but took 31 s twice, once with each build. A failure at the
     limit is diagnosed; it is not put down to M373, and the limit is not relaxed, without evidence.
 - [ ] 3.5 E2E run in which `deploy-run:network-before-init` passes, and a full Deploy Testbed run (user starts both); only then can M372 close
+  - E2E run 52182505054 on 627ec52f (2026-12-28, nftables) passed: the other node's container answered directly and through the
+    service address 6.5 s after the restart (limit 15 s), again while the init step ran, and 12 slow connections reached 2 instances.
+  - Still open: the full Deploy Testbed run.
