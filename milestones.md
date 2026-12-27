@@ -498,8 +498,9 @@ work.
   `runner.go` `buildReconciliationTransaction`), and a key that did not exist at the read is not compared. The duplicate
   then stays. With nftables, two such services with the same port and backends make nft refuse the whole ruleset (`File
   exists`, seen with real nft): no node applies service changes any more, and after an agent start there are no service
-  rules and init steps wait (M372). Older than M213. Priority and fix (compare the lease in every controller write, or one shared fact per
-  assignment) are the user's decision
+  rules and init steps wait (M372). Older than M213. **Outstanding production
+  limitation: to be fixed and verified before several servers run in production** (user 2026-12-27), in the next dedicated
+  HA session, not in M372. Options: compare the lease in every controller write, or one shared fact per assignment
 - [ ] Leader key revision compared in every controller transaction (fencing)
 - [x] Multi-prefix controller scans read at one pinned revision — **M265**: one read-only transaction per reconcile (`ScanPrefixesAtOneRevision`), runner commit 36725fe (2026-12-09; same item, found again in the M262 testbed check)
 - [ ] Controller snapshot reads across an etcd leader change (from M265 review round 1). clientv3 retries `Get` on `Unavailable` but not `Txn` (v3.7.2 retry.go). With multi-member etcd, a leader change during a read fails that reconcile attempt until the runner's back-off retries it. Measure how often this happens on HA etcd. If it matters, retry the read-only transaction whole in `EtcdStore` (safe: it writes nothing and keeps one revision).

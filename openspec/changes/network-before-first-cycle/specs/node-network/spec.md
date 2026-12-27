@@ -105,6 +105,33 @@ The network setup SHALL NOT fail because a service or gate route has a long name
 - **AND** a node whose own address is not IPv4 and has other nodes reports a failed setup
 - Test: `TestUnusablePeerWithoutIPv4IsSkipped`, `TestUnusableOwnAddressStaysAFailure`, `TestLongNameAndIPv6PeerDoNotHoldInitSteps`
 
+### Requirement: A gate cannot stop or take over other services' rules
+Firewall objects SHALL be named independently of service and gate names, without shortening or replacing characters as the means to tell them apart. No gate, whatever its name or state, SHALL keep the rules of other services from being programmed. A gate name longer than 252 bytes SHALL be refused when a configuration is applied, before anything is stored, with an error that names the gate, its length and the limit. (M372.)
+
+#### Scenario: Long gate names
+- **GIVEN** sticky gates (source-ip and cookie) with names of 193, 252 and 253 bytes, stored
+- **WHEN** the network is set up with nftables and with iptables
+- **THEN** the setup succeeds, and every service and gate has its rules
+- Test: `TestLongGateNamesOnEveryBackend/*`, `TestLongGateNameDoesNotHoldInitSteps`
+
+#### Scenario: A too long gate name is refused
+- **GIVEN** a configuration with a gate name of 253 bytes, new or already stored, and other changes
+- **WHEN** it is linted or applied, through the CLI and directly at the API
+- **THEN** it is refused with the gate, the length, the limit and that it must be renamed, and nothing is stored; 193 and 252 bytes are accepted
+- Test: `TestGateNameLengthLimit/*`, `TestApplyRefusesTooLongGateNameAndStoresNothing`
+
+#### Scenario: Names that look alike, two tenants
+- **GIVEN** gates `shop-pub`, `shop_pub`, `shop.pub` and `shop:pub` of different teams in front of different services, and services whose stored names differ only in punctuation
+- **WHEN** the network is set up with nftables and with iptables, for source-ip and cookie gates
+- **THEN** each service address leads only to that service's own backends, and no client list is shared
+- Test: `TestLookAlikeGatesStayApart/*`
+
+#### Scenario: One gate that cannot be programmed
+- **GIVEN** a cookie gate whose proxy does not listen on this node, and other services and gates
+- **WHEN** the network is set up
+- **THEN** all others have their rules, its service answers without stickiness, and the setup counts as failed
+- Test: `TestGateWithoutProxyStopsNoOtherRules/*`
+
 ### Requirement: One network setup at a time
 A node SHALL run one network setup at a time, also during its first cycle, and it SHALL write no fact. When the agent stops, network setup SHALL have ended before the network is removed. (M372.)
 
