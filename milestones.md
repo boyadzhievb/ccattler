@@ -140,7 +140,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 |---|---|---|---|---|
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. | 0S | released, 1 item(s) open |
 | M179 — Tenant-Scoped Secrets | 179 | Secrets belong to a tenant (`secrets/tenant/{t}/…`, `secrets/cluster/…`, reserved `default`); `cca secret set --tenant/--cluster`, `share`/`unshare`; apply authorized at the owning tenant's scope; connections and gates get a tenant; delivery re-checks shares and every container start fetches. Existing secrets keep working for their existing grants. Upgrade: every replica and agent before the first scoped write. Depends: M177. | 0S | OpenSpec change open, 1/36 tasks done |
-| M180 — HA Correctness | 180 | Leader election on an etcd lease instead of wall-clock timestamps, and the leader key revision is checked in every controller transaction. Multi-prefix scans read at one revision. Persisted JWT signing keyring shared by replicas, with a token-use claim. Before M184. | 0S | open, 1 of 10 items done |
+| M180 — HA Correctness | 180 | Leader election on an etcd lease instead of wall-clock timestamps, and the leader key revision is checked in every controller transaction. Multi-prefix scans read at one revision. Persisted JWT signing keyring shared by replicas, with a token-use claim. Before M184. | 0S | open, 1 of 13 items done |
 | M181 — Store Access Isolation | 181 | Agents can no longer read or write every etcd key. Near term: etcd roles mapped from certificate CN, or a separate etcd client CA for the control plane only. Target: agents go through an API gateway. Short-lived node certificates with rotation and revocation. Design doc first. | 0S | open, 0 of 11 items done |
 | M182 — Security Defense in Depth | 182 | Volume host paths checked against the storage root. Secret API bound to the container bridge with a source-IP check. Process runtime refused outside dev mode. nftables ruleset input validated. Scan pagination. A CI check that every controller constructor and API setter has a production caller. | 0S | open, 1 of 15 items done |
 | M183 — eBPF Data Plane Correctness | 183 | Correctness half of the original M151 (see checklist): tc SNAT conntrack fix validated over 10+ CI runs, egress SNAT verified, agent-restart BPF pin race fixed, TCP e2e tests for every packet-flow-matrix row. eBPF policy and nftables removal moved to M197. Depends: M128–M134. | 0S | open, 6 of 18 items done |
@@ -483,7 +483,7 @@ Spec, decisions and tasks: OpenSpec change [`openspec/changes/tenant-scoped-secr
 
 ### M180 — HA Correctness
 
-**Tier:** 0S · **Status:** open, 1 of 10 items done
+**Tier:** 0S · **Status:** open, 1 of 13 items done
 
 #### Phase 180 — HA Correctness (M180)
 
@@ -505,13 +505,27 @@ work.
   limitation: to be fixed and verified before several servers run in production** (user 2026-12-27), in the next dedicated
   HA session, not in M372. Options: compare the lease in every controller write, or one shared fact per assignment
 - [ ] Leader key revision compared in every controller transaction (fencing)
+  The key to compare is `leader/controlplane/holder`: it is written only when leadership is taken, not on renewal, so its
+  revision already is the term and no new counter is needed (code check 2026-12-27).
+- [ ] Fencing also covers writes outside the runner's transaction (code check 2026-12-27): after a commit the storage,
+  cloud load balancer, cloud route and cluster autoscale controllers call `Put` and `Delete` on the store directly
+  (`controllers/storage.go`, `cloud_loadbalancer.go`, `cloud_routes.go`, `clusterscale.go`). A fence cannot undo a cloud
+  or storage operation a former leader already started: decide how those stay safe (e.g. checked before the start,
+  idempotent by name).
 - [x] Multi-prefix controller scans read at one pinned revision — **M265**: one read-only transaction per reconcile (`ScanPrefixesAtOneRevision`), runner commit 36725fe (2026-12-09; same item, found again in the M262 testbed check)
 - [ ] Controller snapshot reads across an etcd leader change (from M265 review round 1). clientv3 retries `Get` on `Unavailable` but not `Txn` (v3.7.2 retry.go). With multi-member etcd, a leader change during a read fails that reconcile attempt until the runner's back-off retries it. Measure how often this happens on HA etcd. If it matters, retry the read-only transaction whole in `EtcdStore` (safe: it writes nothing and keeps one revision).
 - [ ] Persisted JWT signing keyring shared by API replicas; `token_use` claim separates user and workload tokens
 - [ ] Integration test: deposed leader's transaction is rejected
 - [ ] Node heartbeats on etcd leases (architecture review 2026-11-10): agents write `time.Now()` (`agent/telemetry.go` `WriteHeartbeat`) and `NodeFailureController` compares it with the control plane's clock (30 s timeout), so clock skew > 30 s marks a healthy node unreachable and triggers mass rescheduling. Use `PutWithLease` + TTL (key expiry = failure, etcd is the only clock)
+  The same clock comparison runs on every node: `network.StaleNodes` (`network/node_staleness.go`, 30 s) compares other
+  nodes' heartbeats with the agent's own clock, and the data plane and gate proxy then send them nothing. Both must
+  change together (code check 2026-12-27).
 - [ ] Fencing covers the `HARunner.stopControllers` timeout path: after 10 s it only logs "forcing stop" and clears its fields while the old runner's goroutines may still commit (architecture review 2026-11-10)
 - [ ] Absence guards: a decision based on a missing key is CAS-protected only when the controller also writes that key; decide how transactions guard scanned prefixes (e.g. per-prefix revision compare) alongside the pinned-revision item; `maxInputKeyGuards` weakens guarding further (architecture review 2026-11-10)
+- [ ] Read facts that decide something are not compared at commit (code check 2026-12-27): the runner guards only facts in
+  the controller's own write domain (`appendInputKeyGuards`), so the scheduler can commit a placement on node state or
+  capacity that changed after its read. Name the critical inputs per controller and guard those with `Preconditions`;
+  metrics that change all the time stay unguarded.
 
 ### M181 — Store Access Isolation
 
