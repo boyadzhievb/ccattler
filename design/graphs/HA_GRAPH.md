@@ -267,7 +267,7 @@ startControllersWithLeaderElection(ctx, factStore, eventLog, config) [cmd/cca/co
 ├── append HA-only controllers:
 │   ├── NewNodeFailureController()
 │   ├── NewDrainController()
-│   ├── NewNetworkController() or NewNetworkControllerWithCIDR(vipCIDR)
+│   ├── NewNetworkController() or NewNetworkControllerWithPool(vipCIDR)
 │   ├── NewNetworkPolicyController()
 │   ├── NewWarmZeroController()
 │   ├── NewStorageController(factStore)

@@ -108,7 +108,7 @@ ServiceOwnerMemo (tenant/owner_memo.go)                        one per request o
 └── OwnerOf(ctx, name)                                         memo, else ResolveTenantForService (kept only if followed)
 
 Fact attribution (M296 D1, tenant/fact_attribution.go): one allowlist `attributableKeyFamilies` :63
-classifyFactKey(key) :137 → lookupKeyFamily :156 (familyByPrefix map, longest prefix first via leadingSegments :169)
+classifyFactKey(key) :137 → lookupKeyFamily :157 (familyByPrefix map, longest prefix first via leadingSegments :170)
 ├── service-keyed family ({desired,effective,observed,derived}/service/, intent/user|autoscaler/service/,
 │   endpoint/service/, network/vip/service/, network/vip/unassigned/service/) → splitter → service name
 ├── instance-keyed family (observed/instance/, derived/instance/, placement/instance/, placement/node/{node}/,

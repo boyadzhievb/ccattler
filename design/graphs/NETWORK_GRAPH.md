@@ -12,12 +12,12 @@ Pool: `ParseServiceAddressPool` (service_address_pool.go:28) parses `--vip-cidr`
 call it through `parseServiceAddressPoolFlag` (cmd/cca/server_controllers.go) and refuse an unusable value.
 `NewNetworkController` :28 uses `network.DefaultVIPCIDR`, `NewNetworkControllerWithPool` :34 a parsed pool.
 
-### NetworkController.Reconcile :60
+### NetworkController.Reconcile :61
 
 ```
 NetworkController.Reconcile(ctx, facts)
-├── collectDefinedServiceNamesFromFacts(facts)                 :138
-├── collectExistingVIPAllocations(facts)                       :76
+├── collectDefinedServiceNamesFromFacts(facts)                 :139
+├── collectExistingVIPAllocations(facts)                       :77
 ├── buildServiceAddressChanges(serviceAddressFacts, defined)   service_address_assignment.go:50
 │   │   (facts: extractServiceExposedPorts, addresses, collectUnassignedServiceReasons :126)
 │   ├── newServiceAddressAllocator(pool, addresses)            service_address_pool.go:74
@@ -30,9 +30,9 @@ NetworkController.Reconcile(ctx, facts)
 │   │   └── full → buildUnassignedServiceChanges :86, same group:
 │   │             DELETE unusable address and port; PUT the reason if changed
 │   └── buildObsoleteReasonRemovals :110 (address, deleted or no port)
-├── buildStaleVIPRemovalChanges(existingVIPs, defined)         :152
+├── buildStaleVIPRemovalChanges(existingVIPs, defined)         :153
 │   └── group "vip-remove/{svc}": DELETE vip/service/{name} and …/port
-└── buildLegacyServiceDNSDeletions(facts)                      :120
+└── buildLegacyServiceDNSDeletions(facts)                      :121
     └── network/dns/{svc} of releases before M230 (D10), ≤ 30 per cycle, not hostname/ or instance/
 ```
 
@@ -356,7 +356,7 @@ VXLANReconciler.Reconcile(ctx)                                 [from executeNetw
 │   │       └── map[nodeID]subnetCIDR from network/node/{id}/subnet
 │   └── exclude self → sort → return []peerNodeInfo
 │
-├── programPeerRoutes(ctx, peerNodes) error                    :386
+├── programPeerRoutes(ctx, peerNodes) error                    :385
 │   └── FOR EACH usable peer (unusable or not IPv4: skipped, no failure; own address not IPv4 with peers: failure) → programPeer:
 │       ├── deriveVXLANMACAddress(peer.nodeID)
 │       ├── executeIPNeighReplace(ctx, gateway, peerMAC)       :592

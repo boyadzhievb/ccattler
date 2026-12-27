@@ -567,10 +567,10 @@ EvictionController.Reconcile(ctx, facts)                     :81
 ### network (controllers/network.go)
 
 ```
-NetworkController.Reconcile(ctx, facts)                      :60
-├── collectDefinedServiceNamesFromFacts(facts)               :138
+NetworkController.Reconcile(ctx, facts)                      :61
+├── collectDefinedServiceNamesFromFacts(facts)               :139
 │   └── reads desired/service/ keys (types.SplitServiceFactKey)
-├── collectExistingVIPAllocations(facts)                     :76
+├── collectExistingVIPAllocations(facts)                     :77
 │   └── reads network/vip/service/{svc}, network/vip/service/{svc}/port
 ├── buildServiceAddressChanges(...)                          (service_address_assignment.go:50)
 │   ├── extractServiceExposedPorts, collectUnassignedServiceReasons
@@ -578,9 +578,9 @@ NetworkController.Reconcile(ctx, facts)                      :60
 │   ├── free: PUT network/vip/service/{svc}, …/port; DELETE network/vip/unassigned/service/{svc}
 │   ├── full: PUT network/vip/unassigned/service/{svc} (only when changed)
 │   └── DELETE reasons that no longer apply
-├── buildStaleVIPRemovalChanges(vips, defined)               :152
+├── buildStaleVIPRemovalChanges(vips, defined)               :153
 │   └── DELETE stale VIPs for removed services
-└── buildLegacyServiceDNSDeletions(facts)                    :120
+└── buildLegacyServiceDNSDeletions(facts)                    :121
     └── DELETE pre-M230 network/dns/{svc} (not hostname/ or instance/), ≤ 30 per cycle (D10)
 ```
 

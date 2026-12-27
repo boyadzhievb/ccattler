@@ -170,7 +170,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M209 — Secret Name Migration | 209 | `cca secret migrate-names --plan` / `--apply`: a controller re-encrypts legacy `secrets/{name}` keys under tenant or cluster names, rewrites grants and creates shares, without restarting instances. Split from M179 on 2026-11-12; scheduled right after it. Depends: M179. | 0S | OpenSpec change open, 0/12 tasks done |
 | M211 — Workload Identity & Safe Instance Creation | 211 | Bug fix: jobs and stateful services share instance IDs `{name}-{n}`, controller puts overwrite existing instances, and an instance's workload is a bare name string. Typed owner reference, create-only instance creation, cross-kind name uniqueness at apply. | 0S | open, 0 of 9 items done |
 | M212 — Jobs Run on Real Agents | 212 | Bug fix: agents read the image only from `desired/service/{name}/image`, so job instances run only with a same-named service's image. Agents resolve job instances from `desired/job/…`. | 0S | open, 0 of 4 items done |
-| M213 — VIP Pool Allocation | 213 | Bug fix: VIP allocation takes highest octet + 1 with no bound or reuse; after 254 allocations it emits `.255`, then invalid addresses. Lowest free address in `--vip-cidr`, explicit exhaustion. | 0S | open, 0 of 2 items done |
+| M213 — VIP Pool Allocation | 213 | Bug fix: VIP allocation takes highest octet + 1 with no bound or reuse; after 254 allocations it emits `.255`, then invalid addresses. Lowest free address in `--vip-cidr`, explicit exhaustion. | 0S | open, 2 of 2 items done |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). | 0S | open, 3 of 14 items done |
 | M218 — CLI Remote Correctness | 218 | Bug fix (M214 run 1): remote `cca apply` silently simulates instead of applying; `whoami` ignores contexts; `get secrets` vs `secret list`; local-only commands fail with raw etcd errors. | 0S | open, 1 of 6 items done |
 | M229 — Specs Baseline | 229 | Behaviour described in `design/` moves into OpenSpec specs, one capability per change (`baseline-<capability>`): authorization and authentication first, then secrets, scheduling and placement, networking, storage, the DSL. Each requirement names the test that proves it; missing tests become tasks. Architecture stays in `design/`, history (investigations, plans, milestone notes) is not transferred; transferred text in `design/` becomes a link. Done when every capability has a main spec in `openspec/specs/`. | 0S | no checklist yet |
@@ -496,7 +496,9 @@ work.
 - [ ] (found with M213, 2026-12-27, in the code and with a test, not on a cluster) During a change of leader two servers
   can give two services the same address: no controller write compares the leader lease (`controllers/leader.go`,
   `runner.go` `buildReconciliationTransaction`), and a key that did not exist at the read is not compared. The duplicate
-  then stays. Older than M213. Priority and fix (compare the lease in every controller write, or one shared fact per
+  then stays. With nftables, two such services with the same port and backends make nft refuse the whole ruleset (`File
+  exists`, seen with real nft): no node applies service changes any more, and after an agent start there are no service
+  rules and init steps wait (M372). Older than M213. Priority and fix (compare the lease in every controller write, or one shared fact per
   assignment) are the user's decision
 - [ ] Leader key revision compared in every controller transaction (fencing)
 - [x] Multi-prefix controller scans read at one pinned revision — **M265**: one read-only transaction per reconcile (`ScanPrefixesAtOneRevision`), runner commit 36725fe (2026-12-09; same item, found again in the M262 testbed check)
@@ -894,7 +896,7 @@ Found during the M210 review (2026-11-12): agents read an instance's image only 
 
 ### M213 — VIP Pool Allocation
 
-**Tier:** 0S · **Status:** open, 0 of 2 items done
+**Tier:** 0S · **Status:** open, 2 of 2 items done, waits for the full Deploy Testbed run
 
 #### Phase 213 — VIP Pool Allocation (M213)
 
@@ -902,8 +904,8 @@ OpenSpec change: [vip-pool-allocation](openspec/changes/vip-pool-allocation/prop
 
 Found in the `design/TESTING.md` triage (2026-11-11), scheduled 2026-11-12.
 
-- [ ] Failing tests first: exhaustion and reuse after 254 create/delete cycles
-- [ ] Allocate the lowest free address inside `--vip-cidr` (`controllers/network.go` `determineNextVIPFourthOctet`), report exhaustion explicitly as an observed error, never emit `.255` or an address outside the CIDR
+- [x] Failing tests first: exhaustion and reuse after 254 create/delete cycles
+- [x] Allocate only usable addresses of `--vip-cidr`: the one after the highest in use, then the lowest free (design D3); report exhaustion as a fact; never an address outside the range
 
 ### M214 — Adversarial User Testing
 

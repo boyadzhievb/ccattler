@@ -84,8 +84,8 @@ empty value, D4), or "any" when the reader only needs the name.
 | collectServiceResourceValues (intent.go) | 320 | any service prefix | SplitServiceResourceKey | resources/{cpu,memory} | extractEffectiveResources, extractAutoscalerRecommendations |
 | extractDesiredPlacementModes (intent.go) | 332 | desired | splitServiceFieldKey | placement/mode | IntentResolver.Reconcile |
 | extractEffectivePlacementModes (intent.go) | 346 | effective | splitServiceFieldKey | placement_mode | IntentResolver.Reconcile |
-| collectExistingVIPAllocations (network.go) | 76 | network/vip | SplitServiceVIPKey | — | NetworkController.Reconcile |
-| collectDefinedServiceNamesFromFacts (network.go) | 138 | desired | SplitServiceFactKey | any | NetworkController.Reconcile |
+| collectExistingVIPAllocations (network.go) | 77 | network/vip | SplitServiceVIPKey | — | NetworkController.Reconcile |
+| collectDefinedServiceNamesFromFacts (network.go) | 139 | desired | SplitServiceFactKey | any | NetworkController.Reconcile |
 | collectUnassignedServiceReasons (service_address_assignment.go) | 126 | network/vip/unassigned | SplitServiceVIPUnassignedKey | — | NetworkController.Reconcile |
 | parseEndpointFact (network_policy.go) | 153 | endpoint | SplitServiceEndpointKey | — | buildServiceEndpointMapFromFacts |
 | collectRecommendedResources (resource_migration.go) | 92 | intent/autoscaler | SplitServiceResourceKey | resources/* | planUnitlessResourceRewrites |
@@ -141,7 +141,7 @@ stateful_dns.go, rollout.go, failure.go (scan-prefix lists).
 
 | Function | Line | Prefix | Splitter | Field | Callers |
 |---|---|---|---|---|---|
-| classifyFactKey (fact_attribution.go) | 136 | desired, effective, observed, derived, intent/user, intent/autoscaler (service/); endpoint; network/vip, network/vip/unassigned | SplitServiceFactKey, SplitServiceEndpointKey, SplitServiceVIPKey, SplitServiceVIPUnassignedKey (per family in attributableKeyFamilies) | any | IsFactVisibleToTeams (M296 D1) |
+| classifyFactKey (fact_attribution.go) | 137 | desired, effective, observed, derived, intent/user, intent/autoscaler (service/); endpoint; network/vip, network/vip/unassigned | SplitServiceFactKey, SplitServiceEndpointKey, SplitServiceVIPKey, SplitServiceVIPUnassignedKey (per family in attributableKeyFamilies) | any | IsFactVisibleToTeams (M296 D1) |
 | IsFactVisibleToTeams (scoped_query.go) | 98 | every attributed family (through classifyFactKey) | — | any (owner through ServiceOwnerMemo, D12; instance service through InstanceAttributionMemo, M296) | ScanVisibleToTeams, workloadVisibility.allowsFactKey, TeamStreamFilter.AdmitEvent |
 | ownersInScannedFacts (service_owner_scan.go) | 68 | desired | SplitServiceFactKey | owner, any | RecordScannedFacts (ScanVisibleToTeams, NewStreamServiceOwnerMemo), scanServiceOwners |
 | scanServiceOwners (service_owner_scan.go) | 28 | desired | SplitServiceFactKey | any (keys by service) | discoverDirectChildren, DeleteTenant, countActiveTenantInstances, sumTenantServiceCPU |

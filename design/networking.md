@@ -57,7 +57,7 @@ Each service with exposed ports gets a stable virtual IP from the VIP CIDR (defa
 
 This ensures DNS resolves immediately after `cca apply`, so init containers can discover dependencies (e.g. `metadata-db`) before backend containers are running. Endpoints attach to the VIP later via the eBPF/nftables data plane when containers start.
 
-The `NftablesDataPlane` (`network/nftables_dataplane.go`) programs DNAT rules on each node so that traffic to a VIP is forwarded to backend container endpoints. The `cca0` dummy interface holds VIP addresses so the kernel accepts traffic destined for them.
+The `NftablesDataPlane` (`network/nftables_dataplane.go`) programs DNAT rules on each node so that traffic to a VIP is forwarded to backend container endpoints. The `cca-vip0` dummy interface holds VIP addresses so the kernel accepts traffic destined for them.
 
 DNS: the built-in DNS server (`network/dns.go`) resolves `<service>.cca.local` to the service's VIP by reading the `network/vip/service/{service}` fact; there is no separate service DNS fact (M230 D10; the network controller deletes the `network/dns/{service}` facts older releases wrote, at most 30 per cycle, and never touches the `hostname/` and `instance/` sub-namespaces).
 

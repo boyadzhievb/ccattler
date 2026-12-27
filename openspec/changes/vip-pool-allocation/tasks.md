@@ -63,5 +63,7 @@
     and `.228`, no address twice; `whoami` answered 118 of 118 requests during it, server restart included.
   - There is no command that deletes a service (M206), so the test services were removed in the store with a small
     program; the help text "delete a service" was corrected to "a larger pool".
-- [ ] 3.4 Independent review (correctness, patterns with data structures, security)
+- [x] 3.4 Independent review (correctness, patterns with data structures, security)
+  2026-12-27 on be248344: all three approve, no finding. Codex failed once and gave no result. The change-of-leader gap
+  (2.5) is worse than first recorded, confirmed with real nft: see the entry under M180 in `milestones.md`.
 - [ ] 3.5 Full Deploy Testbed run (user)
