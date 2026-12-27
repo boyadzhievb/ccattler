@@ -76,8 +76,8 @@ func TestGenerateVIPRulesetProducesValidRuleset(t *testing.T) {
 	if !strings.Contains(ruleset, "chain "+hashedFirewallName(nftablesServiceChainPrefix, "svc-0000")+" {") {
 		t.Error("ruleset should contain per-service chains")
 	}
-	if !strings.Contains(ruleset, "numgen inc mod 3") {
-		t.Error("ruleset should contain round-robin numgen for 3 backends")
+	if !strings.Contains(ruleset, "numgen random mod 3") {
+		t.Error("ruleset should contain a random numgen choice for 3 backends")
 	}
 }
 

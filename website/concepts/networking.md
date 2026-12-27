@@ -58,7 +58,8 @@ The data plane translates service VIPs into real backend addresses on each node.
 
 ### Current implementation: iptables
 
-The default provider uses iptables DNAT rules with round-robin (via the `statistic` module):
+The iptables provider uses DNAT rules that choose a backend at random (via the `statistic` module); nftables
+(`numgen random`) and eBPF choose the same way:
 
 ```
 VIP 10.200.0.1:80 → DNAT to:
@@ -66,6 +67,10 @@ VIP 10.200.0.1:80 → DNAT to:
   10.100.2.8:8080 (33%)
   10.100.3.2:8080 (34%)
 ```
+
+Each new connection gets one backend, every backend equally likely, however much or little traffic there is. The
+connection stays with it, also while the agent writes the rules again. Connections are not taken strictly in turn, so
+a few in a row can reach the same backend.
 
 Per-service iptables chains (`CCA-S-*`, and `CCA-R-*` for sticky gate routes) are managed by the agent. iptables allows 28 characters for a chain name, so the name is a hash of the service or gate name (nftables chains are named the same way); see [Troubleshooting](../operations/troubleshooting.md#finding-a-service-s-iptables-chain). A `cca-vip0` dummy interface holds VIP addresses.
 

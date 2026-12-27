@@ -222,8 +222,9 @@ gate web-public {
 | `sticky source-ip` | no | L4 client-IP affinity, no proxy |
 | `tls auto` / `tls { ... }` | no | Terminate HTTPS at the gate |
 
-Without `sticky` or `tls`, a gate is pure L4 DNAT with round-robin across
-backends.
+Without `sticky` or `tls`, a gate is pure L4 DNAT: each new connection goes to
+one of the backends at random, each equally likely. A few connections in a row
+can reach the same backend.
 
 A gate name may be at most 252 bytes long. `cca lint`, `cca apply` and
 `cca diff` refuse a longer one before anything is stored.

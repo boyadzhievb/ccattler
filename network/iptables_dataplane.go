@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -43,13 +44,16 @@ const vipDummyInterface = "cca-vip0"
 // removes only one matching rule per invocation.
 const maxJumpRuleRemovalAttempts = 20
 
+// probabilityDecimals is how precisely a statistic probability is written; the kernel keeps 31 bits.
+const probabilityDecimals = 10
+
 // iptablesRouteChainPrefix begins the name of a per-route chain (hashedFirewallName).
 const iptablesRouteChainPrefix = "CCA-R-"
 
 // IptablesDataPlane programs iptables nat-table DNAT rules for VIP-based
 // load balancing, analogous to kube-proxy in iptables mode. For each
-// service VIP it creates a per-service chain with round-robin DNAT rules
-// using the iptables statistic module (--mode nth). VIP addresses are
+// service VIP it creates a per-service chain whose DNAT rules choose a backend
+// at random (iptables statistic module, --mode random). VIP addresses are
 // assigned to a dummy interface (cca0) so the kernel accepts the packets.
 //
 // Chain layout:
@@ -146,7 +150,7 @@ func (iptablesDataPlane *IptablesDataPlane) ReconcileVIPDataPlane(ctx context.Co
 // ReconcileRouteDataPlane programs iptables chains for route-based traffic
 // distribution. For source-ip sticky routes, it creates per-route chains
 // that use xt_recent to pin client IPs to specific backends. Non-sticky
-// routes reuse the service VIP's round-robin chain (no extra rules needed).
+// routes reuse the service VIP's own chain (no extra rules needed).
 // Cookie-sticky routes are handled by the cookie proxy, not iptables.
 func (iptablesDataPlane *IptablesDataPlane) ReconcileRouteDataPlane(ctx context.Context, routeConfigs []RouteDataPlaneConfig) error {
 	iptablesDataPlane.mutex.Lock()
@@ -189,7 +193,7 @@ func (iptablesDataPlane *IptablesDataPlane) ReconcileRouteDataPlane(ctx context.
 
 // reconcileSourceIPStickyChain creates a per-route iptables chain that uses
 // the xt_recent module to pin each client source IP to a specific backend.
-// The first packet from a new client is DNAT'd round-robin; subsequent
+// The first packet from a new client is DNAT'd to a backend chosen at random; subsequent
 // packets from the same source IP are DNAT'd to the same backend.
 func (iptablesDataPlane *IptablesDataPlane) reconcileSourceIPStickyChain(routeConfig RouteDataPlaneConfig, chainName string) error {
 	_ = runIptables("-t", "nat", "-N", chainName)
@@ -211,28 +215,16 @@ func (iptablesDataPlane *IptablesDataPlane) reconcileSourceIPStickyChain(routeCo
 		}
 	}
 
-	backendCount := len(routeConfig.Backends)
 	for backendIndex, backend := range routeConfig.Backends {
 		destination := fmt.Sprintf("%s:%d", backend.Address, backend.Port)
 		recentListName := fmt.Sprintf("%s_%d", listName, backendIndex)
-		remainingBackends := backendCount - backendIndex
 
-		if remainingBackends > 1 {
-			if err := runIptablesStrict("-t", "nat", "-A", chainName,
-				"-p", "tcp",
-				"-m", "statistic", "--mode", "nth",
-				"--every", fmt.Sprintf("%d", remainingBackends), "--packet", "0",
-				"-m", "recent", "--name", recentListName, "--set",
-				"-j", "DNAT", "--to-destination", destination); err != nil {
-				return fmt.Errorf("adding sticky DNAT rule for %s: %w", destination, err)
-			}
-		} else {
-			if err := runIptablesStrict("-t", "nat", "-A", chainName,
-				"-p", "tcp",
-				"-m", "recent", "--name", recentListName, "--set",
-				"-j", "DNAT", "--to-destination", destination); err != nil {
-				return fmt.Errorf("adding final sticky DNAT rule for %s: %w", destination, err)
-			}
+		ruleArgs := append([]string{"-t", "nat", "-A", chainName, "-p", "tcp"},
+			randomShareMatch(len(routeConfig.Backends)-backendIndex)...)
+		ruleArgs = append(ruleArgs, "-m", "recent", "--name", recentListName, "--set",
+			"-j", "DNAT", "--to-destination", destination)
+		if err := runIptablesStrict(ruleArgs...); err != nil {
+			return fmt.Errorf("adding sticky DNAT rule for %s: %w", destination, err)
 		}
 	}
 
@@ -387,9 +379,18 @@ func (iptablesDataPlane *IptablesDataPlane) ensureVIPAddress(virtualIP string) e
 	return nil
 }
 
-// reconcileServiceChain creates or updates the per-service iptables chain
-// with round-robin DNAT rules for the given backends. The chain is flushed
-// and rebuilt on every call to ensure convergence.
+// randomShareMatch is the match of the rule that takes one of the remaining backends, each as likely as
+// the others. Nothing is counted, so writing the rules again changes no share. The last one takes the rest.
+func randomShareMatch(remainingBackends int) []string {
+	if remainingBackends <= 1 {
+		return nil
+	}
+	probability := strconv.FormatFloat(1/float64(remainingBackends), 'f', probabilityDecimals, 64)
+	return []string{"-m", "statistic", "--mode", "random", "--probability", probability}
+}
+
+// reconcileServiceChain creates or updates the per-service iptables chain with DNAT rules that choose one
+// of the backends at random. The chain is flushed and rebuilt on every call to ensure convergence.
 func (iptablesDataPlane *IptablesDataPlane) reconcileServiceChain(serviceConfig ServiceVIPConfig, chainName string) error {
 	_ = runIptables("-t", "nat", "-N", chainName)
 
@@ -398,25 +399,14 @@ func (iptablesDataPlane *IptablesDataPlane) reconcileServiceChain(serviceConfig 
 	}
 
 	protocol := serviceConfig.EffectiveProtocol()
-	backendCount := len(serviceConfig.Backends)
 	for backendIndex, backend := range serviceConfig.Backends {
 		destination := fmt.Sprintf("%s:%d", backend.Address, backend.Port)
-		remainingBackends := backendCount - backendIndex
 
-		if remainingBackends > 1 {
-			if err := runIptablesStrict("-t", "nat", "-A", chainName,
-				"-p", protocol,
-				"-m", "statistic", "--mode", "nth",
-				"--every", fmt.Sprintf("%d", remainingBackends), "--packet", "0",
-				"-j", "DNAT", "--to-destination", destination); err != nil {
-				return fmt.Errorf("adding DNAT rule for %s: %w", destination, err)
-			}
-		} else {
-			if err := runIptablesStrict("-t", "nat", "-A", chainName,
-				"-p", protocol,
-				"-j", "DNAT", "--to-destination", destination); err != nil {
-				return fmt.Errorf("adding final DNAT rule for %s: %w", destination, err)
-			}
+		ruleArgs := append([]string{"-t", "nat", "-A", chainName, "-p", protocol},
+			randomShareMatch(len(serviceConfig.Backends)-backendIndex)...)
+		ruleArgs = append(ruleArgs, "-j", "DNAT", "--to-destination", destination)
+		if err := runIptablesStrict(ruleArgs...); err != nil {
+			return fmt.Errorf("adding DNAT rule for %s: %w", destination, err)
 		}
 	}
 

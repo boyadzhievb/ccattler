@@ -269,15 +269,28 @@ before M372 and passes with M372. **Not yet validated in a Deploy Testbed run.**
 - `deploy-run:network-before-init`: a throwaway service (`workloads/network-start-check.cca`) with the init step
   `sleep 75` is applied, and the agent of its node is restarted while the step runs. That node must then reach a
   `whoami` container on another node by its own address and through the `whoami` service address, with an answer that
-  names that container, twice:
-  1. within 15 s of the restart, whether or not the init step runs yet. If not, the check fails; it first waits for the
-     instance to run (its init step over, at most 180 s) and asks again for up to 15 s, and the message says whether the network
-     answered then (waited for the init step) or not (network down);
+  names that container. New connections go to an instance at random (M373), so one round makes up to five new
+  connections to the service address and stops at the first answer from the other node, or at the first connection
+  without any answer.
+  1. Within 15 s of the restart, whether or not the init step runs yet; all rounds share that limit, and an answer
+     after it fails also when its round began before it. On failure the check first waits for the instance to run (its
+     init step over, at most 180 s) and asks again for up to 15 s, and the message says whether the network answered
+     then (waited for the init step) or not (network down);
   2. again while the restarted agent's init step runs (its process younger than the restart), which it waits for at
-     most 120 s. The message tells a step that did not begin, a step that ended before the answer (both not proven) and
-     a network lost while the step ran.
-  The service is scaled to 0 on every way out. Self-test: `network_start_checks_selftest.sh`, in CI through
-  `TestE2ENetworkStartJudgementReadsTheEvidence`.
+     most 120 s; the rounds there share 15 s from when the step is seen to run. The message tells a step that did not
+     begin, a step that ended before the answer (both not proven) and a network lost while the step ran;
+  3. then 12 single connections, each more than one second after the last: at least two instances must answer. Rules
+     that count their turns start again at every agent pass and fail this. With fewer than two running `whoami`
+     instances it fails as not proven.
+
+  Every failure after the restart prints which address answered each request and the node's firewall rules (with eBPF
+  it says that they are in BPF maps). The service is scaled to 0 on every way out. Self-test:
+  `network_start_checks_selftest.sh`, in CI through `TestE2ENetworkStartJudgementReadsTheEvidence`.
+
+**Service traffic (M373, `network/service_traffic_test.go`)** runs the real `ip`, `nft` and `iptables` in an
+unprivileged network namespace, with every instance in a namespace of its own. Where such namespaces are not allowed
+(Ubuntu 24.04 restricts them by default) these tests are skipped with a message;
+`TestServiceRulesChooseAtRandom` and `TestStickyFirstChoiceIsRandom` always run.
 
 **Airflow startup contention check (M336, `test/e2e/airflow_startup_contention.sh`, by hand, never in CI).** Run it
 after any change to the Airflow workload's CPU, workers or timeouts. It restarts the webserver three times under a

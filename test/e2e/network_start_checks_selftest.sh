@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Self-test of network_start_checks.sh (M372): the decisions, the reading of the status, and that the test
+# Self-test of network_start_checks.sh (M372, M373): the decisions, the reading of the status, the rounds
+# and their deadline, the slow sample, the failure report, and that the test
 # service is removed after a failed and a passed body. Needs no cluster.
 #   ./test/e2e/network_start_checks_selftest.sh
 # The stubs and the limits below are used by the sourced functions.
@@ -78,6 +79,9 @@ answers_with() {
   (
     NETWORK_START_CHECK_ANSWER_SECONDS=1; NETWORK_START_CHECK_BEGIN_SECONDS=1
     NETWORK_START_CHECK_END_SECONDS=1; NETWORK_START_CHECK_POLL_SECONDS=0.2
+    set -euo pipefail
+    network_start_check_slow_sample() { :; }
+    network_start_check_report() { :; }
     log() { :; }
     fail() { echo "$*"; exit 1; }
     ssh_vm() { :; }
@@ -101,10 +105,137 @@ expect "and says the step was not running" "was not running then" "$(answers_wit
 expect "and says the step was running" "was running then" "$(answers_with y n running)"
 expect "an answer after the step's end is told" "after the init step ended: both answers came" \
   "$(network_start_check_instance_runs() { true; }; network_start_check_ask() { echo "true true"; }
-     fail() { echo "$*"; }
+     fail() { echo "$*"; }; network_start_check_report() { :; }
      network_start_check_fail_unanswered missing running n1 t 10.100.2.3 10.200.0.1 80)"
 expect "a network still down is told" "still no answer" "$(answers_with y n running)"
 expect "a step that never ends is told" "not over after" "$(answers_with y n pending)"
+
+# A round is up to five connections; whoami answers name the container's address.
+REMOTE_ANSWER=$'IP: 127.0.0.1\nIP: 10.100.2.3'
+LOCAL_ANSWER=$'IP: 127.0.0.1\nIP: 10.100.1.2'
+expect "the answering container is read" "10.100.2.3" "$(network_start_check_answered_ip "$REMOTE_ANSWER")"
+expect "no answer names no container" "" "$(network_start_check_answered_ip "")"
+
+# round_of prints the result of rounds and the number of service requests. $1 is a word per service
+# request: r remote answers, l local, n none; the last word stays. $2 is the number of rounds.
+round_of() {
+  local plan requests
+  plan=$(mktemp); requests=$(mktemp)
+  echo "$1" > "$plan"
+  (
+    set -euo pipefail
+    ssh_vm() {
+      [[ "$2" == *10.200.0.1* ]] || { echo "$REMOTE_ANSWER"; return; }
+      echo x >> "$requests"
+      case "$(next_of "$plan")" in r) echo "$REMOTE_ANSWER" ;; l) echo "$LOCAL_ANSWER" ;; *) return 7 ;; esac
+    }
+    for ((round = 0; round < $2; round++)); do network_start_check_ask n1 10.100.2.3 10.200.0.1 80; done
+    wc -l < "$requests"
+  ) | tr '\n' ' '
+  rm -f "$plan" "$requests"
+}
+
+expect "a round stops at the answer from the other node" "true true 2" "$(round_of 'l r' 1)"
+expect "a round stops at a connection without an answer" "true false 2" "$(round_of 'l n r' 1)"
+expect "five local answers end a round" "true false 5" "$(round_of l 1)"
+expect "five misses, then a hit in a later round" "true false true true 6" "$(round_of 'l l l l l r' 2)"
+
+# restart_with runs the first answers with a real round. Arguments: the plan of round_of, seconds each
+# service request takes.
+restart_with() {
+  local plan slowness="$2"
+  plan=$(mktemp)
+  echo "$1" > "$plan"
+  (
+    set -euo pipefail
+    NETWORK_START_CHECK_ANSWER_SECONDS=1; NETWORK_START_CHECK_END_SECONDS=1; NETWORK_START_CHECK_POLL_SECONDS=0.1
+    NETWORK_START_CHECK_RESTARTED_MS=$(network_start_check_now_ms)
+    log() { :; }
+    fail() { echo "$*"; exit 1; }
+    network_start_check_report() { :; }
+    network_start_check_init_runs() { return 1; }
+    network_start_check_instance_runs() { true; }
+    ssh_vm() {
+      [[ "$2" == *10.200.0.1* ]] || { echo "$REMOTE_ANSWER"; return; }
+      sleep "$slowness"
+      case "$(next_of "$plan")" in r) echo "$REMOTE_ANSWER" ;; l) echo "$LOCAL_ANSWER" ;; *) return 7 ;; esac
+    }
+    network_start_check_first_answers n1 t 10.100.2.3 10.200.0.1 80 && echo passed
+  )
+  rm -f "$plan"
+}
+
+expect "a hit in a later round passes within the limit" "passed" "$(restart_with 'l l l l l r' 0)"
+expect "an answer in time passes" "passed" "$(restart_with r 0)"
+expect "a late answer is refused although its round began in time" "came only after" "$(restart_with r 1.2)"
+expect "a late answer while the step runs is refused" "came only after" "$(
+  NETWORK_START_CHECK_ANSWER_SECONDS=1
+  log() { :; }
+  fail() { echo "$*"; exit 1; }
+  network_start_check_report() { :; }
+  network_start_check_init_runs() { true; }
+  network_start_check_ask() { sleep 1.2; echo "true true"; }
+  network_start_check_answers_while_held n1 t 10.100.2.3 10.200.0.1 80)"
+
+TWO_RUNNING="$STATUS"
+ONE_RUNNING='{"instances":[{"id":"a","service":"whoami","node":"n1","state":"running","ip":"10.100.1.2"}]}'
+
+# sample_with runs the slow sample. Arguments: the status, a word per connection as in round_of or u for
+# an address of no running instance.
+sample_with() {
+  local plan status="$1"
+  plan=$(mktemp)
+  echo "$2" > "$plan"
+  (
+    set -euo pipefail
+    NETWORK_START_CHECK_SAMPLE_PAUSE=0
+    log() { echo "$*"; }
+    fail() { echo "$*"; exit 1; }
+    network_start_check_report() { :; }
+    fetch_cluster_status() { echo "$status"; }
+    ssh_vm() {
+      case "$(next_of "$plan")" in
+        r) echo "$REMOTE_ANSWER" ;; l) echo "$LOCAL_ANSWER" ;; u) echo "IP: 10.100.7.7" ;; *) return 7 ;;
+      esac
+    }
+    network_start_check_slow_sample n1 10.200.0.1 80
+  )
+  rm -f "$plan"
+}
+
+expect "two instances answer the slow sample" "reached 2 instances" "$(sample_with "$TWO_RUNNING" 'l l l r')"
+expect "always the same instance is refused" "reached 1 of 2" "$(sample_with "$TWO_RUNNING" l)"
+expect "no answer at all is refused" "reached 0 of 2" "$(sample_with "$TWO_RUNNING" n)"
+expect "an address of no instance does not count" "reached 1 of 2" "$(sample_with "$TWO_RUNNING" 'l u')"
+expect "one running instance is not proven" "not proven: whoami has 1" "$(sample_with "$ONE_RUNNING" l)"
+
+# report_with prints the failure report for the data plane $1.
+report_with() {
+  local answers
+  answers=$(mktemp)
+  (
+    DATAPLANE_TYPE="$1"
+    NETWORK_START_CHECK_ANSWERS_FILE="$answers"
+    NETWORK_START_CHECK_RESTARTED_MS=$(network_start_check_now_ms)
+    fail() { echo "$*"; }
+    fetch_cluster_status() { echo "$STATUS"; }
+    ssh_vm() {
+      case "$2" in
+        *curl*) echo "$LOCAL_ANSWER" ;;
+        *"nft list table ip cca"*"iptables-save -t nat"*) echo "table ip cca { the rules }" ;;
+      esac
+    }
+    network_start_check_get service n1 http://10.200.0.1:80/ >/dev/null
+    network_start_check_fail n1 "why"
+  ) 2>&1
+  rm -f "$answers"
+}
+
+expect "a failure shows who answered" "service 10.100.1.2" "$(report_with nftables)"
+expect "a failure shows the rules" "table ip cca { the rules }" "$(report_with nftables)"
+expect "a failure shows the instances" "c 10.100.2.3 n2 running" "$(report_with iptables)"
+expect "with eBPF the report says so" "rules are in BPF maps" "$(report_with ebpf)"
+expect "and the check fails with the reason" "network-before-init FAILED: why" "$(report_with ebpf)"
 
 # run_with_body runs the whole check with stubs and a body that ends with the status; the commands sent
 # go to COMMANDS_FILE.

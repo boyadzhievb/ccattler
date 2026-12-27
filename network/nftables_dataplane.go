@@ -57,7 +57,7 @@ const maxNftablesMessageLength = 500
 //	    chain output     { type nat hook output priority dstnat; }
 //	    chain postrouting { type nat hook postrouting priority srcnat; masquerade }
 //	    map vip_dispatch { type ipv4_addr . inet_proto . inet_service : verdict }
-//	    chain svc_<hash of "web"> { dnat to numgen inc mod N map { ... } }
+//	    chain svc_<hash of "web"> { dnat to numgen random mod N map { ... } }
 //	    chain rt_<hash of route> { jhash ip saddr ... }
 //	}
 type NftablesDataPlane struct {
@@ -368,9 +368,8 @@ func writeVerdictMapWithElements(rulesetBuilder *strings.Builder, dispatchEntrie
 }
 
 // writeBackendDNATRules writes nftables DNAT rules for the given backends
-// using numgen round-robin into the provided builder. Includes an explicit
-// transport protocol match so nftables accepts the :port syntax — older
-// nftables (e.g. 1.0.2 on Ubuntu 22.04) requires this context.
+// choosing at random per connection: a counter would start again at every pass. The explicit protocol
+// match lets older nftables (1.0.2) accept the :port syntax.
 func writeBackendDNATRules(rulesetBuilder *strings.Builder, backends []DataPlaneBackend, protocol string) {
 	if len(backends) == 1 {
 		fmt.Fprintf(rulesetBuilder, "        meta l4proto %s dnat to %s:%d\n",
@@ -378,7 +377,7 @@ func writeBackendDNATRules(rulesetBuilder *strings.Builder, backends []DataPlane
 		return
 	}
 
-	fmt.Fprintf(rulesetBuilder, "        meta l4proto %s dnat to numgen inc mod %d map {\n", protocol, len(backends))
+	fmt.Fprintf(rulesetBuilder, "        meta l4proto %s dnat to numgen random mod %d map {\n", protocol, len(backends))
 	for backendIndex, backend := range backends {
 		separator := ","
 		if backendIndex == len(backends)-1 {

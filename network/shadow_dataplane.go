@@ -100,7 +100,7 @@ func compareShadowServices(serviceConfigs []ServiceVIPConfig, nftablesRuleset st
 			continue
 		}
 
-		expectedNumgen := fmt.Sprintf("numgen inc mod %d", len(serviceConfig.Backends))
+		expectedNumgen := fmt.Sprintf("numgen random mod %d", len(serviceConfig.Backends))
 		if len(serviceConfig.Backends) > 1 && !strings.Contains(nftablesRuleset, expectedNumgen) {
 			divergences = append(divergences,
 				fmt.Sprintf("service %s: expected %d backends (numgen mod), not found in ruleset",

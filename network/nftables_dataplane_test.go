@@ -45,8 +45,8 @@ func TestNftablesBuildVIPRulesetSingleService(t *testing.T) {
 	if !strings.Contains(ruleset, "chain "+hashedFirewallName(nftablesServiceChainPrefix, "web")) {
 		t.Error("ruleset should contain the per-service chain of web")
 	}
-	if !strings.Contains(ruleset, "numgen inc mod 2") {
-		t.Error("ruleset should contain numgen round-robin with mod 2 for 2 backends")
+	if !strings.Contains(ruleset, "numgen random mod 2") {
+		t.Error("ruleset should contain a random numgen choice with mod 2 for 2 backends")
 	}
 	if !strings.Contains(ruleset, "10.200.0.1 . tcp . 80 : goto "+hashedFirewallName(nftablesServiceChainPrefix, "web")) {
 		t.Error("ruleset should contain verdict map entry dispatching VIP to service chain")
@@ -140,7 +140,7 @@ func TestNftablesBuildVIPRulesetMultipleServices(t *testing.T) {
 	if !strings.Contains(ruleset, "chain "+hashedFirewallName(nftablesServiceChainPrefix, "api")) {
 		t.Error("should contain the chain of api")
 	}
-	if !strings.Contains(ruleset, "numgen inc mod 3") {
+	if !strings.Contains(ruleset, "numgen random mod 3") {
 		t.Error("api service with 3 backends should have numgen mod 3")
 	}
 	if len(desiredServiceChains) != 2 {

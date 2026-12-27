@@ -107,6 +107,16 @@ Only for the iptables (and shadow) data plane. Chain names were built from the s
 
 **Rolling back** (iptables only): stop the agent with `systemctl stop cca-agent`, which removes its chains, before installing the earlier release. If the newer agent ended without that (crash, `kill -9`), the earlier one adds its rules after the newer ones, which keep winning with backends that no longer change. Run `sudo iptables -t nat -F CCA_SERVICES` once; the earlier agent adds its rules again within seconds. Unused `CCA-S-*` and `CCA-R-*` chains may stay; nothing jumps to them.
 
+## New connections are spread at random
+
+**Changed behaviour** with nftables and iptables. Before, the rules took the instances in turn with a counter that
+started again every time the agent wrote them, every second, so a service with little traffic sent nearly every
+connection to one instance. Now each new connection goes to an instance at random, each equally likely, as with eBPF.
+
+Do not rely on strict turns: a few connections in a row can reach the same instance. A new client of a source-ip sticky
+gate on iptables is placed at random too, and then stays. The first pass after the upgrade writes the new rules; open
+connections stay where they are.
+
 ## The service address range is checked and used fully
 
 **Changed behaviour** for `--vip-cidr`:

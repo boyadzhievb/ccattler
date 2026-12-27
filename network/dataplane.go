@@ -49,7 +49,7 @@ type ServiceVIPConfig struct {
 	Protocol string
 	// Backends is the set of real endpoints to distribute traffic across.
 	// Order does not matter — the data plane implementation chooses the
-	// load balancing strategy (round-robin via iptables statistic module).
+	// load balancing strategy; each chooses at random for every new connection.
 	Backends []DataPlaneBackend
 }
 
