@@ -131,6 +131,8 @@ in the order yet.
 stay separate.
 **M372 goes before the next full Deploy Testbed run** (user decision 2026-12-27): that one run then covers M372 and
 the milestones that wait for a closing run, M370 among them. M356's D9 is not started before that.
+**M377 goes before the release of M213, M372 and M373 as v1.121.2-beta** (user decision 2026-12-28): it is implemented and
+independently verified first, then the Test workflow must pass on the pushed HEAD that contains it.
 
 ## Index
 
@@ -278,6 +280,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug (found 2026-12-27 during M373's cluster tests): when an agent stops or restarts while it starts a container, a `runc init` process can stay behind in the instance's network, and the agent then refuses to start that instance until somebody ends the process. | 0S | open, no OpenSpec change yet, priority not set |
 | M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes | 375 | Bug (found 2026-12-27 during M373's cluster tests): on a node with an additional global address on its loopback interface, connections to containers on other nodes use that address as their source, and no answer comes back. | 0S | open, no OpenSpec change yet, priority not set |
 | M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, priority not set |
+| M377 — A Stopped Server Keeps the Leadership | 377 | Bug fix (found 2026-12-28 in Test run 52190444343): a leading server that was stopped normally kept its leadership lease and did not stop its controllers, so no server ran controllers for up to 20 s. It now ends its controllers, releases the lease and only then exits. | 0S | proposal written 2026-12-28, waits for the user's go |
 
 ### Future (unscheduled)
 
@@ -3246,6 +3249,16 @@ Filed on 2026-12-28 by the user's decision, found during M373's flush test. Olde
   the plugin's rules per container.
 
 Related: M373 (shared rules come back), M360 (which network rules of a container are ours).
+
+### M377 — A Stopped Server Keeps the Leadership
+
+**Tier:** 0S · **Status:** proposal written 2026-12-28, implementation not approved yet · **Change:** [leader-releases-on-shutdown](openspec/changes/leader-releases-on-shutdown/proposal.md)
+
+#### Phase 377 — A Stopped Server Keeps the Leadership (M377, product bug)
+
+Filed on 2026-12-28 by the user's decision, found in Test run 52190444343 (1904e0c5). In every release since v1.35.0-beta (M71); not caused by M213, M372 or M373. Checklist: [tasks.md](openspec/changes/leader-releases-on-shutdown/tasks.md). The other failure of that run, `TestSweepDuringConcurrentStart`, was a test bug, fixed separately in 1c00b781.
+
+Related: M180 (fencing of controller writes, etcd lease).
 
 ## Unscheduled work
 
