@@ -270,7 +270,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M363 — A Node Whose Agent Ends before Its First Heartbeat Stays Alive | 363 | Product bug (found 2026-12-25): when an agent registered its machine and ended before its first heartbeat, the machine was shown as `alive` for good and received instances, which then stayed `pending`, also after `cca drain`. Such a machine is now marked unreachable like any other that stops reporting. | 0S | open, no OpenSpec change yet, priority not set |
 | M364 — One Coherent Owner for Each Instance's Lifecycle in the Agent | 364 | Architecture (proposal only): what the agent knows and decides about one instance has one owner, with explicit coordination for what the instances of a machine share. | - | proposal only; not before M358 is closed, implementation not approved |
 | M365 — The Delay between Replacements of a Failing Instance Never Grows | 365 | Product bug (found 2026-12-26): when the instances of a service kept failing to start, they were replaced at nearly full speed, because the growing delay between replacements was reset after each one. The delay now grows until an instance has run. | 0S | open, no OpenSpec change yet, priority not set |
-| M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | fixed within M370 (v1.121.2-beta); open for one missing test and one cluster check (366.3) |
+| M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | fixed within M370 (v1.121.2-beta); both gaps covered 2026-12-28 (366.3); open for the review of the test and the evidence (366.4) |
 | M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone | 369 | Suspected product bug (found 2026-12-26 by reading the code, not reproduced): with the eBPF data plane, a client pinned by `sticky source-ip` may be sent to its earlier backend for up to 5 minutes after that backend is gone. | 0S | open, **not reproduced**, no OpenSpec change yet, priority not set |
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
 | M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug (found 2026-12-27 during M373's cluster tests): when an agent stops or restarts while it starts a container, a `runc init` process can stay behind in the instance's network, and the agent then refuses to start that instance until somebody ends the process. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
@@ -3044,10 +3044,26 @@ Found while checking the node-loss design of M356 (D9). The node-failure control
   was decided" in `openspec/specs/node-administration`.
 - [x] 366.2 A drained or disabled node that dies: `TestDisabledNodeFailureIsSeen/*` (both commands, stateless and stateful). On cca-iso (2026-12-26) both states became
   `unreachable`, stateless instances were replaced, stateful ones waited.
-- [ ] 366.3 A node that is **already dead** and is then disabled or drained, the case this milestone is named after. Compared with M370's evidence on 2026-12-28:
-  `TestDisablingDeadNodeKeepsFailure/*` covers it for a stateful instance only, with the real command, controllers and agent code. **Missing:** (a) a test that a stateless
-  instance is still replaced in this order; (b) this order on a real cluster, which no script or testbed run has done. By reading, the code is right: the commands no longer
-  write the observed state, and the node-failure controller does not read the decision.
+- [x] 366.3 A node that is **already dead** and is then disabled or drained, the case this milestone is named after. Both gaps found on 2026-12-28 are covered:
+  - **Which instance matters:** a stateless instance is normally replaced within a second of its node's failure, so a later command has nothing left to spoil. The ones at
+    risk are those whose replacement is still held back: at most 11 are replaced in one pass, then the service's back-off holds the rest.
+  - **Test:** `TestDisablingDeadNodeReplacesStateless/{disable,drain}`. It passes, and fails on the code before M370 (616beac7^) in both cases for the reported reason: the
+    failure mark of the held-back instance is gone, and it is never replaced (3 of 4 run). The stateful case stays `TestDisablingDeadNodeKeepsFailure/*`.
+  - **cca-iso, v1.121.2-beta, 2026-12-28 (UTC):** 8 stateless instances and one stateful on each worker; both machines powered off without a shutdown at 13:19:49, both
+    `unreachable` by 13:20:30, then `cca disable-node` for worker-1 and `cca drain` for worker-2.
+
+    | | worker-1, disabled | worker-2, drained |
+    |---|---|---|
+    | state afterwards | `unreachable, disabled` | `unreachable, draining` |
+    | stateless, not replaced yet at the command | 4 | 2 |
+    | these were replaced at (end of the back-off) | 13:21:57 | 13:25:57 |
+    | stateless running on ctrl at the end, also in containerd | 8 of 8 | 8 of 8 |
+    | stateful (`m356-new-2`, `m356-new-0`) | waited, not replaced | waited, not replaced |
+    | machine back, before `cca enable-node` | `alive, disabled`, runs again | `alive, draining`, `pending` |
+    | after `cca enable-node` | running, same ID | running, same ID |
+
+  - Evidence: `~/ccattler-handoff/m366-m374-2026-12-28/` (`dead.sh`, `run.log`, `wait.log`, `back.log`).
+- [ ] 366.4 `code-reviewer` on the new test, which the main session wrote; then the user's review of the evidence and the decision to close.
 
 ### M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone
 

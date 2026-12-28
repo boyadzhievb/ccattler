@@ -375,3 +375,55 @@ func TestDisablingDeadNodeKeepsFailure(t *testing.T) {
 		})
 	}
 }
+
+// replaceOnePerPass limits the failure controller to one replacement per pass, so the back-off of the
+// first replacement holds the service's other failed instances back.
+func replaceOnePerPass(cluster *exclusiveCluster) {
+	for _, controller := range cluster.controllers {
+		if failureController, isFailureController := controller.(*controllers.FailureController); isFailureController {
+			failureController.MaxReplacementsPerCycle = 1
+		}
+	}
+}
+
+// heldBackOn returns the instances on the node that are marked failed and not replaced yet.
+func heldBackOn(t *testing.T, cluster *exclusiveCluster, nodeID string) []string {
+	t.Helper()
+	return slices.DeleteFunc(instancesPlacedOn(t, cluster, nodeID), func(instanceID string) bool {
+		return cluster.value(types.KeyDerivedInstanceNodeFailure(instanceID)) != "true"
+	})
+}
+
+// TestDisablingDeadNodeReplacesStateless: spec node-administration, "Dead node is disabled". A stateless
+// instance whose replacement is still held back when the command comes is replaced all the same (M366).
+func TestDisablingDeadNodeReplacesStateless(t *testing.T) {
+	for command, decision := range commandsOutOfUse {
+		t.Run(command, func(t *testing.T) {
+			cluster := newReplicatedCluster(t, "4", "node-1", "node-2")
+			addDrainController(cluster)
+			replaceOnePerPass(cluster)
+			cluster.settle(t)
+			if got := containersOn(t, cluster, "node-1"); got != 2 {
+				t.Fatalf("node-1 runs %d containers, the test needs 2", got)
+			}
+			silenceNode(t, cluster, "node-1")
+			heldBack := heldBackOn(t, cluster, "node-1")
+			if len(heldBack) != 1 {
+				t.Fatalf("held back before the command: %q, the test needs one", heldBack)
+			}
+
+			nodeCommand(t, cluster, command, "node-1")
+			cluster.settle(t)
+
+			assertNodeState(t, cluster, "node-1", types.NodeUnreachable, decision)
+			if got := heldBackOn(t, cluster, "node-1"); !slices.Equal(got, heldBack) {
+				t.Errorf("held back after the command: %q, want %q", got, heldBack)
+			}
+			cluster.clockOffset += lossAdvance // past the back-off
+			cluster.settle(t)
+			if got := containersOn(t, cluster, "node-2"); got != 4 {
+				t.Errorf("node-2 runs %d containers, want all 4", got)
+			}
+		})
+	}
+}
