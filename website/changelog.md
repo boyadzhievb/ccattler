@@ -1,7 +1,18 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.121.1-beta <Badge type="tip" text="latest" /> {#v1-121-1-beta}
+## v1.121.2-beta <Badge type="tip" text="latest" /> {#v1-121-2-beta}
+
+**2026-12-28** — VIP Pool Allocation; A Slow Init Step Keeps a Restarted Node Off the Network; A Service With Little Traffic Uses Only One Instance; A Stopped Server Keeps the Leadership.
+
+- **VIP Pool Allocation** (M213) — Bug fix: VIP allocation takes highest octet + 1 with no bound or reuse; after 254 allocations it emits `.255`, then invalid addresses. Lowest free address in `--vip-cidr`, explicit exhaustion.
+- **A Slow Init Step Keeps a Restarted Node Off the Network** (M372) — Bug fix (found 2026-12-27 in Deploy Testbed run 52096075868): after an agent restart or a reboot, a node reached no service address and no container on another node until its first pass over the instances had ended, which a waiting init step could delay for minutes.
+- **A Service With Little Traffic Uses Only One Instance** (M373) — Bug fix (found 2026-12-27 after E2E run 52145267728): with nftables and iptables, connections about a second or more apart all went to a service's first instance, because every rewrite of the rules started the turn-taking again. New connections are now spread at random, as with eBPF.
+- **A Stopped Server Keeps the Leadership** (M377) — Bug fix (found 2026-12-28 in Test run 52190444343): a leading server that was stopped normally kept its leadership lease and did not stop its controllers, so no server ran controllers for up to 20 s. It now ends its controllers, releases the lease and only then exits.
+
+---
+
+## v1.121.1-beta {#v1-121-1-beta}
 
 **2026-12-24** — Security: DNS fixes, please update.
 

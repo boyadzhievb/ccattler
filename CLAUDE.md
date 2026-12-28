@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M342 — Name Lookups in Containers Stall for Seconds; M343 — A Cut-Off DNS Query Crashes the Server; M346 — Node DNS Trusts Any Upstream Reply; M348 — DNS Hardening, Second Part (v1.121.1-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M213 — VIP Pool Allocation; M372 — A Slow Init Step Keeps a Restarted Node Off the Network; M373 — A Service With Little Traffic Uses Only One Instance; M377 — A Stopped Server Keeps the Leadership (v1.121.2-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 
