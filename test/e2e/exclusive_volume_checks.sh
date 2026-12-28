@@ -99,13 +99,16 @@ exclusive_check_container() {
 }
 
 # database_start_verdict reads the log of one PostgreSQL start (stdin) and prints what the database found on its disk:
-# "clean", "unclean", or "unknown" when it does not say so or is not ready yet. The image's first start also initialises
-# the directory with a temporary server; the last finding before the last "ready" counts.
+# "clean", "unclean", or "unknown" when it does not say so or is not ready yet. The last finding before the last "ready"
+# counts. The image's first start initialises the directory with a temporary server that says "ready" too: nothing it says
+# counts, because until the initialisation is complete the container ignores the stop signal.
 database_start_verdict() {
-    awk '/database system was shut down at/ { found = "clean" }
+    awk '/files belonging to this database system will be owned by/ { initialising = 1 }
+         /PostgreSQL init process complete/ { initialising = 0; ready = 0; found = verdict = "" }
+         /database system was shut down at/ { found = "clean" }
          /database system was interrupted|not properly shut down|automatic recovery in progress/ { found = "unclean" }
          /ready to accept connections/ { ready = 1; verdict = found }
-         END { print (ready && verdict) ? verdict : "unknown" }'
+         END { print (ready && verdict && !initialising) ? verdict : "unknown" }'
 }
 
 # database_check_wait_start waits until the service runs in a container that differs from the given one and its database is

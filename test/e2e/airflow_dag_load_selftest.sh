@@ -309,6 +309,7 @@ load_with() {
     printf '%s\n' "$@" > "$EVIDENCE_DIRECTORY/replies"
     : > "$EVIDENCE_DIRECTORY/slices"; : > "$EVIDENCE_DIRECTORY/trigger-failures.txt"
     : > "$EVIDENCE_DIRECTORY/load-failures.txt"
+    unset SECONDS # then it is a plain variable: the real time a slice takes does not move the simulated clock
     LOAD_MINUTES=2; RUN_ID_BASE="base"; SCHEDULER_INSTANCE="scheduler-x"; SECONDS=0
     # sleep advances the script's clock instead of waiting.
     sleep() { SECONDS=$((SECONDS + $1)); }

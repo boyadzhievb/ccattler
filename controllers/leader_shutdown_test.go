@@ -8,6 +8,8 @@ package controllers
 import (
 	"context"
 	"errors"
+	"io"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -168,14 +170,46 @@ func (output *lockedLog) String() string {
 	return output.text.String()
 }
 
-// captureLogs records the default logger until the test ends. Call it first: its cleanup then
+// switchedOutput passes log lines on to a writer that can be replaced while they are written.
+type switchedOutput struct {
+	mutex  sync.Mutex // mutex guards target.
+	target io.Writer  // target receives the lines.
+}
+
+// Write passes a log line on.
+func (output *switchedOutput) Write(line []byte) (int, error) {
+	output.mutex.Lock()
+	defer output.mutex.Unlock()
+	return output.target.Write(line)
+}
+
+// switchTo replaces the target and returns the one before.
+func (output *switchedOutput) switchTo(target io.Writer) io.Writer {
+	output.mutex.Lock()
+	defer output.mutex.Unlock()
+	previous := output.target
+	output.target = target
+	return previous
+}
+
+// defaultLogOutput is where this test binary's default logger writes. The logger is set once, before any test:
+// a controller that a test leaves running on purpose may read it at any time.
+var defaultLogOutput = installSwitchedLogger()
+
+// installSwitchedLogger makes the default logger write to an output that starts as the standard error.
+func installSwitchedLogger() *switchedOutput {
+	output := &switchedOutput{target: os.Stderr}
+	logging.SetDefault(logging.New(output, logging.LevelInfo, logging.FormatHuman))
+	return output
+}
+
+// captureLogs records what the default logger writes until the test ends. Call it first: its cleanup then
 // runs after the cleanups that end the test's controllers.
 func captureLogs(t *testing.T) *lockedLog {
 	t.Helper()
 	output := &lockedLog{}
-	previous := logging.Default()
-	logging.SetDefault(logging.New(output, logging.LevelInfo, logging.FormatHuman))
-	t.Cleanup(func() { logging.SetDefault(previous) })
+	previous := defaultLogOutput.switchTo(output)
+	t.Cleanup(func() { defaultLogOutput.switchTo(previous) })
 	return output
 }
 

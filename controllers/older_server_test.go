@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/boyadzhievb/ccattler/logging"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
 )
@@ -144,10 +143,7 @@ func TestLeaderGoesOnBesideOlderServer(t *testing.T) {
 
 // TestHeldBackLeadershipIsLoggedOnce: the older server is named once per change, not on every tick.
 func TestHeldBackLeadershipIsLoggedOnce(t *testing.T) {
-	var output strings.Builder
-	previous := logging.Default()
-	logging.SetDefault(logging.New(&output, logging.LevelInfo, logging.FormatHuman))
-	defer logging.SetDefault(previous)
+	output := captureLogs(t)
 	memory := store.NewMemoryStore()
 	defer func() { _ = memory.Close() }()
 	putReport(t, memory, "cp-old", olderReport)

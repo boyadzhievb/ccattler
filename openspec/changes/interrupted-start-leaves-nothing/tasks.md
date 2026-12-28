@@ -131,3 +131,15 @@ kept even with its mark, since no network record proves it.
 Full `go test ./...`, lint, gofmt and darwin build pass on the committed state. Not run on cca-iso again: no production code changed but one comment.
 
 Known limits for the closing report: the accepted gap after the mark's withdrawal (17 to 97 ms), paused containers wait for a person, nerdctl's created containers, setup steps (M378).
+
+### CI on 05d0a39f, 2026-12-28 (evidence: `~/ccattler-handoff/m374-2026-12-28/ci-05d0a39f/`)
+
+E2E 52383699172, CodeQL 52383699098, Trivy and Pages passed. Test 52383699104 and Deploy Testbed 52383911814 (replay not run) failed: three test bugs, none in M374's code. Fixed on the user's go, tests only, each first made to fail:
+
+- `deploy-run:database-clean-shutdown` took "ready" of the postgres image's temporary server for the database's and restarted it during the first initialisation, when the container ignores the stop signal; shown with v1.121.2-beta on
+  cca-iso. `database_start_verdict` now waits for the end of the initialisation; self-test cases, and the old and the new check compared on a real log.
+- `TestStopWaitEndsBeforeLeaseExpiry` (M377): the test replaced the global logger while a controller left running read it. The logger is set once now and only its output is switched: 3 of 3 race runs failed before, 48 rounds without a
+  race after.
+- `airflow_dag_load_selftest.sh`: the simulated clock also moved with the real time. With a delay of 1.1 s for each slice it failed before and passes now.
+
+No failed run is repeated on the old commit; 3.4 and 3.5 need the new one.

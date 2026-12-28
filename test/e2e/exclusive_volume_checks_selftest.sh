@@ -93,6 +93,23 @@ $READY
 $CRASH
 $READY"
 expect_verdict "not ready yet is unknown" unknown "$CLEAN"
+# The image's first start, as in Deploy Testbed run 52383911814: a temporary server first, then the database.
+FIRST="The files belonging to this database system will be owned by user \"postgres\"."
+COMPLETE="PostgreSQL init process complete; ready for start up."
+expect_verdict "the temporary server of the first start does not count" unknown "$FIRST
+$CLEAN
+$READY"
+expect_verdict "an initialised database that is not up yet is unknown" unknown "$FIRST
+$CLEAN
+$READY
+$COMPLETE
+$CLEAN"
+expect_verdict "the first start is clean once the database itself is ready" clean "$FIRST
+$CLEAN
+$READY
+$COMPLETE
+$CLEAN
+$READY"
 expect_verdict "a start without a finding is unknown" unknown "$READY"
 expect_verdict "an empty log is unknown" unknown ""
 
