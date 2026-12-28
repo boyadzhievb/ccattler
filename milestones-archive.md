@@ -3538,14 +3538,14 @@ Acceptance criteria and decisions: the change's spec, tasks.md and design.md "To
 
 Related: M356 (an instance keeps its ID), M358 (its cluster checks kill the agent), M361 (what follows the failed start), M362. Evidence: `~/ccattler-handoff/m360/`.
 
-Closed on 2026-12-28 by the user's decision. The code is in v1.121.2-beta, whose changelog does not name it. Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0; `deploy-run:same-id-after-agent-crash` passed). Change: [container-network-release](openspec/changes/archive/2026-12-28-container-network-release/).
+Closed on 2026-12-28 by the user's decision. Released in v1.121.2-beta. Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0; `deploy-run:same-id-after-agent-crash` passed). Change: [container-network-release](openspec/changes/archive/2026-12-28-container-network-release/).
 **Limits:** CI skips the network tests that need root; they last passed by hand on 2026-12-26. Power loss, a node without `iptables` and hanging plugins were checked on cca-iso only.
 
 ### Phase 367 — A Restarted Container Cannot Be Reached for Half a Minute (M367, product bug)
 
 Finding N1 of M356. Checklist: [tasks.md](openspec/changes/archive/2026-12-28-restarted-container-reachable/tasks.md). User, 2026-12-26: own milestone, fixed before M356's node-loss part (D9).
 
-Closed on 2026-12-28 by the user's decision. The code is in v1.121.2-beta, whose changelog does not name it. Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0; `deploy-run:same-id-after-agent-crash` also checks the MAC address and that both containers answer). Change: [restarted-container-reachable](openspec/changes/archive/2026-12-28-restarted-container-reachable/).
+Closed on 2026-12-28 by the user's decision. Released in v1.121.2-beta. Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0; `deploy-run:same-id-after-agent-crash` also checks the MAC address and that both containers answer). Change: [restarted-container-reachable](openspec/changes/archive/2026-12-28-restarted-container-reachable/).
 **Limits:** the full run exercised neither a check without an answer nor a record without a MAC address; for these the evidence is cca-iso (2026-12-26) and the unit tests.
 
 ### Phase 370 — A Restarted Agent Ends a Drain or a Disable (M370, product bug)
@@ -3556,8 +3556,62 @@ Found on 2026-12-26 while M368 was checked; older than M368. **Seen on cca-iso:*
 - Proposal (2026-12-26): [node-administrative-state](openspec/changes/archive/2026-12-28-node-administrative-state/proposal.md), checklist in its [tasks.md](openspec/changes/archive/2026-12-28-node-administrative-state/tasks.md). It also covers M366 if the user agrees.
 - The user: "A node that has been drained or disabled remains in that state across agent restart, machine reboot and heartbeat recovery. Only explicit `cca enable-node` readmission restores eligibility for new placements." Proposal only; no implementation before the go.
 
-Closed on 2026-12-28 by the user's decision. The code is in v1.121.2-beta, whose changelog does not name it. Closing runs: full Deploy Testbed 52145298232 on a628071a, and on abc7c256 Test 52286006940 and full Deploy Testbed 52286042235 (eBPF, 51/0/0); `deploy-run:disabled-node-after-agent-restart` passed in both full runs. Change: [node-administrative-state](openspec/changes/archive/2026-12-28-node-administrative-state/).
+Closed on 2026-12-28 by the user's decision. Released in v1.121.2-beta. Closing runs: full Deploy Testbed 52145298232 on a628071a, and on abc7c256 Test 52286006940 and full Deploy Testbed 52286042235 (eBPF, 51/0/0); `deploy-run:disabled-node-after-agent-restart` passed in both full runs. Change: [node-administrative-state](openspec/changes/archive/2026-12-28-node-administrative-state/).
 **Limit:** old and new servers together were not tested on a real cluster with several servers. Listed under M180.
+
+### Phase 358 — Two Containers Can Use One Exclusive Volume (M358, product bug)
+
+Filed on 2026-12-25 (user decision, proposal only), found while the deploy cluster's databases were given their ordinal names.
+
+**Safety property (user):** exclusive volume ownership, not stable naming. At most one running container uses an exclusive volume. A successful
+Deploy Testbed run is no evidence against this bug, also when the Redis name stays the same.
+
+- **Seen (deploy cluster, v1.121.1-beta, 2026-12-24 UTC):** `cca restart` of a random-ID Redis, replaced by `redis-0` on the same machine. The
+  new Redis had loaded the data at 21:56:55.553; the clients of the old one lost their connections at 21:56:55.578. For PostgreSQL the new
+  server read the files at 22:02:50.665, and containerd reported the old container gone at 22:02:50.711. No damage was found.
+- **From the code (also at 7c5c027e):** `executeReconciliationCycle` (agent/agent.go) starts missing instances first and removes the
+  containers no longer wanted afterwards. With a new ID these are two different containers.
+- **Risk:** two databases writing the same files can corrupt them; what the old one writes after the new one has read is lost.
+- **Same ID, checked on 2026-12-25 by reading the code (user's question):** `cca restart redis-0` does not start a second container.
+  `replaceOutdatedContainer` stops the old one in one cycle, a later cycle starts the new one, and one loop does both. If the old one
+  is still running it is still listed, so the stop is repeated. A second container with the same ID is refused by containerd.
+- **Weakness on that path:** `ContainerdRuntime.Stop` ignores every error, waits at most 10 s after the kill and reports success also when
+  the container is still there. The protection comes from the list and the ID, not from a confirmed removal. The volume release
+  relies on that result ("finished after the container is gone").
+- **Contradicts:** the troubleshooting page (`website/operations/troubleshooting.md`, "Stateful instance has a random ID") recommends this
+  restart and says the old instance stops first.
+- **To decide with the user:** the volume-attachment spec's scenario "Hand-over to an instance on the same node" describes two running
+  containers with one exclusive volume, and rollouts start the new instance first to avoid an outage (user decision). For a service with an
+  exclusive volume the two cannot both hold.
+- **Related, to decide whether here or separate:** without `termination_grace_period` a stop sends SIGKILL at once (`ContainerdRuntime.Stop`), so a
+  database gets no clean shutdown. PostgreSQL's "not properly shut down" message has this cause too and does not prove the overlap.
+
+- [x] Failing tests first, on ownership and not on names: at no time do two running containers use one exclusive volume. One case per way
+  to a new ID on the same machine: restart, rollout, replacement after a failure or a lost machine, and the machine's return.
+- [x] The same assertion for a restart under the same ID, also when the stop fails or takes too long.
+- [x] The new container starts only after the old one is confirmed gone. If that cannot be confirmed, it waits and the reason is shown.
+- [x] The runtime reports a stop that did not remove the container as failed; the volume is then not released.
+- [x] Unchanged: shared volumes, and services without an exclusive volume, are still replaced without an outage.
+- [x] Checked on a real cluster with timestamps of the old container's exit and the new one's start.
+
+Related: M356 (random IDs after a loss), M357 (the wait before the start makes the interval without an instance longer). Evidence:
+`~/ccattler-handoff/deploy-migration/`.
+
+**Precision (user, 2026-12-25):** the replaced names are observed; the unsafe order is supported by reading the code; the exact time in which both
+had the volume mounted is not measured and needs a direct regression test; PostgreSQL's message proves no overlap. The change's proposal
+and tasks replace the checklist above.
+
+Closed on 2026-12-28 by the user's decision. Released in v1.121.2-beta. Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0); both M358 checks passed. Change: [exclusive-volume-ownership](openspec/changes/archive/2026-12-28-exclusive-volume-ownership/).
+**Closing measurement (cca-iso, v1.121.2-beta, nftables and eBPF, restart and rollout):** 8 replacements, 0 overlaps, every shutdown clean; 2.6 to 5.6 s without a container; table in tasks.md 5.4.
+**Kept apart:** the hangs of 132 to 136 s with eBPF are M357, which stays open. The longer time without a container with eBPF than on 2026-12-25 is observed, its cause is not established.
+**Limits:** the five accepted on 2026-12-25 ([report](openspec/changes/archive/2026-12-28-exclusive-volume-ownership/implementation-report.md)).
+
+### Phase 368 — A Drained Stateful Instance Never Comes Back (M368, product bug)
+
+Finding C2 of M356. Checklist: [tasks.md](openspec/changes/archive/2026-12-28-enable-node-ends-the-drain/tasks.md). User, 2026-12-26: own milestone, fixed before M356's node-loss part (D9).
+
+Closed on 2026-12-28 by the user's decision. Released in v1.121.2-beta. Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0); it drains no node. Change: [enable-node-ends-the-drain](openspec/changes/archive/2026-12-28-enable-node-ends-the-drain/).
+**Budget checked again on the released code (cca-iso):** three cases with `min_available 2` of 3, never fewer than 2 running, no extra stop; tasks.md 3.5.
 
 ### Phase 210 — Job Secret Isolation Fix (M210)
 
@@ -3818,5 +3872,7 @@ Found by the M179 round-3 security audit (2026-11-12, SA H2), present in release
 | M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID | 360 | Product bug (found 2026-12-25): an agent that took over containers of a killed agent did not remove their network namespaces when it stopped them; the next start under the same ID failed with `create netns file: operation not permitted`, and the instance was replaced. The namespace and its address are now released for containers of an earlier agent too. |
 | M367 — A Restarted Container Cannot Be Reached for Half a Minute | 367 | Product bug (found 2026-12-26): a container that was restarted kept its IP address but got a new hardware address, so its machine could not reach it for up to about 40 seconds and its probes failed. It now keeps both, and it starts only after its network answered. |
 | M370 — A Restarted Agent Ends a Drain or a Disable | 370 | Bug (found 2026-12-26 with M368, seen on cca-iso): when the agent of a drained or disabled node restarts, for example by a reboot, the node becomes `alive` and gets instances again, without `cca enable-node`. |
+| M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. **BREAKING:** several instances of one service, or several services, on one exclusive volume no longer run together on one machine: the second one waits (WordPress with 2 instances on a local volume). A rollout of a service with an exclusive volume stops the old instance before it starts the new one, so it has an interruption; with `max_unavailable 0` it does not proceed. An unreachable machine now keeps its exclusive volumes with every storage backend; a command to confirm that a machine is lost does not exist yet. See Upgrading. |
+| M368 — A Drained Stateful Instance Never Comes Back | 368 | Product bug (found 2026-12-26): `cca enable-node` left the marks of an earlier drain, so a drained stateful instance stayed pending for ever. Enabling a node now ends its drain. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.

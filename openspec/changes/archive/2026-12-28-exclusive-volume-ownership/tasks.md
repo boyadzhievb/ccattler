@@ -306,5 +306,30 @@ to 4, the main session groups 0 and 5.
   was never hit on the cluster, by tests only; (4) decided earlier: when the graceful stop command fails and the next question is answered, the kill follows in the same attempt, so a containerd restart during a shutdown can shorten the grace period;
   (5) nerdctl: every stop of a container scans once for its grace period where exclusive volumes are recorded, and a scan still holds the loop for its duration (M359, M364); an instance can wait up to 60 s plus a scan for a volume freed from outside.
   Closed by the user on 2026-12-25 with these five limits accepted; summary: [implementation-report.md](implementation-report.md).
-- [ ] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the
+- [x] 5.4 Push CI, then one full Deploy Testbed run together with M356's naming part, both started by the user. The result is reported with the
   container times and M357's recovery delays, not only with `ready`. Verify: run ID and `full run` in its summary.
+  - Test run 52286006940 and full Deploy Testbed run 52286042235 on abc7c256 (2026-12-28) passed: run kind `full`, eBPF, no check group skipped, replay
+    51 passed, 0 failed, 0 skipped. `deploy-run:exclusive-volume-no-overlap` (all 3 nodes watched, the overlap made on purpose was seen),
+    `deploy-run:database-clean-shutdown` and `deploy-run:stateful-identity-after-node-loss` passed. That log has no container or client times.
+  - Times: cca-iso, the published v1.121.2-beta, 2026-12-28, PostgreSQL on local volumes: `pgs` (stateful, same ID) and `m358final` (stateless),
+    replaced at the same moment. Container times from containerd's events, UTC. In every round three clients (another node, a container on another node, the
+    database's own node) began an attempt every 0.25 s without a time limit of their own, and one more tried again and again with 1 s per attempt.
+
+    | Data plane, action | Database | Old stopped | New started | None | Attempts begun meanwhile | Retrying client succeeds after the stop |
+    |---|---|---|---|---|---|---|
+    | nftables, restart | `pgs` | 12:54:51.040 | 12:54:54.087 | 3.0 s | refused at once | 4.0 to 4.3 s |
+    | | `m358final` | 12:54:48.444 | 12:54:51.001 | 2.6 s | refused at once | 3.5 to 4.1 s |
+    | nftables, rollout | `pgs` | 12:55:59.332 | 12:56:03.127 | 3.8 s | end within 4.2 s | 4.2 to 4.7 s |
+    | | `m358final` | 12:56:00.041 | 12:56:03.420 | 3.4 s | end within 3.1 s | 3.7 to 3.8 s |
+    | eBPF, restart | `pgs` | 12:58:12.370 | 12:58:17.939 | 5.6 s | all hang 132 to 136 s, then fail | 7.0 to 8.0 s |
+    | | `m358final` | 12:58:08.393 | 12:58:13.833 | 5.4 s | all hang 132 to 136 s, then fail | 6.6 to 7.7 s |
+    | eBPF, rollout | `pgs` | 13:01:25.402 | 13:01:29.326 | 3.9 s | end within 4.1 s | 4.5 to 4.7 s |
+    | | `m358final` | 13:01:27.954 | 13:01:31.115 | 3.2 s | end within 4.2 s | 3.5 to 4.4 s |
+
+  - **8 replacements, 0 overlaps; every database found its last shutdown clean.** From a retrying client's last success to its next one: 3.7 to 13.3 s.
+  - **The 132 to 136 s with eBPF are M357, not a failure of this change's volume safety.** M357 stays open.
+  - **Observed, cause not established:** the time without a container after a restart is longer with eBPF (5.4 to 5.6 s) than on 2026-12-25 (1.3 to 3.1 s for ordinary
+    replacements, 5.2 and 5.3).
+  - **Excluded:** the first round. `m358final` was still initialising its data directory, and the clients overloaded `pgs` at its limit of 50m CPU. Afterwards both had
+    500m, and a round began only when both answered.
+  - Evidence: `~/ccattler-handoff/m358-m368-final-2026-12-28/`. Closed by the user on 2026-12-28, with the five limits accepted on 2026-12-25.

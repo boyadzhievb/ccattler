@@ -22,8 +22,8 @@ Milestone M368. Approved by the user on 2026-12-26: "Enabling a node must remove
   - Volume claimed by another service during the drain: "waiting for volumes: volume m368data is in use by a4b19739c1", one user of the volume in all 5 looks.
   - Not valid and repeated: the first three runs. The agent was blocked by an Airflow init step (M359), so `m368-0` was never stopped before the node was enabled. The script now stops without a result in that case.
   - **Found, older than this change:** the start of `cca agent` records its node `alive` whatever it was; seen with a disabled node. So a reboot also ends a drain, and since this change its evicted instances then start again. Filed as M370.
-- [ ] 3.3 `code-reviewer` (correctness, then patterns with data structures and algorithms). At most two rounds, stopping after each for the user. Verify: each finding fixed or rejected here.
-  - Round 1, 2026-12-26, e8596674. **Patterns: approved, no finding. Correctness: one Medium finding, open; the removal of the marks itself is correct.** Codex ran once, its finding was discarded by the reviewer.
+- [x] 3.3 `code-reviewer` (correctness, then patterns with data structures and algorithms). At most two rounds, stopping after each for the user. Verify: each finding fixed or rejected here.
+  - Round 1, 2026-12-26, e8596674. **Patterns: approved, no finding. Correctness: one Medium finding (B1, fixed in 3.3a); the removal of the marks itself is correct.** Codex ran once, its finding was discarded by the reviewer.
   - **B1 (Medium, confirmed by the main session with the reviewer's probe on both commits):** the disruption budget counts a `pending` instance as available. Node 1 enabled, node 2 drained before the stateful instance of node 1 runs again (seconds; without limit while it waits for its volume or network): with `min_available 2` of 3 only 1 runs. Before this change the permanent mark kept it out of the count (lowest 2). For a pending stateless replacement the same count is older (read in the code, not run).
   - Decided by the user, 2026-12-26: fix here, D6 of the design; round 2 looks at the budget's meaning and these regression cases.
 - [x] 3.3a B1 fixed (f18847e7; D6, and D7 and D8 which it needs), checked by the main session, 2026-12-26: `-race` controllers, network, agent; lint; DocCross, Disruption and Drain of the integration tests: pass. Code read against D6 to D8. The developer's tests failed first; every protection was broken once and caught; 47,250 combinations of states, marks and budgets against a simple oracle: no running instance is evicted that the old count would have protected.
@@ -43,4 +43,18 @@ Milestone M368. Approved by the user on 2026-12-26: "Enabling a node must remove
   - Known: a drain that is cancelled before the agent saw the mark still stops that one instance once. The budget allowed that stop.
   - Older, by reading: a job that is evicted while it runs also counts as succeeded.
 - [x] 3.3c B2 fixed (b17dedb4, D9), checked by the main session only, as the user approved, 2026-12-26: the diff read (one guard in `publishStoppedWithoutContainer`, nothing in the job controller); the new test in a worktree without the fix: fails in all four cases (`stopped`, "the job is complete, it never ran"), passes with it; the reviewer's probe: job stays `running`, 0 starts, instance `pending`; `-race` for the drain, job and stateful tests of agent and controllers, DocCross, lint: pass. Not repeated on cca-iso: jobs without a same-named service never start there yet (M212).
-- [ ] 3.4 Full Deploy Testbed run, started by the user. Verify: run ID and `full run`.
+- [x] 3.4 Full Deploy Testbed run, started by the user. Verify: run ID and `full run`.
+  - Run 52286042235 on abc7c256 (2026-12-28) passed: run kind `full`, eBPF, no check group skipped, replay 51 passed, 0 failed, 0 skipped. **It drains no node**, so it
+    only shows that nothing else broke. The evidence for this change is 3.2, 3.3a and 3.5.
+- [x] 3.5 The budget again on the released code (M370 changed `controllers/drain.go` after 3.3a). cca-iso, the published v1.121.2-beta, 2026-12-28: a stateful and a stateless
+  service, 3 instances on 3 nodes, `min_available 2`. Running containers from containerd's events on all nodes, compared with every eviction the server logged.
+
+  | Case | Lowest running | Seen |
+  |---|---|---|
+  | second node drained right after the first was enabled | 2 | running instances held back until a replacement really ran; a replacement that had no container yet was evicted without using budget |
+  | first drain cancelled while its instances were stopping | 2 | stopping instances did not count as available |
+  | an instance that cannot start, both nodes drained | 2 | it was evicted without using budget; the running one was held back 40 times, until the first ran again |
+
+  - No extra voluntary stop: every container end followed an eviction that the budget allowed, except the one killed on purpose.
+  - Airflow was scaled to 0 meanwhile, because its init steps hold up an agent (M359). Only `min_available` was used, not `max_unavailable`.
+  - Evidence: `~/ccattler-handoff/m358-m368-final-2026-12-28/budget-*/report.txt`. Closed by the user on 2026-12-28.

@@ -2480,8 +2480,8 @@ time (RolloutPacing.ReplacedInPlace); explicit max_unavailable 0 keeps it from m
 - **Crash recovery:** the next agent reads the mounts before it starts anything. A `detaching` record left by a
   crash blocks other nodes; the first cycle of the restarted agent repeats the provider detach (every provider
   returns nil for a volume it does not hold) and finalizes.
-- Behaviour: `openspec/specs/volume-attachment`, `openspec/specs/persistent-volumes`; until archived, the deltas in
-  `openspec/changes/exclusive-volume-ownership`. Calls:
+- Behaviour: `openspec/specs/volume-attachment`, `openspec/specs/persistent-volumes`,
+  `openspec/specs/instance-stop`. Calls:
   [graphs/CALL_GRAPH.md](graphs/CALL_GRAPH.md) "teardownStaleInstance".
 
 ## Flow 42: Initial placement hold and its deadline (M330)

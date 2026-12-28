@@ -21,7 +21,7 @@ When a service's desired image differs from the image of some of its instances, 
 - Test: `TestRolloutCountsUnavailableCapacityAgainstMaxUnavailable`
 
 #### Scenario: Defaults surge a one-instance service
-- **GIVEN** a 1-instance service with no `update` block whose desired image changes
+- **GIVEN** a 1-instance service without an exclusive volume and with no `update` block whose desired image changes
 - **WHEN** the rollout controller reconciles before the new instance is healthy
 - **THEN** a surge of one instance is allowed and the old instance is not stopped; once the new instance is healthy the old one is stopped
 - Test: `TestRolloutDefaultsSurgeSingleInstanceService`
@@ -51,7 +51,8 @@ When a service's desired image differs from the image of some of its instances, 
 - Test: `TestStoppedInstanceRequestsReleasedBeforeContainerIsGone`
 
 #### Scenario: Per-node replacement starts before the old instance stops
-- **GIVEN** a per-node rollout that stops the old instance on a node and places its replacement there
+- **GIVEN** a per-node rollout, of a service without an exclusive volume, that stops the old instance on a node and places its
+  replacement there
 - **WHEN** the node's agent reconciles
 - **THEN** it starts the new instance before it stops the old one, so the node is never without the service for the pull, start and grace period
 - Test: `TestAgentStartsPerNodeReplacementBeforeStoppingOldInstance`
@@ -293,3 +294,31 @@ When the desired image changes while a rollout or rollback is in progress, the r
 - **WHEN** the desired image changes to `c`
 - **THEN** `rollout/state` is `rolling`, `rollout/previous_image` stays `a`, and a later rollback goes to `a`
 - Test: `TestRolloutNewImageMidRolloutKeepsKnownGood`
+
+### Requirement: A service with an exclusive volume is replaced in place
+A rollout of a service that mounts an exclusive volume SHALL create no extra instance and SHALL replace one instance at a time, whether
+or not the service is `stateful`. A service whose volumes are all shared SHALL be rolled out as before. (M358.)
+
+#### Scenario: A stateless database
+- **GIVEN** a 1-instance service with a local volume, without `stateful` and with no `update` block
+- **WHEN** its image changes
+- **THEN** no second instance is created while the old one is wanted, the rollout reaches `complete`, and no two containers had the volume
+- Test: `TestRolloutWithExclusiveVolumeReplacesInPlace/completes`
+
+#### Scenario: The new image does not work
+- **GIVEN** the same service and an image whose process exits at once
+- **WHEN** the rollout fails and rolls back
+- **THEN** the previous image runs again on the same volume, and no two containers had the volume
+- Test: `TestRolloutWithExclusiveVolumeReplacesInPlace/rolls_back`
+
+#### Scenario: No interruption allowed
+- **GIVEN** the same service with `max_unavailable 0`
+- **WHEN** its image changes
+- **THEN** the old instance keeps running, and the rollout's reason says that an exclusive volume cannot be replaced without an interruption
+- Test: `TestRolloutWithExclusiveVolumeReplacesInPlace/max_unavailable_zero`
+
+#### Scenario: Shared storage keeps its extra instance
+- **GIVEN** a 1-instance service whose only volume is on NFS
+- **WHEN** its image changes
+- **THEN** the new instance is healthy before the old one is stopped
+- Test: `TestRolloutWithSharedVolumeStillSurges`

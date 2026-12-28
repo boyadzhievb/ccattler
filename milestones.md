@@ -131,8 +131,8 @@ in the order yet.
 the milestones that wait for a closing run, M370 among them. M356's D9 is not started before that. Done: full run
 52286042235 on abc7c256 (2026-12-28).
 
-**M374, then M375, then M376** (user decision 2026-12-28), as three separate milestones, after M358's remaining
-measurement. This sets their priority only; no implementation is approved.
+**M374, then M375, then M376** (user decision 2026-12-28), as three separate milestones.
+This sets their priority only; no implementation is approved.
 
 **M180 gets a dedicated HA session of its own** (user decision 2026-12-28) before any claim that several servers work
 correctly, and before M184. Its first task is fencing on lease loss: a server that cannot prove its leadership stops its
@@ -264,15 +264,13 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M355 — Setup Steps Hang on Larger Messages to a Service on Another Machine | 355 | Product bug (found 2026-12-24): a setup (`init`) step that sent a message of about 1,500 bytes to a service whose instance ran on another machine got no answer until its time limit ended it. Such messages now arrive on the first attempt. | 0S | open, no OpenSpec change yet, priority not set |
 | M356 — Stateful Instances Lose Their Names, and Scale-Down Stops the Wrong One | 356 | Product bugs (found 2026-12-24): a stateful instance that failed for good or lost its machine was replaced by one with a random ID, and scaling down a service with such an instance stopped a correctly named one, or none. A replacement now keeps the ordinal ID, and scale-down removes the intended instance. | 0S | naming part in progress since 2026-12-26; it blocks the closing Deploy Testbed run |
 | M357 — Connecting to a Service With No Running Instance Hangs | 357 | Product bug (found 2026-12-24): a program that connected to a service in the moment it had no running instance, for example during a restart of its only one, waited for the operating system's connection timeout (over two minutes), although the new instance was up within seconds. Such an attempt now fails promptly, and a retry reaches the new instance. | 0S | open, no OpenSpec change yet, priority not set |
-| M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. **BREAKING:** several instances of one service, or several services, on one exclusive volume no longer run together on one machine: the second one waits (WordPress with 2 instances on a local volume). A rollout of a service with an exclusive volume stops the old instance before it starts the new one, so it has an interruption; with `max_unavailable 0` it does not proceed. An unreachable machine now keeps its exclusive volumes with every storage backend; a command to confirm that a machine is lost does not exist yet. See Upgrading. | 0S | implementation complete, waits for the closing Deploy Testbed run |
 | M359 — A Setup Step Holds Up All Work on Its Machine | 359 | Product bug (found 2026-12-25): while a setup (`init`) step of one instance ran, the agent of that machine started, stopped and observed no other instance, in one case for 5 minutes. Other instances are now handled while a setup step runs. | 0S | open, no OpenSpec change yet, priority not set |
 | M361 — A Service That Cannot Start Is Replaced About Once a Second | 361 | Product bug (found 2026-12-25): when a service's instance could not be started, it was replaced again and again without the growing wait and the circuit breaker that should slow this down, up to twice a second. The wait and the breaker now hold until an instance of the service runs. | 0S | open, no OpenSpec change yet, priority not set |
 | M362 — With containerd, Two CCattler Processes on One Machine Remove Each Other's Containers | 362 | Product bug (found 2026-12-25): with the containerd runtime, an agent treated every container with CCattler's instance label as its own and removed those it did not know, for example the ones of `cca run-container --runtime containerd` on the same machine. An agent now acts only on containers proven to be its own. | 0S | open, no OpenSpec change yet, priority not set |
 | M363 — A Node Whose Agent Ends before Its First Heartbeat Stays Alive | 363 | Product bug (found 2026-12-25): when an agent registered its machine and ended before its first heartbeat, the machine was shown as `alive` for good and received instances, which then stayed `pending`, also after `cca drain`. Such a machine is now marked unreachable like any other that stops reporting. | 0S | open, no OpenSpec change yet, priority not set |
 | M364 — One Coherent Owner for Each Instance's Lifecycle in the Agent | 364 | Architecture (proposal only): what the agent knows and decides about one instance has one owner, with explicit coordination for what the instances of a machine share. | - | proposal only; not before M358 is closed, implementation not approved |
 | M365 — The Delay between Replacements of a Failing Instance Never Grows | 365 | Product bug (found 2026-12-26): when the instances of a service kept failing to start, they were replaced at nearly full speed, because the growing delay between replacements was reset after each one. The delay now grows until an instance has run. | 0S | open, no OpenSpec change yet, priority not set |
-| M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | open, no OpenSpec change yet, priority not set |
-| M368 — A Drained Stateful Instance Never Comes Back | 368 | Product bug (found 2026-12-26): `cca enable-node` left the marks of an earlier drain, so a drained stateful instance stayed pending for ever. Enabling a node now ends its drain. | 0S | proposal approved in principle 2026-12-26, before M356's node-loss part ([change](openspec/changes/enable-node-ends-the-drain/)) |
+| M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | fixed within M370 (v1.121.2-beta); open for one missing test and one cluster check (366.3) |
 | M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone | 369 | Suspected product bug (found 2026-12-26 by reading the code, not reproduced): with the eBPF data plane, a client pinned by `sticky source-ip` may be sent to its earlier backend for up to 5 minutes after that backend is gone. | 0S | open, **not reproduced**, no OpenSpec change yet, priority not set |
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
 | M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug (found 2026-12-27 during M373's cluster tests): when an agent stops or restarts while it starts a container, a `runc init` process can stay behind in the instance's network, and the agent then refuses to start that instance until somebody ends the process. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
@@ -2902,7 +2900,12 @@ unanswered service address and wait for the operating system's connection timeou
   go on to the service address unchanged, where nothing answers. The time matches the kernel's limit (`tcp_syn_retries` 6, about 130 s).
 - **Suspected, from reading the code only:** the repeated packets are not redirected when the instance is back, because `cca_tc_dnat` skips
   a connection that connection tracking already knows.
-- **Not known:** what the UDP path (`cca_sock4_sendmsg`), traffic that only passes the tc program, and the nftables and iptables data planes
+- **Measured (cca-iso, v1.121.2-beta, 2026-12-28, during M358's closing check):** with eBPF, after `cca restart` of a database's only instance, all 129
+  attempts begun without a container hung for 132 to 136 s and failed, from a container, another node and the instance's own node. So did
+  attempts begun shortly before and after that interval. A client that gave each attempt 1 s was back 1.2 to 2.5 s after the new start.
+  With nftables the same attempts were refused at once. During a rollout they ended within about 4 s on both data planes. Times: M358's
+  [tasks.md](openspec/changes/archive/2026-12-28-exclusive-volume-ownership/tasks.md) 5.4.
+- **Not known:** what the UDP path (`cca_sock4_sendmsg`), traffic that only passes the tc program, and the iptables data plane
   do in the same case; whether a service that has just been scaled to 0, or whose instances are all unready, behaves the same.
 
 - [ ] A failing test first, on the real data plane: during a restart of a single-instance service (the Redis case), a connection attempt in
@@ -2918,52 +2921,6 @@ unanswered service address and wait for the operating system's connection timeou
 
 Related: M306 (one contract suite for the data planes), M351 (a rolling restart stops every instance at once, which makes the interval
 longer). Evidence: `~/ccattler-handoff/deploy-migration/`. To be proposed as an OpenSpec change.
-
-### M358 — Two Containers Can Use One Exclusive Volume
-
-**Tier:** 0S · **Status:** implementation complete 2026-12-25 with five accepted limits ([report](openspec/changes/exclusive-volume-ownership/implementation-report.md)); open until the full Deploy Testbed run; its two M358 checks (task 1.5) are written and shown on cca-iso to pass with the final program and to fail with the one from before M358 · **Change:** [exclusive-volume-ownership](openspec/changes/exclusive-volume-ownership/)
-
-#### Phase 358 — Two Containers Can Use One Exclusive Volume (M358, product bug)
-
-Filed on 2026-12-25 (user decision, proposal only), found while the deploy cluster's databases were given their ordinal names.
-
-**Safety property (user):** exclusive volume ownership, not stable naming. At most one running container uses an exclusive volume. A successful
-Deploy Testbed run is no evidence against this bug, also when the Redis name stays the same.
-
-- **Seen (deploy cluster, v1.121.1-beta, 2026-12-24 UTC):** `cca restart` of a random-ID Redis, replaced by `redis-0` on the same machine. The
-  new Redis had loaded the data at 21:56:55.553; the clients of the old one lost their connections at 21:56:55.578. For PostgreSQL the new
-  server read the files at 22:02:50.665, and containerd reported the old container gone at 22:02:50.711. No damage was found.
-- **From the code (also at 7c5c027e):** `executeReconciliationCycle` (agent/agent.go) starts missing instances first and removes the
-  containers no longer wanted afterwards. With a new ID these are two different containers.
-- **Risk:** two databases writing the same files can corrupt them; what the old one writes after the new one has read is lost.
-- **Same ID, checked on 2026-12-25 by reading the code (user's question):** `cca restart redis-0` does not start a second container.
-  `replaceOutdatedContainer` stops the old one in one cycle, a later cycle starts the new one, and one loop does both. If the old one
-  is still running it is still listed, so the stop is repeated. A second container with the same ID is refused by containerd.
-- **Weakness on that path:** `ContainerdRuntime.Stop` ignores every error, waits at most 10 s after the kill and reports success also when
-  the container is still there. The protection comes from the list and the ID, not from a confirmed removal. The volume release
-  relies on that result ("finished after the container is gone").
-- **Contradicts:** the troubleshooting page (`website/operations/troubleshooting.md`, "Stateful instance has a random ID") recommends this
-  restart and says the old instance stops first.
-- **To decide with the user:** the volume-attachment spec's scenario "Hand-over to an instance on the same node" describes two running
-  containers with one exclusive volume, and rollouts start the new instance first to avoid an outage (user decision). For a service with an
-  exclusive volume the two cannot both hold.
-- **Related, to decide whether here or separate:** without `termination_grace_period` a stop sends SIGKILL at once (`ContainerdRuntime.Stop`), so a
-  database gets no clean shutdown. PostgreSQL's "not properly shut down" message has this cause too and does not prove the overlap.
-
-- [ ] Failing tests first, on ownership and not on names: at no time do two running containers use one exclusive volume. One case per way
-  to a new ID on the same machine: restart, rollout, replacement after a failure or a lost machine, and the machine's return.
-- [ ] The same assertion for a restart under the same ID, also when the stop fails or takes too long.
-- [ ] The new container starts only after the old one is confirmed gone. If that cannot be confirmed, it waits and the reason is shown.
-- [ ] The runtime reports a stop that did not remove the container as failed; the volume is then not released.
-- [ ] Unchanged: shared volumes, and services without an exclusive volume, are still replaced without an outage.
-- [ ] Checked on a real cluster with timestamps of the old container's exit and the new one's start.
-
-Related: M356 (random IDs after a loss), M357 (the wait before the start makes the interval without an instance longer). Evidence:
-`~/ccattler-handoff/deploy-migration/`.
-
-**Precision (user, 2026-12-25):** the replaced names are observed; the unsafe order is supported by reading the code; the exact time in which both
-had the volume mounted is not measured and needs a direct regression test; PostgreSQL's message proves no overlap. The change's proposal
-and tasks replace the checklist above.
 
 ### M359 — A Setup Step Holds Up All Work on Its Machine
 
@@ -3082,13 +3039,15 @@ Related: M360 (addresses of replaced instances), M233 and M238 (the agent's own 
 
 Found while checking the node-loss design of M356 (D9). The node-failure controller treats only `alive` and `unreachable` nodes: for a dead node that is `disabled` or `draining` it deletes `node_failure` of its instances, and a node that dies in one of these states is never marked. Checked with a probe on the controller alone (2026-12-26), not on a cluster.
 
-- [ ] 366.1 Proposal through OpenSpec, when the user sets its priority.
-
-### M368 — A Drained Stateful Instance Never Comes Back
-
-#### Phase 368 — A Drained Stateful Instance Never Comes Back (M368, product bug)
-
-Finding C2 of M356. Checklist: [tasks.md](openspec/changes/enable-node-ends-the-drain/tasks.md). User, 2026-12-26: own milestone, fixed before M356's node-loss part (D9).
+- [x] 366.1 Proposal through OpenSpec: fixed within M370 (616beac7, released in v1.121.2-beta), design D3 of
+  [node-administrative-state](openspec/changes/archive/2026-12-28-node-administrative-state/design.md); requirement "A dead node is seen as dead whatever
+  was decided" in `openspec/specs/node-administration`.
+- [x] 366.2 A drained or disabled node that dies: `TestDisabledNodeFailureIsSeen/*` (both commands, stateless and stateful). On cca-iso (2026-12-26) both states became
+  `unreachable`, stateless instances were replaced, stateful ones waited.
+- [ ] 366.3 A node that is **already dead** and is then disabled or drained, the case this milestone is named after. Compared with M370's evidence on 2026-12-28:
+  `TestDisablingDeadNodeKeepsFailure/*` covers it for a stateful instance only, with the real command, controllers and agent code. **Missing:** (a) a test that a stateless
+  instance is still replaced in this order; (b) this order on a real cluster, which no script or testbed run has done. By reading, the code is right: the commands no longer
+  write the observed state, and the node-failure controller does not read the decision.
 
 ### M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone
 

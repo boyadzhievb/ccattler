@@ -1,7 +1,7 @@
 # M358 — implementation report (2026-12-25)
 
-**Status:** implementation complete with the qualifications below (user decision 2026-12-25). The milestone stays open until the full Deploy Testbed run.
-Nothing is pushed or released. Details and every finding: [tasks.md](tasks.md) 5.2 and 5.3; decisions: [design.md](design.md).
+**Status:** implementation complete with the qualifications below (user decision 2026-12-25). Released in v1.121.2-beta and
+closed by the user on 2026-12-28. Details and every finding: [tasks.md](tasks.md) 5.2 and 5.3; decisions: [design.md](design.md).
 
 ## What holds now
 
@@ -47,8 +47,7 @@ restart during a database's shutdown can therefore shorten its time.
 5. nerdctl scans still hold the agent for their duration (3 to 4 s with 200 more containers), a stop of an unrelated container can cause one, and a volume
    freed from outside can take more than a minute to be noticed. Removing the blocking belongs to M359 and M364.
 
-## Outstanding
+## Outstanding on 2026-12-25, done on 2026-12-28
 
-- **Deploy Testbed run** (tasks 5.4), full run, together with M356's naming part, started by the user. An unchanged Redis name in it is no evidence for M358.
-- Its two M358 checks exist since 2026-12-25 (task 1.5). On cca-iso they pass with the final program and fail with the one from before M358. Inside
-  `cluster_test.sh` they have not run yet.
+- Full Deploy Testbed run 52286042235 passed with both M358 checks (task 1.5) inside `cluster_test.sh`. An unchanged Redis name in it is no evidence for M358.
+- Container and client times on both data planes: [tasks.md](tasks.md) 5.4. The long hangs of clients with eBPF are M357, which stays open.
