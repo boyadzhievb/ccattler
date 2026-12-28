@@ -127,12 +127,8 @@ After the bundles: M323, M324 and M325 (priority open), then M331 and M332 (bugs
 M333, M300, M334, then M281. M371 (feature, low priority, filed 2026-12-26) has no place
 in the order yet.
 
-**M373 goes before M372 closes** (user decision 2026-12-27): M372's strict E2E check cannot pass reliably without it. The two
-stay separate.
 **M372 goes before the next full Deploy Testbed run** (user decision 2026-12-27): that one run then covers M372 and
 the milestones that wait for a closing run, M370 among them. M356's D9 is not started before that.
-**M377 goes before the release of v1.121.2-beta and is released in it, with M213, M372 and M373** (user decisions 2026-12-28): it
-is implemented and independently verified first, then the Test workflow and a full Deploy Testbed run must pass on the same pushed HEAD.
 
 ## Index
 
@@ -174,7 +170,6 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M209 — Secret Name Migration | 209 | `cca secret migrate-names --plan` / `--apply`: a controller re-encrypts legacy `secrets/{name}` keys under tenant or cluster names, rewrites grants and creates shares, without restarting instances. Split from M179 on 2026-11-12; scheduled right after it. Depends: M179. | 0S | OpenSpec change open, 0/12 tasks done |
 | M211 — Workload Identity & Safe Instance Creation | 211 | Bug fix: jobs and stateful services share instance IDs `{name}-{n}`, controller puts overwrite existing instances, and an instance's workload is a bare name string. Typed owner reference, create-only instance creation, cross-kind name uniqueness at apply. | 0S | open, 0 of 9 items done |
 | M212 — Jobs Run on Real Agents | 212 | Bug fix: agents read the image only from `desired/service/{name}/image`, so job instances run only with a same-named service's image. Agents resolve job instances from `desired/job/…`. | 0S | open, 0 of 4 items done |
-| M213 — VIP Pool Allocation | 213 | Bug fix: VIP allocation takes highest octet + 1 with no bound or reuse; after 254 allocations it emits `.255`, then invalid addresses. Lowest free address in `--vip-cidr`, explicit exhaustion. | 0S | open, 2 of 2 items done |
 | M214 — Adversarial User Testing | 214 | Exploratory testing on the deploy cluster as a real (non-admin and admin) user trying to misuse or break the system; every confirmed finding becomes a failing automated test and a prioritized milestone item; confirmed attacks become a repeatable `test/e2e/adversarial/` suite in the deploy run. Scheduled right after M210 (user decision 2026-11-12: found bugs first). | 0S | open, 3 of 14 items done |
 | M218 — CLI Remote Correctness | 218 | Bug fix (M214 run 1): remote `cca apply` silently simulates instead of applying; `whoami` ignores contexts; `get secrets` vs `secret list`; local-only commands fail with raw etcd errors. | 0S | open, 1 of 6 items done |
 | M229 — Specs Baseline | 229 | Behaviour described in `design/` moves into OpenSpec specs, one capability per change (`baseline-<capability>`): authorization and authentication first, then secrets, scheduling and placement, networking, storage, the DSL. Each requirement names the test that proves it; missing tests become tasks. Architecture stays in `design/`, history (investigations, plans, milestone notes) is not transferred; transferred text in `design/` becomes a link. Done when every capability has a main spec in `openspec/specs/`. | 0S | no checklist yet |
@@ -275,12 +270,9 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone | 369 | Suspected product bug (found 2026-12-26 by reading the code, not reproduced): with the eBPF data plane, a client pinned by `sticky source-ip` may be sent to its earlier backend for up to 5 minutes after that backend is gone. | 0S | open, **not reproduced**, no OpenSpec change yet, priority not set |
 | M370 — A Restarted Agent Ends a Drain or a Disable | 370 | Bug (found 2026-12-26 with M368, seen on cca-iso): when the agent of a drained or disabled node restarts, for example by a reboot, the node becomes `alive` and gets instances again, without `cca enable-node`. | 0S | **approved 2026-12-26**, includes M366 |
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
-| M372 — A Slow Init Step Keeps a Restarted Node Off the Network | 372 | Bug fix (found 2026-12-27 in Deploy Testbed run 52096075868): after an agent restart or a reboot, a node reached no service address and no container on another node until its first pass over the instances had ended, which a waiting init step could delay for minutes. | 0S | **approved 2026-12-27** |
-| M373 — A Service With Little Traffic Uses Only One Instance | 373 | Bug fix (found 2026-12-27 after E2E run 52145267728): with nftables and iptables, connections about a second or more apart all went to a service's first instance, because every rewrite of the rules started the turn-taking again. New connections are now spread at random, as with eBPF. | 0S | **approved 2026-12-27** |
 | M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug (found 2026-12-27 during M373's cluster tests): when an agent stops or restarts while it starts a container, a `runc init` process can stay behind in the instance's network, and the agent then refuses to start that instance until somebody ends the process. | 0S | open, no OpenSpec change yet, priority not set |
 | M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes | 375 | Bug (found 2026-12-27 during M373's cluster tests): on a node with an additional global address on its loopback interface, connections to containers on other nodes use that address as their source, and no answer comes back. | 0S | open, no OpenSpec change yet, priority not set |
 | M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, priority not set |
-| M377 — A Stopped Server Keeps the Leadership | 377 | Bug fix (found 2026-12-28 in Test run 52190444343): a leading server that was stopped normally kept its leadership lease and did not stop its controllers, so no server ran controllers for up to 20 s. It now ends its controllers, releases the lease and only then exits. | 0S | approved 2026-12-28 |
 
 ### Future (unscheduled)
 
@@ -926,19 +918,6 @@ Found during the M210 review (2026-11-12): agents read an instance's image only 
 - [ ] Agent resolves job instances (typed reference from M211) from `desired/job/{name}/…`: image, command, pull secret, completion reporting
 - [ ] Deploy-cluster check: a one-shot job and a cronjob complete; add to the Deploy Testbed workloads
 - [ ] Exempt job instances from Flow 33 (M238 review, B2): since M233/M238 the agent restarts every exited container in place and never publishes `failed` from an observation, so a job instance would loop forever; job instances must report terminal states (`succeeded`/`failed`) instead. Flow 21 in `design/runtime-invariant-flows.md` is stale on this
-
-### M213 — VIP Pool Allocation
-
-**Tier:** 0S · **Status:** open, 2 of 2 items done, waits for the full Deploy Testbed run
-
-#### Phase 213 — VIP Pool Allocation (M213)
-
-OpenSpec change: [vip-pool-allocation](openspec/changes/vip-pool-allocation/proposal.md) (approved 2026-12-27, before M372's fixes and the full testbed run).
-
-Found in the `design/TESTING.md` triage (2026-11-11), scheduled 2026-11-12.
-
-- [x] Failing tests first: exhaustion and reuse after 254 create/delete cycles
-- [x] Allocate only usable addresses of `--vip-cidr`: the one after the highest in use, then the lowest free (design D3); report exhaustion as a fact; never an address outside the range
 
 ### M214 — Adversarial User Testing
 
@@ -3186,22 +3165,6 @@ Filed on 2026-12-26 by the user's decision: recorded only, no design or implemen
 - [ ] Correct `design/dsl-reference.md` "Gates": "pure L4 DNAT" reads as if such a gate opened a TCP port to the outside. Can be done earlier.
 - [ ] Proposal through OpenSpec, when the user sets its priority.
 
-### M372 — A Slow Init Step Keeps a Restarted Node Off the Network
-
-**Tier:** 0S · **Status:** approved 2026-12-27, in progress · **Change:** [network-before-first-cycle](openspec/changes/network-before-first-cycle/proposal.md)
-
-#### Phase 372 — A Slow Init Step Keeps a Restarted Node Off the Network (M372, product bug)
-
-Found on 2026-12-27 in Deploy Testbed run 52096075868 (657d75a2); the order in the code is from 15d41b54 (2026-10-21). Checklist: [tasks.md](openspec/changes/network-before-first-cycle/tasks.md). User, 2026-12-27: strictly separate from M370; approved the same day with the rule that the end of the wait never permits an init step. That run is incomplete and closes nothing.
-
-### M373 — A Service With Little Traffic Uses Only One Instance
-
-**Tier:** 0S · **Status:** approved 2026-12-27, in progress · **Change:** [service-traffic-spreads](openspec/changes/service-traffic-spreads/proposal.md)
-
-#### Phase 373 — A Service With Little Traffic Uses Only One Instance (M373, product bug)
-
-Checklist: [tasks.md](openspec/changes/service-traffic-spreads/tasks.md). Older than M372 (v1.121.1-beta has it with nftables). That it caused E2E run 52145267728 to fail is strongly supported, not directly proven.
-
 ### M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container
 
 **Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
@@ -3258,16 +3221,6 @@ Filed on 2026-12-28 by the user's decision, found during M373's flush test. Olde
   the plugin's rules per container.
 
 Related: M373 (shared rules come back), M360 (which network rules of a container are ours).
-
-### M377 — A Stopped Server Keeps the Leadership
-
-**Tier:** 0S · **Status:** approved 2026-12-28, in progress · **Change:** [leader-releases-on-shutdown](openspec/changes/leader-releases-on-shutdown/proposal.md)
-
-#### Phase 377 — A Stopped Server Keeps the Leadership (M377, product bug)
-
-Filed on 2026-12-28 by the user's decision, found in Test run 52190444343 (1904e0c5). In every release since v1.35.0-beta (M71); not caused by M213, M372 or M373. Checklist: [tasks.md](openspec/changes/leader-releases-on-shutdown/tasks.md). The other failure of that run, `TestSweepDuringConcurrentStart`, was a test bug, fixed separately in 1c00b781.
-
-Related: M180 (fencing of controller writes, etcd lease).
 
 ## Unscheduled work
 

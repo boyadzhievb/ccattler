@@ -3462,6 +3462,37 @@ Closing record:
   - E2E did not run, because every file changed since a9f4711a is in its ignored paths. Its last run, 50619750441
     on a9f4711a, passed.
 
+### Phase 213 — VIP Pool Allocation (M213)
+
+OpenSpec change: [vip-pool-allocation](openspec/changes/archive/2026-12-28-vip-pool-allocation/proposal.md) (approved 2026-12-27, before M372's fixes and the full testbed run).
+
+Found in the `design/TESTING.md` triage (2026-11-11), scheduled 2026-11-12.
+
+- [x] Failing tests first: exhaustion and reuse after 254 create/delete cycles
+- [x] Allocate only usable addresses of `--vip-cidr`: the one after the highest in use, then the lowest free (design D3); report exhaustion as a fact; never an address outside the range
+
+Released in v1.121.2-beta (2026-12-28). Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0). Change: [vip-pool-allocation](openspec/changes/archive/2026-12-28-vip-pool-allocation/).
+
+### Phase 372 — A Slow Init Step Keeps a Restarted Node Off the Network (M372, product bug)
+
+Found on 2026-12-27 in Deploy Testbed run 52096075868 (657d75a2); the order in the code is from 15d41b54 (2026-10-21). Checklist: [tasks.md](openspec/changes/archive/2026-12-28-network-before-first-cycle/tasks.md). User, 2026-12-27: strictly separate from M370; approved the same day with the rule that the end of the wait never permits an init step. That run is incomplete and closes nothing.
+
+Released in v1.121.2-beta (2026-12-28). Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0). Change: [network-before-first-cycle](openspec/changes/archive/2026-12-28-network-before-first-cycle/).
+
+### Phase 373 — A Service With Little Traffic Uses Only One Instance (M373, product bug)
+
+Checklist: [tasks.md](openspec/changes/archive/2026-12-28-service-traffic-spreads/tasks.md). Older than M372 (v1.121.1-beta has it with nftables). That it caused E2E run 52145267728 to fail is strongly supported, not directly proven.
+
+Released in v1.121.2-beta (2026-12-28). Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0). Change: [service-traffic-spreads](openspec/changes/archive/2026-12-28-service-traffic-spreads/).
+
+### Phase 377 — A Stopped Server Keeps the Leadership (M377, product bug)
+
+Filed on 2026-12-28 by the user's decision, found in Test run 52190444343 (1904e0c5). In every release since v1.35.0-beta (M71); not caused by M213, M372 or M373. Checklist: [tasks.md](openspec/changes/archive/2026-12-28-leader-releases-on-shutdown/tasks.md). The other failure of that run, `TestSweepDuringConcurrentStart`, was a test bug, fixed separately in 1c00b781.
+
+Related: M180 (fencing of controller writes, etcd lease).
+
+Released in v1.121.2-beta (2026-12-28). Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0). Change: [leader-releases-on-shutdown](openspec/changes/archive/2026-12-28-leader-releases-on-shutdown/).
+
 ### Phase 210 — Job Secret Isolation Fix (M210)
 
 Released v1.78.0-beta. The one unticked item is a scope note; user decision 2026-11-30: no milestone of its own, it
@@ -3714,5 +3745,9 @@ Found by the M179 round-3 security audit (2026-11-12, SA H2), present in release
 | M326 — A Restarted Instance Leaves Its Volume Marked Available While In Use | 326 | Bug fix (found 2026-12-16 by M316's volume recreation check): after `cca restart` or a rollout of an instance with an exclusive volume, when the replacement started on the same node before the old instance was removed, removing the old instance marked the volume `available`. `cca get volumes` then showed an in-use volume as available and named the stopped instance. The volume now stays attached to the running instance. |
 | M330 — Instances Held by the Initial Placement Grace Period Read as a Capacity Shortage | 330 | Bug fix (found 2026-12-19 while reproducing M329): during the scheduler's 10 s initial placement grace period, every held instance was recorded as unplaced for `insufficient_capacity` although the nodes had room. The simulated cluster autoscaler in the demos and the in-memory `cca apply` added an agentless node per held instance, and the instances were then placed on those nodes and never started. The held instances no longer read as a capacity shortage. |
 | M329 — The Storage Demo Exits Before Postgres Is Placed | 329 | Demo bug (found 2026-12-17 during M320's review): the storage demo printed "Could not determine which node runs postgres" and exited, on M320 and on the build before it, so the volume failover it should show never ran. The demo now shows the failover, or the cause is a product defect and is fixed as one. |
+| M213 — VIP Pool Allocation | 213 | Bug fix: VIP allocation takes highest octet + 1 with no bound or reuse; after 254 allocations it emits `.255`, then invalid addresses. Lowest free address in `--vip-cidr`, explicit exhaustion. |
+| M372 — A Slow Init Step Keeps a Restarted Node Off the Network | 372 | Bug fix (found 2026-12-27 in Deploy Testbed run 52096075868): after an agent restart or a reboot, a node reached no service address and no container on another node until its first pass over the instances had ended, which a waiting init step could delay for minutes. |
+| M373 — A Service With Little Traffic Uses Only One Instance | 373 | Bug fix (found 2026-12-27 after E2E run 52145267728): with nftables and iptables, connections about a second or more apart all went to a service's first instance, because every rewrite of the rules started the turn-taking again. New connections are now spread at random, as with eBPF. |
+| M377 — A Stopped Server Keeps the Leadership | 377 | Bug fix (found 2026-12-28 in Test run 52190444343): a leading server that was stopped normally kept its leadership lease and did not stop its controllers, so no server ran controllers for up to 20 s. It now ends its controllers, releases the lease and only then exits. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.
