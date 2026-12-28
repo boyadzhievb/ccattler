@@ -183,11 +183,12 @@ func hardwareAddressFromCNIResult(result *gocni.Result) string {
 }
 
 // setUpNetwork connects the namespace and returns the address; one that was given back must answer. A setup
-// that has to wait is tried again after a growing pause.
-func (containerdRuntime *ContainerdRuntime) setUpNetwork(ctx context.Context, instanceID string, netnsPath string) (string, error) {
+// that has to wait is tried again after a growing pause. The wait for the answer ends with answering.
+func (containerdRuntime *ContainerdRuntime) setUpNetwork(ctx context.Context, answering context.Context,
+	instanceID string, netnsPath string) (string, error) {
 	address, reclaimed, setupError := containerdRuntime.allocateAddress(ctx, instanceID, netnsPath)
 	if setupError == nil && reclaimed {
-		setupError = containerdRuntime.confirmReachable(ctx, instanceID, address)
+		setupError = containerdRuntime.confirmReachable(answering, instanceID, address)
 	}
 	var startError *StartError
 	if setupError == nil || (errors.As(setupError, &startError) && startError.PreviousContainer == PreviousNetworkNotReleased) {

@@ -18,6 +18,10 @@ type containerCreator interface {
 	// createContainer creates the container and its snapshot, without a task.
 	createContainer(namespacedCtx context.Context, spec Spec, image containerd.Image, netnsPath string,
 		logFilePath string) (containerd.Container, error)
+	// hasSnapshot reports whether the snapshot exists.
+	hasSnapshot(namespacedCtx context.Context, key string) (bool, error)
+	// removeSnapshot removes the snapshot; one that is not there is removed.
+	removeSnapshot(namespacedCtx context.Context, key string) error
 }
 
 // findImage returns the image from the containerd image store.
@@ -35,7 +39,7 @@ func (containerdRuntime *ContainerdRuntime) createContainer(namespacedCtx contex
 		namespacedCtx,
 		containerName,
 		containerd.WithImage(image),
-		containerd.WithNewSnapshot(containerName+"-snap", image),
+		containerd.WithNewSnapshot(containerSnapshotKey(containerName), image),
 		containerd.WithNewSpec(ociSpecOptions...),
 		containerd.WithContainerLabels(map[string]string{
 			containerLabelInstanceID:  spec.ID,

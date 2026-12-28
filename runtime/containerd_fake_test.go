@@ -14,6 +14,7 @@ import (
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/filters"
@@ -57,8 +58,13 @@ func newFakeContainerd() (*fakeContainerd, *ContainerdRuntime) {
 	return fake, &ContainerdRuntime{containerStore: fake, killWaitTimeout: 20 * time.Millisecond,
 		callTimeout: 100 * time.Millisecond, releaseTimeout: time.Second, releaseBudget: time.Second, logDirectory: ContainerdLogBaseDir,
 		trackedContainers: make(map[string]string), instanceHostPorts: make(map[string]map[int]int),
-		containerAddresses: map[string]string{}, host: networkHost{now: time.Now}}
+		containerAddresses: map[string]string{}, host: networkHost{now: time.Now, lockStart: noStartLock,
+			writeMark: writeFileDurably, syncDirectory: syncPath,
+			leftovers: noLeftovers()}}
 }
+
+// noStartLock is the lock of a fake without a lock directory.
+func noStartLock(context.Context, string, string, bool) (func(), error) { return func() {}, nil }
 
 // add puts a running container of an instance with the host paths mounted.
 func (fake *fakeContainerd) add(instanceID string, hostPaths ...string) *fakeContainer {
@@ -174,10 +180,14 @@ type fakeContainer struct {
 	noSpec     bool              // noSpec makes its specification unreadable
 	netnsPath  string            // netnsPath is the network namespace its specification names
 	machine    *fakeMachine      // machine is set for a container that a start created on a fake machine
+	attempt    string            // attempt is the start's attempt number, from the container's annotations
 	task       *fakeTask         // task is nil when the container has none
 	stopSignal string            // stopSignal is the image's stop signal
 	lingers    bool              // lingers makes a delete report success and keep the container
 	frozen     bool              // frozen makes every call that asks the shim block, as with a stopped shim
+	// snapshotKey is the key of the container's snapshot.
+	snapshotKey string
+	noInfo      bool // noInfo has the container's record not be read.
 }
 
 // ID returns the container's name.
@@ -189,6 +199,14 @@ func (container *fakeContainer) Labels(context.Context) (map[string]string, erro
 		return container.labels, nil
 	}
 	return map[string]string{containerLabelInstanceID: container.instanceID}, nil
+}
+
+// Info returns the container's record, as far as the runtime reads it.
+func (container *fakeContainer) Info(context.Context, ...containerd.InfoOpts) (containers.Container, error) {
+	if container.noInfo {
+		return containers.Container{}, errFakeContainerd
+	}
+	return containers.Container{ID: container.name, SnapshotKey: container.snapshotKey}, nil
 }
 
 // Task returns the task, or not found.
@@ -210,11 +228,17 @@ func (container *fakeContainer) Task(ctx context.Context, _ cio.Attach) (contain
 // Delete removes the container.
 func (container *fakeContainer) Delete(ctx context.Context, _ ...containerd.DeleteOpts) error {
 	container.owner.noteWrite(ctx)
+	if contextError := ctx.Err(); contextError != nil {
+		return contextError
+	}
 	if hangError := container.owner.hangOn(ctx, failContainerDelete); hangError != nil {
 		return hangError
 	}
 	if deleteError := container.owner.failure(failContainerDelete); deleteError != nil {
 		return deleteError
+	}
+	if container.machine != nil && !container.lingers {
+		defer container.machine.dropSnapshot(container.snapshotKey) // as WithSnapshotCleanup does
 	}
 	container.owner.mutex.Lock()
 	defer container.owner.mutex.Unlock()
@@ -233,7 +257,8 @@ func (container *fakeContainer) Spec(context.Context) (*oci.Spec, error) {
 	if container.noSpec {
 		return nil, errFakeContainerd
 	}
-	containerSpec := &oci.Spec{Mounts: []specs.Mount{{Type: "proc", Source: "proc", Destination: "/proc"}}}
+	containerSpec := &oci.Spec{Mounts: []specs.Mount{{Type: "proc", Source: "proc", Destination: "/proc"}},
+		Annotations: map[string]string{startAttemptAnnotation: container.attempt}}
 	if container.netnsPath != "" {
 		containerSpec.Linux = &specs.Linux{Namespaces: []specs.LinuxNamespace{
 			{Type: specs.NetworkNamespace, Path: container.netnsPath}}}
@@ -349,6 +374,9 @@ func (task *fakeTask) Kill(ctx context.Context, sent syscall.Signal, _ ...contai
 // Delete removes the task of an ended process, after running the options as containerd does.
 func (task *fakeTask) Delete(ctx context.Context, options ...containerd.ProcessDeleteOpts) (*containerd.ExitStatus, error) {
 	task.container.owner.noteWrite(ctx)
+	if machine := task.container.machine; machine != nil && machine.stall(ctx, "task-delete") {
+		return nil, context.DeadlineExceeded
+	}
 	for _, option := range options {
 		if optionError := option(ctx, task); optionError != nil {
 			return nil, optionError

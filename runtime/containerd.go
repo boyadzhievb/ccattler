@@ -98,9 +98,20 @@ type ContainerdRuntime struct {
 	namespaceTimeout   time.Duration            // namespaceTimeout bounds the wait for a network namespace (M360).
 	// reachabilityTimeout bounds the proof that a restarted container answers at its address.
 	reachabilityTimeout time.Duration
+	// startSettleLimit is how long a start under way goes on after the agent was asked to stop (M374 D1).
+	startSettleLimit time.Duration
+	// stopStartWait is how long a stop waits for a start of the same instance to end (M374 D1).
+	stopStartWait time.Duration
 	// creations are the namespace creations that have not ended, by instance ID; guarded by mutex.
 	creations map[string]*namespaceCreation
 	sweeper   networkSweeper // sweeper releases leftover networks and retries failures (M360).
+	// unsettledStarts keeps the start lock of every start that did not end after a stop, by instance ID (M374 D1).
+	unsettledStarts map[string]func()
+	// startGivenUp is closed when a start is given up as unsettled; nil until a stop has waited since (M374).
+	startGivenUp chan struct{}
+	// exclusivePaths picks the exclusive volumes' directories for a leftover's mount check; nil picks all.
+	exclusivePaths ExclusivePathFilter
+	leftoverPauses networkSchedule // leftoverPauses are the pauses after failed removals of leftovers (M374).
 }
 
 // NewContainerdRuntime creates a ContainerdRuntime connected to the containerd
@@ -132,6 +143,8 @@ func NewContainerdRuntime(socketPath string) (*ContainerdRuntime, error) {
 		dnsSearchDomain:    defaultDNSSearchDomain,
 	}
 	containerdRuntime.reachabilityTimeout = reachabilityCheckTimeout // a field so that tests need not wait it out
+	containerdRuntime.startSettleLimit = startSettleTimeout
+	containerdRuntime.stopStartWait = stopStartWaitTimeout
 	containerdRuntime.creator = containerdRuntime
 	return containerdRuntime, nil
 }
@@ -174,7 +187,7 @@ func (containerdRuntime *ContainerdRuntime) Status(ctx context.Context, id strin
 		return Status{}, lookupError
 	}
 	if len(containers) == 0 {
-		return Status{}, ErrNotFound
+		return containerdRuntime.statusWithoutContainer(namespacedCtx, id)
 	}
 	state, stateError := askContainerd(namespacedCtx, containerdRuntime.callTimeout,
 		func(callContext context.Context) (containerdTaskState, error) {
@@ -186,11 +199,26 @@ func (containerdRuntime *ContainerdRuntime) Status(ctx context.Context, id strin
 	return containerdRuntime.statusOf(id, state), nil
 }
 
+// statusWithoutContainer is the status of an instance containerd has no container of: ErrNotFound only when an
+// interrupted start left nothing either (M374 D4).
+func (containerdRuntime *ContainerdRuntime) statusWithoutContainer(namespacedCtx context.Context,
+	instanceID string) (Status, error) {
+	forgotten, findError := containerdRuntime.forgottenOf(namespacedCtx, instanceID)
+	if findError != nil {
+		return Status{}, fmt.Errorf("status of %s: %w", instanceID, findError)
+	}
+	if len(forgotten) == 0 {
+		return Status{}, ErrNotFound
+	}
+	return leftoverStatus(forgotten[0]), nil
+}
+
 // statusOf turns a task state into the instance's status, with its CNI address.
 func (containerdRuntime *ContainerdRuntime) statusOf(instanceID string, state containerdTaskState) Status {
 	status := Status{ID: instanceID}
 	if state.task != nil {
 		status.Running = state.status.Status == containerd.Running
+		status.Unended = state.hasNotEnded()
 		status.PID = int(state.task.Pid())
 		status.ExitCode = int(state.status.ExitStatus)
 		if state.status.Status == containerd.Unknown {
@@ -203,8 +231,8 @@ func (containerdRuntime *ContainerdRuntime) statusOf(instanceID string, state co
 	return status
 }
 
-// List returns the status of all containers managed by CCattler in the containerd namespace. A container
-// whose process cannot be queried stays listed with the error; one whose labels cannot be read fails the list.
+// List returns the status of all containers managed by CCattler in the containerd namespace, and of what an
+// interrupted start left. One that cannot be queried stays listed with the error; unreadable labels fail it.
 func (containerdRuntime *ContainerdRuntime) List(ctx context.Context) ([]Status, error) {
 	namespacedCtx := containerdRuntime.containerdContext(ctx)
 
@@ -242,7 +270,36 @@ func (containerdRuntime *ContainerdRuntime) List(ctx context.Context) ([]Status,
 			containerdRuntime.trackedContainers[listed.instanceID] = container.ID()
 		}
 		containerdRuntime.mutex.Unlock()
+		// A marked container that does not run never ran: there is no exit to count.
+		if _, marked, _ := containerdRuntime.readStartMark(listed.instanceID); marked && !status.Running {
+			status.Leftover = true
+		}
 		results = append(results, status)
+	}
+	return containerdRuntime.appendLeftovers(namespacedCtx, containers, results)
+}
+
+// appendLeftovers adds the instances of which only a leftover is there, so that they are stopped or started
+// like any other (M374 D4).
+func (containerdRuntime *ContainerdRuntime) appendLeftovers(namespacedCtx context.Context,
+	containers []containerd.Container, results []Status) ([]Status, error) {
+	listed := make(map[string]bool, len(containers))
+	for _, container := range containers {
+		listed[container.ID()] = true
+	}
+	forgotten, findError := containerdRuntime.findUnlisted(namespacedCtx, listed)
+	if findError != nil {
+		return nil, fmt.Errorf("list containers: %w", findError)
+	}
+	known := make(map[string]bool, len(results))
+	for _, status := range results {
+		known[status.ID] = true
+	}
+	for _, container := range forgotten {
+		if container.instanceID != "" && !known[container.instanceID] {
+			known[container.instanceID] = true
+			results = append(results, leftoverStatus(container))
+		}
 	}
 	return results, nil
 }
@@ -415,6 +472,9 @@ func (containerdRuntime *ContainerdRuntime) removeExitedContainer(ctx context.Co
 	if currentStatus.Running {
 		return true, nil
 	}
+	if currentStatus.Unended {
+		return false, nil // no exit: clearBeforeStart judges it, and removes it only with proof (M374)
+	}
 	if stopError := containerdRuntime.Stop(ctx, instanceID); stopError != nil {
 		return false, fmt.Errorf("%w: %w", errPreviousNotRemoved, stopError)
 	}
@@ -554,7 +614,8 @@ func (containerdRuntime *ContainerdRuntime) buildOCISpecOptions(spec Spec, netns
 		ociOptions = append(ociOptions, oci.WithMounts(bindMounts))
 	}
 
-	return ociOptions
+	// runc reports it: a mark speaks only for the container of its own start (M374 D2).
+	return append(ociOptions, oci.WithAnnotations(map[string]string{startAttemptAnnotation: spec.startAttempt}))
 }
 
 // buildInitContainerSpecOptions constructs the OCI spec options for an init

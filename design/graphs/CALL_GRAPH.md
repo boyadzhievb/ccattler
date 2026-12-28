@@ -195,7 +195,8 @@ reconcileDesiredInstance(instanceInfo)
 │           │   unconfirmedStopReason (a holder in failedStops), decideExclusiveAttach wait, then exclusiveOwnershipReason]
 │           │   ├── loadVolumeConflicts  [Scan observed/node/{self}/volume_conflict/ once per process]
 │           │   ├── volumeHolderReason → readContainerMounts → containersUsing(path)  [2+ users → recordVolumeConflict;
-│           │   │   own live but not running container → stopAndConfirm]
+│           │   │   own container: Status.Unended → removeUnstartedContainer → runtime.UnstartedRemover
+│           │   │   (kept: wait, no stop); else not running → stopAndConfirm]
 │           │   └── stored conflict, then recordedOwnerReason → volumeCandidates  [no owner + several → unknown-owner conflict]
 │           └── ensureVolumeAttached  [exclusiveOwnershipReason again before ready or claim]
 │               ├── types.ReadExclusiveVolumeRecord   [ScanPrefixesAtOneRevision over observed/volume/{name}; read error → error, never "no node"]
@@ -483,7 +484,8 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `establishedInstance` → `buildContainerName` | `findInstanceContainers` (Status, Stop), `readListedContainer` (List), `readContainerdMounts` |
 | `containersUsing` (foreign as `container/NAMESPACE/NAME`, `ContainerMounts.DisplayName`), `otherUsers` | `volumeHolderReason`, `selectSuccession`, `unconfirmedStopReason`, conflict checks |
 | `ContainerRuntime.ContainerMounts` → `listEveryNamespace` (→ `listContainers` own, `listNamespaces`, `listContainers` per namespace → `decodeContainerList`), `inspectAll` (per namespace `inspectNamespace` → `inspectBatch`, after a failure `listContainers` and one more batch; the rest `inspectNative` → `containerExists`), `mountsOfInspection` | agent mount readings |
-| `ContainerdRuntime.ContainerMounts` → `listNamespaces`, per namespace `readNamespaceMounts` (→ `listContainers`, `queryEachContainer(readContainerdMounts)`), `unreadableWarnings.update` | agent mount readings (read only, every namespace) |
+| `ContainerdRuntime.ContainerMounts` → `readContainerdMounts` (→ `listNamespaces`, per namespace `readNamespaceMounts` → `listContainers`, `queryEachContainer(readOneContainerMounts)`, `unreadableWarnings.update`), `keepLeftoverUse`, `findForgotten` → `examineEach` → `judgeByMounts` (one reading per report; M374, NETWORK_GRAPH) | agent mount readings (read only, every namespace) |
+| `Agent.exclusiveVolumePaths` (`volume_ownership.go`, set by `New` through `runtime.ExclusiveVolumeAware`) → `types.ReadVolumeRecords`, `lookupStorageProvider` | runtime's mount check of a leftover (M374) |
 | `restoreExitReason` → `hasUnreadableContainerReason`, `describeCrashLoopWait` (also `beginCrashLoopWait`) | `isExitedInstanceDueForRestart` (back-off not over) |
 | `readVolumeMounts` → `readContainerMounts`, `pathResolver.matchDirectory` (→ `resolve` → `ask` → `lookupPathIdentity`; `matchMounts` → `sharesDirectory`) | `volumeHolderReason`, `isStillMounted`, `selectSuccession`, `unconfirmedStopReason`, `reconcileVolumeConflicts`; `usesExclusiveVolume` calls `matchDirectory` → `mayMount` |
 | `isSharedPathMounted` (text only) | `isLastAttachmentInUse` |
@@ -491,7 +493,8 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `removeContainerConfirmed` → `containerExists` before stop (failure = `MarkStopNotAttempted`) and before rm, `confirmRemoval` | stops and removals (nerdctl) |
 | `existingContainerID` → `containerExists` | nerdctl `Exec`, `ExecCapture` |
 | `unansweredContainers` | `selectSuccession` |
-| `ContainerRuntime.removeExitedContainer` → `containerStatus`; `ContainerdRuntime.removeExitedContainer` → `Status` → `statusOf` | `Start` (both); a state unknown (also an unknown process status) removes nothing |
+| `ContainerRuntime.removeExitedContainer` → `containerStatus`; `ContainerdRuntime.removeExitedContainer` → `Status` → `statusOf` | `Start` (both); a state unknown (also an unknown process status) removes nothing; nor does `Status.Unended` (paused; containerd also created) (M374) |
+| `removeUnstartedContainer` → `UnstartedRemover.RemoveUnstarted` (`ContainerdRuntime`), `invalidateContainerMounts` | `volumeHolderReason` |
 | `decideImagePull`, `isImagePullDeferred`, `pullInstanceImage` | `ensureImageAvailable`, `isReplacementImageReady` |
 | `publishRefusalReason` | `refuseVolumeStart`, `reportVolumeWait` (waiting: running/starting → pending) |
 | `ContainerdRuntime.endTask` → `signalAndAwaitExit` | graceful signal, then SIGKILL; also after a failed graceful attempt |

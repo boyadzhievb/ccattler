@@ -205,6 +205,8 @@ func (containerRuntime *ContainerRuntime) removeExitedContainer(ctx context.Cont
 		return false, fmt.Errorf("look up the previous container: %s", previous.Error)
 	case previous.Running:
 		return true, nil
+	case previous.Unended:
+		return false, errPreviousKept // only a stop that is asked for ends it (M374)
 	default:
 		if removeError := containerRuntime.removeContainerConfirmed(ctx, containerID, nerdctlStopTimeout); removeError != nil {
 			return false, fmt.Errorf("%w: %w", errPreviousNotRemoved, removeError)
@@ -253,6 +255,8 @@ func (containerRuntime *ContainerRuntime) containerStatus(ctx context.Context, i
 			status.StateUnknown, status.Error = true, unknownTaskStatusReason
 			return status, nil
 		}
+		// nerdctl shows "created" also for a container that lost its task, so only a pause is told apart.
+		status.Unended = state == "paused" || state == "pausing"
 	}
 	if !status.Running && status.ExitCode != 0 {
 		status.Error = containerRuntime.outOfMemoryReason(ctx, containerID)

@@ -5,9 +5,13 @@ package runtime
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"slices"
 	"time"
+
+	containerd "github.com/containerd/containerd/v2/client"
 )
 
 // The fake containerd store, for the tests in package runtime_test that drive it through the agent.
@@ -185,3 +189,99 @@ func (machine *fakeMachine) Silence(silent bool) {
 
 // Deletes counts the plugin's delete calls for the ID.
 func (machine *fakeMachine) Deletes(instanceID string) int { return machine.deletes(instanceID) }
+
+// Interrupt starts the spec in an agent process that is killed while the task is created.
+func (machine *fakeMachine) Interrupt(spec Spec) { machine.interrupt(spec) }
+
+// KeepContainer says whether containerd keeps the container of a killed creation.
+func (machine *fakeMachine) KeepContainer(keeps bool) {
+	machine.change(func() { machine.keepsContainer = keeps })
+}
+
+// OnStep runs the hook at every step of a start and a release.
+func (machine *fakeMachine) OnStep(hook func(step string)) {
+	machine.change(func() { machine.onStep = hook })
+}
+
+// TaskRunning reports whether containerd has the container with a running task.
+func (machine *fakeMachine) TaskRunning(name string) bool {
+	machine.store.mutex.Lock()
+	defer machine.store.mutex.Unlock()
+	container := machine.store.containers[name]
+	return container != nil && container.task != nil && container.task.status == containerd.Running
+}
+
+// Alive reports whether the process left of the container still lives.
+func (machine *fakeMachine) Alive(name string) bool {
+	left := machine.leftoverOf(name)
+	return left != nil && left.alive
+}
+
+// EndLeftover ends the leftover as a person or a restart of the machine does.
+func (machine *fakeMachine) EndLeftover(name string) {
+	machine.change(func() { delete(machine.left, name) })
+}
+
+// Mount says whether the host path is mounted in another mount namespace.
+func (machine *fakeMachine) Mount(path string, mounted bool) {
+	machine.change(func() { machine.mounted[path] = mounted })
+}
+
+// Unreadable makes a reading of leftovers fail, or work again.
+func (machine *fakeMachine) Unreadable(reading string, failing bool) {
+	machine.change(func() { machine.unreadable[reading] = failing })
+}
+
+// ForgetMark removes the instance's mark, as if an earlier version had started it.
+func (machine *fakeMachine) ForgetMark(instanceID string) error {
+	if removeError := os.Remove(machine.markPath(instanceID)); !errors.Is(removeError, fs.ErrNotExist) {
+		return removeError
+	}
+	return nil
+}
+
+// FailContainerList makes the list of containers fail, or work again.
+func (machine *fakeMachine) FailContainerList(failing bool) { machine.store.fail(failList, failing) }
+
+// FailContainerDelete makes the removal of containers fail, or work again.
+func (machine *fakeMachine) FailContainerDelete(failing bool) {
+	machine.store.fail(failContainerDelete, failing)
+}
+
+// KillAt starts the spec in an agent process that dies at the step.
+func (machine *fakeMachine) KillAt(step string, spec Spec) {
+	machine.change(func() { machine.dies = step })
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		defer func() { _ = recover() }()
+		_ = machine.newRuntime().Start(context.Background(), spec)
+	}()
+	<-ended
+	machine.change(func() { machine.dies = "" })
+}
+
+// TaskInfo returns the status and number of signals of the container's task, and the task itself.
+func (machine *fakeMachine) TaskInfo(name string) (containerd.ProcessStatus, int, any) {
+	machine.store.mutex.Lock()
+	defer machine.store.mutex.Unlock()
+	container := machine.store.containers[name]
+	if container == nil || container.task == nil {
+		return "", 0, nil
+	}
+	return container.task.status, len(container.task.signals), container.task
+}
+
+// Pause suspends the container's task, as an operator can.
+func (machine *fakeMachine) Pause(name string) {
+	machine.store.mutex.Lock()
+	defer machine.store.mutex.Unlock()
+	machine.store.containers[name].task.status = containerd.Paused
+}
+
+// HasContainer reports whether containerd has a container of the name.
+func (machine *fakeMachine) HasContainer(name string) bool {
+	machine.store.mutex.Lock()
+	defer machine.store.mutex.Unlock()
+	return machine.store.containers[name] != nil
+}

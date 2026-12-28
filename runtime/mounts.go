@@ -26,6 +26,7 @@ type ContainerMounts struct {
 	NetworkNamespacePath string // NetworkNamespacePath is the namespace the container joins, "" when unknown (M360).
 	// OtherNamespace is true for a container outside the namespace the runtime acts in: it is no instance's own.
 	OtherNamespace bool
+	taskless       bool // taskless is true when containerd says that the container has no task (M374).
 }
 
 // DisplayName is the container's name, after its namespace when it has one.

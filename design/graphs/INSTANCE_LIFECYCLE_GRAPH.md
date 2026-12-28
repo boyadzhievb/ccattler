@@ -299,6 +299,12 @@ reconcileDesiredInstance(instanceInfo)                        :752
 │
 └── startInstanceAndPublishState(ctx, instanceInfo, image, configHashBeforeBuild, spec) → attempted bool
     ├── runtime.Start(spec)
+    │   ├── agent stopping (ctx ended) → nothing is published; a start waits with StartMustWait → pending (M374)
+    │   ├── [containerd] clearBeforeStart, start mark and lock, 5 s after a stop (M374, NETWORK_GRAPH);
+    │   │   StopAllWorkloads skips runtime.ErrStartNotSettled silently; a Status.Leftover instance is no exit
+    │   │   (reconcileInstanceWithoutRunningContainer). A stop waits for a start of the same instance
+    │   │   (holdOffStarts, 10 s, ending when the start is given up); a start ends no unended task without its mark;
+    │   │   a Status.Unended instance counts no exit either
     │   ├── [containerd] releaseNetwork before the namespace is created; fails → StartError{PreviousNetworkNotReleased}
     │   │   → handleInstanceStartError → waitsForPreviousContainer → waitForNetworkRelease: pending, "the network
     │   │   is not released: ...", never failed (M360, NETWORK_GRAPH)

@@ -1,6 +1,6 @@
 # Proposal
 
-Milestone M374. **Both parts approved as a plan by the user on 2026-12-28, with the boundaries in design.md. No implementation is approved.**
+Milestone M374. **Both parts approved as a plan by the user on 2026-12-28, with the boundaries in design.md; implementation approved the same day.**
 
 ## Why
 
@@ -59,7 +59,7 @@ None.
 - Code: `runtime/containerd_start.go`, `runtime/network_release.go`, a new small file for the leftover, `runtime/network_host.go`. One small file for each start under way (`/var/lib/ccattler/starts/`) and one lock file. No store key, no API, no command, no configuration.
 - The agent runs the `runc` program, only to read the state of a leftover and to remove a proven one.
 - Each container start writes and removes one small file, synced both times.
-- Stopping an agent can take up to 5 s longer when a start is under way.
+- Stopping an agent can take longer when a start is under way: up to 5 s for the step in flight, then up to 10 s of waiting for that start and its cleanup; at most 85 s in total, as systemd allows 90 s.
 
 ## How it is proven done
 

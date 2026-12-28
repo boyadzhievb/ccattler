@@ -42,6 +42,8 @@ type crashLoopBackoffEntry struct {
 // one, or one whose process could not start, is restarted in place only when
 // its back-off wait is over (Flow 33). Only an attempted start is counted.
 func (nodeAgent *Agent) reconcileInstanceWithoutRunningContainer(ctx context.Context, instanceInfo placedInstanceInfo, runtimeStatus runtime.Status, containerExited bool) {
+	// No workload of an interrupted start exited, and none of a container that waits or is paused (M374).
+	containerExited = containerExited && !runtimeStatus.Leftover && !runtimeStatus.Unended
 	backoffEntry, isTracked := nodeAgent.crashLoopBackoffs[instanceInfo.id]
 	retryAfterStartFailure := isTracked && backoffEntry.startFailed
 	if (containerExited || retryAfterStartFailure) && nodeAgent.forgetOldIncarnationBackoff(ctx, instanceInfo) {

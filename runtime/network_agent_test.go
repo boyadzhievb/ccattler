@@ -73,6 +73,7 @@ type networkCluster struct {
 	stepped     networkRuntime           // stepped is the current agent process's runtime.
 	volumes     storage.StorageProvider  // volumes provides local-path volumes.
 	stop        func()                   // stop kills the current agent process.
+	cancel      context.CancelFunc       // cancel asks the current agent process to stop, without waiting.
 	failed      []string                 // failed lists the instances ever seen failed.
 }
 
@@ -109,6 +110,7 @@ func (cluster *networkCluster) startAgent(t *testing.T) {
 		defer close(finished)
 		_ = nodeAgent.Run(ctx)
 	}()
+	cluster.cancel = cancel
 	cluster.stop = func() {
 		cancel()
 		<-finished

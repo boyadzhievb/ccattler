@@ -25,6 +25,8 @@ const (
 
 	// agentStopGraceLimit is the longest grace period at the agent's own stop. The service manager allows 90 s:
 	// 5 s for the loop to end, 5 s for list and mount report, 5 s for the plan, this limit, 10 s after the kill.
+	// An instance whose start is still under way is first waited for, up to 10 s by the runtime (M374), and gets
+	// that much less: agentStopTotalLimit ends every stop, with the loop's 5 s at 85 s.
 	agentStopGraceLimit = 60 * time.Second
 
 	// agentStopPlanTimeout bounds the reads that decide the grace periods at the agent's own stop.
@@ -247,6 +249,8 @@ func (nodeAgent *Agent) waitsForPreviousContainer(ctx context.Context, instanceI
 	switch startError.PreviousContainer {
 	case runtime.PreviousContainerNotRemoved:
 		nodeAgent.waitForPreviousContainer(ctx, instanceInfo, startError.Reason)
+	case runtime.StartMustWait:
+		nodeAgent.publishRefusalReason(ctx, instanceInfo, startError.Reason)
 	case runtime.PreviousContainerNotLookedUp:
 		nodeAgent.publishRefusalReason(ctx, instanceInfo, "cannot look up the previous container: "+startError.Reason)
 	case runtime.PreviousNetworkNotReleased:
@@ -372,7 +376,9 @@ func (nodeAgent *Agent) StopAllWorkloads(ctx context.Context) {
 		stops.Add(1)
 		go func() {
 			defer stops.Done()
-			if stopError := nodeAgent.stopRuntimeContainer(ctx, stop.instanceID, stop.gracePeriod, stop.graceful); stopError != nil {
+			stopError := nodeAgent.stopRuntimeContainer(ctx, stop.instanceID, stop.gracePeriod, stop.graceful)
+			// A start that did not settle is left to the next agent; the runtime has said so (M374 D1).
+			if stopError != nil && !errors.Is(stopError, runtime.ErrStartNotSettled) {
 				logging.Default().Error("failed to stop container", "agent", nodeAgent.nodeID, "instance", stop.instanceID, "error", stopError.Error())
 			}
 		}()

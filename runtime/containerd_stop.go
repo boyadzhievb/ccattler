@@ -124,31 +124,200 @@ func (containerdRuntime *ContainerdRuntime) StopWithGracePeriod(ctx context.Cont
 }
 
 // stopInstance removes every container of the instance, then asks containerd again. A gracePeriod of zero
-// kills at once.
+// kills at once. A start under way is waited for, one that did not settle is left alone (M374 D1).
 func (containerdRuntime *ContainerdRuntime) stopInstance(ctx context.Context, instanceID string, gracePeriod time.Duration) error {
+	allowStarts, holdError := containerdRuntime.holdOffStarts(ctx, instanceID)
+	if holdError != nil {
+		return MarkStopNotAttempted(fmt.Errorf("stop %s: %w", instanceID, holdError))
+	}
+	defer allowStarts()
 	namespacedCtx := containerdRuntime.containerdContext(ctx)
 	containers, lookupError := containerdRuntime.findInstanceContainers(namespacedCtx, instanceID)
 	if lookupError != nil {
 		return MarkStopNotAttempted(lookupError)
 	}
-	for _, container := range containers {
-		if removeError := containerdRuntime.removeContainer(namespacedCtx, container, gracePeriod); removeError != nil {
-			return fmt.Errorf("stop %s: %w", instanceID, removeError)
-		}
+	leftover, leftoverError := containerdRuntime.mayHaveLeftover(namespacedCtx, instanceID, containers)
+	if leftoverError != nil {
+		return MarkStopNotAttempted(leftoverError)
 	}
-	if len(containers) > 0 {
-		remaining, confirmError := containerdRuntime.findInstanceContainers(namespacedCtx, instanceID)
-		if confirmError != nil {
-			return fmt.Errorf("confirm the removal: %w", confirmError)
-		}
-		if len(remaining) > 0 {
-			return fmt.Errorf("stop %s: container %s still exists after its removal", instanceID, remaining[0].ID())
-		}
+	var removeError error
+	if leftover {
+		removeError = containerdRuntime.stopWithLeftover(namespacedCtx, instanceID, containers, gracePeriod)
+	} else {
+		removeError = containerdRuntime.removeAndConfirm(namespacedCtx, instanceID, containers, gracePeriod)
+	}
+	if removeError != nil {
+		return removeError
 	}
 	// The container is gone: a network that cannot be released now is no failed stop, the sweep tries again.
 	containerdRuntime.releaseNetworkOrLog(ctx, instanceID)
 	containerdRuntime.removeContainerResources(ctx, instanceID)
 	return nil
+}
+
+// holdOffStarts waits, at most stopStartWaitTimeout (10 s), until no start of the instance and no cleanup of one
+// is under way, and keeps one from beginning. The wait ends when this process gives the start up, which it does
+// startSettleTimeout (5 s) after the agent was asked to stop.
+func (containerdRuntime *ContainerdRuntime) holdOffStarts(ctx context.Context, instanceID string) (func(), error) {
+	if containerdRuntime.isUnsettled(instanceID) {
+		return nil, ErrStartNotSettled
+	}
+	if !InstanceIDPattern.MatchString(instanceID) {
+		return func() {}, nil // no container is such an ID's
+	}
+	waitContext, cancelWait := context.WithTimeout(ctx, containerdRuntime.stopStartWait)
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		containerdRuntime.cancelWhenUnsettled(waitContext, cancelWait, instanceID)
+	}()
+	defer func() {
+		cancelWait()
+		<-watched
+	}()
+	allowStarts, lockError := containerdRuntime.host.lockStart(waitContext, containerdRuntime.host.lockDirectory,
+		instanceLockPrefix+instanceID, false)
+	switch {
+	case lockError == nil:
+		return allowStarts, nil
+	case containerdRuntime.isUnsettled(instanceID):
+		return nil, ErrStartNotSettled
+	default:
+		return nil, fmt.Errorf("a start of it is under way: %w", lockError)
+	}
+}
+
+// removeAndConfirm removes the containers, then asks containerd whether the instance has none left.
+func (containerdRuntime *ContainerdRuntime) removeAndConfirm(namespacedCtx context.Context, instanceID string,
+	containers []containerd.Container, gracePeriod time.Duration) error {
+	if removeError := containerdRuntime.removeEach(namespacedCtx, instanceID, containers, gracePeriod); removeError != nil {
+		return removeError
+	}
+	if len(containers) == 0 {
+		return nil
+	}
+	return containerdRuntime.confirmNoContainer(namespacedCtx, instanceID)
+}
+
+// removeEach removes the containers one after the other.
+func (containerdRuntime *ContainerdRuntime) removeEach(namespacedCtx context.Context, instanceID string,
+	containers []containerd.Container, gracePeriod time.Duration) error {
+	for _, container := range containers {
+		if removeError := containerdRuntime.removeContainer(namespacedCtx, container, gracePeriod); removeError != nil {
+			return fmt.Errorf("stop %s: %w", instanceID, removeError)
+		}
+	}
+	return nil
+}
+
+// confirmNoContainer succeeds when containerd says that the instance has no container.
+func (containerdRuntime *ContainerdRuntime) confirmNoContainer(namespacedCtx context.Context, instanceID string) error {
+	remaining, confirmError := containerdRuntime.findInstanceContainers(namespacedCtx, instanceID)
+	if confirmError != nil {
+		return fmt.Errorf("confirm the removal: %w", confirmError)
+	}
+	if len(remaining) > 0 {
+		return fmt.Errorf("stop %s: container %s still exists after its removal", instanceID, remaining[0].ID())
+	}
+	return nil
+}
+
+// mayHaveLeftover reports whether a stop must verify more than containerd's answer: a container without a task,
+// a mark, or something of the instance that containerd does not know (M374 D4).
+func (containerdRuntime *ContainerdRuntime) mayHaveLeftover(namespacedCtx context.Context, instanceID string,
+	containers []containerd.Container) (bool, error) {
+	if _, marked, markError := containerdRuntime.readStartMark(instanceID); marked || markError != nil {
+		return true, nil
+	}
+	for _, container := range containers {
+		if taskless, lookupError := containerdRuntime.hasNoTask(namespacedCtx, container); taskless || lookupError != nil {
+			return taskless, lookupError
+		}
+	}
+	if len(containers) > 0 {
+		return false, nil
+	}
+	forgotten, findError := containerdRuntime.forgottenOf(namespacedCtx, instanceID)
+	return len(forgotten) > 0, findError
+}
+
+// hasNoTask reports whether containerd says that the container has no task. A look-up that is not answered says
+// neither: it is an error.
+func (containerdRuntime *ContainerdRuntime) hasNoTask(namespacedCtx context.Context,
+	container containerd.Container) (bool, error) {
+	_, taskError := askContainerd(namespacedCtx, containerdRuntime.callTimeout,
+		func(callContext context.Context) (containerd.Task, error) { return container.Task(callContext, nil) })
+	if errdefs.IsNotFound(taskError) {
+		return true, nil
+	}
+	if taskError != nil {
+		return false, fmt.Errorf("lookup task of %s: %w", container.ID(), taskError)
+	}
+	return false, nil
+}
+
+// stopWithLeftover removes the containers that have a task as usual, then judges and removes the leftover, then
+// removes the containers without one: their record stays while something of them is there (M374 D4). With a
+// valid mark the containers with a task are acted on under the start lock only.
+func (containerdRuntime *ContainerdRuntime) stopWithLeftover(namespacedCtx context.Context, instanceID string,
+	containers []containerd.Container, gracePeriod time.Duration) error {
+	cleanup, tasked, taskless, sortError := containerdRuntime.sortByTask(namespacedCtx, instanceID, containers)
+	if sortError != nil {
+		return MarkStopNotAttempted(fmt.Errorf("stop %s: %w", instanceID, sortError))
+	}
+	attempted := false
+	removeTasked := func() error {
+		attempted = attempted || len(tasked) > 0
+		return containerdRuntime.removeEach(namespacedCtx, instanceID, tasked, gracePeriod)
+	}
+	if _, marked, _ := containerdRuntime.readStartMark(instanceID); marked {
+		cleanup.first = removeTasked
+	} else if removeError := removeTasked(); removeError != nil {
+		return removeError
+	}
+	cleanupError := containerdRuntime.cleanUpLeftover(namespacedCtx, cleanup, func() error {
+		if removeError := containerdRuntime.removeEach(namespacedCtx, instanceID, taskless, 0); removeError != nil {
+			return removeError
+		}
+		return containerdRuntime.confirmNoContainer(namespacedCtx, instanceID)
+	})
+	switch {
+	case cleanupError == nil:
+		return nil
+	case !attempted:
+		return MarkStopNotAttempted(fmt.Errorf("stop %s: %w", instanceID, cleanupError))
+	default:
+		return fmt.Errorf("stop %s: %w", instanceID, cleanupError)
+	}
+}
+
+// sortByTask divides the instance's containers by whether they have a task, and reads for the cleanup their
+// names and the directories they mount.
+func (containerdRuntime *ContainerdRuntime) sortByTask(namespacedCtx context.Context, instanceID string,
+	containers []containerd.Container) (leftoverCleanup, []containerd.Container, []containerd.Container, error) {
+	cleanup := leftoverCleanup{instanceID: instanceID}
+	var tasked, taskless []containerd.Container
+	for _, container := range containers {
+		cleanup.names = append(cleanup.names, container.ID())
+		report, readError := askContainerd(namespacedCtx, containerdRuntime.callTimeout,
+			func(callContext context.Context) (ContainerMounts, error) {
+				return readOneContainerMounts(callContext, container)
+			})
+		if readError != nil {
+			return cleanup, nil, nil, readError
+		}
+		cleanup.hostPaths = append(cleanup.hostPaths, report.HostPaths...)
+		noTask, lookupError := containerdRuntime.hasNoTask(namespacedCtx, container)
+		if lookupError != nil {
+			return cleanup, nil, nil, lookupError
+		}
+		if noTask {
+			taskless = append(taskless, container)
+		} else {
+			tasked = append(tasked, container)
+		}
+	}
+	return cleanup, tasked, taskless, nil
 }
 
 // removeContainer ends the container's process, deletes the task, then the container with its snapshot.

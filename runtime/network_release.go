@@ -185,6 +185,16 @@ func (containerdRuntime *ContainerdRuntime) proveAbsence(ctx context.Context, in
 			return fmt.Errorf("%w: %s", errContainerExists, report.DisplayName())
 		}
 	}
+	// The record is the proof a marked leftover is judged by: it stays as long as runc has its state (M374).
+	if mark, marked, _ := containerdRuntime.readStartMark(instanceID); marked {
+		state, stateError := containerdRuntime.readLeftoverState(ctx, mark.ContainerName)
+		if stateError != nil {
+			return stateError
+		}
+		if state.recorded {
+			return fmt.Errorf("%w: an interrupted start left %s", errContainerExists, mark.ContainerName)
+		}
+	}
 	if resources.namespacePath == "" {
 		return nil
 	}
@@ -200,16 +210,21 @@ func (containerdRuntime *ContainerdRuntime) proveAbsence(ctx context.Context, in
 
 // readEveryContainer is the machine-wide reading; one container that cannot be read makes it incomplete.
 func (containerdRuntime *ContainerdRuntime) readEveryContainer(ctx context.Context) ([]ContainerMounts, error) {
-	reports, readError := containerdRuntime.ContainerMounts(ctx)
+	reports, readError := containerdRuntime.readContainerdMounts(ctx)
 	if readError != nil {
 		return nil, fmt.Errorf("whether a container exists is unknown: %w", readError)
 	}
+	return reports, unreadableReport(reports)
+}
+
+// unreadableReport is the error of a reading in which a container cannot be read.
+func unreadableReport(reports []ContainerMounts) error {
 	for _, report := range reports {
 		if report.Unreadable {
-			return nil, fmt.Errorf("whether a container exists is unknown: %s cannot be read", report.DisplayName())
+			return fmt.Errorf("whether a container exists is unknown: %s cannot be read", report.DisplayName())
 		}
 	}
-	return reports, nil
+	return nil
 }
 
 // holderNames are the names under which a container can hold network resources. One whose instance is

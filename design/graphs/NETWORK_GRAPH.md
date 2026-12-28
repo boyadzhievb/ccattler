@@ -411,20 +411,57 @@ cca0 holds only the gateway of the node subnet; VIPs are on `cca-vip0`. A redepl
 ### Release of a container's network (runtime/network_*.go, containerd_start.go, M360, Flow 45)
 ```
 ContainerdRuntime.Start(spec)                                  containerd_start.go
-├── [tracked] removeExitedContainer → Stop
-├── creator.findImage, prepareRunLog
+├── [tracked] removeExitedContainer → Status; running, or Unended (M374) → no Stop; exited → Stop
+├── isUnsettled / ctx ended                                    → StartError (M374)
+├── creator.findImage
+├── clearBeforeStart                                           leftover_cleanup.go (M374, below)
 ├── prepareNetwork → ensureCNIInitialized, releaseNetwork,     error → StartError{PreviousNetworkNotReleased}
 │       allocationBlocked → readRecord, addressConflict, sweeper.admitAllocation (network_schedule.go)
+├── prepareRunLog
+└── startMarked   [lockForStart]                               containerd_start.go, start_mark.go (M374)
+    │   (instance-start-{id}.lock exclusive, then container-start.lock shared; host.lockStart = lockMachineFile)
+    ├── newStartMark, writeStartMark
+    ├── outliveStop(ctx, startSettleLimit)
+    ├── launch ── createWithNamespace, attachNetwork, runTask (below)
+    ├── success → trackStarted
+    ├── stopped and not settled → leaveUnsettled (keeps the lock, closes startGivenUp, one warning)
+    └── failure → discardFailedStart: container.Delete, releaseOrLog, sweeper.charge,
+        readLeftoverState, withdrawMarkAndSnapshot (withdrawStartMark when the creation found the snapshot
+        key taken: launched.ownSnapshot)
+
+launch
 ├── createWithNamespace   [lockNetwork shared]
 │   ├── writeNetworkRecord → writeFileDurably                  network_record.go
 │   ├── createNamespaceWithin → runNamespaceCreation → host.createNamespace     network_namespace.go
 │   │       (createNetworkNamespace → createOnLockedThread → unshareAndMount)
-│   └── creator.createContainer                                failure → releaseOrLog(failedStartExtent)
-├── attachNetwork → setUpNetwork, then runTask                 failure → container.Delete,
-│   │                                                          releaseOrLog(failedStartExtent), sweeper.charge
-│   └── NewTask → withdrawNeverRan → task.Start                network_record.go; full extent while never_ran
-│       (not withdrawn → killUnstartedTask: task.Delete WithProcessKill)
-└── trackStarted
+│   └── creator.createContainer (annotation io.ccattler.start-attempt)
+├── attachNetwork → setUpNetwork (the answer's wait ends with the agent's stop)
+└── runTask: NewTask → withdrawBeforeStart → task.Start
+        withdrawBeforeStart: withdrawNeverRan, withdrawStartMark; network_record.go, start_mark.go
+        (refused → killUnstartedTask: task.Delete WithProcessKill; full extent while never_ran)
+
+Leftover of an interrupted start (leftover*.go, M374)
+clearBeforeStart → leftoverSuspected (readStartMark, taskedContainers, readLeftoverState, forgottenOf),
+│   leftoverPauses.admitRelease → cleanUpLeftover
+cleanUpLeftover → leftoverSuspected (no → confirmUnmounted, finish)
+├── host.lockStart(startLockFile) exclusive, one try; then cleanup.first (stop: marked tasked containers)
+├── removeProvenLeftovers   [lockNetwork exclusive]: readStartMark, forgottenOf, unendedContainers,
+│   readLeftoverState → proveNeverStarted (readRecord, proveNoOtherContainer → proveAttempt,
+│   proveOnlyRuntimeInit, proveRuntimeState) → removeLeftover (removeContainer for containerd's created task,
+│   else runc delete --force; read again); else keptLeftover
+│   ownContainers → findInstanceContainers, readContainerTask (unendedContainers, taskedContainers); a
+│   look-up without an answer fails the reading
+├── confirmUnmounted → exclusiveAmong → exclusivePaths (agent); mountedAmong → host.leftovers.mountedElsewhere
+├── finish (a stop: containerd record removed and confirmed)
+└── withdrawMarkAndSnapshot → readStartMark, removeMarkedSnapshot, withdrawStartMark
+removeMarkedSnapshot (leftover_snapshot.go) → snapshotInUse (listContainers, container.Info) →
+        creator.removeSnapshot → creator.hasSnapshot (snapshotService: namespace's snapshotter)
+forgottenOf → findUnlisted → forgottenCandidates (runc states, marks) → listContainers → examineEach
+examineEach → examineForgotten per candidate → judgeByMounts (once: exclusiveAmong, mountedAmong)
+ContainerMounts → keepLeftoverUse per container (returns a mountCheck) → findForgotten → examineEach, which
+        judges those checks and the forgotten ones from the same one reading
+RemoveUnstarted (agent volume check) → clearBeforeStart → unendedContainers (none may be left)
+machine: newMachineLeftoverHost (leftover_linux.go: cgroup, /proc, mountinfo; leftover_runc.go: runc state)
 
 setUpNetwork(id, netns) → allocateAddress, confirmReachable (only after a reclaim), sweeper.noteAllocation
 confirmReachable → host.deleteNeighbour (deleteBridgeNeighbour, cni_bridge.go: ip neigh del),     network_reachability.go
@@ -445,7 +482,8 @@ releaseNetwork(id) → releaseExtentOf(id, releaseNetworkOnly)   network_release
 ├── [network extent] settled → keptOnly, readOwnNATEntries     nothing to do
 ├── sweeper.admitRelease(id), network_schedule.go
 ├── releaseUnderLock   [lockNetwork exclusive, lockAddresses]
-│   ├── proveAbsence → readEveryContainer → ContainerMounts, holderNames; host.namespaceHasProcess
+│   ├── proveAbsence → readEveryContainer → readContainerdMounts, holderNames; readStartMark +
+│   │       readLeftoverState (marked state left → not absent, M374); host.namespaceHasProcess
 │   ├── owned()                                                else unprovenNetworkError
 │   ├── keepProof → writeNetworkRecord (takes over an earlier version's address)
 │   ├── [full extent, no never_ran] stillFinished → judge      network_judgement.go; else errStillNeeded
@@ -455,7 +493,12 @@ releaseNetwork(id) → releaseExtentOf(id, releaseNetworkOnly)   network_release
 ├── sweeper.startOver (errStillNeeded), sweeper.charge (time of a failed release)
 └── sweeper.note(id, outcome)                                  network_sweep.go
 
-Stop → stopInstance → releaseNetworkOrLog                      after the removal is confirmed
+Stop → stopInstance → holdOffStarts (isUnsettled → ErrStartNotSettled; instance lock shared, ≤ 10 s;
+    cancelWhenUnsettled → watchUnsettled ends the wait when the start is given up)
+    → mayHaveLeftover (hasNoTask: no answer is an error) → removeAndConfirm, or stopWithLeftover (sortByTask, tasked containers, cleanUpLeftover,
+      task-less ones)
+    → releaseNetworkOrLog                                      after the removal is confirmed
+Status (no container) → statusWithoutContainer → forgottenOf; List → appendLeftovers (Status.Leftover)
 
 agent handleInstanceStartError → waitsForPreviousContainer → waitForContainerNetwork   agent/instance_stop.go
     (pending; "the network is not released: " only without UnansweredAddress)

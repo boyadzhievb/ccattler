@@ -2320,6 +2320,13 @@ Start of instance I on N, after the image is fetched and before any init step (D
     query fails                                   → wait ("cannot read the mounts")
     another container, not exited, mounts V       → wait (names V and that container)
       (paused, created, unknown: not exited; other service, no store facts: the same; no time limit)
+    I's own container, not exited:
+      running                                     → ready (the start does nothing)
+      waits to be started or paused (M374)        → the runtime removes it only with proof that it never ran;
+                                                    else wait, V stays I's, no exit counted. No start ends it;
+                                                    nerdctl: paused only, its "created" is stopped as exited
+      state unknown                               → wait
+      else (exited)                               → stopped, confirmed, then the start
   conflict recorded for V on N                    → wait
   several instances placed here want V, record attached/detaching names none → none starts (D7)
   record names one of them                        → only that one may start
@@ -2455,6 +2462,10 @@ Sweep (first cycle of a process; every cycle while pending), per record on N nam
 attached with Y not placed on N and (kept by this process, or a network volume):
   Y has a container → skip · consumer T → hand-over · else → step 4
   attachment/N/Y, Y neither placed on N nor with a container → delete (+ provider detach if none left)
+
+Interrupted start (M374 D4): a container without a task, a marked one, or a runc state that containerd does not
+know counts as using its volumes while a process or state is left, or an exclusive volume is mounted in another
+mount namespace, or one of these cannot be read. A stop succeeds only after all are gone (Flow 45).
 
 Between nodes (D8): a node that is only unreachable keeps its exclusive volumes, whatever the
 provider. The storage controller writes migrating only when StorageController.isLossConfirmed says so;
@@ -2602,7 +2613,7 @@ intent resolver, per-node service: effective instances and placement_mode in one
 
 **Problem**: The namespace, the address reservation and the NAT rules of a container outlive the agent process that made them. A release that depends on the process's memory is lost in a crash or a power loss, and the next start under the same ID fails on what is left.
 
-**Invariant**: An instance keeps its ID and can always get its network again, and nothing is removed without proof that CCattler made it and that nothing uses it. Unknown is never absent.
+**Invariant**: An instance keeps its ID and can always get its network again, and nothing is removed without proof that CCattler made it and that nothing uses it. Unknown is never absent. A process is ended only as the never-started `runc init` of a marked container (M374); a workload never.
 
 ```
 agent start (VXLAN): read the node's subnet; missing or empty → allocate (CAS); any other error or an
@@ -2640,9 +2651,63 @@ start (containerd runtime), with a network
     turns (releases and allocations): unfailed first; a failed one only when no unfailed one was turned
     away in this or the previous cycle; then fewest attempts, longest waiting
     create task
-    remove never_ran from the record, synced; not possible → no start, created task killed and deleted, pending
+    remove never_ran from the record, then the start mark, both synced; not possible → no start, created task
+                                         killed and deleted, pending
     start task                           any failure → delete task and container → release(id): full
                                          extent while never_ran is there, else network extent
+
+around the start (M374, containerd runtime)
+    a start of this ID that did not settle in this process → pending; the agent is stopping → nothing made
+    before the release above: a mark, or a process or runc state under this name that containerd has no task
+      for → the leftover cleanup below; kept or not settled → pending with the reason; never failed
+    take /run/ccattler/instance-start-{id}.lock alone, then /run/ccattler/container-start.lock shared, both
+      until the start has settled, its own cleanup included (lock order: instance, start, network, address)
+    write /var/lib/ccattler/starts/{id}.json (instance, container name, attempt number, volume paths), synced
+    from here the steps use a context that ends 5 s after the agent's ends; the attempt number is a container
+      annotation
+    agent stopping: checked before the container and the task are made, before and after the withdrawal
+      settled in time   → no workload; delete task and container, release the network only, remove the mark
+      not settled       → delete NOTHING, keep the start lock until the process ends, the final stop skips the
+                          ID with one warning
+    workload's start under way: the mark is gone; settled → a running container; not → left alone
+    any other failure → cleanup as above; the mark stays while something of the container is left
+    the mark goes last: with nothing of the container left, its snapshot `{container}-snap` is removed and
+      confirmed first, unless the creation found that key already taken (then it is not this start's)
+
+stop(id), in any process: a start of it that did not settle → not attempted; else take the instance's lock
+    shared, waiting at most 10 s for a start under way (then: not attempted). Other instances' starts do not
+    delay it. With a valid mark, a container with a task is removed only under the exclusive start lock.
+
+a start that finds a task that has not ended (created, paused) removes it only as a marked leftover below;
+    without that proof it waits, with an exclusive volume too. A stopped task is removed and replaced; an
+    unknown state as before. A task look-up that is not answered says nothing: the start waits, and a stop
+    removes no record on it
+a stop's wait for the instance's lock (10 s) covers the start and its cleanup, and ends at once when this
+    process gives the start up (5 s after the agent was asked to stop)
+
+leftover cleanup (before a start; a stop of an ID with a mark, a task-less container or runc state without one)
+    start lock exclusive, one try; held elsewhere → nothing is read
+    exclusive network lock, then read the mark, never an earlier reading
+    remove only when all hold, each read:
+      mark valid, names this service's and instance's container; network record names the namespace
+      containerd, complete: no other container uses the namespace; this instance none, or its own without a task,
+        or its own with a created task whose specification carries the mark's attempt number
+      namespace processes ⊆ cgroup /ccattler/{name}; every cgroup process is runc's own init
+      runc state: the mark's attempt number, `created` with that PID, or `stopped` with no cgroup process
+      runc state older than 15 s (containerd's late cleanup by ID ran 5 s after the interruption)
+    runc delete --force (a container containerd still has: kill and delete the task, then the container)
+      → read again: no process, cgroup or state
+    anything else → kept: "a process still lives in ..." or "an interrupted start left container ..."
+    exclusive volume mounted in no mount namespace but the machine's (mount tables, device + directory)
+    then the containerd record and snapshot go (a stop)
+    a valid mark, and no container in the namespace uses snapshot key `{mark's container}-snap` (containerd
+      makes the snapshot before the container, so a kill can leave it alone): remove it and confirm; not found
+      counts; failed → pending, tried again after the pauses releases have; unreadable list → pending
+    last the mark. Without a valid mark no snapshot is removed
+
+mount report and listing: one question which directories are exclusive volumes' and one reading of the mount
+    tables for all containers without a task and all forgotten ones; never kept. A failed reading keeps every
+    one that depends on it. A cleanup under the start lock reads anew
 
 release(id, extent)  — network extent: start, stop, failed start, StopAll; full extent: the sweep, and a
                        failed start whose record says never_ran
@@ -2651,7 +2716,7 @@ release(id, extent)  — network extent: start, stop, failed start, StopAll; ful
     failing releases have used 10 s of this cycle → queued for the sweep, no attempt
     exclusive network lock, then the address lock
     absence:   complete containerd reading: no container of the ID (established instance, else names),
-               none joins the path, and no process in the namespace
+               none joins the path, no runc state of a marked container, and no process in the namespace
     ownership: record of the ID, or stored attachment of network cca-net with this ID and namespace path
     write the record; an earlier version's one address is taken over into it
     full extent without never_ran: judge the instance again (2 s limit, charged to the cycle); not

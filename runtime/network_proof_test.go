@@ -63,7 +63,7 @@ func TestOnlyANeverRunContainerFreesItsAddress(t *testing.T) {
 		_, reserveError := machine.reserve(fakeNetworkName, "web-a\r\neth0", "")
 		mustSucceed(t, reserveError)
 		mustSucceed(t, machine.createNamespace(machine.namespace("web-a")))
-		if _, setupError := containerdRuntime.setUpNetwork(context.Background(), "web-a", machine.namespace("web-a")); setupError == nil {
+		if _, setupError := containerdRuntime.setUpNetwork(context.Background(), context.Background(), "web-a", machine.namespace("web-a")); setupError == nil {
 			t.Fatal("the allocator did not refuse a second reservation")
 		}
 		if record, _, _ := containerdRuntime.readRecord("web-a"); record.NeverRan {

@@ -213,6 +213,9 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 	if named, ok := runtimeAdapter.(runtime.NodeNamed); ok {
 		named.SetNodeName(nodeID)
 	}
+	if aware, ok := runtimeAdapter.(runtime.ExclusiveVolumeAware); ok {
+		aware.SetExclusivePathFilter(nodeAgent.exclusiveVolumePaths)
+	}
 	return nodeAgent
 }
 
@@ -1134,6 +1137,9 @@ func (nodeAgent *Agent) handleInstanceStartError(ctx context.Context, instanceIn
 	logging.Default().Error("failed to start instance", "agent", nodeAgent.nodeID, "instance", instanceInfo.id, "error", startError.Error())
 	if nodeAgent.secretAPIServer != nil {
 		nodeAgent.secretAPIServer.RevokeInstanceToken(instanceInfo.id)
+	}
+	if ctx.Err() != nil {
+		return false // the agent is stopping: that is no failure of the instance (M374)
 	}
 	var runtimeStartError *runtime.StartError
 	if errors.As(startError, &runtimeStartError) && nodeAgent.waitsForPreviousContainer(ctx, instanceInfo, runtimeStartError) {

@@ -3058,7 +3058,7 @@ Filed on 2026-12-26 by the user's decision: recorded only, no design or implemen
 
 ### M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container
 
-**Tier:** 0S · **Status:** proposal written 2026-12-28 ([change](openspec/changes/interrupted-start-leaves-nothing/)), both parts approved as a plan by the user on 2026-12-28 with boundaries (design.md); order M374, M375, M376 (user, 2026-12-28), implementation not approved
+**Tier:** 0S · **Status:** implemented and reviewed 2026-12-28 ([change](openspec/changes/interrupted-start-leaves-nothing/)), two review rounds, no open finding of Medium or above; open: the Test workflow, a full Deploy Testbed run, release; order M374, M375, M376 (user, 2026-12-28)
 
 #### Phase 374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container (M374, product bug)
 

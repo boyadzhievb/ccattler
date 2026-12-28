@@ -28,10 +28,59 @@ type namespaceMounts struct {
 	listError  error             // listError is set when the containers could not be listed.
 }
 
-// ContainerMounts reports every container of every namespace with the host paths its own specification
-// bind-mounts (M358 D1). A failed list is an error, never a shorter report; a container that cannot be read
-// is reported as unreadable.
+// ContainerMounts reports every container of every namespace with the host paths it bind-mounts (M358 D1),
+// and what an interrupted start left that containerd does not know (M374 D4). A failed list is an error.
 func (containerdRuntime *ContainerdRuntime) ContainerMounts(ctx context.Context) ([]ContainerMounts, error) {
+	reports, readError := containerdRuntime.readContainerdMounts(ctx)
+	if readError != nil {
+		return nil, readError
+	}
+	listed := make(map[string]bool, len(reports))
+	var checks []mountCheck // checks wait for the one reading of the mounts that the forgotten ones share.
+	for index := range reports {
+		if reports[index].Namespace == containerdNamespace {
+			listed[reports[index].ContainerName] = true
+			if check, waits := containerdRuntime.keepLeftoverUse(ctx, &reports[index]); waits {
+				checks = append(checks, check)
+			}
+		}
+	}
+	forgotten, findError := containerdRuntime.findForgotten(ctx, listed, checks...)
+	if findError != nil {
+		return nil, findError
+	}
+	for _, container := range forgotten {
+		reports = append(reports, forgottenMounts(container))
+	}
+	sortContainerMounts(reports)
+	return reports, nil
+}
+
+// keepLeftoverUse takes back "the process is gone" for a container without a task, or a marked one, of which a
+// process or a state of runc's is there or cannot be read. Else an exclusive volume's mount decides, which the
+// returned check judges (M374 D4).
+func (containerdRuntime *ContainerdRuntime) keepLeftoverUse(ctx context.Context,
+	report *ContainerMounts) (mountCheck, bool) {
+	if !report.ProcessGone {
+		return mountCheck{}, false
+	}
+	mark, marked, markError := containerdRuntime.readStartMark(report.InstanceID)
+	if !report.taskless && !marked && markError == nil {
+		return mountCheck{}, false // an exited container of containerd's, as ever
+	}
+	state, stateError := containerdRuntime.readLeftoverState(ctx, report.ContainerName)
+	if markError != nil || stateError != nil || !state.gone() {
+		report.ProcessGone = false
+		return mountCheck{}, false
+	}
+	return mountCheck{hostPaths: unionOfPaths(report.HostPaths, mark.HostPaths),
+		judge: func(mounted []string, readError error) {
+			report.ProcessGone = readError == nil && len(mounted) == 0
+		}}, true
+}
+
+// readContainerdMounts is the report of containerd's own containers alone.
+func (containerdRuntime *ContainerdRuntime) readContainerdMounts(ctx context.Context) ([]ContainerMounts, error) {
 	names, namespaceError := containerdRuntime.listNamespaces(ctx)
 	if namespaceError != nil {
 		return nil, namespaceError
@@ -90,7 +139,7 @@ func (containerdRuntime *ContainerdRuntime) readNamespaceMounts(ctx context.Cont
 	readErrors := make([]error, len(containers))
 	queryEachContainer(namespacedCtx, containerdRuntime.callTimeout, containers,
 		func(containerContext context.Context, index int, container containerd.Container) {
-			found[index], readErrors[index] = readContainerdMounts(containerContext, container)
+			found[index], readErrors[index] = readOneContainerMounts(containerContext, container)
 		})
 	result := namespaceMounts{unreadable: make(map[string]error)}
 	for index, container := range containers {
@@ -126,9 +175,9 @@ func networkNamespacePath(containerSpec *oci.Spec) string {
 	return ""
 }
 
-// readContainerdMounts reads one container's bind mount sources, identity and process state. The first
+// readOneContainerMounts reads one container's bind mount sources, identity and process state. The first
 // two come from containerd's metadata; a process state that cannot be read counts as alive.
-func readContainerdMounts(namespacedCtx context.Context, container containerd.Container) (ContainerMounts, error) {
+func readOneContainerMounts(namespacedCtx context.Context, container containerd.Container) (ContainerMounts, error) {
 	containerSpec, specError := container.Spec(namespacedCtx)
 	if specError != nil {
 		return ContainerMounts{}, specError
@@ -147,7 +196,7 @@ func readContainerdMounts(namespacedCtx context.Context, container containerd.Co
 	}
 	report := ContainerMounts{InstanceID: establishedInstance(container.ID(), labels),
 		LabelledInstanceID: labels[containerLabelInstanceID], NetworkNamespacePath: networkNamespacePath(containerSpec),
-		ProcessGone: stateError == nil && state.processGone()}
+		ProcessGone: stateError == nil && state.processGone(), taskless: stateError == nil && state.task == nil}
 	for _, mount := range containerSpec.Mounts {
 		if mount.Type == "bind" || slices.Contains(mount.Options, "rbind") || slices.Contains(mount.Options, "bind") {
 			report.HostPaths = append(report.HostPaths, mount.Source)

@@ -87,16 +87,31 @@ func deleteNetworkNamespace(netnsPath string) error {
 // namespaceHasProcess reports whether a process lives in the network namespace at netnsPath. A process that
 // cannot be read, other than one that has ended, is an error: the answer is unknown (M360 D4).
 func namespaceHasProcess(netnsPath string) (bool, error) {
+	if _, statError := os.Stat(netnsPath); statError != nil { //nolint:gosec // built from a validated ID
+		return false, fmt.Errorf("read namespace %s: %w", netnsPath, statError)
+	}
+	processes, readError := processesOfNamespace(netnsPath)
+	return len(processes) > 0, readError
+}
+
+// processesOfNamespace lists the processes that live in the network namespace at netnsPath; none when there is
+// no such namespace.
+func processesOfNamespace(netnsPath string) ([]int, error) {
 	wanted, wantedError := os.Stat(netnsPath) //nolint:gosec // built from a validated ID
+	if errors.Is(wantedError, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if wantedError != nil {
-		return false, fmt.Errorf("read namespace %s: %w", netnsPath, wantedError)
+		return nil, fmt.Errorf("read namespace %s: %w", netnsPath, wantedError)
 	}
 	entries, listError := os.ReadDir(processDirectoryRoot)
 	if listError != nil {
-		return false, fmt.Errorf("list processes: %w", listError)
+		return nil, fmt.Errorf("list processes: %w", listError)
 	}
+	var processes []int
 	for _, entry := range entries {
-		if _, parseError := strconv.Atoi(entry.Name()); parseError != nil {
+		process, parseError := strconv.Atoi(entry.Name())
+		if parseError != nil {
 			continue
 		}
 		found, statError := os.Stat(filepath.Join(processDirectoryRoot, entry.Name(), "ns", "net"))
@@ -104,11 +119,11 @@ func namespaceHasProcess(netnsPath string) (bool, error) {
 			continue // the process has ended
 		}
 		if statError != nil {
-			return false, fmt.Errorf("read the namespace of process %s: %w", entry.Name(), statError)
+			return nil, fmt.Errorf("read the namespace of process %s: %w", entry.Name(), statError)
 		}
 		if os.SameFile(wanted, found) {
-			return true, nil
+			processes = append(processes, process)
 		}
 	}
-	return false, nil
+	return processes, nil
 }

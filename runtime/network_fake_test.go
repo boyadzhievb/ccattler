@@ -48,32 +48,33 @@ const (
 type fakeMachine struct {
 	gocni.CNI // CNI panics for what a runtime does not call.
 
-	t         testing.TB
-	root      string          // root holds the machine's directories.
-	store     *fakeContainerd // store is the machine's containerd.
-	mutex     sync.Mutex
-	rules     [][]string              // rules are the nat rules, as iptables arguments.
-	chains    map[string]bool         // chains are the nat table's own chains.
-	addresses map[string]string       // addresses maps a namespace path to the address on its interface.
-	processes map[string]bool         // processes marks namespaces with a process of no container.
-	plugin    map[string]string       // plugin is how delete misbehaves, by instance ID.
-	dies      string                  // dies names the step at which the agent process is killed once.
-	refuses   map[string]bool         // refuses names the start steps that fail.
-	procError error                   // procError makes the list of processes unreadable.
-	natError  error                   // natError makes iptables fail.
-	installed map[firewallTool]bool   // installed are the firewall tools the machine has.
-	broken    map[firewallTool]string // broken makes a tool fail ("fails") or answer nonsense ("garbage").
-	nftRules  map[int]string          // nftRules are the comments of the plugins' nftables rules, by handle.
-	handle    int                     // handle numbers them.
-	prefix    string                  // prefix starts every address the allocator gives.
-	setupHang map[string]bool         // setupHang makes the ADD of an ID never return.
-	setups    map[string]int          // setups counts the plugin's ADD calls by ID.
-	clock     time.Time               // clock is the time the runtimes see.
-	log       []string                // log records the plugin's calls and rule changes.
-	onStep    func(step string)       // onStep runs at every step of a start and a release.
-	next      int                     // next numbers the addresses.
-	rangeSize int                     // rangeSize is how many addresses the allocator has.
-	fakeWire                          // fakeWire is the hardware addresses and what answers between node and namespaces.
+	t             testing.TB
+	root          string          // root holds the machine's directories.
+	store         *fakeContainerd // store is the machine's containerd.
+	mutex         sync.Mutex
+	rules         [][]string              // rules are the nat rules, as iptables arguments.
+	chains        map[string]bool         // chains are the nat table's own chains.
+	addresses     map[string]string       // addresses maps a namespace path to the address on its interface.
+	processes     map[string]bool         // processes marks namespaces with a process of no container.
+	plugin        map[string]string       // plugin is how delete misbehaves, by instance ID.
+	dies          string                  // dies names the step at which the agent process is killed once.
+	refuses       map[string]bool         // refuses names the start steps that fail.
+	procError     error                   // procError makes the list of processes unreadable.
+	natError      error                   // natError makes iptables fail.
+	installed     map[firewallTool]bool   // installed are the firewall tools the machine has.
+	broken        map[firewallTool]string // broken makes a tool fail ("fails") or answer nonsense ("garbage").
+	nftRules      map[int]string          // nftRules are the comments of the plugins' nftables rules, by handle.
+	handle        int                     // handle numbers them.
+	prefix        string                  // prefix starts every address the allocator gives.
+	setupHang     map[string]bool         // setupHang makes the ADD of an ID never return.
+	setups        map[string]int          // setups counts the plugin's ADD calls by ID.
+	clock         time.Time               // clock is the time the runtimes see.
+	log           []string                // log records the plugin's calls and rule changes.
+	onStep        func(step string)       // onStep runs at every step of a start and a release.
+	next          int                     // next numbers the addresses.
+	rangeSize     int                     // rangeSize is how many addresses the allocator has.
+	fakeWire                              // fakeWire is the hardware addresses and what answers between node and namespaces.
+	fakeLeftovers                         // fakeLeftovers is what interrupted starts left.
 }
 
 // newFakeMachine returns an empty machine.
@@ -83,7 +84,7 @@ func newFakeMachine(t testing.TB) *fakeMachine {
 	machine := &fakeMachine{t: t, root: t.TempDir(), store: fake, chains: map[string]bool{}, addresses: map[string]string{},
 		processes: map[string]bool{}, plugin: map[string]string{}, refuses: map[string]bool{}, next: 1,
 		clock: time.Unix(1_800_000_000, 0), installed: map[firewallTool]bool{iptablesTool: true, nftablesTool: true},
-		broken: map[firewallTool]string{}, nftRules: map[int]string{}, fakeWire: newFakeWire(), rangeSize: 250, prefix: "10.100.1.", setupHang: map[string]bool{}, setups: map[string]int{}}
+		fakeLeftovers: newFakeLeftovers(), broken: map[firewallTool]string{}, nftRules: map[int]string{}, fakeWire: newFakeWire(), rangeSize: 250, prefix: "10.100.1.", setupHang: map[string]bool{}, setups: map[string]int{}}
 	for _, directory := range []string{"netns", "networks/" + fakeNetworkName, "results", "logs"} {
 		if makeError := os.MkdirAll(filepath.Join(machine.root, directory), 0o700); makeError != nil {
 			t.Fatal(makeError)
@@ -97,6 +98,8 @@ func (machine *fakeMachine) newRuntime() *ContainerdRuntime {
 	return &ContainerdRuntime{containerStore: machine.store, creator: machine, cniNetwork: machine,
 		host: machine.host(), networkName: fakeNetworkName, networkCIDR: fakeSubnet,
 		killWaitTimeout: 20 * time.Millisecond, callTimeout: time.Second, releaseTimeout: 500 * time.Millisecond, releaseBudget: 500 * time.Millisecond,
+		startSettleLimit:  startSettleTimeout,
+		stopStartWait:     stopStartWaitTimeout,
 		allocationTimeout: time.Second, namespaceTimeout: 500 * time.Millisecond, reachabilityTimeout: fakeReachabilityTimeout,
 		logDirectory:      filepath.Join(machine.root, "logs"),
 		trackedContainers: map[string]string{}, instanceHostPorts: map[string]map[int]int{},
@@ -118,6 +121,11 @@ func (machine *fakeMachine) host() networkHost {
 		now:                  machine.now,
 		dialContainer:        machine.dialContainer,
 		deleteNeighbour:      machine.deleteNeighbour,
+		startDirectory:       machine.startDirectory(),
+		leftovers:            machine.leftoverHost(),
+		lockStart:            lockMachineFile,
+		writeMark:            writeFileDurably,
+		syncDirectory:        syncPath,
 	}
 }
 
@@ -225,6 +233,11 @@ func (machine *fakeMachine) namespaceHasProcess(path string) (bool, error) {
 	defer machine.store.mutex.Unlock()
 	for _, container := range machine.store.containers {
 		if container.netnsPath == path && container.task != nil && container.task.status == containerd.Running {
+			return true, nil
+		}
+	}
+	for _, left := range machine.snapshotLeftovers() {
+		if left.alive && left.record.netnsPath == path {
 			return true, nil
 		}
 	}
@@ -640,14 +653,28 @@ func (machine *fakeMachine) findImage(context.Context, string) (containerd.Image
 }
 
 // createContainer adds the instance's container to the fake containerd.
-func (machine *fakeMachine) createContainer(_ context.Context, spec Spec, _ containerd.Image, netnsPath string,
+func (machine *fakeMachine) createContainer(ctx context.Context, spec Spec, _ containerd.Image, netnsPath string,
 	_ string) (containerd.Container, error) {
 	machine.step(beforeContainer)
 	machine.step("container")
+	if machine.stall(ctx, "container") || ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if refusal := machine.refused("container"); refusal != nil {
 		return nil, refusal
 	}
 	name := buildContainerName(spec.ServiceName, spec.ID)
+	// containerd prepares the snapshot before it writes the container's record.
+	if snapshotError := machine.prepareSnapshot(name + "-snap"); snapshotError != nil {
+		return nil, snapshotError
+	}
+	machine.step("snapshot")
+	if machine.stall(ctx, "record") || ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if refusal := machine.refused("record"); refusal != nil {
+		return nil, refusal
+	}
 	machine.store.mutex.Lock()
 	defer machine.store.mutex.Unlock()
 	if machine.store.containers[name] != nil {
@@ -655,28 +682,54 @@ func (machine *fakeMachine) createContainer(_ context.Context, spec Spec, _ cont
 	}
 	container := &fakeContainer{owner: machine.store, name: name, instanceID: spec.ID, hostPaths: sortedHostPaths(spec.VolumeMounts),
 		labels:    map[string]string{containerLabelInstanceID: spec.ID, containerLabelServiceName: spec.ServiceName},
-		namespace: containerdNamespace, netnsPath: netnsPath, machine: machine}
+		namespace: containerdNamespace, netnsPath: netnsPath, machine: machine, attempt: spec.startAttempt,
+		snapshotKey: name + "-snap"}
 	machine.store.containers[name] = container
 	return container, nil
 }
 
-// NewTask creates the container's process, not yet started.
-func (container *fakeContainer) NewTask(context.Context, cio.Creator, ...containerd.NewTaskOpts) (containerd.Task, error) {
+// NewTask creates the container's process, not yet started. When its context ends first, containerd forgets
+// the task and runc's process, cgroup and state stay.
+func (container *fakeContainer) NewTask(ctx context.Context, _ cio.Creator, _ ...containerd.NewTaskOpts) (containerd.Task, error) {
 	if machine := container.machine; machine != nil {
+		machine.mutex.Lock()
+		taken, dies := machine.left[container.name] != nil, machine.dies == taskKilled
+		if dies {
+			machine.dies = ""
+		}
+		machine.mutex.Unlock()
+		if taken {
+			return nil, fmt.Errorf("runc create failed: container with given ID already exists")
+		}
+		if dies {
+			machine.dieAtTaskCreation(container)
+		}
 		machine.step("task")
+		if machine.stall(ctx, "task") || ctx.Err() != nil {
+			machine.leaveBehind(container)
+			return nil, ctx.Err()
+		}
 		if refusal := machine.refused("task"); refusal != nil {
 			return nil, refusal
 		}
 	}
 	container.owner.mutex.Lock()
-	defer container.owner.mutex.Unlock()
 	container.task = &fakeTask{container: container, status: containerd.Created, exit: make(chan containerd.ExitStatus, 1)}
-	return container.task, nil
+	task := container.task
+	container.owner.mutex.Unlock()
+	if container.machine != nil {
+		container.machine.step("task-created")
+	}
+	return task, nil
 }
 
 // Start starts the process.
-func (task *fakeTask) Start(context.Context) error {
+func (task *fakeTask) Start(ctx context.Context) error {
 	machine := task.container.machine
+	machine.step("task-start-asked")
+	if machine.stall(ctx, "task-start") || ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if refusal := machine.refused("task-start"); refusal != nil {
 		// Assumed, not verified on a real node: the failed start has ended the process, so the task can be deleted.
 		task.container.owner.mutex.Lock()

@@ -409,16 +409,25 @@ const (
 
 	// PreviousNetworkNotReleased means an earlier container's network is not released: the instance waits (M360).
 	PreviousNetworkNotReleased PreviousContainerProblem = "network not released"
+
+	// StartMustWait means the start of a container without a network waits for the reason as it is (M374).
+	StartMustWait PreviousContainerProblem = "start waits"
 )
 
 // errPreviousNotRemoved marks the failed removal of an earlier container.
 var errPreviousNotRemoved = errors.New("remove the previous container")
 
+// errPreviousKept marks a start that waits because the earlier container is paused and no start ends it.
+var errPreviousKept = errors.New("the previous container is paused and is kept")
+
 // previousContainerStartError is the failed start over an earlier container: not removed, else not looked up.
 func previousContainerStartError(instanceID string, previousError error) *StartError {
 	problem := PreviousContainerNotLookedUp
-	if errors.Is(previousError, errPreviousNotRemoved) {
+	switch {
+	case errors.Is(previousError, errPreviousNotRemoved):
 		problem = PreviousContainerNotRemoved
+	case errors.Is(previousError, errPreviousKept):
+		problem = StartMustWait
 	}
 	return &StartError{ID: instanceID, Reason: previousError.Error(), PreviousContainer: problem}
 }
@@ -427,3 +436,6 @@ func previousContainerStartError(instanceID string, previousError error) *StartE
 func (startError *StartError) Error() string {
 	return "failed to start " + startError.ID + ": " + startError.Reason
 }
+
+// ErrStartNotSettled is the refusal to touch an instance whose start did not end after the agent's stop (M374).
+var ErrStartNotSettled = errors.New("the start of this instance has not settled: nothing of it is removed")

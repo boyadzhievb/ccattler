@@ -274,7 +274,7 @@ func (nodeAgent *Agent) exclusiveOwnershipReason(ctx context.Context, instanceIn
 
 // volumeHolderReason says which other container has the volume's directory mounted, "" when none. Mounts
 // that cannot be read count as in use. Two or more users are recorded as a conflict. The instance's own
-// container with a live process that does not run (paused, created) is stopped gracefully first.
+// container that waits or is paused is removed only with proof that it never ran (M374), any other stopped first.
 func (nodeAgent *Agent) volumeHolderReason(ctx context.Context, instanceInfo placedInstanceInfo, volumeName string, hostPath string) string {
 	if hostPath == "" {
 		return ""
@@ -308,10 +308,28 @@ func (nodeAgent *Agent) volumeHolderReason(ctx context.Context, instanceInfo pla
 		return fmt.Sprintf("volume %s: the state of the previous container of %s is unknown: %s", volumeName, instanceInfo.id, ownStatus.Error)
 	case statusError == nil && ownStatus.Running:
 		return "" // already running: the start is a no-op
+	case statusError == nil && ownStatus.Unended:
+		return nodeAgent.removeUnstartedContainer(ctx, instanceInfo, volumeName)
 	}
 	if stopError := nodeAgent.stopAndConfirm(ctx, instanceInfo.id, instanceInfo.service); stopError != nil {
 		return fmt.Sprintf("volume %s is still used by the previous container of %s: %v", volumeName, instanceInfo.id, stopError)
 	}
+	return ""
+}
+
+// removeUnstartedContainer has the runtime remove the instance's own container that waits or is paused, which
+// it does only with proof; else the volume stays with it and the reason says why (M374).
+func (nodeAgent *Agent) removeUnstartedContainer(ctx context.Context, instanceInfo placedInstanceInfo, volumeName string) string {
+	remover, canRemove := nodeAgent.runtime.(runtime.UnstartedRemover)
+	if !canRemove {
+		return fmt.Sprintf("volume %s: the previous container of %s is paused or not started and is kept", volumeName, instanceInfo.id)
+	}
+	if removeError := remover.RemoveUnstarted(ctx, instanceInfo.id, instanceInfo.service); removeError != nil {
+		return fmt.Sprintf("volume %s is still used by the previous container of %s, which is kept: %v", volumeName,
+			instanceInfo.id, removeError)
+	}
+	nodeAgent.invalidateContainerMounts()
+	nodeAgent.mountPace.allowNow() // what held the volume is gone
 	return ""
 }
 
@@ -411,4 +429,29 @@ func (nodeAgent *Agent) isReplacementImageReady(ctx context.Context, instanceInf
 		return false
 	}
 	return true
+}
+
+// exclusiveVolumePaths returns those host paths that are, hold or lie in the directory of a recorded volume
+// that is not shared. The runtime asks before it calls a leftover of an interrupted start gone (M374 D4).
+func (nodeAgent *Agent) exclusiveVolumePaths(ctx context.Context, hostPaths []string) ([]string, error) {
+	if nodeAgent.storageProvider == nil {
+		return nil, nil
+	}
+	records, readError := types.ReadVolumeRecords(ctx, nodeAgent.store)
+	if readError != nil {
+		return nil, readError
+	}
+	records = slices.DeleteFunc(slices.Clone(records), func(record *types.ExclusiveVolumeRecord) bool {
+		volumeProvider, providerError := nodeAgent.lookupStorageProvider(ctx, record.VolumeName)
+		return record.MountPath() == "" || (providerError == nil && volumeProvider.SupportsSharedAttach())
+	})
+	var exclusive []string
+	for _, hostPath := range hostPaths {
+		if slices.ContainsFunc(records, func(record *types.ExclusiveVolumeRecord) bool {
+			return pathsOverlap(hostPath, record.MountPath())
+		}) {
+			exclusive = append(exclusive, hostPath)
+		}
+	}
+	return exclusive, nil
 }

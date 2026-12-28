@@ -129,7 +129,8 @@ start and removed only by a start or a proven cleanup, both under the start lock
 - [D4 keeps a volume claimed for longer] → only while the leftover exists or its mount does; the reason is shown.
 - [runc's state format or directory changes] → the proof fails, the leftover is kept; seen by the test on real runc.
 - [An instance waits up to 15 s longer after a killed agent] → accepted; today it waits until a person acts.
-- [A stop takes up to 5 s longer] → only while a start is under way, and usually well under a second.
+- [A stop takes longer] → only while a start of the same instance is under way, and usually well under a second. Two limits: the step in flight has 5 s after the agent is asked to stop; a stop then waits up to 10 s for the
+  instance's lock, that is for the start and its cleanup, and ends that wait at once when the start is given up. At the end of the wait nothing is removed. An agent's stop stays within 85 s in total, below systemd's 90 s.
 
 ## Migration Plan
 
@@ -141,4 +142,13 @@ No step. Containers that run during the upgrade have no mark, which is right: th
 - 2026-12-28, second message: the meaning of a live process and the safeguards listed under "Boundaries" are **confirmed**, among them that the volume stays claimed until the container is removed and the mount has ended
   (D4). "This approves the proposal boundary only—not implementation."
 - Following from it, main session: the mark is a file of its own, the start lock is new, and D4 verifies the mounts.
-- **Open:** the go for the implementation.
+- 2026-12-28, third message: **the implementation of both parts is approved**, test-first: failing tests shown on the current code, then the fix, then a hand-back for the main session's own check before
+  `code-reviewer` and the security review. The boundaries above stay as they are. Local work only: no commit and no push until the user has reviewed the implementation and explicitly approved them. M378 stays separate.
+- 2026-12-28, fourth message: **the remaining gap is accepted** as a fail-closed outcome: an agent killed after the mark's withdrawal and before the workload runs (measured 17 to 97 ms, not "milliseconds" as the table says; 2 of 30
+  kills on cca-iso) leaves a container that is kept, reported and freed by a person. The proof requirement is not weakened to close it, and the limitation stays explicit in the milestone report and the recovery guide.
+  Both reviews are approved. Open for them: what the 10 s limit of a stop's wait for the instance lock covers, and whether it changes the 5 s of boundary 5. No further implementation change, no commit and no push.
+- 2026-12-28, fifth message, after review round 1: **R1 to R5 are fixed as recommended** (tasks.md, section 3), then the second and last review round, without Codex; no commit and no push. R1 decides the conflict with M358:
+  a start never stops the instance's own created or paused container without proof, also with an exclusive volume; it is kept, reported and freed by a person, a paused one too. Requested stops and the agent's own stop are as
+  before. R4: the 10 s wait for the instance lock is accepted, named in proposal and design, and ends at once when the start is given up.
+- 2026-12-28, sixth message, after review round 2: the five small items (L1, T1, T2, X1, X2 in tasks.md) are fixed and checked by the main session without another review, then **one local commit, no push**. Named exception of R1:
+  the nerdctl runtime has no start marks and cannot tell a container that waits for its start from other uses of "created"; there a start still removes a created container, as before M374. A paused one is kept.

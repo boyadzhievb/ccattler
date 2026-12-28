@@ -53,6 +53,13 @@ type networkHost struct {
 	dialContainer   func(ctx context.Context, address string) error
 	deleteNeighbour func(ctx context.Context, address string) error // deleteNeighbour forgets the node's MAC for it.
 	now             func() time.Time                                // now is the clock.
+	startDirectory  string                                          // startDirectory holds the marks of containers not started yet (M374).
+	leftovers       leftoverHost                                    // leftovers is what an interrupted start can leave behind.
+	// lockStart takes a lock of the starts in the lock directory, waiting as long as ctx lasts.
+	lockStart func(ctx context.Context, directory string, name string, exclusive bool) (func(), error)
+	// writeMark writes a start mark so that it has reached the disk; syncDirectory makes its removal do so.
+	writeMark     func(path string, content []byte) error
+	syncDirectory func(path string) error
 }
 
 // newMachineNetworkHost returns the machine this process runs on.
@@ -70,6 +77,11 @@ func newMachineNetworkHost() networkHost {
 		dialContainer:        dialContainerAddress,
 		deleteNeighbour:      deleteBridgeNeighbour,
 		now:                  time.Now,
+		startDirectory:       startMarkDirectory,
+		leftovers:            newMachineLeftoverHost(),
+		lockStart:            lockMachineFile,
+		writeMark:            writeFileDurably,
+		syncDirectory:        syncPath,
 	}
 }
 

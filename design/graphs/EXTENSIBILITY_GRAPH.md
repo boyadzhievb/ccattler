@@ -41,7 +41,7 @@ Stop :93 / StopWithGracePeriod :99 → stopInstance :106
 └── releaseNetworkOrLog (NETWORK_GRAPH) + removeContainerResources   only after confirmation; a failed release is no failed stop
 Status (containerd.go:143) → findInstanceContainers → readContainerTask → statusOf
 List (containerd.go:177) → containerStore.Containers → readContainerTask (a failed query stays listed, with Error)
-Start (containerd_start.go) → removeExitedContainer → Status → Stop; either fails → previousContainerStartError (not looked up / not removed)
+Start (containerd_start.go) → removeExitedContainer → Status → Stop; either fails → previousContainerStartError (not looked up / not removed); a paused one is kept (StartMustWait, M374)
     → releaseNetwork; fails → StartError{PreviousNetworkNotReleased}: the instance waits (NETWORK_GRAPH)
 ContainerMounts (containerd_mounts.go) → NamespaceService().List → per namespace: Containers → readContainerdMounts (Spec bind sources, network namespace path, label, task state); unreadable = Unreadable entry
 

@@ -45,6 +45,7 @@ type Spec struct {
 	LogMaxSize   string            // LogMaxSize is the max size per log file (e.g. "10m"). Empty means unlimited (runtime default).
 	LogMaxFiles  int               // LogMaxFiles is the max number of rotated log files. Zero means unlimited (runtime default).
 	VolumeMounts map[string]string // VolumeMounts maps host paths to container mount paths for persistent storage bind mounts.
+	startAttempt string            // startAttempt is the number of this start, set on the container by containerd (M374).
 }
 
 // unknownTaskStatusReason is the Error of a container whose runtime cannot tell its process's status.
@@ -59,6 +60,16 @@ type Status struct {
 	Error        string // Error holds a human-readable description of any failure that occurred.
 	IP           string // IP is the container's bridge IP reported by the runtime. Populated for ContainerRuntime and ContainerdRuntime; empty for ProcessRuntime and SimulatorRuntime.
 	StateUnknown bool   // StateUnknown means the container exists and its process state cannot be read.
+	Leftover     bool   // Leftover means an interrupted start left it: no workload of it ever exited (M374).
+	// Unended means the process waits to be started or is paused: no exit, and a start does not end it (M374).
+	Unended bool
+}
+
+// UnstartedRemover removes an instance's container whose process has not ended, only with proof that its
+// workload never started. A runtime without it keeps such a container (M374).
+type UnstartedRemover interface {
+	// RemoveUnstarted removes it, or says why it is kept.
+	RemoveUnstarted(ctx context.Context, instanceID string, serviceName string) error
 }
 
 // Runtime is the pluggable interface for running workloads.
@@ -212,4 +223,11 @@ type ExecSpec struct {
 type OwnerScoped interface {
 	// ClaimOwner sets the owner ID; ErrContainerOwnerHeld while another process holds it.
 	ClaimOwner(ownerID string) error
+}
+
+// ExclusiveVolumeAware is implemented by runtimes that verify, after an interrupted start, that an exclusive
+// volume is mounted nowhere (M374); only the agent knows which directories those are.
+type ExclusiveVolumeAware interface {
+	// SetExclusivePathFilter names the directories of exclusive volumes.
+	SetExclusivePathFilter(filter ExclusivePathFilter)
 }

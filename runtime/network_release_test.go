@@ -41,14 +41,19 @@ func assertHolds(t *testing.T, machine *fakeMachine, instanceID string, want ...
 	}
 }
 
-// removeContainerOf takes the instance's container away, as if it had never been created.
+// removeContainerOf takes the instance's container and its snapshot away, as if it had never been created.
 func (machine *fakeMachine) removeContainerOf(instanceID string) {
 	machine.store.mutex.Lock()
-	defer machine.store.mutex.Unlock()
+	var snapshotKeys []string
 	for name, container := range machine.store.containers {
 		if container.instanceID == instanceID {
+			snapshotKeys = append(snapshotKeys, container.snapshotKey)
 			delete(machine.store.containers, name)
 		}
+	}
+	machine.store.mutex.Unlock()
+	for _, key := range snapshotKeys {
+		machine.dropSnapshot(key)
 	}
 }
 

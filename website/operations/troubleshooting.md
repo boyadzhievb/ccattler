@@ -162,7 +162,12 @@ A network namespace, interface or NAT rules of an earlier container still exist 
 |---|---|---|
 | `whether a container exists is unknown` | containerd did not answer, or a container cannot be read | restore containerd; the start is retried by itself |
 | `a container of this ID or using its network namespace exists` | something still uses the network, possibly a container made by hand | remove that container (`ctr --namespace <ns> containers ls`) |
-| `a process still lives in` | a process is in the network namespace | find it with `sudo ip netns pids cca-<id>` and end it |
+| `a process still lives in` | a process is in the network namespace, and nothing proves that it may be ended | do not end it before you have checked what it is: see "An interrupted start" below |
+| `an interrupted start left` | a container was left half made, and nothing proves that it may be removed | see "An interrupted start" below |
+| `the start mark ... cannot be understood` | the file that says how far a start came is damaged; the instance waits | see "A damaged start mark" below |
+| `a start of it is under way` or `has not settled` | a start of this instance has not ended | nothing; if the agent was asked to stop, the next agent looks at what is left |
+| `paused and is kept` or `which is kept` | the instance's container waits to be started or is paused, and nothing proves that it may be ended | see "An interrupted start" below |
+| `a container start on this machine is under way` | a leftover is looked at only while nothing starts | nothing; it is tried again |
 | `no record shows that CCattler created` | nothing proves that CCattler made the resource; it is never removed automatically | check the named path; if it is junk, remove it yourself |
 | `network not released: left` | the network plugin's delete left something behind | read the agent's log; the release is retried with growing pauses, at most 5 minutes |
 | `the instance's address ... cannot be reclaimed` | another ID holds the address, several addresses claim to be the instance's, or the allocator refuses it | the reason names address and holder; free the address (remove the holder's instance or its stale file in `/var/lib/cni/networks/cca-net/`); no other address is given |
@@ -171,10 +176,66 @@ A network namespace, interface or NAT rules of an earlier container still exist 
 | `an earlier creation of its network namespace has not ended` | creating the namespace hangs; only this instance waits | check the agent's log and the kernel log; restarting the agent ends the operation |
 | `it is tried again after others` | this instance failed before, and instances that have not failed come first | the reason before it says what failed |
 | `failing network releases and allocations have used the time of this cycle` | others are failing and took this cycle's time | nothing for this instance; look at the other waiting instances and "Network leftovers" |
-| `cannot be understood; it is kept` | the instance's network record is damaged; it is never overwritten | check the named file; remove it only if the instance may get a new address |
+| `the network record ... cannot be understood` | the instance's network record is damaged; it is never overwritten | check the named file; remove it only if the instance may get a new address |
 | `read the network record` or `read the address reservation` | a file cannot be read, so nothing is decided | fix the disk or the file's permissions; the start is retried |
 
 `cca describe node <node>` lists under "Network leftovers" what the node could not release, what waits for its turn to be released and what it keeps without proof of ownership (at most 10 entries, with the three totals). The agent looks for leftovers once a minute; what two readings in a row show is removed, at most five per cycle.
+
+#### An interrupted start
+
+When the agent is killed while it starts a container, the container, or runc's waiting process, can be left
+behind. CCattler removes it by itself, after 15 seconds, when its own mark
+(`/var/lib/ccattler/starts/<id>.json`) proves that the workload never started. Without that proof it keeps the
+container, the instance waits and the reason says why. This also happens on purpose in one case: an agent that is
+killed in the moment (under a tenth of a second) after it withdrew the mark and before the workload ran leaves a
+container that only you can remove. A leftover of an earlier version has no mark either. A container that an
+operator paused is kept too. (With the `nerdctl` runtime only a paused container is kept; one that was created and
+not started is removed at the next start.)
+
+**First wait a minute.** Right after the agent was killed, a container that CCattler will remove by itself shows
+the same reason. Go on only when the reason is still the same after a minute, and not while it says
+`it is only ... old` or `a container start on this machine is under way`: the instance can start again at any
+moment, under the same container name.
+
+**Before you delete anything, check what runs.** The state `created` in runc's list is **no** proof that the
+workload never ran. Make the check right before the deletion:
+
+```bash
+sudo ip netns pids cca-<id>                                    # processes in the instance's network namespace
+sudo runc --root /run/containerd/runc/ccattler list            # the container's ID, PID and state
+sudo cat /proc/<pid>/cmdline | tr '\0' ' '; echo              # for every PID from the two lists
+```
+
+- Every PID shows exactly `runc init`: the container never ran its command. It may be removed.
+- Any other command line: a workload may be running. **Do not delete it.** Stop it as a workload, for example
+  `cca scale <service> 0` (this stops every instance of the service; scale back afterwards), or decide knowing
+  what you end.
+- No process at all: nothing is running.
+
+To remove a container that passed the check:
+
+```bash
+sudo runc --root /run/containerd/runc/ccattler delete --force <container>
+```
+
+An exclusive volume of the instance stays claimed until the container is gone and the volume is mounted nowhere
+else on the node (`grep <volume directory> /proc/*/mountinfo`).
+
+**A paused container** (`paused` in runc's list) is a workload that had started. Let it go on with
+`sudo ctr -n ccattler tasks resume <container>`, or stop it with `cca scale <service> 0`.
+
+#### A damaged start mark
+
+The reason `the start mark /var/lib/ccattler/starts/<id>.json cannot be understood; it is kept` blocks its
+instance: CCattler neither removes anything nor writes a new mark over it. Make the check above, remove the
+container if it passed (or stop the workload), and then remove the file:
+
+```bash
+sudo rm /var/lib/ccattler/starts/<id>.json
+```
+
+This is not the network record of the same words (`the network record ... cannot be understood`), which holds the
+instance's address; see the table above.
 
 ### `pending`: "waiting for the node's network"
 
