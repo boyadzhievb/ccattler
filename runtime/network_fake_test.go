@@ -668,6 +668,8 @@ func (container *fakeContainer) NewTask(context.Context, cio.Creator, ...contain
 			return nil, refusal
 		}
 	}
+	container.owner.mutex.Lock()
+	defer container.owner.mutex.Unlock()
 	container.task = &fakeTask{container: container, status: containerd.Created, exit: make(chan containerd.ExitStatus, 1)}
 	return container.task, nil
 }

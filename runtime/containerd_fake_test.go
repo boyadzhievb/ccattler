@@ -199,6 +199,8 @@ func (container *fakeContainer) Task(ctx context.Context, _ cio.Attach) (contain
 	if lookupError := container.owner.failure(failTaskLookup); lookupError != nil {
 		return nil, lookupError
 	}
+	container.owner.mutex.Lock()
+	defer container.owner.mutex.Unlock()
 	if container.task == nil {
 		return nil, errdefs.ErrNotFound
 	}
@@ -214,14 +216,14 @@ func (container *fakeContainer) Delete(ctx context.Context, _ ...containerd.Dele
 	if deleteError := container.owner.failure(failContainerDelete); deleteError != nil {
 		return deleteError
 	}
+	container.owner.mutex.Lock()
+	defer container.owner.mutex.Unlock()
 	if container.task != nil && container.task.status == containerd.Created {
 		return errors.New("cannot delete running task: failed precondition")
 	}
 	if container.lingers {
 		return nil
 	}
-	container.owner.mutex.Lock()
-	defer container.owner.mutex.Unlock()
 	delete(container.owner.containers, containerKey(container.namespace, container.name))
 	return nil
 }
@@ -283,12 +285,19 @@ type fakeTask struct {
 // Pid returns a fixed process ID.
 func (task *fakeTask) Pid() uint32 { return 1 }
 
+// currentStatus reads the status under the owner's lock: a start in another goroutine writes it.
+func (task *fakeTask) currentStatus() containerd.ProcessStatus {
+	task.container.owner.mutex.Lock()
+	defer task.container.owner.mutex.Unlock()
+	return task.status
+}
+
 // Status returns the task's status.
 func (task *fakeTask) Status(ctx context.Context) (containerd.Status, error) {
 	if hangError := task.container.shimCall(ctx, failStatus); hangError != nil {
 		return containerd.Status{}, hangError
 	}
-	return containerd.Status{Status: task.status}, nil
+	return containerd.Status{Status: task.currentStatus()}, nil
 }
 
 // Wait returns the exit channel.
@@ -300,7 +309,7 @@ func (task *fakeTask) Wait(ctx context.Context) (<-chan containerd.ExitStatus, e
 	if hangError := task.container.shimCall(ctx, failWait); hangError != nil {
 		return nil, hangError
 	}
-	if task.status == containerd.Stopped {
+	if task.currentStatus() == containerd.Stopped {
 		ended := make(chan containerd.ExitStatus, 1)
 		ended <- containerd.ExitStatus{}
 		return ended, nil
@@ -324,6 +333,8 @@ func (task *fakeTask) Kill(ctx context.Context, sent syscall.Signal, _ ...contai
 	if killError := task.container.owner.failure(failKill); killError != nil {
 		return killError
 	}
+	task.container.owner.mutex.Lock()
+	defer task.container.owner.mutex.Unlock()
 	if task.status == containerd.Stopped {
 		return errdefs.ErrNotFound
 	}
@@ -349,6 +360,8 @@ func (task *fakeTask) Delete(ctx context.Context, options ...containerd.ProcessD
 	if deleteError := task.container.owner.failure(failTaskDelete); deleteError != nil {
 		return nil, deleteError
 	}
+	task.container.owner.mutex.Lock()
+	defer task.container.owner.mutex.Unlock()
 	if task.status != containerd.Stopped {
 		return nil, errors.New("task must be stopped before deletion")
 	}
