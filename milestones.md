@@ -270,12 +270,13 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M363 — A Node Whose Agent Ends before Its First Heartbeat Stays Alive | 363 | Product bug (found 2026-12-25): when an agent registered its machine and ended before its first heartbeat, the machine was shown as `alive` for good and received instances, which then stayed `pending`, also after `cca drain`. Such a machine is now marked unreachable like any other that stops reporting. | 0S | open, no OpenSpec change yet, priority not set |
 | M364 — One Coherent Owner for Each Instance's Lifecycle in the Agent | 364 | Architecture (proposal only): what the agent knows and decides about one instance has one owner, with explicit coordination for what the instances of a machine share. | - | proposal only; not before M358 is closed, implementation not approved |
 | M365 — The Delay between Replacements of a Failing Instance Never Grows | 365 | Product bug (found 2026-12-26): when the instances of a service kept failing to start, they were replaced at nearly full speed, because the growing delay between replacements was reset after each one. The delay now grows until an instance has run. | 0S | open, no OpenSpec change yet, priority not set |
-| M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | fixed within M370 (v1.121.2-beta); both gaps covered 2026-12-28 (366.3); open for the review of the test and the evidence (366.4) |
+| M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | fixed within M370 (v1.121.2-beta); both gaps covered 2026-12-28 (366.3), test reviewed; open for the Codex review and the user's decision (366.4) |
 | M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone | 369 | Suspected product bug (found 2026-12-26 by reading the code, not reproduced): with the eBPF data plane, a client pinned by `sticky source-ip` may be sent to its earlier backend for up to 5 minutes after that backend is gone. | 0S | open, **not reproduced**, no OpenSpec change yet, priority not set |
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
-| M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug (found 2026-12-27 during M373's cluster tests): when an agent stops or restarts while it starts a container, a `runc init` process can stay behind in the instance's network, and the agent then refuses to start that instance until somebody ends the process. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
+| M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug (found 2026-12-27 during M373's cluster tests): when an agent stops or restarts while it starts a container, a `runc init` process can stay behind in the instance's network, and the agent then refuses to start that instance until somebody ends the process. | 0S | proposal written ([change](openspec/changes/interrupted-start-leaves-nothing/)), plan approved 2026-12-28, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
 | M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes | 375 | Bug (found 2026-12-27 during M373's cluster tests): on a node with an additional global address on its loopback interface, connections to containers on other nodes use that address as their source, and no answer comes back. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
 | M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
+| M378 — An Interrupted Setup Step Leaves Its Container Behind | 378 | Bug (found 2026-12-28 while reproducing M374): containers of setup (`init`) steps stay on a machine with their snapshots after the step was interrupted and are never removed. Whether a setup step can also go on running after its agent has stopped is not known yet. | 0S | open, to be reproduced first, no OpenSpec change yet, priority not set by the user |
 
 ### Future (unscheduled)
 
@@ -3045,18 +3046,18 @@ Found while checking the node-loss design of M356 (D9). The node-failure control
 - [x] 366.2 A drained or disabled node that dies: `TestDisabledNodeFailureIsSeen/*` (both commands, stateless and stateful). On cca-iso (2026-12-26) both states became
   `unreachable`, stateless instances were replaced, stateful ones waited.
 - [x] 366.3 A node that is **already dead** and is then disabled or drained, the case this milestone is named after. Both gaps found on 2026-12-28 are covered:
-  - **Which instance matters:** a stateless instance is normally replaced within a second of its node's failure, so a later command has nothing left to spoil. The ones at
+  - **Which instance matters:** a stateless instance is normally replaced in the first pass after its node is marked failed, so a later command has nothing left to spoil. The ones at
     risk are those whose replacement is still held back: at most 11 are replaced in one pass, then the service's back-off holds the rest.
   - **Test:** `TestDisablingDeadNodeReplacesStateless/{disable,drain}`. It passes, and fails on the code before M370 (616beac7^) in both cases for the reported reason: the
     failure mark of the held-back instance is gone, and it is never replaced (3 of 4 run). The stateful case stays `TestDisablingDeadNodeKeepsFailure/*`.
-  - **cca-iso, v1.121.2-beta, 2026-12-28 (UTC):** 8 stateless instances and one stateful on each worker; both machines powered off without a shutdown at 13:19:49, both
+  - **cca-iso, 2026-12-28 (UTC), v1.121.2-beta (`cca version` asked by the main session before the run; not in the logs):** 8 stateless instances and one stateful on each worker; both machines powered off without a shutdown at 13:19:49, both
     `unreachable` by 13:20:30, then `cca disable-node` for worker-1 and `cca drain` for worker-2.
 
     | | worker-1, disabled | worker-2, drained |
     |---|---|---|
     | state afterwards | `unreachable, disabled` | `unreachable, draining` |
     | stateless, not replaced yet at the command | 4 | 2 |
-    | these were replaced at (end of the back-off) | 13:21:57 | 13:25:57 |
+    | these were replaced at (first pass after the back-off) | 13:21:57 | 13:25:57 |
     | stateless running on ctrl at the end, also in containerd | 8 of 8 | 8 of 8 |
     | stateful (`m356-new-2`, `m356-new-0`) | waited, not replaced | waited, not replaced |
     | machine back, before `cca enable-node` | `alive, disabled`, runs again | `alive, draining`, `pending` |
@@ -3064,6 +3065,12 @@ Found while checking the node-loss design of M356 (D9). The node-failure control
 
   - Evidence: `~/ccattler-handoff/m366-m374-2026-12-28/` (`dead.sh`, `run.log`, `wait.log`, `back.log`).
 - [ ] 366.4 `code-reviewer` on the new test, which the main session wrote; then the user's review of the evidence and the decision to close.
+  - **Round 1, 2026-12-28, on 617831ad: approved, no Critical, High or Medium finding** (correctness and patterns, with data structures and algorithms). The risky state is real and asserted; the same with the
+    production limit of 11 and 26 instances gives 26 of 26 now and 24 of 26 on 616beac7^. Ported there, the test fails 3 of 3 for the lost instance. Four broken versions of today's code are caught, one of them
+    only by this test. 10 of 10 plain and 10 of 10 with `-race`; the stateful and drain tests are unchanged and pass.
+  - Three phrases of 366.3 went beyond the logs; corrected here. Known: on a machine too slow to finish the check within the real 10 s back-off the test could fail falsely, never pass falsely.
+  - **Open: no Codex result for this commit.** The one run was started by mistake on the uncommitted text of the working tree; its "approve" says nothing about 617831ad. Whether it runs again is the user's decision.
+  - Output: `~/ccattler-handoff/m366-m374-2026-12-28/m366-review-output.txt`.
 
 ### M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone
 
@@ -3090,7 +3097,7 @@ Filed on 2026-12-26 by the user's decision: recorded only, no design or implemen
 
 ### M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container
 
-**Tier:** 0S · **Status:** open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved
+**Tier:** 0S · **Status:** proposal written 2026-12-28 ([change](openspec/changes/interrupted-start-leaves-nothing/)), both parts approved as a plan by the user on 2026-12-28 with boundaries (design.md); order M374, M375, M376 (user, 2026-12-28), implementation not approved
 
 #### Phase 374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container (M374, product bug)
 
@@ -3101,11 +3108,12 @@ Filed on 2026-12-27 by the user's decision, found during M373's cluster tests. O
   started at a moment when the agent stopped; for `m356-new-2` the stopping agent logged "create task: context canceled".
 - **From the code:** `runtime/network_release.go` refuses to release a namespace in which a process lives (M360, on purpose). Nothing ends a
   process that a cancelled container start left behind.
-- **Not known:** how often one restart causes it; whether containerd still knows the task; whether a killed agent causes it too.
+- **Reproduced (cca-iso, v1.121.2-beta, 2026-12-28):** in the third of 3 rounds with an orderly stop, and in the third of 3 with SIGKILL. containerd knows neither container nor task; runc still has
+  its state (`created`). Ending the process alone is not enough: the next start fails and the instance loses its ID. Details: the change.
 - **Evidence:** the log excerpt is in the main session's scratchpad only (`iso2/orphan-runc-init.txt`); what matters from it is above. The three
   processes ended with the machine's shutdown.
-- [ ] Reproduce with one restart at the moment a container is created; a regression test first.
-- [ ] Decide: finish or undo a container start before the agent ends, remove the leftover at the next start, or both, without weakening M360's rule for
+- [x] Reproduced with one stop, and with one kill, at the moment a container is created. The regression tests are tasks 1.2 to 1.4 of the change.
+- [x] Decided (user, 2026-12-28): both, only on affirmative proof that the container never started; unknown means keep and report. The question was: finish or undo a container start before the agent ends, remove the leftover at the next start, or both, without weakening M360's rule for
   processes that are not provably ours.
 
 Related: M360 (network release), M367 (restarted containers), M364 (one owner for an instance's lifecycle).
@@ -3144,6 +3152,25 @@ Filed on 2026-12-28 by the user's decision, found during M373's flush test. Olde
   the plugin's rules per container.
 
 Related: M373 (shared rules come back), M360 (which network rules of a container are ours).
+
+### M378 — An Interrupted Setup Step Leaves Its Container Behind
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 378 — An Interrupted Setup Step Leaves Its Container Behind (M378, product bug)
+
+Filed on 2026-12-28 by the user's decision as a milestone of its own, outside M374.
+- **Seen (cca-iso-worker-1, v1.121.2-beta, 2026-12-28):** 102 containers named `cca-init-…` in containerd, each with its snapshot, none with a task. The oldest is from
+  2026-12-24, the newest from 2026-12-28 13:07 UTC. The machine had been restarted since most of them were made, so the missing tasks say nothing about how they ended.
+- **From reading the code only:** `ExecInit` (runtime/containerd.go) deletes the task and the container with the context of the call. When that has ended, both deletions fail. Nothing
+  looks for such containers later, and they carry no instance label.
+- **Not known, and not shown by the 102 containers:** whether a setup step's process goes on running after its agent has stopped or was killed. If it does, the next attempt could run beside it.
+- [ ] First reproduce, and tell the two apart: a stopped leftover (container and snapshot, no process) and a live orphaned process. In turn: agent stopped, agent killed, the step's time limit reached; each
+  while the step is created and while it runs. Record containers, tasks and processes before any machine restart.
+- [ ] Then decide with the user: scope and severity follow from the result. A live process beside its next attempt is the more serious case, also for a volume that both use (M358).
+- [ ] Decide what happens to the leftovers of earlier versions, and how they are recognised as ours.
+
+Related: M374 (the same cause for an instance's own container), M359 (setup steps hold up the agent), M358 (volumes). Evidence: `~/ccattler-handoff/m366-m374-2026-12-28/m374-*.log`.
 
 ## Unscheduled work
 
