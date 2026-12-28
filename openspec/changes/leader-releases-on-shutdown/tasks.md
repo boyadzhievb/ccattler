@@ -29,8 +29,10 @@ Milestone M377. **Approved by the user on 2026-12-28** (design, "Decisions of th
   - The correctness reviewer ran the new controller tests on the base code: every test of new behaviour fails there. It also sent SIGTERM to 760 real server processes during their start: none took over 2 s to end. 10 left a lease behind, all in the case design.md accepts (stopped while taking the leadership, no controller had started). 7 of the 760 ended with status 1, stopped while loading keys; that code is not part of this change.
   - Trade-off named by the security review: during the wait the API goes on answering, but the signal has ended the updates of its authorization state, so this server does not apply a grant that is revoked meanwhile. Measured stops took under 1 s; a hanging controller can make it 10 s. Recorded in design.md.
   - Not covered by any run: a hanging controller in a real server process with a live etcd that answers. The frozen-etcd run on cca-iso (3.2) did take the real exit path.
-- [ ] 3.4 Pushed by the user; the Test workflow passes on that HEAD. Verify: run ID.
-- [ ] 3.5 Full Deploy Testbed run on the same HEAD, started by the user. Verify: run ID and `full run` in its summary.
+- [x] 3.4 Pushed by the user; the Test workflow passes on that HEAD. Verify: run ID.
+  - 2026-12-28: Test run 52286006940 on abc7c256 passed (with the etcd tier). On the same commit E2E run 52286006801, CodeQL and Trivy passed.
+- [x] 3.5 Full Deploy Testbed run on the same HEAD, started by the user. Verify: run ID and `full run` in its summary.
+  - 2026-12-28: run 52286042235 on abc7c256 passed, run kind `full`, eBPF, no check group skipped; replay 51 passed, 0 failed, 0 skipped. One server: not a handover test between servers.
 
 ## Workflow follow-up
 
