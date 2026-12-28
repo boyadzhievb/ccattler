@@ -23,11 +23,12 @@ Reproduced on cca-iso with v1.121.2-beta (2026-12-28, containerd 2.2.2, runc 1.4
 1. **A stop no longer cuts a container start in half.** An agent that is asked to stop lets the step under way end, for at most 5 s, then removes the container it has just created. The
    workload is not started any more. If the step does not end in that time, the stopping agent leaves the container alone, and the next agent deals with it.
 2. **What an interrupted start left is removed by the next agent**, only with affirmative proof that the container is ours and was created but never started. For that the agent writes
-   a durable mark before it creates a container and takes it back just before it starts the workload. The instance then starts under the same ID and with the same address.
+   a durable "not started yet" mark before it creates a container and withdraws it just before it starts the workload. Cleanup and start are kept apart by a lock, so that the cleanup never acts on a stale mark. The instance then starts under the same ID and with the same address.
 3. **Unknown means keep and report.** Without the proof nothing is ended or removed: the instance waits, and the reason is shown.
-4. **A container whose process still lives is not gone**, also when containerd no longer knows it. Until it is gone, its exclusive volume stays claimed.
+4. **The exclusive volume stays claimed** as long as the leftover container exists or has the volume mounted, also when containerd no longer knows the container. The end of the process alone proves no release.
 
-Part 2 is a narrow exception to an approved rule of M360 (a network namespace in which a process lives stays until the process is gone). It is no general cleanup of old containers.
+Part 2 is a narrow exception to an approved rule of M360 (a network namespace in which a process lives stays until the process is gone). It is no general cleanup of old containers: only runc's own
+waiting process of a proven never-started container is ended, never a workload (confirmed by the user on 2026-12-28).
 
 ## Capabilities
 
@@ -37,7 +38,7 @@ None.
 
 ### Modified Capabilities
 
-- `instance-stop`: stopping the agent while it starts a container; a container whose process still lives is not gone.
+- `instance-stop`: stopping the agent while it starts a container; a leftover keeps its exclusive volume until it is gone and the mount has ended.
 - `container-network`: one exception to "nothing is removed without proof of absence", for a container that was created and never started.
 
 ## Compared with others
@@ -55,9 +56,9 @@ None.
 
 ## Impact
 
-- Code: `runtime/containerd_start.go`, `runtime/network_release.go`, a new small file for the leftover, `runtime/network_host.go`. One more field in the node's own network record file. No store key, no API, no command, no configuration.
+- Code: `runtime/containerd_start.go`, `runtime/network_release.go`, a new small file for the leftover, `runtime/network_host.go`. One small file for each start under way (`/var/lib/ccattler/starts/`) and one lock file. No store key, no API, no command, no configuration.
 - The agent runs the `runc` program, only to read the state of a leftover and to remove a proven one.
-- One more small synced file write per container start (the mark is taken back).
+- Each container start writes and removes one small file, synced both times.
 - Stopping an agent can take up to 5 s longer when a start is under way.
 
 ## How it is proven done

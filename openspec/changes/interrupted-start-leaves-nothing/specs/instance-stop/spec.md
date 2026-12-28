@@ -30,18 +30,25 @@ If the step does not end in that time, the agent SHALL remove nothing of it and 
 - **THEN** the start goes on and the instance runs
 - Test: `TestSlowStartIsNotCutOff`
 
-### Requirement: A container whose process still lives is not gone
-When the container runtime knows no process of a container, but a process of it still lives or this cannot be read, a stop SHALL NOT report success, and the container's exclusive
-volumes SHALL stay claimed. The one process the agent may end here is that of a container proven never started (`container-network`, "A left process is ended only on proof"). (M374.)
+### Requirement: A leftover keeps its exclusive volume until it is gone
+When the runtime reports a container without a process, or the container is marked as not started, a stop SHALL report success only after it is verified that no process of the container is left, that the
+container is removed, and that its exclusive volume is mounted nowhere but on the machine itself. Until then, or while one of these cannot be read, the volume SHALL stay claimed and no other instance SHALL
+start on it. The end of the left process alone SHALL NOT count as a release. (M374.)
 
 #### Scenario: The runtime has forgotten a live process
-- **GIVEN** an instance with an exclusive volume, whose container the runtime lists without a process, while a process of it lives and nothing proves that it never started
+- **GIVEN** an instance with an exclusive volume, whose container the runtime lists without a process or not at all, while a process of it lives and nothing proves that it never started
 - **WHEN** the instance is stopped, replaced or scaled to 0
-- **THEN** the process is not ended, the stop is reported as failed with the reason, no other instance starts on the volume, and all this ends once the process is gone
-- Test: `TestForgottenProcessKeepsVolumeClaimed`
+- **THEN** the process is not ended, the stop is reported as failed with the reason, no other instance starts on the volume, and all this ends once the process, the container and the mount are gone
+- Test: `TestLeftoverKeepsVolumeClaimed/forgotten_process`
+
+#### Scenario: The process is ended and something is still there
+- **GIVEN** a proven never-started container with an exclusive volume, whose left process has been ended and, in turn: the container cannot be removed; the volume is still mounted in another mount namespace
+- **WHEN** another instance wants the volume
+- **THEN** it waits with the reason, and starts only after both are gone
+- Test: `TestLeftoverKeepsVolumeClaimed/container_remains`, `/still_mounted`
 
 #### Scenario: It cannot be read
-- **GIVEN** the same, and the processes of the container cannot be read
+- **GIVEN** a leftover and, in turn, unreadable processes, container and mounts
 - **WHEN** the instance is stopped
-- **THEN** the stop is reported as failed
-- Test: `TestForgottenProcessKeepsVolumeClaimed/unreadable`
+- **THEN** the stop is reported as failed and the volume stays claimed
+- Test: `TestLeftoverKeepsVolumeClaimed/unreadable`
