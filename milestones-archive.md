@@ -3613,6 +3613,50 @@ Finding C2 of M356. Checklist: [tasks.md](openspec/changes/archive/2026-12-28-en
 Closed on 2026-12-28 by the user's decision. Released in v1.121.2-beta. Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0); it drains no node. Change: [enable-node-ends-the-drain](openspec/changes/archive/2026-12-28-enable-node-ends-the-drain/).
 **Budget checked again on the released code (cca-iso):** three cases with `min_available 2` of 3, never fewer than 2 running, no extra stop; tasks.md 3.5.
 
+### Phase 366 — Disabling a Dead Node Hides Its Failure (M366, product bug)
+
+Found while checking the node-loss design of M356 (D9). The node-failure controller treats only `alive` and `unreachable` nodes: for a dead node that is `disabled` or `draining` it deletes `node_failure` of its instances, and a node that dies in one of these states is never marked. Checked with a probe on the controller alone (2026-12-26), not on a cluster.
+
+- [x] 366.1 Proposal through OpenSpec: fixed within M370 (616beac7, released in v1.121.2-beta), design D3 of
+  [node-administrative-state](openspec/changes/archive/2026-12-28-node-administrative-state/design.md); requirement "A dead node is seen as dead whatever
+  was decided" in `openspec/specs/node-administration`.
+- [x] 366.2 A drained or disabled node that dies: `TestDisabledNodeFailureIsSeen/*` (both commands, stateless and stateful). On cca-iso (2026-12-26) both states became
+  `unreachable`, stateless instances were replaced, stateful ones waited.
+- [x] 366.3 A node that is **already dead** and is then disabled or drained, the case this milestone is named after. Both gaps found on 2026-12-28 are covered:
+  - **Which instance matters:** a stateless instance is normally replaced in the first pass after its node is marked failed, so a later command has nothing left to spoil. The ones at
+    risk are those whose replacement is still held back: at most 11 are replaced in one pass, then the service's back-off holds the rest.
+  - **Test:** `TestDisablingDeadNodeReplacesStateless/{disable,drain}`. It passes, and fails on the code before M370 (616beac7^) in both cases for the reported reason: the
+    failure mark of the held-back instance is gone, and it is never replaced (3 of 4 run). The stateful case stays `TestDisablingDeadNodeKeepsFailure/*`.
+  - **cca-iso, 2026-12-28 (UTC), v1.121.2-beta (`cca version` asked by the main session before the run; not in the logs):** 8 stateless instances and one stateful on each worker; both machines powered off without a shutdown at 13:19:49, both
+    `unreachable` by 13:20:30, then `cca disable-node` for worker-1 and `cca drain` for worker-2.
+
+    | | worker-1, disabled | worker-2, drained |
+    |---|---|---|
+    | state afterwards | `unreachable, disabled` | `unreachable, draining` |
+    | stateless, not replaced yet at the command | 4 | 2 |
+    | these were replaced at (first pass after the back-off) | 13:21:57 | 13:25:57 |
+    | stateless running on ctrl at the end, also in containerd | 8 of 8 | 8 of 8 |
+    | stateful (`m356-new-2`, `m356-new-0`) | waited, not replaced | waited, not replaced |
+    | machine back, before `cca enable-node` | `alive, disabled`, runs again | `alive, draining`, `pending` |
+    | after `cca enable-node` | running, same ID | running, same ID |
+
+  - Evidence: `~/ccattler-handoff/m366-m374-2026-12-28/` (`dead.sh`, `run.log`, `wait.log`, `back.log`).
+- [x] 366.4 `code-reviewer` on the new test, which the main session wrote; then the user's review of the evidence and the decision to close.
+  - **Round 1, 2026-12-28, on 617831ad: approved, no Critical, High or Medium finding** (correctness and patterns, with data structures and algorithms). The risky state is real and asserted; the same with the
+    production limit of 11 and 26 instances gives 26 of 26 now and 24 of 26 on 616beac7^. Ported there, the test fails 3 of 3 for the lost instance. Four broken versions of today's code are caught, one of them
+    only by this test. 10 of 10 plain and 10 of 10 with `-race`; the stateful and drain tests are unchanged and pass.
+  - Three phrases of 366.3 went beyond the logs; corrected here. Known: on a machine too slow to finish the check within the real 10 s back-off the test could fail falsely, never pass falsely.
+  - **Codex, 2026-12-28, on 617831ad only (diff against its parent, separate checkout): approve, no material finding.** It read the code and the evidence text and ran no tests. An earlier run had by mistake reviewed
+    the uncommitted text of the working tree and does not count; the user allowed this second one.
+  - The user decided to close it on 2026-12-28.
+  - Output: `m366-review-output.txt` and `m366-codex.txt` in `~/ccattler-handoff/m366-m374-2026-12-28/`.
+
+Closed on 2026-12-28 by the user's decision. **The fix shipped in v1.121.2-beta** as part of M370 (616beac7); the test (617831ad) and the cluster evidence came after the release and change no product code.
+**The stateless cases that were missing are covered:** node dead first, then `cca disable-node`, and node dead first, then `cca drain`, each by the regression test and on cca-iso with the released version. 16 of 16 stateless
+instances were replaced, 6 of them still held back when the command came; both stateful instances waited and returned under their IDs.
+**Reviews of 617831ad:** `code-reviewer` approved with tests run on old, current and four broken versions of the code; Codex approved the commit against its parent, no material finding, no tests run by it.
+**Limits:** no Deploy Testbed or E2E run contains these two orders; the new test has not run in CI yet, since its commit is not pushed.
+
 ### Phase 210 — Job Secret Isolation Fix (M210)
 
 Released v1.78.0-beta. The one unticked item is a scope note; user decision 2026-11-30: no milestone of its own, it
@@ -3874,5 +3918,6 @@ Found by the M179 round-3 security audit (2026-11-12, SA H2), present in release
 | M370 — A Restarted Agent Ends a Drain or a Disable | 370 | Bug (found 2026-12-26 with M368, seen on cca-iso): when the agent of a drained or disabled node restarts, for example by a reboot, the node becomes `alive` and gets instances again, without `cca enable-node`. |
 | M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. **BREAKING:** several instances of one service, or several services, on one exclusive volume no longer run together on one machine: the second one waits (WordPress with 2 instances on a local volume). A rollout of a service with an exclusive volume stops the old instance before it starts the new one, so it has an interruption; with `max_unavailable 0` it does not proceed. An unreachable machine now keeps its exclusive volumes with every storage backend; a command to confirm that a machine is lost does not exist yet. See Upgrading. |
 | M368 — A Drained Stateful Instance Never Comes Back | 368 | Product bug (found 2026-12-26): `cca enable-node` left the marks of an earlier drain, so a drained stateful instance stayed pending for ever. Enabling a node now ends its drain. |
+| M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | done, released in v1.121.2-beta (fixed within M370), closed 2026-12-28 |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.
