@@ -351,6 +351,10 @@ func attachAPIServerLookupStores(statusAPIServer *api.Server, factStore store.St
 	statusAPIServer.SetWatchMultiplexer(api.NewWatchMultiplexer(factStore))
 }
 
+// controllerHandoverTimeout is the longest a stopping server waits for the leadership handover;
+// it is above the controllers' stop wait plus the lease release (M377).
+const controllerHandoverTimeout = 20 * time.Second
+
 // executeServerCommand starts the control plane: all reconciliation controllers
 // and the HTTP API server. It connects to the shared state store and blocks
 // until Ctrl+C. No node agent or runtime — that runs separately via "cca agent".
@@ -377,7 +381,6 @@ func executeServerCommand(parsedConfig serverCommandConfig) {
 		os.Exit(1)
 	}
 	factStore := storeComponents.factStore
-	defer func() { _ = factStore.Close() }()
 
 	if parsedConfig.storeBackend == store.BackendEtcd {
 		fmt.Printf("CCattler server connected to etcd at %s (prefix: %s)\n", parsedConfig.etcdEndpoints, parsedConfig.storeKeyPrefix)
@@ -385,6 +388,7 @@ func executeServerCommand(parsedConfig serverCommandConfig) {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	context.AfterFunc(ctx, cancel) // gives the signals back: a second one ends the process at once
 	reportStoredInvalidServiceNames(ctx, factStore, logging.Default())
 
 	serverTLSConfig, clusterCertificateAuthority, enrollmentEnabled := resolveServerTLSConfiguration(ctx, parsedConfig)
@@ -404,8 +408,9 @@ func executeServerCommand(parsedConfig serverCommandConfig) {
 		tokenSigningIdentity = establishServerTokenSigningIdentity(ctx, factStore, keyringCodec, parsedConfig)
 	}
 
+	var electionEnded <-chan struct{} // stays nil, nothing to wait for, without controllers
 	if runControllers {
-		startControllersWithLeaderElection(ctx, factStore, eventLog, parsedConfig, clusterCertificateAuthority, keyringCodec)
+		electionEnded = startControllersWithLeaderElection(ctx, factStore, eventLog, parsedConfig, clusterCertificateAuthority, keyringCodec)
 	}
 
 	if runAPIServer {
@@ -414,6 +419,7 @@ func executeServerCommand(parsedConfig serverCommandConfig) {
 	}
 
 	printStartupBannerAndAwaitShutdown(ctx, parsedConfig, runAPIServer)
+	closeStoreAfterHandover(factStore, electionEnded, controllerHandoverTimeout)
 }
 
 // initializeAuthorizationLayer creates the RBAC authorizer with all builtin
@@ -436,9 +442,9 @@ func initializeAuthorizationLayer(factStore store.StateStore) (*security.RBACAut
 
 // startControllersWithLeaderElection builds the leader-elected controllers
 // (serverControllers: core, HA-only and the optional route TLS and cloud ones)
-// and starts them in an HA runner. The runner goroutine waits for the startup
-// resource migration (M243 D9) and then runs until the context is cancelled.
-func startControllersWithLeaderElection(ctx context.Context, factStore store.StateStore, eventLog *types.EventLog, parsedConfig serverCommandConfig, clusterCertificateAuthority *security.CertificateAuthority, keyringCodec *security.KeyringEnvelopeCodec) {
+// and starts them in an HA runner in the background. The returned channel is
+// closed when the leader election has ended.
+func startControllersWithLeaderElection(ctx context.Context, factStore store.StateStore, eventLog *types.EventLog, parsedConfig serverCommandConfig, clusterCertificateAuthority *security.CertificateAuthority, keyringCodec *security.KeyringEnvelopeCodec) <-chan struct{} {
 	var cloudProviderInstance cloud.CloudProvider
 	if parsedConfig.cloudProviderName != "" {
 		cloudProviderInstance = createCloudProvider(ctx, parsedConfig.cloudProviderName, parsedConfig.cloudRegion)
@@ -471,12 +477,46 @@ func startControllersWithLeaderElection(ctx context.Context, factStore store.Sta
 	// recommendations units, so no reader takes old millicores for cores (M243
 	// D9). It retries with back-off in the background; the API server and the
 	// rest of the server come up meanwhile, only the controllers wait.
-	go controllers.RunControllersAfterResourceMigration(ctx, factStore, func() {
+	return runElectionInBackground(ctx, factStore, func(electionContext context.Context) error {
 		fmt.Printf("Controllers started with leader election (node: %s)\n", parsedConfig.nodeID)
-		if runError := haControllerRunner.Run(ctx); runError != nil && ctx.Err() == nil {
-			fmt.Fprintf(os.Stderr, "controller runner error: %v\n", runError)
+		return haControllerRunner.Run(electionContext)
+	}, os.Exit)
+}
+
+// runElectionInBackground runs runElection after the startup resource migration and closes the
+// returned channel when it has ended or never ran. Controllers that did not end stop the process
+// here and now: exitProcess closes nothing, and the lease cannot expire before it (M377).
+func runElectionInBackground(ctx context.Context, factStore store.StateStore,
+	runElection func(context.Context) error, exitProcess func(int),
+) <-chan struct{} {
+	electionEnded := make(chan struct{})
+	go func() {
+		defer close(electionEnded)
+		controllers.RunControllersAfterResourceMigration(ctx, factStore, func() {
+			runError := runElection(ctx)
+			switch {
+			case errors.Is(runError, controllers.ErrControllersStillRunning):
+				logging.Default().Error("ending the process while controllers still run", "error", runError.Error())
+				exitProcess(0) // the stop was asked for
+			case runError != nil && ctx.Err() == nil:
+				fmt.Fprintf(os.Stderr, "controller runner error: %v\n", runError)
+			}
+		})
+	}()
+	return electionEnded
+}
+
+// closeStoreAfterHandover waits at most handoverTimeout for the leader election to end, then
+// closes the store. A nil electionEnded means this server has no controllers.
+func closeStoreAfterHandover(factStore store.StateStore, electionEnded <-chan struct{}, handoverTimeout time.Duration) {
+	if electionEnded != nil {
+		select {
+		case <-electionEnded:
+		case <-time.After(handoverTimeout):
+			logging.Default().Error("the leadership handover did not end in time", "waited", handoverTimeout.String())
 		}
-	})
+	}
+	_ = factStore.Close()
 }
 
 // resolveServerTLSConfiguration determines the TLS configuration for the API

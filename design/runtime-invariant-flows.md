@@ -2792,3 +2792,36 @@ dead node            every instance on it not stopped or failed is marked, whate
 - A disabled node keeps its containers, addresses, volume claims and cloud route; M358 and M360 alone release them.
 - A dead disabled node: stateless instances are replaced, stateful ones wait for it (Flow 46).
 - Upgrade standby servers first and the leader last (enforced by the reports, D12); a pause of up to 30 s when the last older server stops. Starting an older server again is not prevented; a rollback loses the decisions.
+
+---
+
+## Flow 49: A leader hands over when it stops (M377)
+
+**Problem**: A stopped server released its lease with the context the signal had just cancelled, so etcd refused it. The lease stayed, the controllers were not stopped, and the process did not wait for either.
+
+**Invariant**: A normal stop never lets the controllers of two servers run at the same time, and leaves the lease to expire only when it cannot do better.
+
+```
+SIGTERM / SIGINT
+ ├── the server gives the signal handling back: a second signal ends the process at once
+ ├── election: context ended; a renewal cut off by it decides nothing; if this server leads:
+ │    1. stop the controllers and wait for all of them
+ │         wait = min(10 s, lease expiry - 2 s), at least 0
+ │         lease expiry = time written in the last successful acquire or renewal + 15 s
+ │    2a. they ended:  release the lease, own context, at most 5 s (delete if this server is the holder)
+ │    2b. they did not: no release; the process exits at once (status 0, ERROR log),
+ │                      without closing the store. The lease cannot expire before that exit
+ └── process: waits at most 20 s for the election to end, closes the store, exits
+      a server without controllers waits for nothing
+```
+
+| Outcome | Log | Next leader |
+|---|---|---|
+| released | `released leadership` | within one renewal interval (5 s) |
+| read or delete failed | `failed to release leader lease` with the error | after expiry |
+| another server holds it, or it changed | `leader lease not released: ...` with the holder | that server |
+| controllers did not end | `controllers did not end in time; leader lease kept` | after expiry, when this process is gone |
+
+- Losing the leadership while the server goes on running is not this flow: the controllers are stopped (10 s) and the process stays.
+- A crash, `kill -9` or a second signal releases nothing; the lease expires.
+- A difference of more than 2 s between two servers' clocks is not covered (M180).

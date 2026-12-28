@@ -33,12 +33,13 @@ A leading server that is stopped normally SHALL remove its leadership lease befo
 - Test: `TestLeaderReleaseDoesNotDeleteOthersLease`
 
 ### Requirement: Controllers end whatever happens to the lease
-When a leading server is stopped, its controllers SHALL be stopped and the server SHALL wait for them to end, at most 10 seconds, whether or not the lease can be released. (M377.)
+When a leading server is stopped, its controllers SHALL be stopped and the server SHALL wait for them to end, at most 10 seconds and never into the expiry of its lease, whether or not the lease can be released. (M377.)
 
 #### Scenario: Release fails
 - **GIVEN** a leading server whose lease cannot be read, or cannot be deleted
 - **WHEN** it is stopped
 - **THEN** every controller has ended when the stop returns, and none changes a fact afterwards
+- **AND** the log says that the release failed and why; it says neither that the lease was released nor that another server holds it
 - Test: `TestControllersEndWhenReleaseFails/*`
 
 #### Scenario: Stopped before the controllers have started
@@ -61,6 +62,26 @@ A stopping leader SHALL NOT release the lease before its controllers have ended.
 - **WHEN** the leader is stopped and the time limit passes
 - **THEN** the lease stays in the store and the stop returns
 - Test: `TestHangingControllerKeepsLease`
+
+### Requirement: No overlap after a controller hangs
+When the controllers of a stopping leader do not end, the server process SHALL have exited before its lease can expire, with a margin of 2 seconds. The time SHALL count from the last renewal that succeeded, not from the stop. (M377, user decision 2026-12-28.)
+
+#### Scenario: Standby waits for the lease
+- **GIVEN** a leader with a hanging controller whose last renewal is one renewal interval old, and a standby server
+- **WHEN** the leader is stopped
+- **THEN** the leader's stop has returned before the standby leads
+- Test: `TestHangingLeaderIsGoneBeforeStandbyLeads`
+
+#### Scenario: Renewals failed before the stop
+- **GIVEN** a leader with a hanging controller whose renewals have failed for most of the lease's duration
+- **WHEN** it is stopped
+- **THEN** the stop returns before the lease can expire, without waiting the full 10 seconds
+- Test: `TestStopWaitEndsBeforeLeaseExpiry/*`
+
+#### Scenario: Process exit
+- **WHEN** the handover has ended with controllers still running
+- **THEN** the process exits at once, without closing the store or waiting for anything else
+- Test: `TestServerExitsAtOnceWhenControllersHang`
 
 ### Requirement: The server process waits for the handover
 A server process that receives SIGTERM or SIGINT SHALL exit only after its controllers have ended and the lease has been handled, at most 20 seconds later. A second signal SHALL end it at once. (M377.)

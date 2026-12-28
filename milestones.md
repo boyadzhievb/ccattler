@@ -131,8 +131,8 @@ in the order yet.
 stay separate.
 **M372 goes before the next full Deploy Testbed run** (user decision 2026-12-27): that one run then covers M372 and
 the milestones that wait for a closing run, M370 among them. M356's D9 is not started before that.
-**M377 goes before the release of M213, M372 and M373 as v1.121.2-beta** (user decision 2026-12-28): it is implemented and
-independently verified first, then the Test workflow must pass on the pushed HEAD that contains it.
+**M377 goes before the release of v1.121.2-beta and is released in it, with M213, M372 and M373** (user decisions 2026-12-28): it
+is implemented and independently verified first, then the Test workflow and a full Deploy Testbed run must pass on the same pushed HEAD.
 
 ## Index
 
@@ -280,7 +280,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug (found 2026-12-27 during M373's cluster tests): when an agent stops or restarts while it starts a container, a `runc init` process can stay behind in the instance's network, and the agent then refuses to start that instance until somebody ends the process. | 0S | open, no OpenSpec change yet, priority not set |
 | M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes | 375 | Bug (found 2026-12-27 during M373's cluster tests): on a node with an additional global address on its loopback interface, connections to containers on other nodes use that address as their source, and no answer comes back. | 0S | open, no OpenSpec change yet, priority not set |
 | M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, priority not set |
-| M377 — A Stopped Server Keeps the Leadership | 377 | Bug fix (found 2026-12-28 in Test run 52190444343): a leading server that was stopped normally kept its leadership lease and did not stop its controllers, so no server ran controllers for up to 20 s. It now ends its controllers, releases the lease and only then exits. | 0S | proposal written 2026-12-28, waits for the user's go |
+| M377 — A Stopped Server Keeps the Leadership | 377 | Bug fix (found 2026-12-28 in Test run 52190444343): a leading server that was stopped normally kept its leadership lease and did not stop its controllers, so no server ran controllers for up to 20 s. It now ends its controllers, releases the lease and only then exits. | 0S | approved 2026-12-28 |
 
 ### Future (unscheduled)
 
@@ -510,6 +510,15 @@ work.
   rules and init steps wait (M372). Older than M213. **Outstanding production
   limitation: to be fixed and verified before several servers run in production** (user 2026-12-27), in the next dedicated
   HA session, not in M372. Options: compare the lease in every controller write, or one shared fact per assignment
+- [ ] (M377, user decision 2026-12-28) Handover between several servers on a real cluster after a normal stop of the leader, and with
+  a hanging controller. M377's Go tests with two runners on one etcd and the testbed run with one server do not replace it.
+- [ ] (found with M377, 2026-12-28, in the code) A leader that loses the leadership while it goes on running waits 10 s for its
+  controllers; if one hangs, the process stays alive with it beside the new leader. M377 closes this for a stop only. A
+  stop that arrives during those 10 s waits for their end. A hanging controller is also forgotten after them: if this
+  server leads again and is stopped later, the lease is released although that controller may still run until the exit.
+- [ ] (found with M377, 2026-12-28, read in the code and seen with a store that does not answer) A renewal has no time
+  limit, and the etcd client no keep-alive. When etcd does not answer, a running leader hangs in the renewal and does not
+  stop its controllers when its lease runs out. Same class as the entry above.
 - [ ] Leader key revision compared in every controller transaction (fencing)
   The key to compare is `leader/controlplane/holder`: it is written only when leadership is taken, not on renewal, so its
   revision already is the term and no new counter is needed (code check 2026-12-27).
@@ -3252,7 +3261,7 @@ Related: M373 (shared rules come back), M360 (which network rules of a container
 
 ### M377 — A Stopped Server Keeps the Leadership
 
-**Tier:** 0S · **Status:** proposal written 2026-12-28, implementation not approved yet · **Change:** [leader-releases-on-shutdown](openspec/changes/leader-releases-on-shutdown/proposal.md)
+**Tier:** 0S · **Status:** approved 2026-12-28, in progress · **Change:** [leader-releases-on-shutdown](openspec/changes/leader-releases-on-shutdown/proposal.md)
 
 #### Phase 377 — A Stopped Server Keeps the Leadership (M377, product bug)
 

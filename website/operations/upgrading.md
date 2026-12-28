@@ -21,6 +21,11 @@ curl -fsSL https://github.com/boyadzhievb/ccattler/releases/latest/download/inst
 sudo systemctl restart cca-server
 ```
 
+A server that leads and is stopped normally ends its controllers and then gives up the leadership, so another server,
+or the restarted one, leads within seconds. The stop takes longer when a controller hangs or etcd does not answer, at
+most 20 seconds; a second `Ctrl+C` or `SIGTERM` ends it at once. After a crash, a `kill -9` or
+such a forced stop, the next leader waits up to about 20 seconds. Servers of an earlier version always do.
+
 ### Worker nodes
 
 Roll upgrades one node at a time to avoid service disruption:

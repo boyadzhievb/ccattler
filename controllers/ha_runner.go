@@ -14,8 +14,8 @@ import (
 	"github.com/boyadzhievb/ccattler/types"
 )
 
-// stopControllersTimeout is how long stopControllers waits for the runner
-// to shut down before giving up. Prevents deadlock if a controller hangs.
+// stopControllersTimeout is the longest to wait for the runner to shut down
+// before giving up. Prevents deadlock if a controller hangs.
 const stopControllersTimeout = 10 * time.Second
 
 // HARunner is a high-availability controller runner that integrates leader
@@ -86,6 +86,7 @@ func NewHARunner(
 		NodeID:     nodeID,
 		OnAcquired: haRunner.startControllers,
 		OnLost:     haRunner.stopControllers,
+		OnStopping: haRunner.stopControllersWithin,
 		OlderServers: func(ctx context.Context) ([]string, error) {
 			return security.OlderServers(ctx, factStore, nodeID)
 		},
@@ -94,9 +95,8 @@ func NewHARunner(
 	return haRunner
 }
 
-// Run starts the leader election loop and blocks until ctx is cancelled.
-// When this node becomes leader, it starts all controllers. When it loses
-// leadership (or shuts down), controllers are stopped.
+// Run runs the leader election until ctx is cancelled; the leader runs the controllers. It returns
+// ErrControllersStillRunning when they did not end and the process has to end (M377).
 func (haRunner *HARunner) Run(ctx context.Context) error {
 	haRunner.awaitPendingOperation()
 	return haRunner.election.Run(ctx)
@@ -154,25 +154,33 @@ func (haRunner *HARunner) startControllers() {
 	}()
 }
 
-// stopControllers is called when this node loses leadership. It cancels
-// the active controller runner and waits for all controller goroutines to
-// terminate before returning. This prevents split-brain where the old
-// leader's controllers are still committing transactions when the new
+// stopControllers is called when this node loses leadership. It cancels the
+// controllers and waits for them, so that they no longer commit when the new
 // leader starts its own.
 func (haRunner *HARunner) stopControllers() {
+	haRunner.stopControllersWithin(stopControllersTimeout)
+}
+
+// stopControllersWithin cancels the controllers and waits at most stopWait for all of their
+// goroutines; it reports whether they ended (true also when none ran).
+func (haRunner *HARunner) stopControllersWithin(stopWait time.Duration) bool {
 	haRunner.mutex.Lock()
 	defer haRunner.mutex.Unlock()
 
-	if haRunner.cancelRunner != nil {
-		haRunner.cancelRunner()
-		select {
-		case <-haRunner.runnerDone:
-			logging.Default().Info("controllers stopped (lost leadership)", "component", "ha-runner")
-		case <-time.After(stopControllersTimeout):
-			logging.Default().Error("runner shutdown timed out, forcing stop", "component", "ha-runner")
-		}
-		haRunner.cancelRunner = nil
-		haRunner.runner = nil
-		haRunner.runnerDone = nil
+	if haRunner.cancelRunner == nil {
+		return true
 	}
+	haRunner.cancelRunner()
+	ended := true
+	select {
+	case <-haRunner.runnerDone:
+		logging.Default().Info("controllers stopped", "component", "ha-runner")
+	case <-time.After(stopWait):
+		ended = false
+		logging.Default().Error("controllers did not stop in time", "component", "ha-runner", "waited", stopWait.String())
+	}
+	haRunner.cancelRunner = nil
+	haRunner.runner = nil
+	haRunner.runnerDone = nil
+	return ended
 }
