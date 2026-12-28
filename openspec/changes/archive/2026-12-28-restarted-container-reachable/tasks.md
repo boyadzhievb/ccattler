@@ -38,4 +38,8 @@ Milestone M367. Approved by the user on 2026-12-26: "preserve network identity, 
   - Correctness: the new tests fail on the base for the stated reasons; `-race` for runtime and agent; the production connect and `ip neigh del` on a real kernel bridge; agent killed during the check and at the task's creation; 12 instances without an answer at once: all get their turn, a new instance is not held up. Codex ran once, its one finding was discarded in the code.
   - Patterns, with data structures and algorithms: no finding.
   - Known limit: starts are serial, a container without an answer costs up to 3 s of the 10 s that failing networks may take per cycle.
-- [ ] 3.4 Full Deploy Testbed run, started by the user. Verify: run ID and `full run`.
+- [x] 3.4 Full Deploy Testbed run, started by the user. Verify: run ID and `full run`.
+  run `52286042235` on abc7c256 (2026-12-28), run kind `full`, eBPF, no check group skipped, replay 51 passed, 0 failed, 0 skipped.
+  `deploy-run:same-id-after-agent-crash` passed: both containers have their MAC address again and answer their node and another container there within its 10 s limit.
+  **Not exercised by it:** a check without an answer and a record without a MAC address (cca-iso, 3.2, and unit tests).
+  Closed by the user on 2026-12-28 with these limits.

@@ -80,8 +80,8 @@ Milestone M360. Requirements: `specs/`. Decisions: design.md D1 to D11. Implemen
   - Plugin delete hanging for 80 s with 4 dead instances: 5 plugin calls in all; two new instances on the node ran after 11 s and 27 s;
     the 4 ran 23 s after the plugin worked again.
   Not run on a node: an unrelated start during the sweep itself (only `TestSweepDuringConcurrentStart`).
-- [ ] 4.4 Independent reviews: correctness, security (files on the machine, removal of network resources), patterns with data structures and algorithms. Each finding recorded as fixed or rejected.
-  Round 1, 2026-12-25, commit b0c130d6. Four findings, all confirmed by the main session; none fixed yet, waiting for the user:
+- [x] 4.4 Independent reviews: correctness, security (files on the machine, removal of network resources), patterns with data structures and algorithms. Each finding recorded as fixed or rejected.
+  Round 1, 2026-12-25, commit b0c130d6. Four findings, all confirmed by the main session; all fixed in 4.4a and closed by round 2 (4.4e), whose findings are closed too (4.4i):
   - R1 High (correctness review; also seen on cca-iso-ctrl): a namespace created on the agent's main thread keeps that thread, so the
     process check finds the agent itself and the network is not released until the agent restarts. 13 of 40 agent starts in the reviewer's runs.
     The creation code is older; M360's check makes it block an instance.
@@ -144,4 +144,9 @@ Milestone M360. Requirements: `specs/`. Decisions: design.md D1 to D11. Implemen
 - [x] 4.4i One additional correctness review (user's exception), narrowly on 4.4f. Then stop and report.
   Result, 2026-12-26, on 6f2668c3: approve, no finding of Critical, High or Medium; the one Codex run approved too. S1, S2 and S3 closed; the two-reading rule judged authoritative and race-safe. 12 protections broken one at a time, each caught by a test. The reviewer ran no
   -race, full suite or cluster; those are 4.4g and 4.4h. Noted, no defect: with the last check removed, a test run hung, probably `TestStartAgainstAddressRelease`, which waits without a time limit.
-- [ ] 4.5 The closing full Deploy Testbed run, started by the user. Verify: run ID and `full run` in its summary.
+- [x] 4.5 The closing full Deploy Testbed run, started by the user. Verify: run ID and `full run` in its summary.
+  run `52286042235` on abc7c256 (2026-12-28), run kind `full`, eBPF, no check group skipped, replay 51 passed, 0 failed, 0 skipped.
+  `deploy-run:same-id-after-agent-crash` passed: one agent kill on one node, a stateful and a stateless container back with ID and IP, no network left over.
+  **Not covered by it:** power loss, a node without `iptables` and hanging plugins (cca-iso, 4.4d and 4.4h). CI skips the network tests that need root
+  (`TestNetworkPluginContract/real`, `TestNamespaceIsNeverCreatedOnMainThread`); they last passed by hand on 2026-12-26.
+  Closed by the user on 2026-12-28 with these limits.

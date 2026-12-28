@@ -128,7 +128,15 @@ M333, M300, M334, then M281. M371 (feature, low priority, filed 2026-12-26) has 
 in the order yet.
 
 **M372 goes before the next full Deploy Testbed run** (user decision 2026-12-27): that one run then covers M372 and
-the milestones that wait for a closing run, M370 among them. M356's D9 is not started before that.
+the milestones that wait for a closing run, M370 among them. M356's D9 is not started before that. Done: full run
+52286042235 on abc7c256 (2026-12-28).
+
+**M374, then M375, then M376** (user decision 2026-12-28), as three separate milestones, after M358's remaining
+measurement. This sets their priority only; no implementation is approved.
+
+**M180 gets a dedicated HA session of its own** (user decision 2026-12-28) before any claim that several servers work
+correctly, and before M184. Its first task is fencing on lease loss: a server that cannot prove its leadership stops its
+controllers and waits for them, and none of them commits after the lease is lost.
 
 ## Index
 
@@ -138,7 +146,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 |---|---|---|---|---|
 | M178 — Keyring Rotation | 178 | `cca secret rotate` as a fact; leader-elected keyring controller with create-only KEKs, CAS re-wrap in bounded batches, crash-safe resume, grace-period retirement. Depends: M177. | 0S | released, 1 item(s) open |
 | M179 — Tenant-Scoped Secrets | 179 | Secrets belong to a tenant (`secrets/tenant/{t}/…`, `secrets/cluster/…`, reserved `default`); `cca secret set --tenant/--cluster`, `share`/`unshare`; apply authorized at the owning tenant's scope; connections and gates get a tenant; delivery re-checks shares and every container start fetches. Existing secrets keep working for their existing grants. Upgrade: every replica and agent before the first scoped write. Depends: M177. | 0S | OpenSpec change open, 1/36 tasks done |
-| M180 — HA Correctness | 180 | Leader election on an etcd lease instead of wall-clock timestamps, and the leader key revision is checked in every controller transaction. Multi-prefix scans read at one revision. Persisted JWT signing keyring shared by replicas, with a token-use claim. Before M184. | 0S | open, 1 of 13 items done |
+| M180 — HA Correctness | 180 | Leader election on an etcd lease instead of wall-clock timestamps, and the leader key revision is checked in every controller transaction. Multi-prefix scans read at one revision. Persisted JWT signing keyring shared by replicas, with a token-use claim. Before M184. | 0S | open, 1 of 17 items done; fencing on lease loss first (user, 2026-12-28) |
 | M181 — Store Access Isolation | 181 | Agents can no longer read or write every etcd key. Near term: etcd roles mapped from certificate CN, or a separate etcd client CA for the control plane only. Target: agents go through an API gateway. Short-lived node certificates with rotation and revocation. Design doc first. | 0S | open, 0 of 11 items done |
 | M182 — Security Defense in Depth | 182 | Volume host paths checked against the storage root. Secret API bound to the container bridge with a source-IP check. Process runtime refused outside dev mode. nftables ruleset input validated. Scan pagination. A CI check that every controller constructor and API setter has a production caller. | 0S | open, 1 of 15 items done |
 | M183 — eBPF Data Plane Correctness | 183 | Correctness half of the original M151 (see checklist): tc SNAT conntrack fix validated over 10+ CI runs, egress SNAT verified, agent-restart BPF pin race fixed, TCP e2e tests for every packet-flow-matrix row. eBPF policy and nftables removal moved to M197. Depends: M128–M134. | 0S | open, 6 of 18 items done |
@@ -258,21 +266,18 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M357 — Connecting to a Service With No Running Instance Hangs | 357 | Product bug (found 2026-12-24): a program that connected to a service in the moment it had no running instance, for example during a restart of its only one, waited for the operating system's connection timeout (over two minutes), although the new instance was up within seconds. Such an attempt now fails promptly, and a retry reaches the new instance. | 0S | open, no OpenSpec change yet, priority not set |
 | M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. **BREAKING:** several instances of one service, or several services, on one exclusive volume no longer run together on one machine: the second one waits (WordPress with 2 instances on a local volume). A rollout of a service with an exclusive volume stops the old instance before it starts the new one, so it has an interruption; with `max_unavailable 0` it does not proceed. An unreachable machine now keeps its exclusive volumes with every storage backend; a command to confirm that a machine is lost does not exist yet. See Upgrading. | 0S | implementation complete, waits for the closing Deploy Testbed run |
 | M359 — A Setup Step Holds Up All Work on Its Machine | 359 | Product bug (found 2026-12-25): while a setup (`init`) step of one instance ran, the agent of that machine started, stopped and observed no other instance, in one case for 5 minutes. Other instances are now handled while a setup step runs. | 0S | open, no OpenSpec change yet, priority not set |
-| M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID | 360 | Product bug (found 2026-12-25): an agent that took over containers of a killed agent did not remove their network namespaces when it stopped them; the next start under the same ID failed with `create netns file: operation not permitted`, and the instance was replaced. The namespace and its address are now released for containers of an earlier agent too. | 0S | investigated 2026-12-25, no OpenSpec change yet, implementation not approved |
 | M361 — A Service That Cannot Start Is Replaced About Once a Second | 361 | Product bug (found 2026-12-25): when a service's instance could not be started, it was replaced again and again without the growing wait and the circuit breaker that should slow this down, up to twice a second. The wait and the breaker now hold until an instance of the service runs. | 0S | open, no OpenSpec change yet, priority not set |
 | M362 — With containerd, Two CCattler Processes on One Machine Remove Each Other's Containers | 362 | Product bug (found 2026-12-25): with the containerd runtime, an agent treated every container with CCattler's instance label as its own and removed those it did not know, for example the ones of `cca run-container --runtime containerd` on the same machine. An agent now acts only on containers proven to be its own. | 0S | open, no OpenSpec change yet, priority not set |
 | M363 — A Node Whose Agent Ends before Its First Heartbeat Stays Alive | 363 | Product bug (found 2026-12-25): when an agent registered its machine and ended before its first heartbeat, the machine was shown as `alive` for good and received instances, which then stayed `pending`, also after `cca drain`. Such a machine is now marked unreachable like any other that stops reporting. | 0S | open, no OpenSpec change yet, priority not set |
 | M364 — One Coherent Owner for Each Instance's Lifecycle in the Agent | 364 | Architecture (proposal only): what the agent knows and decides about one instance has one owner, with explicit coordination for what the instances of a machine share. | - | proposal only; not before M358 is closed, implementation not approved |
 | M365 — The Delay between Replacements of a Failing Instance Never Grows | 365 | Product bug (found 2026-12-26): when the instances of a service kept failing to start, they were replaced at nearly full speed, because the growing delay between replacements was reset after each one. The delay now grows until an instance has run. | 0S | open, no OpenSpec change yet, priority not set |
 | M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | open, no OpenSpec change yet, priority not set |
-| M367 — A Restarted Container Cannot Be Reached for Half a Minute | 367 | Product bug (found 2026-12-26): a container that was restarted kept its IP address but got a new hardware address, so its machine could not reach it for up to about 40 seconds and its probes failed. It now keeps both, and it starts only after its network answered. | 0S | proposal approved in principle 2026-12-26, before M356's node-loss part ([change](openspec/changes/restarted-container-reachable/)) |
 | M368 — A Drained Stateful Instance Never Comes Back | 368 | Product bug (found 2026-12-26): `cca enable-node` left the marks of an earlier drain, so a drained stateful instance stayed pending for ever. Enabling a node now ends its drain. | 0S | proposal approved in principle 2026-12-26, before M356's node-loss part ([change](openspec/changes/enable-node-ends-the-drain/)) |
 | M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone | 369 | Suspected product bug (found 2026-12-26 by reading the code, not reproduced): with the eBPF data plane, a client pinned by `sticky source-ip` may be sent to its earlier backend for up to 5 minutes after that backend is gone. | 0S | open, **not reproduced**, no OpenSpec change yet, priority not set |
-| M370 — A Restarted Agent Ends a Drain or a Disable | 370 | Bug (found 2026-12-26 with M368, seen on cca-iso): when the agent of a drained or disabled node restarts, for example by a reboot, the node becomes `alive` and gets instances again, without `cca enable-node`. | 0S | **approved 2026-12-26**, includes M366 |
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
-| M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug (found 2026-12-27 during M373's cluster tests): when an agent stops or restarts while it starts a container, a `runc init` process can stay behind in the instance's network, and the agent then refuses to start that instance until somebody ends the process. | 0S | open, no OpenSpec change yet, priority not set |
-| M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes | 375 | Bug (found 2026-12-27 during M373's cluster tests): on a node with an additional global address on its loopback interface, connections to containers on other nodes use that address as their source, and no answer comes back. | 0S | open, no OpenSpec change yet, priority not set |
-| M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, priority not set |
+| M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug (found 2026-12-27 during M373's cluster tests): when an agent stops or restarts while it starts a container, a `runc init` process can stay behind in the instance's network, and the agent then refuses to start that instance until somebody ends the process. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
+| M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes | 375 | Bug (found 2026-12-27 during M373's cluster tests): on a node with an additional global address on its loopback interface, connections to containers on other nodes use that address as their source, and no answer comes back. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
+| M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
 
 ### Future (unscheduled)
 
@@ -481,7 +486,7 @@ Spec, decisions and tasks: OpenSpec change [`openspec/changes/tenant-scoped-secr
 
 ### M180 — HA Correctness
 
-**Tier:** 0S · **Status:** open, 1 of 13 items done
+**Tier:** 0S · **Status:** open, 1 of 17 items done; fencing on lease loss comes first (user, 2026-12-28)
 
 #### Phase 180 — HA Correctness (M180)
 
@@ -504,6 +509,9 @@ work.
   HA session, not in M372. Options: compare the lease in every controller write, or one shared fact per assignment
 - [ ] (M377, user decision 2026-12-28) Handover between several servers on a real cluster after a normal stop of the leader, and with
   a hanging controller. M377's Go tests with two runners on one etcd and the testbed run with one server do not replace it.
+- [ ] (M370, user decision 2026-12-28) Old and new servers together on a real cluster during an upgrade: drained and disabled nodes
+  keep their state, get no instances and no secrets, and node commands are refused until every server is upgraded. So far
+  tested in-process and with two servers on one etcd only.
 - [ ] (found with M377, 2026-12-28, in the code) A leader that loses the leadership while it goes on running waits 10 s for its
   controllers; if one hangs, the process stays alive with it beside the new leader. M377 closes this for a stop only. A
   stop that arrives during those 10 s waits for their end. A hanging controller is also forgotten after them: if this
@@ -2976,50 +2984,6 @@ Filed on 2026-12-25, found during M358's checks on cca-iso. Not caused by M358: 
 
 Related: M355 (why this step hung), M358 (a graceful stop holds up the loop for its grace period, up to 30 s by default).
 
-### M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID
-
-**Tier:** 0S · **Status:** proposal accepted and implementation approved 2026-12-25 (user), in progress, local commits only; goes before M356 · **Change:** [container-network-release](openspec/changes/container-network-release/)
-
-#### Phase 360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID (M360, product bug)
-
-Filed on 2026-12-25, found during M358's checks on cca-iso. Not caused by M358: the code is the same at `7c5c027e`.
-
-**Reproduced on cca-iso (2026-12-25, code of 585e3596, containerd 2.2.2, CNI plugins 1.9.1):**
-
-| Case | Result |
-|---|---|
-| Agent killed and back, then a container's process ends (stateless) | start fails, `create netns file: operation not permitted`; replaced under a new ID instead of restarted |
-| The same, `cca restart` of a stateful instance | the same error; `m360-s-0` **came back as `m360-s-78b446d686`: the name is lost** |
-| The same, but the namespace file removed by hand first | start fails at the next step: `10.71.39.8 has been allocated to 34358a9fd5, duplicate allocation is not allowed` |
-| Machine powered off hard and back | **all 6 instances of the machine failed with `duplicate allocation` and were replaced**, new ones started 0.5 to 20 s after the last failure |
-| Control: process ends, container started by the running agent | restarted in place, same ID |
-
-**Root cause:** what a container holds in the network is known only in the memory of the agent process that started it.
-- `cleanupCNIState` (runtime/containerd.go) reads `containerCNIStates`, filled only by `Start`. For a container of an earlier agent it does nothing and reports nothing, although both names follow from the instance ID.
-- Two things stay behind, and each alone prevents the next start: the mounted namespace file `/var/run/netns/cca-<id>` (`os.Create` on it fails) and the address reservation in `/var/lib/cni/networks/`.
-- `/var/run` is empty after a reboot, `/var/lib/cni` is not: hence the power-off case.
-- A failed CNI setup cleans up, so the address case ends after one failure; but that failure already replaces the instance (`handleInstanceStartError`: `failed`). The namespace case never ends by itself, because
-  the start fails before any cleanup.
-- Also in the way of a simple fix: `teardownCNINetwork` returns early until this agent process has started a container (`cniNetwork` is nil) and ignores errors.
-
-**Affected:** every start under an ID used before on a containerd node with a cluster network: crash restart, probe restart, restart and config change of a stateful instance, all instances after a power loss.
-- **M356:** its aim is that a replacement keeps its ID. With the namespace left behind, that ID would fail at every attempt until the machine restarts (from the code). M360 has to be fixed before or with it.
-- **Leak:** on cca-iso-ctrl 36 namespaces, 36 interfaces on `cca0` and 36 addresses for 7 containers. A machine has 253 addresses; once they are used up no container can start there (from the plugin's code, not run).
-- Not affected, from the code: nerdctl and process runtimes, an orderly agent stop, setup containers (they use the machine's network).
-- Why no testbed run showed it: they stop the agent in an orderly way, and `test/e2e/cluster_test.sh` deletes the namespaces between runs.
-- From the code only: an agent killed between creating the namespace and the container leaves the same namespace behind.
-
-**Consequence recorded separately (user, 2026-12-25): the six replacements after the power loss are a loss of identity, not a successful recovery.** The six
-instances of cca-iso-worker-2 run under new IDs; their previous identities are gone, and that all six run does not restore them. A stateful
-instance on that machine would have lost its name the same way.
-
-**Also found on 2026-12-25:** NAT rules are a third leftover when the namespace goes first; the plugin's exit code proves neither success nor failure
-(proposal). `m360-s-78b446d686`, which lost its name, keeps running although its service is scaled to 0: M356's bug 2 on a real cluster.
-
-Acceptance criteria and decisions: the change's spec, tasks.md and design.md "To decide".
-
-Related: M356 (an instance keeps its ID), M358 (its cluster checks kill the agent), M361 (what follows the failed start), M362. Evidence: `~/ccattler-handoff/m360/`.
-
 ### M361 — A Service That Cannot Start Is Replaced About Once a Second
 
 **Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
@@ -3120,12 +3084,6 @@ Found while checking the node-loss design of M356 (D9). The node-failure control
 
 - [ ] 366.1 Proposal through OpenSpec, when the user sets its priority.
 
-### M367 — A Restarted Container Cannot Be Reached for Half a Minute
-
-#### Phase 367 — A Restarted Container Cannot Be Reached for Half a Minute (M367, product bug)
-
-Finding N1 of M356. Checklist: [tasks.md](openspec/changes/restarted-container-reachable/tasks.md). User, 2026-12-26: own milestone, fixed before M356's node-loss part (D9).
-
 ### M368 — A Drained Stateful Instance Never Comes Back
 
 #### Phase 368 — A Drained Stateful Instance Never Comes Back (M368, product bug)
@@ -3140,16 +3098,6 @@ Filed on 2026-12-26 by the user's decision, separate from M356, M367 and M368. *
 - **From the code:** `network/ebpf/cca_helpers.h` returns the backend cached in `cca_affinity` until it expires (`ebpfDefaultAffinityTimeoutSeconds`, 300 s), without a look whether the service still has that backend.
 - [ ] Reproduce it on a machine with the eBPF data plane: a pinned client, its backend replaced or its node silent. If it does not happen, close this with the evidence.
 - [ ] Only then a proposal through OpenSpec, when the user sets its priority.
-
-### M370 — A Restarted Agent Ends a Drain or a Disable
-
-#### Phase 370 — A Restarted Agent Ends a Drain or a Disable (M370, product bug)
-
-Found on 2026-12-26 while M368 was checked; older than M368. **Seen on cca-iso:** a disabled node was `alive` 6 s after its agent restarted. For a drained node known from the same code.
-- **Cause:** `registerAgentNode` (`cmd/cca/command_agent.go`) writes the state `alive` without looking. The heartbeat (`PublishAliveState`) keeps `draining` and `disabled`.
-- **Since M368** the evicted stateful instances of a drained node start again then too; before, their marks kept them stopped for ever.
-- Proposal (2026-12-26): [node-administrative-state](openspec/changes/node-administrative-state/proposal.md), checklist in its [tasks.md](openspec/changes/node-administrative-state/tasks.md). It also covers M366 if the user agrees.
-- The user: "A node that has been drained or disabled remains in that state across agent restart, machine reboot and heartbeat recovery. Only explicit `cca enable-node` readmission restores eligibility for new placements." Proposal only; no implementation before the go.
 
 ### M371 — Plain TCP from Outside through a Gate
 
@@ -3167,7 +3115,7 @@ Filed on 2026-12-26 by the user's decision: recorded only, no design or implemen
 
 ### M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container
 
-**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved
 
 #### Phase 374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container (M374, product bug)
 
@@ -3189,7 +3137,7 @@ Related: M360 (network release), M367 (restarted containers), M364 (one owner fo
 
 ### M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes
 
-**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved
 
 #### Phase 375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes (M375, product bug)
 
@@ -3206,7 +3154,7 @@ Filed on 2026-12-27 by the user's decision, found during M373's cluster tests. O
 
 ### M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster
 
-**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved
 
 #### Phase 376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster (M376, product bug)
 

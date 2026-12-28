@@ -3493,6 +3493,72 @@ Related: M180 (fencing of controller writes, etcd lease).
 
 Released in v1.121.2-beta (2026-12-28). Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0). Change: [leader-releases-on-shutdown](openspec/changes/archive/2026-12-28-leader-releases-on-shutdown/).
 
+**Runs of v1.121.2-beta (M213, M372, M373, M377), all passed:**
+- On abc7c256, before the release: Test 52286006940, full Deploy Testbed 52286042235, E2E 52286006801, CodeQL 52286007198, Trivy 52286006823, Pages 52286006796.
+- On the tag (f87de317): Release 52292354714, Install Script Test 52292354817. Published on 2026-12-28 with 23 files.
+- On 476d150c (archiving, documentation only): Test 52292354472, CodeQL 52292354494, Trivy 52292354504, Pages 52292354445. E2E did not run for this push.
+
+### Phase 360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID (M360, product bug)
+
+Filed on 2026-12-25, found during M358's checks on cca-iso. Not caused by M358: the code is the same at `7c5c027e`.
+
+**Reproduced on cca-iso (2026-12-25, code of 585e3596, containerd 2.2.2, CNI plugins 1.9.1):**
+
+| Case | Result |
+|---|---|
+| Agent killed and back, then a container's process ends (stateless) | start fails, `create netns file: operation not permitted`; replaced under a new ID instead of restarted |
+| The same, `cca restart` of a stateful instance | the same error; `m360-s-0` **came back as `m360-s-78b446d686`: the name is lost** |
+| The same, but the namespace file removed by hand first | start fails at the next step: `10.71.39.8 has been allocated to 34358a9fd5, duplicate allocation is not allowed` |
+| Machine powered off hard and back | **all 6 instances of the machine failed with `duplicate allocation` and were replaced**, new ones started 0.5 to 20 s after the last failure |
+| Control: process ends, container started by the running agent | restarted in place, same ID |
+
+**Root cause:** what a container holds in the network is known only in the memory of the agent process that started it.
+- `cleanupCNIState` (runtime/containerd.go) reads `containerCNIStates`, filled only by `Start`. For a container of an earlier agent it does nothing and reports nothing, although both names follow from the instance ID.
+- Two things stay behind, and each alone prevents the next start: the mounted namespace file `/var/run/netns/cca-<id>` (`os.Create` on it fails) and the address reservation in `/var/lib/cni/networks/`.
+- `/var/run` is empty after a reboot, `/var/lib/cni` is not: hence the power-off case.
+- A failed CNI setup cleans up, so the address case ends after one failure; but that failure already replaces the instance (`handleInstanceStartError`: `failed`). The namespace case never ends by itself, because
+  the start fails before any cleanup.
+- Also in the way of a simple fix: `teardownCNINetwork` returns early until this agent process has started a container (`cniNetwork` is nil) and ignores errors.
+
+**Affected:** every start under an ID used before on a containerd node with a cluster network: crash restart, probe restart, restart and config change of a stateful instance, all instances after a power loss.
+- **M356:** its aim is that a replacement keeps its ID. With the namespace left behind, that ID would fail at every attempt until the machine restarts (from the code). M360 has to be fixed before or with it.
+- **Leak:** on cca-iso-ctrl 36 namespaces, 36 interfaces on `cca0` and 36 addresses for 7 containers. A machine has 253 addresses; once they are used up no container can start there (from the plugin's code, not run).
+- Not affected, from the code: nerdctl and process runtimes, an orderly agent stop, setup containers (they use the machine's network).
+- Why no testbed run showed it: they stop the agent in an orderly way, and `test/e2e/cluster_test.sh` deletes the namespaces between runs.
+- From the code only: an agent killed between creating the namespace and the container leaves the same namespace behind.
+
+**Consequence recorded separately (user, 2026-12-25): the six replacements after the power loss are a loss of identity, not a successful recovery.** The six
+instances of cca-iso-worker-2 run under new IDs; their previous identities are gone, and that all six run does not restore them. A stateful
+instance on that machine would have lost its name the same way.
+
+**Also found on 2026-12-25:** NAT rules are a third leftover when the namespace goes first; the plugin's exit code proves neither success nor failure
+(proposal). `m360-s-78b446d686`, which lost its name, keeps running although its service is scaled to 0: M356's bug 2 on a real cluster.
+
+Acceptance criteria and decisions: the change's spec, tasks.md and design.md "To decide".
+
+Related: M356 (an instance keeps its ID), M358 (its cluster checks kill the agent), M361 (what follows the failed start), M362. Evidence: `~/ccattler-handoff/m360/`.
+
+Closed on 2026-12-28 by the user's decision. The code is in v1.121.2-beta, whose changelog does not name it. Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0; `deploy-run:same-id-after-agent-crash` passed). Change: [container-network-release](openspec/changes/archive/2026-12-28-container-network-release/).
+**Limits:** CI skips the network tests that need root; they last passed by hand on 2026-12-26. Power loss, a node without `iptables` and hanging plugins were checked on cca-iso only.
+
+### Phase 367 — A Restarted Container Cannot Be Reached for Half a Minute (M367, product bug)
+
+Finding N1 of M356. Checklist: [tasks.md](openspec/changes/archive/2026-12-28-restarted-container-reachable/tasks.md). User, 2026-12-26: own milestone, fixed before M356's node-loss part (D9).
+
+Closed on 2026-12-28 by the user's decision. The code is in v1.121.2-beta, whose changelog does not name it. Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0; `deploy-run:same-id-after-agent-crash` also checks the MAC address and that both containers answer). Change: [restarted-container-reachable](openspec/changes/archive/2026-12-28-restarted-container-reachable/).
+**Limits:** the full run exercised neither a check without an answer nor a record without a MAC address; for these the evidence is cca-iso (2026-12-26) and the unit tests.
+
+### Phase 370 — A Restarted Agent Ends a Drain or a Disable (M370, product bug)
+
+Found on 2026-12-26 while M368 was checked; older than M368. **Seen on cca-iso:** a disabled node was `alive` 6 s after its agent restarted. For a drained node known from the same code.
+- **Cause:** `registerAgentNode` (`cmd/cca/command_agent.go`) writes the state `alive` without looking. The heartbeat (`PublishAliveState`) keeps `draining` and `disabled`.
+- **Since M368** the evicted stateful instances of a drained node start again then too; before, their marks kept them stopped for ever.
+- Proposal (2026-12-26): [node-administrative-state](openspec/changes/archive/2026-12-28-node-administrative-state/proposal.md), checklist in its [tasks.md](openspec/changes/archive/2026-12-28-node-administrative-state/tasks.md). It also covers M366 if the user agrees.
+- The user: "A node that has been drained or disabled remains in that state across agent restart, machine reboot and heartbeat recovery. Only explicit `cca enable-node` readmission restores eligibility for new placements." Proposal only; no implementation before the go.
+
+Closed on 2026-12-28 by the user's decision. The code is in v1.121.2-beta, whose changelog does not name it. Closing runs: full Deploy Testbed 52145298232 on a628071a, and on abc7c256 Test 52286006940 and full Deploy Testbed 52286042235 (eBPF, 51/0/0); `deploy-run:disabled-node-after-agent-restart` passed in both full runs. Change: [node-administrative-state](openspec/changes/archive/2026-12-28-node-administrative-state/).
+**Limit:** old and new servers together were not tested on a real cluster with several servers. Listed under M180.
+
 ### Phase 210 — Job Secret Isolation Fix (M210)
 
 Released v1.78.0-beta. The one unticked item is a scope note; user decision 2026-11-30: no milestone of its own, it
@@ -3749,5 +3815,8 @@ Found by the M179 round-3 security audit (2026-11-12, SA H2), present in release
 | M372 — A Slow Init Step Keeps a Restarted Node Off the Network | 372 | Bug fix (found 2026-12-27 in Deploy Testbed run 52096075868): after an agent restart or a reboot, a node reached no service address and no container on another node until its first pass over the instances had ended, which a waiting init step could delay for minutes. |
 | M373 — A Service With Little Traffic Uses Only One Instance | 373 | Bug fix (found 2026-12-27 after E2E run 52145267728): with nftables and iptables, connections about a second or more apart all went to a service's first instance, because every rewrite of the rules started the turn-taking again. New connections are now spread at random, as with eBPF. |
 | M377 — A Stopped Server Keeps the Leadership | 377 | Bug fix (found 2026-12-28 in Test run 52190444343): a leading server that was stopped normally kept its leadership lease and did not stop its controllers, so no server ran controllers for up to 20 s. It now ends its controllers, releases the lease and only then exits. |
+| M360 — After an Agent Crash, a Container Cannot Start Again under Its Own ID | 360 | Product bug (found 2026-12-25): an agent that took over containers of a killed agent did not remove their network namespaces when it stopped them; the next start under the same ID failed with `create netns file: operation not permitted`, and the instance was replaced. The namespace and its address are now released for containers of an earlier agent too. |
+| M367 — A Restarted Container Cannot Be Reached for Half a Minute | 367 | Product bug (found 2026-12-26): a container that was restarted kept its IP address but got a new hardware address, so its machine could not reach it for up to about 40 seconds and its probes failed. It now keeps both, and it starts only after its network answered. |
+| M370 — A Restarted Agent Ends a Drain or a Disable | 370 | Bug (found 2026-12-26 with M368, seen on cca-iso): when the agent of a drained or disabled node restarts, for example by a reboot, the node becomes `alive` and gets instances again, without `cca enable-node`. |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.
