@@ -132,7 +132,8 @@ the milestones that wait for a closing run, M370 among them. M356's D9 is not st
 52286042235 on abc7c256 (2026-12-28).
 
 **M374, then M375, then M376** (user decision 2026-12-28), as three separate milestones. M374 is released in v1.121.3-beta, M375 in
-v1.121.4-beta (both 2026-12-29); M376 is next.
+v1.121.4-beta (both 2026-12-29).
+**M379 goes before M376** (user decision 2026-12-29: it breaks connections at every orderly agent restart).
 This sets their priority only; no implementation is approved.
 
 **M180 gets a dedicated HA session of its own** (user decision 2026-12-28) before any claim that several servers work
@@ -275,7 +276,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
 | M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
 | M378 — An Interrupted Setup Step Leaves Its Container Behind | 378 | Bug (found 2026-12-28 while reproducing M374): containers of setup (`init`) steps stay on a machine with their snapshots after the step was interrupted and are never removed. Whether a setup step can also go on running after its agent has stopped is not known yet. | 0S | open, to be reproduced first, no OpenSpec change yet, priority not set by the user |
-| M379 — An Instance Is Shown as Running While It Has No Container | 379 | Bug (found 2026-12-29 during M375's testbed run): after an agent restart, instances that wait to be started again are still shown as `running`, with their old address, although their containers are gone. While a setup (`init`) step of another instance holds up the machine, this lasts as long as that step. | 0S | open, no OpenSpec change yet, priority not set by the user |
+| M379 — An Instance Is Shown as Running While It Has No Container | 379 | Bug (found 2026-12-29 during M375's testbed run): when the agent of a machine is restarted, for an upgrade too, the machine's instances stay `running` with their old address until they are started again, although their containers are gone. Service addresses go on sending connections to them, which then hang; a readiness probe does not prevent it. | 0S | open, order M379, then M376 (user, 2026-12-29), implementation not approved |
 
 ### Future (unscheduled)
 
@@ -3095,7 +3096,7 @@ Related: M374 (the same cause for an instance's own container), M359 (setup step
 
 ### M379 — An Instance Is Shown as Running While It Has No Container
 
-**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+**Tier:** 0S · **Status:** open, order M379, then M376 (user, 2026-12-29), implementation not approved
 
 #### Phase 379 — An Instance Is Shown as Running While It Has No Container (M379, product bug)
 
@@ -3108,12 +3109,23 @@ Filed on 2026-12-29 by the user's decision, found while diagnosing Deploy Testbe
   the old state stays until an instance's turn comes.
 - **More than a wrong display, from the code only:** `buildDesiredEndpoints` (`controllers/endpoint.go`) makes a service target of every instance whose state is `running` and that has an address. Without a readiness
   probe, the service address therefore goes on choosing an instance that has no container.
-- **Not checked:** how many connections fail because of it, and what an old readiness result does for services with such a probe; whether the same happens after a killed agent or a machine restart; deployments and rollouts that count it as running.
+- **Effect on service traffic, reproduced (cca-iso, v1.121.4-beta's product code, nftables, 2026-12-29):** two services, one instance each on worker-1 and worker-2, 10 new connections a second to each service address for
+  62 s from two other nodes, while worker-1's agent was stopped or restarted. A failed connection waited for its time limit of 2 s, it was not refused.
+
+  | worker-1's agent | without a readiness probe, failed | with one (`tcp`, every 3 s), failed | how long |
+  |---|---|---|---|
+  | restarted while another instance's 45 s init step ran | 522 of 1215 | 559 of 1215 | about half of all connections, from the restart to the end of the measurement |
+  | restarted, no init step in progress | 156 of 1212 | 144 of 1212 | about half of them, for about 15 s |
+  | killed, with such an init step | 0 of 1216 | 0 of 1216 | the containers go on running |
+- **A readiness probe does not help, from the code:** the old `ready` result stays, because probes start only after the agent's first cycle (`Run`, `agent/agent.go`; see M359) and only a new start deletes the result.
+- **So every orderly agent restart, an upgrade of a node too, breaks connections** to services that have running instances elsewhere. The code involved did not change in v1.121.4-beta.
+- **Not checked:** iptables and eBPF, a machine restart, the release before, rollouts that count such an instance as running.
 - [ ] A regression test first: agent restarted while an init step runs, a second instance without a container is not shown as `running`.
-- [ ] Reproduce the effect on service traffic, then check the open points above; severity follows from them.
+- [x] Reproduce the effect on service traffic (2026-12-29, above).
+- [ ] A second regression test: while the agent stops and until an instance runs again, its address is no service target, with and without a readiness probe.
 - [ ] Decide with the user: the new agent corrects the state of all its instances before it starts any, the stopping agent records what it stopped, or both. M359 alone would shorten the time, not remove the wrong state.
 
-Related: M359 (a setup step holds up the machine), M364 (one owner for an instance's lifecycle), M375 (its testbed check). Evidence: `~/ccattler-handoff/m375-2026-12-29/check-fix/`.
+Related: M359 (a setup step holds up the machine), M364 (one owner for an instance's lifecycle), M375 (its testbed check). Evidence: `~/ccattler-handoff/m375-2026-12-29/check-fix/`, `~/ccattler-handoff/m379-2026-12-29/`.
 
 ## Unscheduled work
 
