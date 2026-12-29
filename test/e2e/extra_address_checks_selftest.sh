@@ -28,8 +28,27 @@ STATUS='{"networking":[{"service":"whoami","vip":"10.200.0.1","port":80}],
  {"id":"p","service":"web","node":"n1","state":"pending"}]}'
 expect "the remote backend" "10.100.2.3" "$(extra_address_check_remote n1 <<< "$STATUS")"
 expect "no backend elsewhere" "" "$(extra_address_check_remote n1 <<< "${STATUS//n2/n1}")"
+# The node of the stub runs what it is sent; "ip" there knows the network namespaces of NAMESPACES ("id=ip").
+ssh_vm() { eval "$2"; }
+sudo() {
+  local namespace="${4#cca-}" entry
+  for entry in $NAMESPACES; do
+    [[ "${entry%=*}" != "$namespace" ]] || { echo "2: eth0    inet ${entry#*=}/24 scope global eth0"; return 0; }
+  done
+  echo "Cannot open network namespace" >&2
+  return 1
+}
+bash() { eval "$2"; }
+OUTDATED="${STATUS/'"instances":['/'"instances":[{"id":"0","service":"web","node":"n1","state":"running","ip":"10.100.1.20"},'}"
+NAMESPACES="a=10.100.1.2"
 expect "a running container of the node" "a" "$(extra_address_check_local n1 <<< "$STATUS")"
 expect "no container on an empty node" "" "$(extra_address_check_local n3 <<< "$STATUS")"
+expect "not one the status calls running without its container" "a" "$(extra_address_check_local n1 <<< "$OUTDATED")"
+NAMESPACES="0=10.100.1.200 a=10.100.1.2"
+expect "not one that has another address by now" "a" "$(extra_address_check_local n1 <<< "$OUTDATED")"
+NAMESPACES=""
+expect "none when no container exists" "" "$(extra_address_check_local n1 <<< "$OUTDATED")"
+unset -f ssh_vm sudo bash
 expect "the service address" "10.200.0.1 80" "$(extra_address_check_vip <<< "$STATUS")"
 
 BRIDGE='7: cca0    inet 10.100.3.1/24 brd 10.100.3.255 scope global cca0\       valid_lft forever'

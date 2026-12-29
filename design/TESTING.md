@@ -288,13 +288,16 @@ before M372 and passes with M372. **Not yet validated in a Deploy Testbed run.**
   `network_start_checks_selftest.sh`, in CI through `TestE2ENetworkStartJudgementReadsTheEvidence`.
 
 **An extra address does not cut a node off (M375, Step 5.11d, `extra_address_checks.sh`)** is part of the
-`node-failure` group and runs whenever `whoami` is deployed. **Not yet validated:** no cluster run and no Deploy Testbed
-run has executed it; it was rehearsed on two simulated nodes on a workstation.
+`node-failure` group and runs whenever `whoami` is deployed. It passed in E2E run
+52538242619 (nftables). **No Deploy Testbed run has passed it yet:** 52538289649 failed on a bug of the check itself, fixed
+since (below).
 - `deploy-run:extra-node-address`: with connections open from worker-1 to a `whoami` container on another node (by its
   own address and through the service address), `192.0.2.77/32` is added to `lo` of worker-1. Those connections must go
   on. Then new ones are made to the same two, from the node and from the network namespace of a container on it, and
   `whoami` must report the first address of worker-1's container subnet as the client. The address is removed on every
-  way out, also when the run is interrupted. No agent restart. Self-test: `extra_address_checks_selftest.sh`, in CI
+  way out, also when the run is interrupted. No agent restart. The container is one whose network namespace exists on
+  worker-1 and has the address the status gives: the status can call an instance `running` that has no container (M379).
+  Without one the check fails as not proven. Self-test: `extra_address_checks_selftest.sh`, in CI
   through `TestE2EExtraAddressJudgementReadsTheEvidence`.
 
 **Two nodes in network namespaces (M375, `agent/vxlan_overlay_linux_test.go` and

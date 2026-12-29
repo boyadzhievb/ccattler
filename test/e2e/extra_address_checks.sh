@@ -17,12 +17,39 @@ extra_address_check_remote() {
             | sort_by(.id) | .[0].ip // empty'
 }
 
-# extra_address_check_local prints the ID of a running instance with an address on the node $1, of any
-# service: its network namespace stands for "a container on the node".
+# extra_address_check_run_on_node runs the function $2 of this file on the node $1 with the other arguments.
+# Any login shell passes the encoded script on unchanged.
+extra_address_check_run_on_node() {
+    local node_name="$1" function_name="$2" script
+    shift 2
+    script="$(declare -f extra_address_check_answer "$function_name")
+$function_name $*"
+    script=$(base64 -w0 <<< "$script")
+    ssh_vm "$node_name" "bash -c \"\$(echo $script | base64 -d)\""
+}
+
+# extra_address_check_existing runs on the node: it prints the ID of the first "<id>=<ip>" argument whose
+# network namespace exists now and has that address; nothing without one.
+extra_address_check_existing() {
+    local candidate addresses
+    for candidate in "$@"; do
+        addresses=$(sudo ip netns exec "cca-${candidate%=*}" ip -4 -o addr show 2>/dev/null) || continue
+        if [[ "$addresses" == *" inet ${candidate#*=}/"* ]]; then
+            echo "${candidate%=*}"
+            return 0
+        fi
+    done
+}
+
+# extra_address_check_local prints the ID of a container on the node $1, of any service. The status JSON on
+# standard input can call an instance running whose container is gone (after an agent restart), so the node
+# is asked which of them exists.
 extra_address_check_local() {
-    jq -r --arg node "$1" \
+    local candidates
+    candidates=$(jq -r --arg node "$1" \
         '[.instances[]? | select(.state == "running" and .node == $node and (.ip // "") != "")]
-            | sort_by(.id) | .[0].id // empty'
+            | sort_by(.id) | .[] | "\(.id)=\(.ip)"' | tr '\n' ' ')
+    [[ -z "$candidates" ]] || extra_address_check_run_on_node "$1" extra_address_check_existing "$candidates" || true
 }
 
 # extra_address_check_vip prints "<address> <port>" of the whoami service address; nothing without one.
@@ -91,12 +118,10 @@ extra_address_check_hold() {
 # extra_address_check_add opens the connections on the node $1, adds the address while they are open and
 # fails when one does not go on. The other arguments are the "host:port" targets.
 extra_address_check_add() {
-    local node_name="$1" script result
+    local node_name="$1" result
     shift
-    script="$(declare -f extra_address_check_answer extra_address_check_hold)
-extra_address_check_hold $EXTRA_ADDRESS_CHECK_ADDRESS $*"
-    script=$(base64 -w0 <<< "$script")   # any login shell passes it on unchanged
-    result=$(ssh_vm "$node_name" "bash -c \"\$(echo $script | base64 -d)\"") || true
+    result=$(extra_address_check_run_on_node "$node_name" extra_address_check_hold \
+        "$EXTRA_ADDRESS_CHECK_ADDRESS" "$@") || true
     [[ "$(grep -c ' kept$' <<< "$result")" -eq $# ]] \
         || fail "$EXTRA_ADDRESS_CHECK_ID FAILED: open connections did not go on when $EXTRA_ADDRESS_CHECK_ADDRESS" \
             "was added on $node_name: ${result:-no output}"
@@ -132,8 +157,8 @@ extra_address_check_body() {
     local_id=$(extra_address_check_local "$node_name" <<< "$status_json")
     read -r address port <<< "$(extra_address_check_vip <<< "$status_json")"
     [[ -n "$remote_ip" && -n "$local_id" && -n "$address" && -n "$port" ]] \
-        || fail "$EXTRA_ADDRESS_CHECK_ID FAILED: not proven: needs a whoami instance elsewhere, a container on" \
-            "$node_name and the whoami address (got '$remote_ip', '$local_id', '$address', '$port')"
+        || fail "$EXTRA_ADDRESS_CHECK_ID FAILED: not proven: needs a whoami instance elsewhere, an existing" \
+            "container on $node_name and the whoami address (got '$remote_ip', '$local_id', '$address', '$port')"
     bridge=$(ssh_vm "$node_name" "ip -4 -o addr show dev cca0") || bridge=""
     wanted=$(extra_address_check_tunnel_address "$bridge")
     [[ -n "$wanted" ]] || fail "$EXTRA_ADDRESS_CHECK_ID FAILED: cannot read the subnet of $node_name from '$bridge'"

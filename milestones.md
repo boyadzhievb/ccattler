@@ -275,6 +275,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes | 375 | Bug fix: on a node with an extra address on its loopback interface, or with another network card listed before its own, neither the node nor its containers got an answer from containers on other nodes. They do now. Changed behaviour: a container reached from another node sees that node's tunnel address (the first address of its container subnet) as the client, no longer the node's own address; applications that allow clients by node address have to allow the cluster's container range. | 0S | proposal written 2026-12-29 ([change](openspec/changes/overlay-source-address/)), implemented and reviewed 2026-12-29, open until the Test workflow and a full Deploy Testbed run have passed |
 | M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
 | M378 — An Interrupted Setup Step Leaves Its Container Behind | 378 | Bug (found 2026-12-28 while reproducing M374): containers of setup (`init`) steps stay on a machine with their snapshots after the step was interrupted and are never removed. Whether a setup step can also go on running after its agent has stopped is not known yet. | 0S | open, to be reproduced first, no OpenSpec change yet, priority not set by the user |
+| M379 — An Instance Is Shown as Running While It Has No Container | 379 | Bug (found 2026-12-29 during M375's testbed run): after an agent restart, instances that wait to be started again are still shown as `running`, with their old address, although their containers are gone. While a setup (`init`) step of another instance holds up the machine, this lasts as long as that step. | 0S | open, no OpenSpec change yet, priority not set by the user |
 
 ### Future (unscheduled)
 
@@ -3057,7 +3058,7 @@ Filed on 2026-12-26 by the user's decision: recorded only, no design or implemen
 
 ### M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes
 
-**Tier:** 0S · **Status:** proposal written 2026-12-29 ([change](openspec/changes/overlay-source-address/)), both design decisions accepted by the user 2026-12-29, implemented and reviewed 2026-12-29; open: the Test workflow and a full Deploy Testbed run on the committed SHA
+**Tier:** 0S · **Status:** proposal written 2026-12-29 ([change](openspec/changes/overlay-source-address/)), both design decisions accepted by the user 2026-12-29, implemented and reviewed 2026-12-29; Deploy Testbed run 52538289649 failed on a bug of the new check, fixed; open: the Test workflow and a full Deploy Testbed run on the commit with that fix
 
 #### Phase 375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes (M375, product bug)
 
@@ -3072,7 +3073,7 @@ Filed on 2026-12-27 by the user's decision, found during M373's cluster tests. O
 - **Who has this:** servers with a loopback address for routing protocols, anycast or a load balancer.
 - [x] A regression test first: a second address on `lo`, containers and service addresses on another node answer. `TestOverlayAnswersWithExtraAddress` and the testbed check `deploy-run:extra-node-address`, both recorded failing without the fix.
 - [x] Decide the source address (user, 2026-12-29): the first address of the node's subnet on `cca-vxlan0`; containers then see it as the client instead of the node's address. The nerdctl handling is part of this milestone.
-- [ ] The Test workflow and a full Deploy Testbed run, with the new check, pass on the committed SHA. Checklist: the change's `tasks.md`.
+- [ ] The Test workflow and a full Deploy Testbed run, with the new check, pass on the committed SHA. On ecdded5c Test passed and Deploy Testbed failed: the check asked from an instance without a container (task 3.7). Checklist: the change's `tasks.md`.
 - **Accepted exception to the duplication rule (user, 2026-12-29):** about 22 lines of test-only setup exist twice, `startOverlayNamespace` in `agent/vxlan_overlay_linux_test.go` and `startInNamespace` in
   `network/service_traffic_net_linux_test.go`. Reason: a shared test package only for them would widen the fix and add an abstraction that may not be worth it. It covers these two places only. Revisit when the setup gets another user or the two copies drift apart.
 
@@ -3112,6 +3113,28 @@ Filed on 2026-12-28 by the user's decision as a milestone of its own, outside M3
 - [ ] Decide what happens to the leftovers of earlier versions, and how they are recognised as ours.
 
 Related: M374 (the same cause for an instance's own container), M359 (setup steps hold up the agent), M358 (volumes). Evidence: `~/ccattler-handoff/m366-m374-2026-12-28/m374-*.log`.
+
+### M379 — An Instance Is Shown as Running While It Has No Container
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 379 — An Instance Is Shown as Running While It Has No Container (M379, product bug)
+
+Filed on 2026-12-29 by the user's decision, found while diagnosing Deploy Testbed run 52538289649 (M375). Not caused by M375, which does not touch this code; not tried with an earlier release.
+- **Seen (cca-deploy-worker-1):** the agent was restarted at 14:20:04 while a 75 s init step of another instance was running. `c4fa9a9377` was shown as `running` with its old address
+  until it was started again at 14:21:21; its network namespace did not exist (looked at 14:21:12).
+- **Reproduced (cca-iso-worker-1, eBPF, 2026-12-29):** an agent restart while an instance's 60 s init step runs; a second instance, whose own init step had ended before, was shown as `running` without a
+  network namespace in both looks, 25 s apart. Instances without init steps were shown the same way right after the restart, but were started within seconds, because they come first.
+- **From the code:** a stopping agent stops all containers (`StopAllWorkloads`, `agent/instance_stop.go`) and writes no instance state. The next agent handles its instances one after another in one cycle, so
+  the old state stays until an instance's turn comes.
+- **More than a wrong display, from the code only:** `buildDesiredEndpoints` (`controllers/endpoint.go`) makes a service target of every instance whose state is `running` and that has an address. Without a readiness
+  probe, the service address therefore goes on choosing an instance that has no container.
+- **Not checked:** how many connections fail because of it, and what an old readiness result does for services with such a probe; whether the same happens after a killed agent or a machine restart; deployments and rollouts that count it as running.
+- [ ] A regression test first: agent restarted while an init step runs, a second instance without a container is not shown as `running`.
+- [ ] Reproduce the effect on service traffic, then check the open points above; severity follows from them.
+- [ ] Decide with the user: the new agent corrects the state of all its instances before it starts any, the stopping agent records what it stopped, or both. M359 alone would shorten the time, not remove the wrong state.
+
+Related: M359 (a setup step holds up the machine), M364 (one owner for an instance's lifecycle), M375 (its testbed check). Evidence: `~/ccattler-handoff/m375-2026-12-29/check-fix/`.
 
 ## Unscheduled work
 
