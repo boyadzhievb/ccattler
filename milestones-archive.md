@@ -3685,6 +3685,29 @@ CodeQL 52490943666, Trivy 52490943555, Pages 52490943656.
 - A paused container waits for a person. nerdctl still removes a created container without proof, as before. Setup steps are M378.
 - No test holds that `writeFileDurably` syncs the file itself. That the waiting reason shows in the instance list was seen only in simulated tests.
 
+### Phase 375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes (M375, product bug)
+
+Filed on 2026-12-27 by the user's decision, found during M373's cluster tests. Older than M373 and independent of it.
+- **Seen (cca-iso-worker-1):** with `10.9.9.1/32` on `lo`, `ip route get` to a container on another node gives `src 10.9.9.1`, and the connection
+  gets no answer. Without it, or with the address on the network card, the source is the node's address and the container answers. The E2E check
+  `deploy-run:network-before-init` failed because of it.
+- **From the code:** `executeIPRouteReplaceOnlink` (`agent/vxlan.go`) adds the routes to other nodes without `src`, and `cca-vxlan0` has no
+  address of its own, so the kernel takes the first global address it finds, `lo` first. Masquerading chooses the same way (measured 2026-12-29).
+- **Wider than filed (measured 2026-12-29, two simulated nodes):** containers on the node are cut off too, directly and through service addresses, and an
+  address on a network card that comes before the node's own does the same. `src` in the route repairs only the node's own direct connections. Table: the change's design.
+- **Who has this:** servers with a loopback address for routing protocols, anycast or a load balancer.
+- [x] A regression test first: a second address on `lo`, containers and service addresses on another node answer. `TestOverlayAnswersWithExtraAddress` and the testbed check `deploy-run:extra-node-address`, both recorded failing without the fix.
+- [x] Decide the source address (user, 2026-12-29): the first address of the node's subnet on `cca-vxlan0`; containers then see it as the client instead of the node's address. The nerdctl handling is part of this milestone.
+- [x] The Test workflow and a full Deploy Testbed run, with the new check, pass on the committed SHA. On ecdded5c Test passed and Deploy Testbed failed: the check asked from an instance without a container (task 3.7). Checklist: the change's `tasks.md`.
+- **Accepted exception to the duplication rule (user, 2026-12-29):** about 22 lines of test-only setup exist twice, `startOverlayNamespace` in `agent/vxlan_overlay_linux_test.go` and `startInNamespace` in
+  `network/service_traffic_net_linux_test.go`. Reason: a shared test package only for them would widen the fix and add an abstraction that may not be worth it. It covers these two places only. Revisit when the setup gets another user or the two copies drift apart.
+
+Closed on 2026-12-29 by the user's decision. Released in v1.121.4-beta. Closing runs on 9c6fc400: Test 52557262337, full Deploy Testbed 52557333862 (eBPF, 51/0/0), E2E 52557262334 (nftables). Change: [overlay-source-address](openspec/changes/archive/2026-12-29-overlay-source-address/).
+**Limits:**
+- Containers see the other node's tunnel address as the client, no longer its own address (accepted by the user).
+- The service address on an eBPF node fails for about 6 s after its agent is killed, the same with v1.121.3-beta; not filed.
+- The testbed check does not cover nerdctl nodes; tested by hand on cca-iso. The other limits are at the end of the change's `tasks.md`.
+
 ### Phase 210 — Job Secret Isolation Fix (M210)
 
 Released v1.78.0-beta. The one unticked item is a scope note; user decision 2026-11-30: no milestone of its own, it
@@ -3948,5 +3971,6 @@ Found by the M179 round-3 security audit (2026-11-12, SA H2), present in release
 | M368 — A Drained Stateful Instance Never Comes Back | 368 | Product bug (found 2026-12-26): `cca enable-node` left the marks of an earlier drain, so a drained stateful instance stayed pending for ever. Enabling a node now ends its drain. |
 | M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | done, released in v1.121.2-beta (fixed within M370), closed 2026-12-28 |
 | M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug fix (found 2026-12-27 during M373's cluster tests): when an agent stopped, restarted or was killed while it started a container, a `runc init` process could stay behind, and the instance stayed `pending` until somebody ended the process. A stopping agent now finishes or undoes the start, and the next agent removes a leftover once it is proven that the container never ran; the instance starts again under the same ID and with the same address. Without that proof the container is kept and the reason is reported; this can still happen when an agent is killed in the last moments of a start. | 0S | done, released in v1.121.3-beta, closed 2026-12-29 |
+| M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes | 375 | Bug fix: on a node with an extra address on its loopback interface, or with another network card listed before its own, neither the node nor its containers got an answer from containers on other nodes. They do now. Changed behaviour: a container reached from another node sees that node's tunnel address (the first address of its container subnet) as the client, no longer the node's own address; applications that allow clients by node address have to allow the cluster's container range. | 0S | done, released in v1.121.4-beta, closed 2026-12-29 |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.

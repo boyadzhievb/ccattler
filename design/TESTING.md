@@ -289,8 +289,7 @@ before M372 and passes with M372. **Not yet validated in a Deploy Testbed run.**
 
 **An extra address does not cut a node off (M375, Step 5.11d, `extra_address_checks.sh`)** is part of the
 `node-failure` group and runs whenever `whoami` is deployed. It passed in E2E run
-52538242619 (nftables). **No Deploy Testbed run has passed it yet:** 52538289649 failed on a bug of the check itself, fixed
-since (below).
+52557262334 (nftables) and full Deploy Testbed run 52557333862 (eBPF).
 - `deploy-run:extra-node-address`: with connections open from worker-1 to a `whoami` container on another node (by its
   own address and through the service address), `192.0.2.77/32` is added to `lo` of worker-1. Those connections must go
   on. Then new ones are made to the same two, from the node and from the network namespace of a container on it, and

@@ -131,7 +131,8 @@ in the order yet.
 the milestones that wait for a closing run, M370 among them. M356's D9 is not started before that. Done: full run
 52286042235 on abc7c256 (2026-12-28).
 
-**M374, then M375, then M376** (user decision 2026-12-28), as three separate milestones. M374 is released in v1.121.3-beta (2026-12-29).
+**M374, then M375, then M376** (user decision 2026-12-28), as three separate milestones. M374 is released in v1.121.3-beta, M375 in
+v1.121.4-beta (both 2026-12-29); M376 is next.
 This sets their priority only; no implementation is approved.
 
 **M180 gets a dedicated HA session of its own** (user decision 2026-12-28) before any claim that several servers work
@@ -272,7 +273,6 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M365 — The Delay between Replacements of a Failing Instance Never Grows | 365 | Product bug (found 2026-12-26): when the instances of a service kept failing to start, they were replaced at nearly full speed, because the growing delay between replacements was reset after each one. The delay now grows until an instance has run. | 0S | open, no OpenSpec change yet, priority not set |
 | M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone | 369 | Suspected product bug (found 2026-12-26 by reading the code, not reproduced): with the eBPF data plane, a client pinned by `sticky source-ip` may be sent to its earlier backend for up to 5 minutes after that backend is gone. | 0S | open, **not reproduced**, no OpenSpec change yet, priority not set |
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
-| M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes | 375 | Bug fix: on a node with an extra address on its loopback interface, or with another network card listed before its own, neither the node nor its containers got an answer from containers on other nodes. They do now. Changed behaviour: a container reached from another node sees that node's tunnel address (the first address of its container subnet) as the client, no longer the node's own address; applications that allow clients by node address have to allow the cluster's container range. | 0S | proposal written 2026-12-29 ([change](openspec/changes/overlay-source-address/)), implemented and reviewed 2026-12-29, open until the Test workflow and a full Deploy Testbed run have passed |
 | M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
 | M378 — An Interrupted Setup Step Leaves Its Container Behind | 378 | Bug (found 2026-12-28 while reproducing M374): containers of setup (`init`) steps stay on a machine with their snapshots after the step was interrupted and are never removed. Whether a setup step can also go on running after its agent has stopped is not known yet. | 0S | open, to be reproduced first, no OpenSpec change yet, priority not set by the user |
 | M379 — An Instance Is Shown as Running While It Has No Container | 379 | Bug (found 2026-12-29 during M375's testbed run): after an agent restart, instances that wait to be started again are still shown as `running`, with their old address, although their containers are gone. While a setup (`init`) step of another instance holds up the machine, this lasts as long as that step. | 0S | open, no OpenSpec change yet, priority not set by the user |
@@ -3055,27 +3055,6 @@ Filed on 2026-12-26 by the user's decision: recorded only, no design or implemen
 - **Not included:** UDP, until there is a use for it; a load balancer for own hardware.
 - [ ] Correct `design/dsl-reference.md` "Gates": "pure L4 DNAT" reads as if such a gate opened a TCP port to the outside. Can be done earlier.
 - [ ] Proposal through OpenSpec, when the user sets its priority.
-
-### M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes
-
-**Tier:** 0S · **Status:** proposal written 2026-12-29 ([change](openspec/changes/overlay-source-address/)), both design decisions accepted by the user 2026-12-29, implemented and reviewed 2026-12-29; Deploy Testbed run 52538289649 failed on a bug of the new check, fixed; open: the Test workflow and a full Deploy Testbed run on the commit with that fix
-
-#### Phase 375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes (M375, product bug)
-
-Filed on 2026-12-27 by the user's decision, found during M373's cluster tests. Older than M373 and independent of it.
-- **Seen (cca-iso-worker-1):** with `10.9.9.1/32` on `lo`, `ip route get` to a container on another node gives `src 10.9.9.1`, and the connection
-  gets no answer. Without it, or with the address on the network card, the source is the node's address and the container answers. The E2E check
-  `deploy-run:network-before-init` failed because of it.
-- **From the code:** `executeIPRouteReplaceOnlink` (`agent/vxlan.go`) adds the routes to other nodes without `src`, and `cca-vxlan0` has no
-  address of its own, so the kernel takes the first global address it finds, `lo` first. Masquerading chooses the same way (measured 2026-12-29).
-- **Wider than filed (measured 2026-12-29, two simulated nodes):** containers on the node are cut off too, directly and through service addresses, and an
-  address on a network card that comes before the node's own does the same. `src` in the route repairs only the node's own direct connections. Table: the change's design.
-- **Who has this:** servers with a loopback address for routing protocols, anycast or a load balancer.
-- [x] A regression test first: a second address on `lo`, containers and service addresses on another node answer. `TestOverlayAnswersWithExtraAddress` and the testbed check `deploy-run:extra-node-address`, both recorded failing without the fix.
-- [x] Decide the source address (user, 2026-12-29): the first address of the node's subnet on `cca-vxlan0`; containers then see it as the client instead of the node's address. The nerdctl handling is part of this milestone.
-- [ ] The Test workflow and a full Deploy Testbed run, with the new check, pass on the committed SHA. On ecdded5c Test passed and Deploy Testbed failed: the check asked from an instance without a container (task 3.7). Checklist: the change's `tasks.md`.
-- **Accepted exception to the duplication rule (user, 2026-12-29):** about 22 lines of test-only setup exist twice, `startOverlayNamespace` in `agent/vxlan_overlay_linux_test.go` and `startInNamespace` in
-  `network/service_traffic_net_linux_test.go`. Reason: a shared test package only for them would widen the fix and add an abstraction that may not be worth it. It covers these two places only. Revisit when the setup gets another user or the two copies drift apart.
 
 ### M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster
 

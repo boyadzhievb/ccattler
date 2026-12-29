@@ -54,12 +54,23 @@ Milestone M375. **Approved for implementation by the user on 2026-12-29**; the u
     from exactly this state, 7 containers up (3.3).
   - `startOverlayNamespace` nearly copies `startInNamespace`, about 22 lines of test setup: **accepted by the user on 2026-12-29** as a narrow exception, recorded in M375's section of `milestones.md`.
   - No second round (user, 2026-12-29): three approvals and nothing to fix.
-- [ ] 3.5 Pushed by the user; the Test workflow passes. Verify: run ID.
-  - ecdded5c: Test 52538242804 and E2E 52538242619 passed, E2E with `PASS (deploy-run:extra-node-address)` on nftables. To be repeated on the commit with 3.7.
-- [ ] 3.6 Full Deploy Testbed run on the same commit, started by the user. Verify: run ID and `full run` in its summary.
+- [x] 3.5 Pushed by the user; the Test workflow passes. Verify: run ID.
+  - ecdded5c: Test 52538242804 and E2E 52538242619 passed, E2E with `PASS (deploy-run:extra-node-address)` on nftables. Repeated on the commit with 3.7.
+  - **9c6fc400: Test 52557262337 passed**; E2E 52557262334 passed with `PASS (deploy-run:extra-node-address)` on nftables; CodeQL 52557262289, Trivy 52557262221, Pages 52557262329 passed.
+- [x] 3.6 Full Deploy Testbed run on the same commit, started by the user. Verify: run ID and `full run` in its summary.
   - ecdded5c: run 52538289649 (eBPF) **failed** on `deploy-run:extra-node-address`, `container, direct: no answer; container, service address: no answer`; replay skipped, so it is no full run. Classified as a bug of the check: 3.7.
+  - **9c6fc400: full run 52557333862 passed** (`run_kind=full`, eBPF, default workloads, no check group skipped, replay 51 passed, 0 failed, 0 skipped), with `PASS (deploy-run:extra-node-address)`.
 - [x] 3.7 The testbed check asks from a container that exists (approved by the user on 2026-12-29; no product code changed). Verify: the self-test case fails with the check of ecdded5c; both versions on cca-iso in the state of the failed run.
   - Cause: the check took the first instance that the status calls `running`. `deploy-run:network-before-init` before it had restarted worker-1's agent, whose 75 s init step held up the other starts, so `c4fa9a9377` had no container until 14:21:21; the check ran at 14:20:28. From an existing container both connections were answered on the same machines (without the extra address).
   - Now the node is asked which instance has a network namespace with its address; none is `not proven`, a failure. Self-test: the three new cases fail with the check of ecdded5c (`got '0', want 'a'`), all 23 pass now; `shellcheck` clean.
   - cca-iso, worker-1 with eBPF, agent restarted while an init step ran: the check of ecdded5c FAILED with the message of the testbed run, the fixed one PASS from an existing container, in the same state; no address left. Two earlier attempts did not produce the state (completed init steps are not run again after a restart) and prove nothing. Output: `~/ccattler-handoff/m375-2026-12-29/check-fix/`.
   - The outdated status itself is a product bug outside this change: M379.
+
+Known limits at the closing (2026-12-29):
+
+- The client address that containers see changed from the node's own to its tunnel address (accepted by the user; changelog and upgrade guide).
+- The service address on an eBPF node fails for about 6 s after its agent is killed, the same with v1.121.3-beta. Not filed.
+- The testbed check does not cover nerdctl nodes; nerdctl was tested by hand on cca-iso (3.3).
+- That no container is given the tunnel address rests on host-local and nerdctl; no test holds it.
+- While nerdctl hangs and its network does not exist yet, each network pass takes up to 10 s.
+- Where no unprivileged namespace exists, the two-node Go tests are skipped; whether GitHub's runners skip them is not visible in the log.
