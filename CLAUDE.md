@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M213 — VIP Pool Allocation; M372 — A Slow Init Step Keeps a Restarted Node Off the Network; M373 — A Service With Little Traffic Uses Only One Instance; M377 — A Stopped Server Keeps the Leadership (v1.121.2-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container (v1.121.3-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 

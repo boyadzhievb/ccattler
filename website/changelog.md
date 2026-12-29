@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.121.2-beta <Badge type="tip" text="latest" /> {#v1-121-2-beta}
+## v1.121.3-beta <Badge type="tip" text="latest" /> {#v1-121-3-beta}
+
+**2026-12-29** — An Instance Stays Stuck When the Agent Stops While Starting Its Container.
+
+- **An Instance Stays Stuck When the Agent Stops While Starting Its Container** (M374) — Bug (found 2026-12-27 during M373's cluster tests): when an agent stops or restarts while it starts a container, a `runc init` process can stay behind in the instance's network, and the agent then refuses to start that instance until somebody ends the process.
+
+---
+
+## v1.121.2-beta {#v1-121-2-beta}
 
 **2026-12-28** — VIP Pool Allocation; A Slow Init Step Keeps a Restarted Node Off the Network; A Service With Little Traffic Uses Only One Instance; A Stopped Server Keeps the Leadership; Two Containers Can Use One Exclusive Volume; After an Agent Crash, a Container Cannot Start Again under Its Own ID; A Restarted Container Cannot Be Reached for Half a Minute; A Drained Stateful Instance Never Comes Back; A Restarted Agent Ends a Drain or a Disable; Disabling a Dead Node Hides Its Failure; A Stateful Service Can Get Random Instance IDs; Restarting a Stateful Instance Keeps Its Old Container; Stateful Instances Lose Their Names.
 
