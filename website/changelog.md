@@ -5,7 +5,7 @@ All notable releases of CCattler are documented here.
 
 **2026-12-29** — An Instance Stays Stuck When the Agent Stops While Starting Its Container.
 
-- **An Instance Stays Stuck When the Agent Stops While Starting Its Container** (M374) — Bug (found 2026-12-27 during M373's cluster tests): when an agent stops or restarts while it starts a container, a `runc init` process can stay behind in the instance's network, and the agent then refuses to start that instance until somebody ends the process.
+- **An Instance Stays Stuck When the Agent Stops While Starting Its Container** (M374) — Bug fix (found 2026-12-27 during M373's cluster tests): when an agent stopped, restarted or was killed while it started a container, a `runc init` process could stay behind, and the instance stayed `pending` until somebody ended the process. A stopping agent now finishes or undoes the start, and the next agent removes a leftover once it is proven that the container never ran; the instance starts again under the same ID and with the same address. Without that proof the container is kept and the reason is reported; this can still happen when an agent is killed in the last moments of a start.
 
 ---
 

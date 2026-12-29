@@ -90,8 +90,10 @@ kept even with its mark, since no network record proves it.
   Also a leftover made by the old build, met by the new one: kept and reported.
 - [x] 3.3 `code-reviewer` (correctness with one Codex run, then patterns with data structures and algorithms) and `security-audit`. At most two rounds, stopping after each for the user. Verify: every finding
   recorded here as fixed or rejected.
-- [ ] 3.4 Pushed by the user; the Test workflow passes. Verify: run ID.
-- [ ] 3.5 Full Deploy Testbed run on the same commit, started by the user. Verify: run ID and `full run` in its summary.
+- [x] 3.4 Pushed by the user; the Test workflow passes. Verify: run ID.
+  Result (2026-12-29): Test 52395039551 passed on 3006d822; there also E2E 52395038898, CodeQL 52395039115, Trivy 52395039114, Pages 52395039007.
+- [x] 3.5 Full Deploy Testbed run on the same commit, started by the user. Verify: run ID and `full run` in its summary.
+  Result (2026-12-29): Deploy Testbed 52395119060 passed on 3006d822, run kind `full`, no check group skipped, replay 51/0/0. Log: `~/ccattler-handoff/m374-2026-12-28/ci-3006d822/`.
 
 ### Review round 1, 2026-12-28 (candidate 8423e278fb7093b6, the same before and after both reviews; nothing changed since)
 
@@ -130,7 +132,14 @@ kept even with its mark, since no network record proves it.
 `TestMachineWritesMarksDurably`. Each new test fails when its protection is taken out (three mutations). T2 holds the wiring and that a directory sync reaches the kernel; that `writeFileDurably` syncs the file itself is not held by a test.
 Full `go test ./...`, lint, gofmt and darwin build pass on the committed state. Not run on cca-iso again: no production code changed but one comment.
 
-Known limits for the closing report: the accepted gap after the mark's withdrawal (17 to 97 ms), paused containers wait for a person, nerdctl's created containers, setup steps (M378).
+Known limits at the closing (2026-12-29):
+
+- An agent killed after the mark's withdrawal and before the workload's start (17 to 97 ms) leaves a container that is kept and reported until a person acts: 2 of 30 kills in the comparison, with the old build 7.
+- A paused container waits for a person.
+- nerdctl still removes a created container without proof, as before M374.
+- Setup steps are not covered (M378).
+- No test holds that `writeFileDurably` syncs the file itself.
+- That the waiting reason shows in the instance list was seen only in simulated tests.
 
 ### CI on 05d0a39f, 2026-12-28 (evidence: `~/ccattler-handoff/m374-2026-12-28/ci-05d0a39f/`)
 
@@ -142,4 +151,4 @@ E2E 52383699172, CodeQL 52383699098, Trivy and Pages passed. Test 52383699104 an
   race after.
 - `airflow_dag_load_selftest.sh`: the simulated clock also moved with the real time. With a delay of 1.1 s for each slice it failed before and passes now.
 
-No failed run is repeated on the old commit; 3.4 and 3.5 need the new one.
+No failed run is repeated on the old commit; 3.4 and 3.5 passed on the new one, 3006d822.

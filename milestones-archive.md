@@ -3655,7 +3655,33 @@ Closed on 2026-12-28 by the user's decision. **The fix shipped in v1.121.2-beta*
 **The stateless cases that were missing are covered:** node dead first, then `cca disable-node`, and node dead first, then `cca drain`, each by the regression test and on cca-iso with the released version. 16 of 16 stateless
 instances were replaced, 6 of them still held back when the command came; both stateful instances waited and returned under their IDs.
 **Reviews of 617831ad:** `code-reviewer` approved with tests run on old, current and four broken versions of the code; Codex approved the commit against its parent, no material finding, no tests run by it.
-**Limits:** no Deploy Testbed or E2E run contains these two orders; the new test has not run in CI yet, since its commit is not pushed.
+**Limits:** no Deploy Testbed or E2E run contains these two orders; the new test passed in CI after the closing (Test 52311421116 on 1fa86ba7).
+
+### Phase 374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container (M374, product bug)
+
+Filed on 2026-12-27 by the user's decision, found during M373's cluster tests. Older than M373 and independent of it.
+- **Seen (cca-iso-worker-1, about 20 agent restarts within half an hour, some with the build before M373's nftables change):** three instances stayed
+  `pending` until the machine was shut down: `m356-new-2`, `redis-0` (stateful), `m373steady-e36ae46adc`. The agent tried again
+  every few seconds: "failed to start …: a process still lives in /var/run/netns/cca-…". In each network namespace was one `runc init` process,
+  started at a moment when the agent stopped; for `m356-new-2` the stopping agent logged "create task: context canceled".
+- **From the code:** `runtime/network_release.go` refuses to release a namespace in which a process lives (M360, on purpose). Nothing ends a
+  process that a cancelled container start left behind.
+- **Reproduced (cca-iso, v1.121.2-beta, 2026-12-28):** in the third of 3 rounds with an orderly stop, and in the third of 3 with SIGKILL. containerd knows neither container nor task; runc still has
+  its state (`created`). Ending the process alone is not enough: the next start fails and the instance loses its ID. Details: the change.
+- **Evidence:** the log excerpt is in the main session's scratchpad only (`iso2/orphan-runc-init.txt`); what matters from it is above. The three
+  processes ended with the machine's shutdown.
+- [x] Reproduced with one stop, and with one kill, at the moment a container is created. The regression tests are tasks 1.2 to 1.4 of the change.
+- [x] Decided (user, 2026-12-28): both, only on affirmative proof that the container never started; unknown means keep and report. The question was: finish or undo a container start before the agent ends, remove the leftover at the next start, or both, without weakening M360's rule for
+  processes that are not provably ours.
+
+Related: M360 (network release), M367 (restarted containers), M364 (one owner for an instance's lifecycle).
+
+Closed on 2026-12-29 by the user's decision. Released in v1.121.3-beta. Closing runs on 3006d822: Test 52395039551, full Deploy Testbed 52395119060 (51/0/0). Change: [interrupted-start-leaves-nothing](openspec/changes/archive/2026-12-29-interrupted-start-leaves-nothing/).
+**On cca-iso, 30 stops and 30 kills during starts each:** v1.121.2-beta left 6 and 7 instances stuck, and one more lost its ID; the new build 0 and 2.
+**Limits:**
+- An agent killed after the mark's withdrawal and before the workload's start (17 to 97 ms) leaves a container that is kept and reported until a person acts: the 2 above.
+- A paused container waits for a person. nerdctl still removes a created container without proof, as before. Setup steps are M378.
+- No test holds that `writeFileDurably` syncs the file itself. That the waiting reason shows in the instance list was seen only in simulated tests.
 
 ### Phase 210 — Job Secret Isolation Fix (M210)
 
@@ -3919,5 +3945,6 @@ Found by the M179 round-3 security audit (2026-11-12, SA H2), present in release
 | M358 — Two Containers Can Use One Exclusive Volume | 358 | Product bug (found 2026-12-24): when an instance was replaced under a new ID on the same machine, its new container started before the old one had stopped, so both used the same exclusive volume for a moment. An exclusive volume now has one running container at a time. **BREAKING:** several instances of one service, or several services, on one exclusive volume no longer run together on one machine: the second one waits (WordPress with 2 instances on a local volume). A rollout of a service with an exclusive volume stops the old instance before it starts the new one, so it has an interruption; with `max_unavailable 0` it does not proceed. An unreachable machine now keeps its exclusive volumes with every storage backend; a command to confirm that a machine is lost does not exist yet. See Upgrading. |
 | M368 — A Drained Stateful Instance Never Comes Back | 368 | Product bug (found 2026-12-26): `cca enable-node` left the marks of an earlier drain, so a drained stateful instance stayed pending for ever. Enabling a node now ends its drain. |
 | M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | done, released in v1.121.2-beta (fixed within M370), closed 2026-12-28 |
+| M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug fix (found 2026-12-27 during M373's cluster tests): when an agent stopped, restarted or was killed while it started a container, a `runc init` process could stay behind, and the instance stayed `pending` until somebody ended the process. A stopping agent now finishes or undoes the start, and the next agent removes a leftover once it is proven that the container never ran; the instance starts again under the same ID and with the same address. Without that proof the container is kept and the reason is reported; this can still happen when an agent is killed in the last moments of a start. | 0S | done, released in v1.121.3-beta, closed 2026-12-29 |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.

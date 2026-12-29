@@ -131,7 +131,7 @@ in the order yet.
 the milestones that wait for a closing run, M370 among them. M356's D9 is not started before that. Done: full run
 52286042235 on abc7c256 (2026-12-28).
 
-**M374, then M375, then M376** (user decision 2026-12-28), as three separate milestones.
+**M374, then M375, then M376** (user decision 2026-12-28), as three separate milestones. M374 is released in v1.121.3-beta (2026-12-29).
 This sets their priority only; no implementation is approved.
 
 **M180 gets a dedicated HA session of its own** (user decision 2026-12-28) before any claim that several servers work
@@ -272,7 +272,6 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M365 — The Delay between Replacements of a Failing Instance Never Grows | 365 | Product bug (found 2026-12-26): when the instances of a service kept failing to start, they were replaced at nearly full speed, because the growing delay between replacements was reset after each one. The delay now grows until an instance has run. | 0S | open, no OpenSpec change yet, priority not set |
 | M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone | 369 | Suspected product bug (found 2026-12-26 by reading the code, not reproduced): with the eBPF data plane, a client pinned by `sticky source-ip` may be sent to its earlier backend for up to 5 minutes after that backend is gone. | 0S | open, **not reproduced**, no OpenSpec change yet, priority not set |
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
-| M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug (found 2026-12-27 during M373's cluster tests): when an agent stops or restarts while it starts a container, a `runc init` process can stay behind in the instance's network, and the agent then refuses to start that instance until somebody ends the process. | 0S | proposal written ([change](openspec/changes/interrupted-start-leaves-nothing/)), plan approved 2026-12-28, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
 | M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes | 375 | Bug (found 2026-12-27 during M373's cluster tests): on a node with an additional global address on its loopback interface, connections to containers on other nodes use that address as their source, and no answer comes back. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
 | M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
 | M378 — An Interrupted Setup Step Leaves Its Container Behind | 378 | Bug (found 2026-12-28 while reproducing M374): containers of setup (`init`) steps stay on a machine with their snapshots after the step was interrupted and are never removed. Whether a setup step can also go on running after its agent has stopped is not known yet. | 0S | open, to be reproduced first, no OpenSpec change yet, priority not set by the user |
@@ -3055,29 +3054,6 @@ Filed on 2026-12-26 by the user's decision: recorded only, no design or implemen
 - **Not included:** UDP, until there is a use for it; a load balancer for own hardware.
 - [ ] Correct `design/dsl-reference.md` "Gates": "pure L4 DNAT" reads as if such a gate opened a TCP port to the outside. Can be done earlier.
 - [ ] Proposal through OpenSpec, when the user sets its priority.
-
-### M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container
-
-**Tier:** 0S · **Status:** implemented and reviewed 2026-12-28 ([change](openspec/changes/interrupted-start-leaves-nothing/)), two review rounds, no open finding of Medium or above; open: the Test workflow, a full Deploy Testbed run, release; order M374, M375, M376 (user, 2026-12-28)
-
-#### Phase 374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container (M374, product bug)
-
-Filed on 2026-12-27 by the user's decision, found during M373's cluster tests. Older than M373 and independent of it.
-- **Seen (cca-iso-worker-1, about 20 agent restarts within half an hour, some with the build before M373's nftables change):** three instances stayed
-  `pending` until the machine was shut down: `m356-new-2`, `redis-0` (stateful), `m373steady-e36ae46adc`. The agent tried again
-  every few seconds: "failed to start …: a process still lives in /var/run/netns/cca-…". In each network namespace was one `runc init` process,
-  started at a moment when the agent stopped; for `m356-new-2` the stopping agent logged "create task: context canceled".
-- **From the code:** `runtime/network_release.go` refuses to release a namespace in which a process lives (M360, on purpose). Nothing ends a
-  process that a cancelled container start left behind.
-- **Reproduced (cca-iso, v1.121.2-beta, 2026-12-28):** in the third of 3 rounds with an orderly stop, and in the third of 3 with SIGKILL. containerd knows neither container nor task; runc still has
-  its state (`created`). Ending the process alone is not enough: the next start fails and the instance loses its ID. Details: the change.
-- **Evidence:** the log excerpt is in the main session's scratchpad only (`iso2/orphan-runc-init.txt`); what matters from it is above. The three
-  processes ended with the machine's shutdown.
-- [x] Reproduced with one stop, and with one kill, at the moment a container is created. The regression tests are tasks 1.2 to 1.4 of the change.
-- [x] Decided (user, 2026-12-28): both, only on affirmative proof that the container never started; unknown means keep and report. The question was: finish or undo a container start before the agent ends, remove the leftover at the next start, or both, without weakening M360's rule for
-  processes that are not provably ours.
-
-Related: M360 (network release), M367 (restarted containers), M364 (one owner for an instance's lifecycle).
 
 ### M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes
 
