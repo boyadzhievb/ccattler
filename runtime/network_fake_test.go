@@ -396,7 +396,9 @@ func (machine *fakeMachine) removeNftRules(comment string) {
 // the interface it finds, and can fail after having released.
 func (machine *fakeMachine) Remove(ctx context.Context, instanceID string, path string, _ ...gocni.NamespaceOpts) error {
 	machine.step("delete")
+	found := machine.foundByDelete(instanceID, path)
 	machine.mutex.Lock()
+	machine.log = append(machine.log, found+" "+instanceID)
 	mode := machine.plugin[instanceID]
 	address := machine.addresses[path]
 	machine.log = append(machine.log, "del "+instanceID)
@@ -425,6 +427,26 @@ func (machine *fakeMachine) Remove(ctx context.Context, instanceID string, path 
 	}
 	_ = os.Remove(machine.attachment(fakeNetworkName, instanceID))
 	return nil
+}
+
+// What a delete of the plugins found of the instance.
+const (
+	foundNetwork = "found-network" // its namespace or its attachment
+	foundAddress = "found-address" // nothing but a reserved address
+	foundNothing = "found-nothing"
+)
+
+// foundByDelete names what the machine has of the instance when its delete begins.
+func (machine *fakeMachine) foundByDelete(instanceID string, path string) string {
+	_, namespaceError := os.Stat(path)
+	_, attachmentError := os.Stat(machine.attachment(fakeNetworkName, instanceID))
+	switch {
+	case namespaceError == nil || attachmentError == nil:
+		return foundNetwork
+	case len(machine.reservations(instanceID)) > 0:
+		return foundAddress
+	}
+	return foundNothing
 }
 
 // removeRules removes what the plugins remove for the interface: the iptables rule of its address and the

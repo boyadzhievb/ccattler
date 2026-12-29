@@ -481,7 +481,7 @@ func TestSweepKeepsNamespaceWithProcess(t *testing.T) {
 }
 
 // TestSweepDuringConcurrentStart: a release by another CCattler process never takes what a start is creating,
-// and a leftover is released once, in whatever order the two run.
+// and a leftover's network is released once, its kept address at most once, in whatever order the two run.
 func TestSweepDuringConcurrentStart(t *testing.T) {
 	steps := []string{"namespace", "container", "setup", "task", "task-start"}
 	for _, step := range steps {
@@ -498,7 +498,7 @@ func TestSweepDuringConcurrentStart(t *testing.T) {
 		})
 	}
 	t.Run("same id", func(t *testing.T) {
-		for _, step := range []string{"", "delete", "remove-namespace", "namespace", "container"} {
+		for _, step := range []string{"", "delete", "remove-namespace", betweenReleaseAndCreation, "namespace", "container"} {
 			t.Run("other side at "+step, func(t *testing.T) { startAgainstSweep(t, step) })
 		}
 	})
@@ -532,6 +532,10 @@ func atStep(machine *fakeMachine, step string, action func()) *sync.WaitGroup {
 	return &running
 }
 
+// betweenReleaseAndCreation is the moment at which a start has released the leftover, its address kept, and has
+// created nothing yet: it holds no lock of the network.
+const betweenReleaseAndCreation = "between release and creation"
+
 // startAgainstSweep lets a start under a stale ID and its cleanup meet at the step; "" runs them at once.
 func startAgainstSweep(t *testing.T, step string) {
 	t.Helper()
@@ -553,6 +557,17 @@ func startAgainstSweep(t *testing.T, step string) {
 		go func() { defer both.Done(); start() }()
 		go func() { defer both.Done(); sweep() }()
 		both.Wait()
+	case betweenReleaseAndCreation:
+		lock := starter.host.lockStart
+		var once sync.Once
+		starter.host.lockStart = func(ctx context.Context, directory string, name string, exclusive bool) (func(), error) {
+			once.Do(sweep)
+			return lock(ctx, directory, name, exclusive)
+		}
+		start()
+		if released := machine.releasesOf("web-a"); !slices.Equal(released, []string{foundNetwork, foundAddress}) {
+			t.Errorf("released %v, want the network and then its kept address", released)
+		}
 	default: // the start is first: it releases the leftover itself, the cleanup comes while it creates
 		other := atStep(machine, step, sweep)
 		machine.mutex.Lock()
@@ -570,9 +585,33 @@ func startAgainstSweep(t *testing.T, step string) {
 	mustStart(t, starter, "web-a")
 	machine.sweep(sweeper)
 	assertHolds(t, machine, "web-a", runningHoldings...)
-	if machine.deletes("web-a") != 1 {
-		t.Errorf("the leftover was released %d times, want once", machine.deletes("web-a"))
+	released := machine.releasesOf("web-a")
+	if len(released) == 0 || released[0] != foundNetwork || len(released) > 2 || len(released) == 2 && released[1] != foundAddress {
+		t.Errorf("released %v, want the network once and its kept address at most once", released)
 	}
+	if machine.deletes("web-a") != len(released) {
+		t.Errorf("%d deletes, %d of them before the new network: the started container's was released",
+			machine.deletes("web-a"), len(released))
+	}
+}
+
+// releasesOf returns what each delete of the leftover found: those after its own creation and before the next.
+func (machine *fakeMachine) releasesOf(instanceID string) []string {
+	machine.mutex.Lock()
+	defer machine.mutex.Unlock()
+	var released []string
+	creations := 0
+	for _, entry := range machine.log {
+		found, named := strings.CutSuffix(entry, " "+instanceID)
+		switch {
+		case !named:
+		case found == "add":
+			creations++
+		case creations == 1 && (found == foundNetwork || found == foundAddress || found == foundNothing):
+			released = append(released, found)
+		}
+	}
+	return released
 }
 
 // TestFailedStartsLeaveNoNetwork: starts that fail at every step, many times, leave nothing behind.

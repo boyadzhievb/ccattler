@@ -272,7 +272,7 @@ A release SHALL exclude every creation of network resources on the machine while
 #### Scenario: Start against cleanup
 - **GIVEN** a leftover that both readings show as stale
 - **WHEN** a start under its ID and the cleanup run at the same time, in every order of their steps
-- **THEN** the started container keeps its namespace, address and rules, and the leftover is released exactly once
+- **THEN** the started container keeps its namespace, address and rules, the leftover's network is released exactly once, its kept address at most once, and nothing the started container uses is released
 - Test: `TestSweepDuringConcurrentStart/same_id`
 
 ### Requirement: Cleanup is bounded and its failures are visible
