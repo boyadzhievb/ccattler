@@ -326,6 +326,10 @@ cleanup() {
     if declare -F user_token_restart_cleanup_on_exit >/dev/null; then
         user_token_restart_cleanup_on_exit || true
     fi
+    # extra_address_checks.sh: remove the address of an interrupted check (M375).
+    if declare -F extra_node_address_cleanup_on_exit >/dev/null; then
+        extra_node_address_cleanup_on_exit || true
+    fi
     if [[ $exit_code -ne 0 ]]; then
         collect_vm_logs || true
         log "Test FAILED — keeping VMs running for investigation"
@@ -1429,6 +1433,10 @@ if [[ "$WHOAMI_DEPLOYED" == "true" ]] && ! check_skipped node-failure; then
     # shellcheck source=test/e2e/network_start_checks.sh
     source "$SCRIPT_DIR/network_start_checks.sh"
     run_network_start_check
+    # Step 5.11d: an extra address on a node does not cut it off from other nodes (M375).
+    # shellcheck source=test/e2e/extra_address_checks.sh
+    source "$SCRIPT_DIR/extra_address_checks.sh"
+    run_extra_node_address_check
 fi
 
 # ---- Step 5.12: Sticky session validation (--extended only) ----

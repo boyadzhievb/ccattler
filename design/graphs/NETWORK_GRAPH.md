@@ -313,22 +313,22 @@ StoreBackedResolver.ResolveEndpoints(ctx, serviceName)
 
 ## 7. VXLAN Overlay (agent/vxlan.go)
 
-### VXLANReconciler.Reconcile :78
+### VXLANReconciler.Reconcile :84
 ```
 VXLANReconciler.Reconcile(ctx)                                 [from executeNetworkPass: at once, then every 1s; returns error, M372]
 ├── IF not initialized:
-│   └── ensureVXLANInterfaceExists(ctx)                        :160
-│       ├── interfaceAlreadyExists(ctx, "cca-vxlan0")          :476  [exists → ensureInterfaceUpWithMTU]
-│       ├── detectPhysicalInterfaceForAddress(advertiseAddress) :484
+│   └── ensureVXLANInterfaceExists(ctx)                        :218
+│       ├── interfaceAlreadyExists(ctx, "cca-vxlan0")          :610  [exists → ensureInterfaceUpWithMTU]
+│       ├── detectPhysicalInterfaceForAddress(advertiseAddress) :618
 │       │   └── scans net.Interfaces() → finds NIC with agent's IP
-│       ├── executeVXLANCreate(ctx, physicalInterface, localAddress)  :533
+│       ├── executeVXLANCreate(ctx, physicalInterface, localAddress)  :667
 │       │   └── ip link add cca-vxlan0 type vxlan id 42 dstport 4789 dev {nic} local {ip}
-│       ├── deriveVXLANMACAddress(nodeID)                      :510
+│       ├── deriveVXLANMACAddress(nodeID)                      :644
 │       │   └── FNV32a hash → 02:{4 bytes}:{xor byte}
-│       ├── executeIPLinkSetAddress(ctx, "cca-vxlan0", mac)    :523
-│       ├── executeIPLinkSetUp(ctx, "cca-vxlan0")              :548
-│       ├── executeIPLinkSetMTU(ctx, "cca-vxlan0", 1450)       :557
-│       └── disableReversePathFilter(ctx, "cca-vxlan0")        :640
+│       ├── executeIPLinkSetAddress(ctx, "cca-vxlan0", mac)    :657
+│       ├── executeIPLinkSetUp(ctx, "cca-vxlan0")              :682
+│       ├── executeIPLinkSetMTU(ctx, "cca-vxlan0", 1450)       :691
+│       └── disableReversePathFilter(ctx, "cca-vxlan0")        :774
 │           └── sysctl net.ipv4.conf.{iface}.rp_filter=0 AND net.ipv4.conf.all.rp_filter=0
 │
 ├── disableReversePathFilter(ctx, "cca-vxlan0")                [re-apply every pass]
@@ -347,33 +347,49 @@ VXLANReconciler.Reconcile(ctx)                                 [from executeNetw
 │   ├── IF MTU != 1450: executeIPLinkSetMTU
 │   └── IF not up: executeIPLinkSetUp   [agent stopped between "ip link add" and "set up", run 41662762813]
 │
-├── discoverPeerNodes(ctx)                                     :211
+├── ensureTunnelSetUp(ctx) error                           vxlan_address.go (M375; before the routes, which are
+│   │                                                        programmed also when this fails; the pass then fails)
+│   ├── IF runtime is a ContainerNetworkCreator (nerdctl) and it has not succeeded yet, within
+│   │   containerNetworkTimeout (10s):
+│   │   └── ContainerRuntime.EnsureContainerNetwork(ctx, removeLeft)     runtime/container.go
+│   │       └── ensureNetworkExists(ctx, beforeCreate)        [also from Start, with nil]
+│   │           ├── networkInspects → ready
+│   │           ├── prepareMissingNetwork → nerdctl network ls (not named) → removeOtherAddresses(keep none)
+│   │           └── nerdctl network create; failed → networkInspects (a second caller may have created it)
+│   │       error → the address is not set
+│   └── ensureTunnelAddress(ctx)                             [no command when the address is right]
+│       ├── tunnelAddressOfSubnet(nodeSubnet) → {subnet}.0/32    [subnet unknown → error]
+│       ├── tunnelInterfaceAddresses() → net.InterfaceByName → Addrs, IPv4 only
+│       ├── IF missing: executeIPAddress "add"               ip addr add {subnet}.0/32 dev cca-vxlan0
+│       └── removeOtherAddresses(ctx, wanted)                ip addr del, only after the wanted one is there
+│
+├── discoverPeerNodes(ctx)                                     :333
 │   ├── factStore.Scan(ctx, ScanObservedNodes)
-│   │   └── buildNodeAddressMap(facts)                         :251
+│   │   └── buildNodeAddressMap(facts)                         :373
 │   │       └── map[nodeID]advertiseAddress from observed/node/{id}/address
 │   ├── factStore.Scan(ctx, ScanNetworkNodeSubnets)
-│   │   └── buildNodeSubnetMap(facts)                          :265
+│   │   └── buildNodeSubnetMap(facts)                          :386
 │   │       └── map[nodeID]subnetCIDR from network/node/{id}/subnet
 │   └── exclude self → sort → return []peerNodeInfo
 │
-├── programPeerRoutes(ctx, peerNodes) error                    :385
+├── programPeerRoutes(ctx, peerNodes) error                    :400
 │   └── FOR EACH usable peer (unusable or not IPv4: skipped, no failure; own address not IPv4 with peers: failure) → programPeer:
 │       ├── deriveVXLANMACAddress(peer.nodeID)
-│       ├── executeIPNeighReplace(ctx, gateway, peerMAC)       :592
+│       ├── executeIPNeighReplace(ctx, gateway, peerMAC)       :726
 │       │   └── ip neigh replace {subnet.0} dev cca-vxlan0 lladdr {mac} nud permanent
-│       ├── executeIPRouteReplaceOnlink(ctx, subnet, gateway)  :579
+│       ├── executeIPRouteReplaceOnlink(ctx, subnet, gateway)  :713
 │       │   └── ip route replace {subnet} via {gateway} dev cca-vxlan0 onlink
-│       ├── executeBridgeFDBAppend(ctx, peerAddress)           :655
+│       ├── executeBridgeFDBAppend(ctx, peerAddress)           :789
 │       │   └── bridge fdb append 00:00:00:00:00:00 dev cca-vxlan0 dst {peerIP}
-│       └── executeBridgeFDBReplaceUnicast(ctx, peerMAC, peerAddress)  :671
+│       └── executeBridgeFDBReplaceUnicast(ctx, peerMAC, peerAddress)  :805
 │           └── bridge fdb replace {mac} dev cca-vxlan0 dst {peerIP}
 │
 └── removeStaleRoutes(ctx, peerNodes)                          [its failures do not count]
-    ├── listVXLANRouteSubnets(ctx)                             :694
+    ├── listVXLANRouteSubnets(ctx)                             :828
     │   └── ip route show dev cca-vxlan0 → []subnet
     └── FOR EACH installed subnet not in active peers:
-        ├── executeIPRouteDelete(ctx, subnet)                  :624
-        └── executeIPNeighDelete(ctx, subnetBaseAddress)       :601
+        ├── executeIPRouteDelete(ctx, subnet)                  :758
+        └── executeIPNeighDelete(ctx, subnetBaseAddress)       :736
 ```
 
 ### VXLANReconciler.Cleanup (agent/vxlan.go)
@@ -385,8 +401,9 @@ performAgentShutdownCleanup → Cleanup(ctx)   [after Run returned, so after the
 ### VXLANReconciler.EnsureSubnetPublished (agent/vxlan.go)
 ```
 executeAgentCommand → AwaitSubnet(ctx, pause)                 retries until known; only ctx ends it
+Agent.SetVXLANReconciler            → containerNetwork = runtime, if it is a ContainerNetworkCreator (M375)
 Agent.Run           → EnsureSubnetPublished(ctx)              error → logged
-EnsureSubnetPublished → allocateNextFreeSubnet(ctx)
+EnsureSubnetPublished → allocateNextFreeSubnet(ctx), then nodeSubnet = subnet if still empty (M375 D3)
     └── RETRY up to 10 times:
         ├── publishedSubnet → Get(KeyNetworkNodeSubnet)       value → done; other error or unparsable → error
         ├── parseClusterCIDRBaseOctets(clusterCIDR)
@@ -535,6 +552,7 @@ Files: record `/var/lib/ccattler/network/{id}.json` (`address`, `hardware_addres
 | `vxlanVNI` | `42` | `agent/vxlan.go:24` | VXLAN Network Identifier |
 | `vxlanDestinationPort` | `4789` | `agent/vxlan.go:27` | UDP encapsulation port |
 | `vxlanBridgeMTU` | `1450` | `agent/vxlan.go:31` | MTU (1500 - 50 overhead) |
+| `containerNetworkTimeout` | `10s` | `agent/vxlan_address.go` | Limit for creating the container network in a pass |
 | `maxSubnetAllocationAttempts` | `10` | `agent/vxlan.go:35` | CAS retry limit |
 
 ---
@@ -938,12 +956,16 @@ Use this to verify that no hook breaks an unexpected traffic pattern.
 | Source | Destination | Egress NIC | cgroup connect4 | tc SNAT | nftables MASQ | Notes |
 |---|---|---|---|---|---|---|
 | Container → external host | enp2s0 | N/A | SNAT (original) | MASQ (NEW) | Both fire on outgoing; nftables creates conntrack entry first |
-| Container → overlay container | cca-vxlan0 | N/A | skipped | N/A | Never hits enp2s0 — goes through VXLAN tunnel |
+| Container → overlay container | cca-vxlan0 | N/A | skipped | MASQ to `{subnet}.0` (plugin) | Never hits enp2s0 — goes through VXLAN tunnel |
 | Container → local container | cca0 (bridge) | N/A | skipped | N/A | Bridged locally, never leaves the node |
 | Container reply → remote host-ns | enp2s0 | N/A | **skipped (REPLY)** | skipped (REPLY) | Conntrack marks reply; tc SNAT checks direction |
 | Host-ns → remote container (VIP) | cca-vxlan0 | rewrites VIP→backend | skipped | N/A | Agent init probes use this path |
-| Host-ns → remote container (direct) | cca-vxlan0 | N/A | skipped | N/A | VXLAN route for overlay CIDR |
+| Host-ns → remote container (direct) | cca-vxlan0 | N/A | skipped | N/A | VXLAN route for overlay CIDR; source `{subnet}.0` |
 | Host-ns → external host | enp2s0 | N/A | skipped | N/A | Physical source IP, not overlay — no SNAT |
+
+Source address into the overlay (M375, VXLAN mode): whatever the node sends through `cca-vxlan0`, for itself, masqueraded
+for service addresses (our rule) or for its containers (bridge plugin, `ipMasq`), has the interface's address
+`{subnet}.0`. The remote container sees that address as the client; the answer returns through the tunnel.
 
 Key invariant: tc SNAT must NEVER rewrite reply-direction packets. The remote
 TCP stack expects the source IP from the original SYN-ACK to match the address

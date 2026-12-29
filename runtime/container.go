@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -54,7 +55,7 @@ type ContainerRuntime struct {
 	configFileTempDirectories map[string]string      // configFileTempDirectories maps workload IDs to the temp directory holding their materialized config files.
 	networkName               string                 // networkName is the container network to connect containers to for IP assignment.
 	networkCIDR               string                 // networkCIDR is the subnet CIDR for the container network (e.g. "10.100.0.0/16").
-	networkReady              bool                   // networkReady is true once the container network has been verified or created.
+	networkReady              atomic.Bool            // networkReady is true once the container network has been verified or created.
 	dnsAddress                string                 // dnsAddress is the DNS server address passed to containers via --dns (empty = use runtime default).
 	dnsSearchDomain           string                 // dnsSearchDomain is the search domain passed to containers via --dns-search (e.g. "cca.local").
 	containerCommand          string                 // containerCommand is the CLI binary to use: "nerdctl" or "lima".
@@ -134,33 +135,58 @@ func (containerRuntime *ContainerRuntime) SetDNS(dnsAddress string) {
 	containerRuntime.dnsSearchDomain = defaultDNSSearchDomain
 }
 
-// ensureNetworkExists creates the nerdctl network if it does not already
-// exist. Subsequent calls are no-ops once the network has been verified. Must
-// be called with the mutex NOT held (it shells out to nerdctl).
-func (containerRuntime *ContainerRuntime) ensureNetworkExists(ctx context.Context) error {
-	if containerRuntime.networkReady || containerRuntime.networkName == "" {
+// EnsureContainerNetwork creates the nerdctl network when it is missing; beforeCreate runs only then, and
+// only when nerdctl's listing does not name it (runtime.ContainerNetworkCreator, M375).
+func (containerRuntime *ContainerRuntime) EnsureContainerNetwork(ctx context.Context, beforeCreate func(context.Context) error) error {
+	return containerRuntime.ensureNetworkExists(ctx, beforeCreate)
+}
+
+// ensureNetworkExists creates the nerdctl network if it does not already exist; no-op once verified. Safe
+// beside a second call. Must be called with the mutex NOT held (it shells out to nerdctl).
+func (containerRuntime *ContainerRuntime) ensureNetworkExists(ctx context.Context, beforeCreate func(context.Context) error) error {
+	if containerRuntime.networkReady.Load() || containerRuntime.networkName == "" {
 		return nil
 	}
-
-	inspectCommand := containerRuntime.buildExecCommand(ctx, "network", "inspect", containerRuntime.networkName)
-	if err := inspectCommand.Run(); err == nil {
-		containerRuntime.networkReady = true
+	if containerRuntime.networkInspects(ctx) {
+		containerRuntime.networkReady.Store(true)
 		return nil
 	}
+	if beforeCreate != nil {
+		if prepareError := containerRuntime.prepareMissingNetwork(ctx, beforeCreate); prepareError != nil {
+			return prepareError
+		}
+	}
 
-	var stderr bytes.Buffer
-	createCommand := containerRuntime.buildExecCommand(ctx, "network", "create",
+	_, createError := containerRuntime.runNerdctl(ctx, "network", "create",
 		"--driver", "bridge",
 		"--subnet", containerRuntime.networkCIDR,
 		containerRuntime.networkName)
-	createCommand.Stderr = &stderr
-	if err := createCommand.Run(); err != nil {
-		return fmt.Errorf("creating nerdctl network %s (subnet %s): %v: %s",
-			containerRuntime.networkName, containerRuntime.networkCIDR, err, stderr.String())
+	// A second caller may have created it in the meantime.
+	if createError != nil && !containerRuntime.networkInspects(ctx) {
+		return fmt.Errorf("creating nerdctl network %s (subnet %s): %w",
+			containerRuntime.networkName, containerRuntime.networkCIDR, createError)
 	}
 
-	containerRuntime.networkReady = true
+	containerRuntime.networkReady.Store(true)
 	return nil
+}
+
+// networkInspects reports whether nerdctl can inspect the network.
+func (containerRuntime *ContainerRuntime) networkInspects(ctx context.Context) bool {
+	return containerRuntime.buildExecCommand(ctx, "network", "inspect", containerRuntime.networkName).Run() == nil
+}
+
+// prepareMissingNetwork runs beforeCreate after nerdctl's listing confirmed that the network is missing: a
+// failed inspect alone does not prove that.
+func (containerRuntime *ContainerRuntime) prepareMissingNetwork(ctx context.Context, beforeCreate func(context.Context) error) error {
+	names, listError := containerRuntime.runNerdctl(ctx, "network", "ls", "--format", "{{.Name}}")
+	if listError != nil {
+		return fmt.Errorf("listing nerdctl networks: %w", listError)
+	}
+	if slices.Contains(strings.Fields(names), containerRuntime.networkName) {
+		return fmt.Errorf("nerdctl network %s is listed but cannot be inspected", containerRuntime.networkName)
+	}
+	return beforeCreate(ctx)
 }
 
 // materializeConfigFilesToTempDirectory writes the desired config files for a
@@ -213,7 +239,7 @@ func (containerRuntime *ContainerRuntime) Start(ctx context.Context, spec Spec) 
 	}
 
 	if containerRuntime.networkName != "" {
-		if err := containerRuntime.ensureNetworkExists(ctx); err != nil {
+		if err := containerRuntime.ensureNetworkExists(ctx, nil); err != nil {
 			return &StartError{ID: spec.ID, Reason: fmt.Sprintf("network setup: %v", err)}
 		}
 	}
@@ -691,7 +717,7 @@ func (containerRuntime *ContainerRuntime) StopAll(ctx context.Context) {
 	}
 	containerRuntime.mutex.Unlock()
 
-	if containerRuntime.networkReady && containerRuntime.networkName != "" {
+	if containerRuntime.networkReady.Load() && containerRuntime.networkName != "" {
 		rmNetwork := containerRuntime.buildExecCommand(ctx, "network", "rm", containerRuntime.networkName)
 		_ = rmNetwork.Run()
 	}

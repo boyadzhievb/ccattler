@@ -983,6 +983,11 @@ VXLANReconciler.Reconcile
 │   ├── executeIPLinkSetMTU(1450)             [only if MTU differs]
 │   └── executeIPLinkSetUp                    [only if not up]
 │
+├── ensureTunnelSetUp                         [every pass, M375; vxlan_address.go]
+│   ├── runtime.EnsureContainerNetwork        [nerdctl, until it succeeded once; a left address is removed
+│   │                                          only when the network is missing]
+│   └── ensureTunnelAddress                   [{subnet}.0/32: add when missing, then remove other IPv4]
+│
 ├── discoverPeerNodes
 │   ├── store.Scan(observed/node/*/address)
 │   ├── store.Scan(observed/node/*/subnet)
@@ -991,7 +996,7 @@ VXLANReconciler.Reconcile
 │
 ├── programPeerRoutes                         [each IPv4 peer; others skipped]
 │   ├── bridge fdb append                     [VTEP → peer address]
-│   └── ip route replace                      [peer subnet → vxlan0]
+│   └── ip route replace                      [peer subnet → vxlan0; also when the address failed]
 │
 └── removeStaleRoutes                         [for peers that disappeared]
     ├── ip route delete

@@ -125,6 +125,15 @@ A single IP (`--advertise-address`) propagates to:
 **What must NOT happen:**
 - A stale `cca0` address from an earlier subnet: the CNI bridge plugin refuses every container with "cca0 already has an IP address different from …" (e2e-ha runs 43719182631, 43719570654)
 
+**The tunnel address (M375, VXLAN mode).** What a node sends into the tunnel, for itself or masqueraded for its containers and service addresses, needs a source address the other nodes can answer. `cca-vxlan0` therefore has the first address of the node's subnet as `/32` (`10.100.3.0/32` for `10.100.3.0/24`), and the kernel chooses it for all of it. Without it the kernel takes the first global address it finds, which can be an extra one on `lo` or on an earlier network card. The subnet is the one `AwaitSubnet` returned at the agent's start, the same value the container network is made from. No container is given this address (host-local starts after it), and every other node already routes the subnet here. Spec: [node-network](../openspec/specs/node-network/spec.md).
+
+Order in one network pass:
+
+1. The interface exists, with its MAC and MTU.
+2. Runtimes that must create their container network before this address (nerdctl, which refuses a subnet in which any interface has an address) do so, with a time limit, until it has succeeded once. If the network is missing and a killed agent left the address, the address is removed first. While creation fails the address is not set and the pass fails.
+3. A missing address is added first, then every other IPv4 address is removed, so the interface never has none. IPv6 link-local addresses stay. Nothing runs when it is right.
+4. The routes to the peers are programmed, also when 2 or 3 failed; the pass then counts as failed. The kernel removes the routes with the last address, so this also restores them.
+
 **Cross-host traffic requires three facts:** remote node advertise address, instance host port mapping, and the endpoint fact. Missing any one causes fallback to container IP (unreachable cross-host).
 
 ---

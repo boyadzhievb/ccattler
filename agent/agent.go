@@ -275,6 +275,9 @@ func (nodeAgent *Agent) DataPlaneProvider() network.DataPlaneProvider {
 // interface, publishes its subnet, and programs routes to peer nodes.
 func (nodeAgent *Agent) SetVXLANReconciler(vxlanReconciler *VXLANReconciler) {
 	nodeAgent.vxlanReconciler = vxlanReconciler
+	if creator, needsNetworkFirst := nodeAgent.runtime.(runtime.ContainerNetworkCreator); needsNetworkFirst {
+		vxlanReconciler.containerNetwork = creator
+	}
 }
 
 // VXLANReconciler returns the configured VXLAN reconciler, or nil if overlay

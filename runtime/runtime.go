@@ -192,6 +192,13 @@ type ExecCapturer interface {
 	ExecCapture(ctx context.Context, instanceID string, execSpec ExecSpec, policy ExecCapturePolicy) (ExecCaptureResult, error)
 }
 
+// ContainerNetworkCreator is an optional interface for runtimes whose container network has to exist before
+// the node's tunnel address does (nerdctl refuses a subnet in which an interface has an address, M375).
+type ContainerNetworkCreator interface {
+	// EnsureContainerNetwork creates the network when it is missing; beforeCreate runs first, only then.
+	EnsureContainerNetwork(ctx context.Context, beforeCreate func(context.Context) error) error
+}
+
 // ImagePuller is an optional interface for runtimes that can pull container
 // images from a registry. Not all runtimes support this — ProcessRuntime
 // and SimulatorRuntime do not pull real images.

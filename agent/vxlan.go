@@ -17,6 +17,7 @@ import (
 
 	"github.com/boyadzhievb/ccattler/backoff"
 	"github.com/boyadzhievb/ccattler/logging"
+	"github.com/boyadzhievb/ccattler/runtime"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
 )
@@ -58,6 +59,10 @@ type VXLANReconciler struct {
 	advertiseAddress string           // advertiseAddress is this node's LAN-routable IP used as the VXLAN tunnel endpoint.
 	clusterCIDR      string           // clusterCIDR is the cluster-wide CIDR from which per-node /24 subnets are carved.
 	initialized      bool             // initialized tracks whether the VXLAN interface has been created on this host.
+
+	nodeSubnet            string                          // nodeSubnet is the subnet first learnt, at the start; it is not followed.
+	containerNetwork      runtime.ContainerNetworkCreator // containerNetwork is set when the runtime needs it created first.
+	containerNetworkReady bool                            // containerNetworkReady is set by the first successful creation.
 }
 
 // NewVXLANReconciler creates a VXLANReconciler for the given node, wired to the
@@ -73,8 +78,8 @@ func NewVXLANReconciler(nodeID string, factStore store.StateStore, advertiseAddr
 }
 
 // Reconcile performs a single VXLAN reconciliation pass. It ensures the VXLAN
-// interface exists, discovers peer nodes from the fact store, programs routes
-// and FDB entries for each remote node's subnet, and removes stale routes.
+// interface exists with its address, discovers peer nodes from the fact store, programs routes and FDB
+// entries for each remote node's subnet, and removes stale routes.
 // The error joins what failed on this machine; rp_filter and leftovers do not count (M372).
 func (vxlanReconciler *VXLANReconciler) Reconcile(ctx context.Context) error {
 	if vxlanReconciler.advertiseAddress == "" {
@@ -115,16 +120,23 @@ func (vxlanReconciler *VXLANReconciler) Reconcile(ctx context.Context) error {
 			"node", vxlanReconciler.nodeID, "error", repairError.Error())
 	}
 
+	// Before the routes, which go with the last address; they are programmed also when this failed.
+	addressError := vxlanReconciler.ensureTunnelSetUp(ctx)
+	if addressError != nil {
+		logging.Default().Error("vxlan: failed to set up the tunnel address",
+			"node", vxlanReconciler.nodeID, "error", addressError.Error())
+	}
+
 	peerNodes, discoverError := vxlanReconciler.discoverPeerNodes(ctx)
 	if discoverError != nil {
 		logging.Default().Error("vxlan: failed to discover peer nodes",
 			"node", vxlanReconciler.nodeID, "error", discoverError.Error())
-		return errors.Join(macError, repairError, discoverError)
+		return errors.Join(macError, repairError, addressError, discoverError)
 	}
 
 	peerError := vxlanReconciler.programPeerRoutes(ctx, peerNodes)
 	vxlanReconciler.removeStaleRoutes(ctx, peerNodes)
-	return errors.Join(macError, repairError, peerError)
+	return errors.Join(macError, repairError, addressError, peerError)
 }
 
 // Cleanup removes the VXLAN interface from the host. Called during agent shutdown. An interface that a
@@ -141,11 +153,15 @@ func (vxlanReconciler *VXLANReconciler) Cleanup(ctx context.Context) {
 }
 
 // EnsureSubnetPublished returns this node's subnet, allocating and publishing one only when the store says that
-// there is none. An error means the range is unknown: nothing may be decided from it (M360 D12).
+// there is none; the first one is kept for the tunnel address (M375 D3). An error means the range is unknown:
+// nothing may be decided from it (M360 D12).
 func (vxlanReconciler *VXLANReconciler) EnsureSubnetPublished(ctx context.Context) (string, error) {
 	subnet, readError := vxlanReconciler.allocateNextFreeSubnet(ctx)
 	if readError != nil {
 		return "", readError
+	}
+	if vxlanReconciler.nodeSubnet == "" {
+		vxlanReconciler.nodeSubnet = subnet
 	}
 	logging.Default().Info("vxlan: subnet published",
 		"node", vxlanReconciler.nodeID, "subnet", subnet)
@@ -197,8 +213,8 @@ type peerNodeInfo struct {
 }
 
 // ensureVXLANInterfaceExists creates the VXLAN interface if it does not already
-// exist, sets it up, configures the MTU, and assigns the node's overlay IP. An
-// existing interface is repaired instead of trusted as complete.
+// exist, sets it up and configures the MTU. An existing interface is repaired
+// instead of trusted as complete.
 func (vxlanReconciler *VXLANReconciler) ensureVXLANInterfaceExists(ctx context.Context) error {
 	if interfaceAlreadyExists(ctx, vxlanInterfaceName) {
 		return vxlanReconciler.ensureInterfaceUpWithMTU(ctx)
@@ -235,10 +251,9 @@ func (vxlanReconciler *VXLANReconciler) ensureVXLANInterfaceExists(ctx context.C
 			"node", vxlanReconciler.nodeID, "error", rpFilterError.Error())
 	}
 
-	// No IP assigned to the VXLAN device — it acts as a pure tunnel backend.
-	// The container bridge (cca0) owns the node's /24 subnet and serves as
-	// the gateway (.1). Cross-node routes use onlink gateways with static
-	// neighbors (Flannel model), eliminating runtime ARP resolution.
+	// The device's one address, the first of the node's subnet, is set by ensureTunnelSetUp (M375). The
+	// container bridge (cca0) is the containers' gateway (.1). Cross-node routes use onlink gateways with
+	// static neighbors (Flannel model), eliminating runtime ARP resolution.
 
 	logging.Default().Info("vxlan: interface created",
 		"node", vxlanReconciler.nodeID, "interface", vxlanInterfaceName,

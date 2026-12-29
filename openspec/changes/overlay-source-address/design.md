@@ -104,7 +104,7 @@ After a `kill -9` the older agent takes the interface over with its address, whi
 
 ## Decisions of the user
 
-Decided on 2026-12-29. The implementation itself is not approved yet.
+Decided on 2026-12-29; the implementation was approved the same day.
 
 1. **The changed client address** (D1): accepted as described, named in the changelog and `upgrading.md`.
 2. **nerdctl** (D4): in this milestone, as proposed. Without D4 the change would break new nodes with the nerdctl runtime in VXLAN mode.

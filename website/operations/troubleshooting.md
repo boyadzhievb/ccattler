@@ -613,6 +613,16 @@ journalctl -u cca-server | grep "tls:"
 3. For cross-host: is `--advertise-address` set on agents?
 4. Is the overlay network working? Can containers on different nodes ping each other?
 
+### Clients are refused after an upgrade, or containers on other nodes do not answer
+
+**Symptom:** an application that allows clients by node address refuses connections from other nodes, and its log shows a client such as `10.100.3.0`.
+
+**Cause:** in VXLAN mode, traffic between nodes has the sending node's tunnel address as its source, the first address of its container subnet. It is not a container's address. **What to do:** allow the cluster's container range (`--cluster-cidr`, `10.100.0.0/16` by default).
+
+**Symptom:** containers on other nodes get no connection from one node, or from its containers.
+
+**Check:** `ip -4 addr show dev cca-vxlan0` on that node must show exactly one address, the first of its subnet as `/32`. The agent restores it on every pass; when it cannot, its log says `failed to set up the tunnel address` with the reason. With the nerdctl runtime the address is set only after the `cca-net` network exists.
+
 ### A service has no address
 
 **Symptom:** the service's name does not resolve, and `cca get networking` shows `-` as its VIP with a reason such as

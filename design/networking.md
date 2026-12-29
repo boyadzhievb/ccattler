@@ -2,7 +2,7 @@
 
 CCattler's network model has three layers: container overlay IPs, service VIPs, and the physical node network. The overlay provides each container with a routable IP. VIPs give services stable addresses. The physical network carries encapsulated overlay traffic between nodes.
 
-Updated: 2026-10-18
+Updated: 2026-12-29
 
 ---
 
@@ -171,73 +171,62 @@ This eliminates the double-NAT problem of local mode. The nftables data plane do
 
 ## Subnet Allocation Lifecycle
 
-Subnets are allocated as facts in the store and consumed by agents.
+Subnets are facts in the store, allocated by each node's own agent.
 
-### Allocation (server-side)
+### Allocation (agent-side)
 
-When a node registers, the server-side network controller writes a subnet assignment:
+At its start an agent in VXLAN mode reads its subnet fact and, only when there is none, claims a free `/24` of the cluster CIDR with a compare-and-swap (`AwaitSubnet`, `agent/vxlan.go`):
 
 ```
 PUT network/node/{node-id}/subnet → "10.100.X.0/24"
 ```
 
-The controller tracks allocated subnets to prevent overlap. Allocation uses the next free third-octet value (1-254). Subnet assignments are permanent -- a node keeps its subnet even after restart or temporary disconnect.
+The agent waits until it knows the subnet, and keeps a node's published one across restarts.
 
-### Consumption (agent-side)
+### Consumption
 
-The agent reads its subnet fact at startup and on every reconciliation cycle:
-
-```
-GET network/node/{node-id}/subnet → "10.100.3.0/24"
-```
-
-The subnet determines:
-1. The bridge `cca-net` CIDR (passed to nerdctl/containerd CNI)
-2. The IP range for `AllocateIP` on this node
-3. The VXLAN interface address (`.1` of the subnet, e.g. `10.100.3.1`)
+The subnet the agent learnt at its start determines:
+1. The container network's CIDR (bridge `cca0` with containerd, nerdctl's `cca-net`); its gateway is the first host address, e.g. `10.100.3.1`
+2. The address of the tunnel interface `cca-vxlan0`: the first address of the subnet as `/32`, e.g. `10.100.3.0/32` (M375). No container is given it
+3. The route other nodes program to this node, whose gateway is that same address
 
 ### Peer discovery
 
-The agent discovers all peer nodes and their subnets by scanning:
+The agent discovers the other nodes and their subnets by scanning:
 
 ```
-Scan desired/network/subnet/*     → {node-id: subnet} for all nodes
-Scan observed/node/*/advertise_address → {node-id: physical-ip} for all nodes
+Scan network/node/*/subnet    → {node-id: subnet}
+Scan observed/node/*/address  → {node-id: physical-ip}
 ```
-
-These two fact sets are the complete input for VXLAN route programming.
 
 ---
 
 ## Agent VXLAN Reconciliation
 
-The VXLAN reconciler (`agent/vxlan_reconciler.go`) is a sub-reconciler of the node agent, called on every reconciliation cycle alongside the data plane reconciler. It is fully idempotent.
+The VXLAN reconciler (`agent/vxlan.go`, `agent/vxlan_address.go`) is a sub-reconciler of the node agent. It runs in the agent's network pass, at once and then every second, beside the data plane reconciler. It is idempotent.
 
 ### Constants
 
 ```go
-const vxlanInterfaceName  = "cca-vxlan0"  // VXLAN tunnel interface name
-const vxlanVNI            = 42            // VXLAN network identifier
+const vxlanInterfaceName   = "cca-vxlan0" // VXLAN tunnel interface name
+const vxlanVNI             = 42           // VXLAN network identifier
 const vxlanDestinationPort = 4789         // standard VXLAN UDP port (RFC 7348)
-const vxlanMTUOverhead    = 50            // VXLAN encapsulation overhead in bytes
-const bridgeMTUWithVXLAN  = 1450          // bridge MTU when VXLAN is active (1500 - 50)
+const vxlanBridgeMTU       = 1450         // 1500 - 50 of encapsulation overhead
 ```
 
 ### Reconciliation loop
 
-Each cycle:
+Each pass:
 
-1. **Ensure VXLAN interface exists.** `ip link add cca-vxlan0 type vxlan id 42 dstport 4789 local <advertise-address> nolearning`. Assign the node's subnet gateway IP (e.g. `10.100.3.1/24`). Bring it up.
+1. **Ensure the interface.** `ip link add cca-vxlan0 type vxlan id 42 dstport 4789 dev <card> local <advertise-address>`, with a MAC derived from the node ID, up, MTU 1450, `rp_filter` off.
 
-2. **Read peer facts.** Scan `desired/network/subnet/*` and `observed/node/*/advertise_address` from the store. Build a map of `{nodeID: {subnet, physicalIP}}` for all nodes except self.
+2. **Ensure the tunnel address.** `<first address of the subnet>/32` is added when missing and every other IPv4 address is then removed; IPv6 link-local addresses stay. The kernel uses it as the source of everything the node sends into the tunnel, for itself, masqueraded for its containers and for service addresses, so that other nodes can answer it, whatever other addresses the node has (M375). With nerdctl, which refuses a subnet in which an interface has an address, its network is created first ([Flow 7](runtime-invariant-flows.md)).
 
-3. **Program routes.** For each peer: `ip route replace <peer-subnet> via <peer-subnet-gateway> dev cca-vxlan0 onlink`. Example: `ip route replace 10.100.2.0/24 via 10.100.2.1 dev cca-vxlan0 onlink`.
+3. **Program each peer.** A permanent neighbor entry for the peer subnet's first address with the peer's derived MAC, `ip route replace <peer-subnet> via <that address> dev cca-vxlan0 onlink`, and the FDB entries to the peer's physical address.
 
-4. **Program FDB entries.** For each peer: `bridge fdb replace 00:00:00:00:00:00 dev cca-vxlan0 dst <peer-physical-ip>`. This tells the VXLAN driver where to send encapsulated packets for unknown destinations in each peer's subnet.
+4. **Remove stale routes** and neighbor entries of nodes that no longer exist.
 
-5. **Remove stale routes and FDB entries.** Compare the current routing table and FDB against the desired peer set. Remove entries for nodes that no longer exist.
-
-6. **Set bridge MTU.** When VXLAN mode is active, set the `cca-net` bridge MTU to 1450.
+A container reached from another node, directly or through a service address, sees that node's tunnel address as the client, not the node's own address.
 
 ### Shutdown
 
@@ -245,7 +234,8 @@ On agent shutdown: `ip link delete cca-vxlan0`. The kernel automatically removes
 
 ### Failure handling
 
-- If the VXLAN interface already exists with correct parameters, creation is a no-op (`ip link add` returns EEXIST, ignored).
+- An existing interface is repaired (up, MTU, MAC, address), not created again.
+- While the tunnel address cannot be set, the pass counts as failed and the routes are still programmed.
 - If a peer's advertise address is missing, that peer is skipped (no route programmed). Traffic to that node's containers will be unroutable until the peer publishes its address.
 - If the store is unreachable, the reconciler keeps the last-known routes. Existing tunnels continue to work.
 
@@ -336,7 +326,8 @@ Default policy is **deny-all** unless an explicit allow rule matches. Deny rules
 | `controllers/network_policy.go` | Network policy nftables rule generation |
 | `security/network_policy.go` | Network policy engine (identity-based) |
 | `agent/dataplane.go` | Agent data plane sub-reconciler |
-| `agent/vxlan_reconciler.go` | **[M122]** Agent VXLAN sub-reconciler |
+| `agent/vxlan.go` | **[M122]** Agent VXLAN sub-reconciler |
+| `agent/vxlan_address.go` | **[M375]** Tunnel address |
 | `runtime/network_reachability.go` | Proof that a restarted container answers (M367) |
 
 ---

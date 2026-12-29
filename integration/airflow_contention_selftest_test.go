@@ -71,3 +71,9 @@ func TestE2ENetworkStartJudgementReadsTheEvidence(testContext *testing.T) {
 	testContext.Parallel()
 	runShellSelfTest(testContext, "test/e2e/network_start_checks_selftest.sh")
 }
+
+// TestE2EExtraAddressJudgementReadsTheEvidence runs the self-test of the extra node address check (M375).
+func TestE2EExtraAddressJudgementReadsTheEvidence(testContext *testing.T) {
+	testContext.Parallel()
+	runShellSelfTest(testContext, "test/e2e/extra_address_checks_selftest.sh")
+}

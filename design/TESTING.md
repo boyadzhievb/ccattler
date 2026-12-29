@@ -211,7 +211,7 @@ VM state: `test/e2e/vm-deploy/.vmherd/`. Health check of this cluster, by hand o
 
 | Group | What it does | Time (run 43876417058) |
 |---|---|---|
-| `node-failure` | stops the agent on worker-1, VIP must keep serving; then `deploy-run:disabled-node-after-agent-restart` (M370) and `deploy-run:network-before-init` (M372) | 44 s plus about 2 min, plus about 3 min |
+| `node-failure` | stops the agent on worker-1, VIP must keep serving; then `deploy-run:disabled-node-after-agent-restart` (M370) `deploy-run:network-before-init` (M372) and `deploy-run:extra-node-address` (M375) | 44 s plus about 2 min, plus about 3 min, plus some seconds |
 | `multiport` | whoami-multiport per-port VIP rules and cross-node traffic | 3 s |
 | `warmzero` | scale to zero and cold start (warmzero workload) | — (not in the default workloads) |
 | `gate-tls` | gate TLS T1–T19 (T19 = `deploy-run:gate-cert-not-client`, M280: a gate certificate, and a ClientAuth certificate minted from the gate CA on the control node, are refused as clients at the handshake by etcd and the API, judged by the peer certificate alert that `openssl s_client` reports after verifying the server (M287); T12's cca-server restart also runs `deploy-run:user-token-survives-restart`, M283: an `e2e-admin` user token works before and after it) | 1 min 20 s |
@@ -286,6 +286,21 @@ before M372 and passes with M372. **Not yet validated in a Deploy Testbed run.**
   Every failure after the restart prints which address answered each request and the node's firewall rules (with eBPF
   it says that they are in BPF maps). The service is scaled to 0 on every way out. Self-test:
   `network_start_checks_selftest.sh`, in CI through `TestE2ENetworkStartJudgementReadsTheEvidence`.
+
+**An extra address does not cut a node off (M375, Step 5.11d, `extra_address_checks.sh`)** is part of the
+`node-failure` group and runs whenever `whoami` is deployed. **Not yet validated:** no cluster run and no Deploy Testbed
+run has executed it; it was rehearsed on two simulated nodes on a workstation.
+- `deploy-run:extra-node-address`: with connections open from worker-1 to a `whoami` container on another node (by its
+  own address and through the service address), `192.0.2.77/32` is added to `lo` of worker-1. Those connections must go
+  on. Then new ones are made to the same two, from the node and from the network namespace of a container on it, and
+  `whoami` must report the first address of worker-1's container subnet as the client. The address is removed on every
+  way out, also when the run is interrupted. No agent restart. Self-test: `extra_address_checks_selftest.sh`, in CI
+  through `TestE2EExtraAddressJudgementReadsTheEvidence`.
+
+**Two nodes in network namespaces (M375, `agent/vxlan_overlay_linux_test.go` and
+`agent/vxlan_tunnel_address_linux_test.go`)** run the agent's tunnel setup with the real `ip`, `bridge`, `nft` and
+`iptables` in unprivileged namespaces. Where those are not allowed or a tool is missing they are skipped with a message,
+as below.
 
 **Service traffic (M373, `network/service_traffic_linux_test.go`, Linux only)** runs the real `ip`, `nft` and `iptables` in an
 unprivileged network namespace, with every instance in a namespace of its own. Where such namespaces are not allowed

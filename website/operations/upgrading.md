@@ -91,6 +91,12 @@ A restarted container's process starts only after its network answered the node.
 
 **Changed behaviour.** After an agent starts, the node's network is set up beside its first pass over the instances, not after it, and no init step runs before that setup has succeeded once. On a node whose network cannot be set up at all, for example because a kernel module for eBPF is missing, instances with init steps now stay `pending` and say why; before, their init steps ran without the network. See [Troubleshooting](troubleshooting.md#pending-waiting-for-the-nodes-network). No step is needed for the upgrade or a rollback.
 
+## Containers see a different client address for traffic between nodes
+
+**Changed behaviour, VXLAN mode only.** A container that is reached from another node, directly or through a service address, now sees that node's tunnel address as the client: the first address of that node's container subnet (for example `10.100.3.0`). Before, it saw the node's own address (for example `192.168.1.13`). An application or a database that allows clients by node address refuses them after the upgrade: allow the cluster's container range (`--cluster-cidr`, `10.100.0.0/16` by default) instead, before you upgrade.
+
+This fixes a fault: on a node with an extra address on `lo`, or with another network card that the system lists before its own, containers on other nodes could not be reached. No step is needed for the upgrade, and nodes can be upgraded in any order. A rollback gives the old client address again.
+
 ## Gate names are limited to 252 bytes
 
 **Changed behaviour.** `cca apply`, `cca diff` and `cca lint` refuse a configuration with a gate name longer than 252 bytes, and nothing of it is stored. A gate that is already stored with a longer name keeps running. To apply its configuration again, rename the gate in the file.

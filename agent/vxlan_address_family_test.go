@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -75,7 +76,12 @@ func runInPrivateNetwork(t *testing.T) bool {
 	if output, probeError := probe.CombinedOutput(); probeError != nil {
 		t.Skipf("no unprivileged network namespace with ip, bridge and iptables: %v: %s", probeError, output)
 	}
-	again := exec.Command("unshare", "-rn", os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v") //nolint:gosec // this test binary
+	// -test.run matches a subtest part by part.
+	parts := strings.Split(t.Name(), "/")
+	for index, part := range parts {
+		parts[index] = "^" + regexp.QuoteMeta(part) + "$"
+	}
+	again := exec.Command("unshare", "-rn", os.Args[0], "-test.run="+strings.Join(parts, "/"), "-test.v") //nolint:gosec // this test binary
 	again.Env = append(os.Environ(), privateNetworkVariable+"=1")
 	output, runError := again.CombinedOutput()
 	if runError != nil {
