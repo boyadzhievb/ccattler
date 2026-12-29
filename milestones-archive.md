@@ -3677,6 +3677,8 @@ Filed on 2026-12-27 by the user's decision, found during M373's cluster tests. O
 Related: M360 (network release), M367 (restarted containers), M364 (one owner for an instance's lifecycle).
 
 Closed on 2026-12-29 by the user's decision. Released in v1.121.3-beta. Closing runs on 3006d822: Test 52395039551, full Deploy Testbed 52395119060 (51/0/0). Change: [interrupted-start-leaves-nothing](openspec/changes/archive/2026-12-29-interrupted-start-leaves-nothing/).
+**Runs of v1.121.3-beta, all passed:** on the tag (ae599ed4) Release 52490943600 and Install Script Test 52490943610, published on 2026-12-29 with 23 files; on 98946dc5 (closing, documentation only) Test 52490943655,
+CodeQL 52490943666, Trivy 52490943555, Pages 52490943656.
 **On cca-iso, 30 stops and 30 kills during starts each:** v1.121.2-beta left 6 and 7 instances stuck, and one more lost its ID; the new build 0 and 2.
 **Limits:**
 - An agent killed after the mark's withdrawal and before the workload's start (17 to 97 ms) leaves a container that is kept and reported until a person acts: the 2 above.
