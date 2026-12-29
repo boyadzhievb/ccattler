@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.121.3-beta <Badge type="tip" text="latest" /> {#v1-121-3-beta}
+## v1.121.4-beta <Badge type="tip" text="latest" /> {#v1-121-4-beta}
+
+**2026-12-29** — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes.
+
+- **An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes** (M375) — Bug fix: on a node with an extra address on its loopback interface, or with another network card listed before its own, neither the node nor its containers got an answer from containers on other nodes. They do now. Changed behaviour: a container reached from another node sees that node's tunnel address (the first address of its container subnet) as the client, no longer the node's own address; applications that allow clients by node address have to allow the cluster's container range.
+
+---
+
+## v1.121.3-beta {#v1-121-3-beta}
 
 **2026-12-29** — An Instance Stays Stuck When the Agent Stops While Starting Its Container.
 

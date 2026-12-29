@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container (v1.121.3-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes (v1.121.4-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 
