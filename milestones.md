@@ -276,7 +276,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
 | M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
 | M378 — An Interrupted Setup Step Leaves Its Container Behind | 378 | Bug (found 2026-12-28 while reproducing M374): containers of setup (`init`) steps stay on a machine with their snapshots after the step was interrupted and are never removed. Whether a setup step can also go on running after its agent has stopped is not known yet. | 0S | open, to be reproduced first, no OpenSpec change yet, priority not set by the user |
-| M379 — An Instance Is Shown as Running While It Has No Container | 379 | Bug (found 2026-12-29 during M375's testbed run): when the agent of a machine is restarted, for an upgrade too, the machine's instances stay `running` with their old address until they are started again, although their containers are gone. Service addresses go on sending connections to them, which then hang; a readiness probe does not prevent it. | 0S | open, order M379, then M376 (user, 2026-12-29), implementation not approved |
+| M379 — An Instance Is Shown as Running While It Has No Container | 379 | Bug (found 2026-12-29 during M375's testbed run): when the agent of a machine is restarted, for an upgrade too, the machine's instances stay `running` with their old address until they are started again, although their containers are gone. Service addresses go on sending connections to them, which then hang; a readiness probe does not prevent it. | 0S | proposal written 2026-12-29 ([change](openspec/changes/orderly-stop-leaves-service-traffic/)), order M379, then M376 (user, 2026-12-29), proposal approved (user, 2026-12-29), implementation not authorized yet |
 
 ### Future (unscheduled)
 
@@ -3096,7 +3096,7 @@ Related: M374 (the same cause for an instance's own container), M359 (setup step
 
 ### M379 — An Instance Is Shown as Running While It Has No Container
 
-**Tier:** 0S · **Status:** open, order M379, then M376 (user, 2026-12-29), implementation not approved
+**Tier:** 0S · **Status:** proposal written 2026-12-29 ([change](openspec/changes/orderly-stop-leaves-service-traffic/)), order M379, then M376 (user, 2026-12-29), proposal approved (user, 2026-12-29), implementation not authorized yet
 
 #### Phase 379 — An Instance Is Shown as Running While It Has No Container (M379, product bug)
 
@@ -3123,7 +3123,8 @@ Filed on 2026-12-29 by the user's decision, found while diagnosing Deploy Testbe
 - [ ] A regression test first: agent restarted while an init step runs, a second instance without a container is not shown as `running`.
 - [x] Reproduce the effect on service traffic (2026-12-29, above).
 - [ ] A second regression test: while the agent stops and until an instance runs again, its address is no service target, with and without a readiness probe.
-- [ ] Decide with the user: the new agent corrects the state of all its instances before it starts any, the stopping agent records what it stopped, or both. M359 alone would shorten the time, not remove the wrong state.
+- Checklist from here on: the change's `tasks.md`.
+- [x] Decided with the user (2026-12-29): both. The new agent corrects the state of all its instances before it starts any, and the stopping agent takes them out of service first. M359 alone would shorten the time, not remove the wrong state.
 
 Related: M359 (a setup step holds up the machine), M364 (one owner for an instance's lifecycle), M375 (its testbed check). Evidence: `~/ccattler-handoff/m375-2026-12-29/check-fix/`, `~/ccattler-handoff/m379-2026-12-29/`.
 
