@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.121.4-beta <Badge type="tip" text="latest" /> {#v1-121-4-beta}
+## v1.121.5-beta <Badge type="tip" text="latest" /> {#v1-121-5-beta}
+
+**2026-12-30** — An Instance Is Shown as Running While It Has No Container.
+
+- **An Instance Is Shown as Running While It Has No Container** (M379) — Bug (found 2026-12-29 during M375's testbed run): when the agent of a machine is restarted, for an upgrade too, the machine's instances stay `running` with their old address until they are started again, although their containers are gone. Service addresses go on sending connections to them, which then hang; a readiness probe does not prevent it. Fix: a stopping agent first records its instances as `pending` with a reason and waits until they have left their services, a starting agent does the same for instances whose container is gone, before it starts any; a service with only one instance on the node is interrupted 4 to 5 s longer at each agent restart.
+
+---
+
+## v1.121.4-beta {#v1-121-4-beta}
 
 **2026-12-29** — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes.
 

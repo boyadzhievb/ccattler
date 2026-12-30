@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes (v1.121.4-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M379 — An Instance Is Shown as Running While It Has No Container (v1.121.5-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 
