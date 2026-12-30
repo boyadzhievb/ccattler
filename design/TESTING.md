@@ -301,8 +301,8 @@ before M372 and passes with M372. **Not yet validated in a Deploy Testbed run.**
 
 **An agent restart breaks no new connection (M379, Step 5.11e, `agent_restart_traffic_checks.sh`)** is part of the
 `node-failure` group and runs whenever `whoami` is deployed, in the deploy cluster only: its connections come from the
-control node, which has to run an agent that is neither of the two workers. **Not yet validated:** no cluster run has
-executed it.
+control node, which has to run an agent that is neither of the two workers. It passed in full Deploy Testbed run
+52828894099 (0 of 450 connections failed).
 - `deploy-run:agent-restart-traffic`: a throwaway service with a `tcp` readiness probe
   (`workloads/agent-restart-traffic.cca`) runs one instance on each worker, and a second one
   (`workloads/agent-restart-hold.cca`) runs its init step `sleep 91` on worker-1. Each instance is put on its node by

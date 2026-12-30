@@ -3708,6 +3708,39 @@ Closed on 2026-12-29 by the user's decision. Released in v1.121.4-beta. Closing 
 - The service address on an eBPF node fails for about 6 s after its agent is killed, the same with v1.121.3-beta; not filed.
 - The testbed check does not cover nerdctl nodes; tested by hand on cca-iso. The other limits are at the end of the change's `tasks.md`.
 
+### Phase 379 — An Instance Is Shown as Running While It Has No Container (M379, product bug)
+
+Filed on 2026-12-29 by the user's decision, found while diagnosing Deploy Testbed run 52538289649 (M375). Not caused by M375, which does not touch this code; not tried with an earlier release.
+- **Seen (cca-deploy-worker-1):** the agent was restarted at 14:20:04 while a 75 s init step of another instance was running. `c4fa9a9377` was shown as `running` with its old address
+  until it was started again at 14:21:21; its network namespace did not exist (looked at 14:21:12).
+- **Reproduced (cca-iso-worker-1, eBPF, 2026-12-29):** an agent restart while an instance's 60 s init step runs; a second instance, whose own init step had ended before, was shown as `running` without a
+  network namespace in both looks, 25 s apart. Instances without init steps were shown the same way right after the restart, but were started within seconds, because they come first.
+- **From the code:** a stopping agent stops all containers (`StopAllWorkloads`, `agent/instance_stop.go`) and writes no instance state. The next agent handles its instances one after another in one cycle, so
+  the old state stays until an instance's turn comes.
+- **More than a wrong display, from the code only:** `buildDesiredEndpoints` (`controllers/endpoint.go`) makes a service target of every instance whose state is `running` and that has an address. Without a readiness
+  probe, the service address therefore goes on choosing an instance that has no container.
+- **Effect on service traffic, reproduced (cca-iso, v1.121.4-beta's product code, nftables, 2026-12-29):** two services, one instance each on worker-1 and worker-2, 10 new connections a second to each service address for
+  62 s from two other nodes, while worker-1's agent was stopped or restarted. A failed connection waited for its time limit of 2 s, it was not refused.
+
+  | worker-1's agent | without a readiness probe, failed | with one (`tcp`, every 3 s), failed | how long |
+  |---|---|---|---|
+  | restarted while another instance's 45 s init step ran | 522 of 1215 | 559 of 1215 | about half of all connections, from the restart to the end of the measurement |
+  | restarted, no init step in progress | 156 of 1212 | 144 of 1212 | about half of them, for about 15 s |
+  | killed, with such an init step | 0 of 1216 | 0 of 1216 | the containers go on running |
+- **A readiness probe does not help, from the code:** the old `ready` result stays, because probes start only after the agent's first cycle (`Run`, `agent/agent.go`; see M359) and only a new start deletes the result.
+- **So every orderly agent restart, an upgrade of a node too, breaks connections** to services that have running instances elsewhere. The code involved did not change in v1.121.4-beta.
+- **Not checked:** iptables and eBPF, a machine restart, the release before, rollouts that count such an instance as running.
+- [x] A regression test first: agent restarted while an init step runs, a second instance without a container is not shown as `running`. `TestStoppingAgentLeavesServicesFirst` and the tests in `agent/outdated_state_test.go`, recorded failing without the fix.
+- [x] Reproduce the effect on service traffic (2026-12-29, above).
+- [x] A second regression test: while the agent stops and until an instance runs again, its address is no service target, with and without a readiness probe. The same tests and the testbed check `deploy-run:agent-restart-traffic`, recorded failing with v1.121.4-beta.
+- Checklist from here on: the change's `tasks.md`.
+- [x] Decided with the user (2026-12-29): both. The new agent corrects the state of all its instances before it starts any, and the stopping agent takes them out of service first. M359 alone would shorten the time, not remove the wrong state.
+
+Related: M359 (a setup step holds up the machine), M364 (one owner for an instance's lifecycle), M375 (its testbed check). Evidence: `~/ccattler-handoff/m375-2026-12-29/check-fix/`, `~/ccattler-handoff/m379-2026-12-29/`.
+
+Closed on 2026-12-30 by the user's decision. Released in v1.121.5-beta. Closing runs on d6401ad1: Test 52791175560, full Deploy Testbed 52828894099 (51/0/0), E2E 52791175638.
+Change: [orderly-stop-leaves-service-traffic](openspec/changes/archive/2026-12-30-orderly-stop-leaves-service-traffic/). Its known limits are in its `design.md` and `tasks.md`; found on the way and filed: M380, M381, M382, M383.
+
 ### Phase 210 — Job Secret Isolation Fix (M210)
 
 Released v1.78.0-beta. The one unticked item is a scope note; user decision 2026-11-30: no milestone of its own, it
@@ -3972,5 +4005,6 @@ Found by the M179 round-3 security audit (2026-11-12, SA H2), present in release
 | M366 — Disabling a Dead Node Hides Its Failure | 366 | Product bug (found 2026-12-26): disabling or draining a node that was already unreachable removed the failure marks of its instances, so they counted as present and were not replaced. | 0S | done, released in v1.121.2-beta (fixed within M370), closed 2026-12-28 |
 | M374 — An Instance Stays Stuck When the Agent Stops While Starting Its Container | 374 | Bug fix (found 2026-12-27 during M373's cluster tests): when an agent stopped, restarted or was killed while it started a container, a `runc init` process could stay behind, and the instance stayed `pending` until somebody ended the process. A stopping agent now finishes or undoes the start, and the next agent removes a leftover once it is proven that the container never ran; the instance starts again under the same ID and with the same address. Without that proof the container is kept and the reason is reported; this can still happen when an agent is killed in the last moments of a start. | 0S | done, released in v1.121.3-beta, closed 2026-12-29 |
 | M375 — An Extra Address on `lo` Cuts a Node Off from Containers on Other Nodes | 375 | Bug fix: on a node with an extra address on its loopback interface, or with another network card listed before its own, neither the node nor its containers got an answer from containers on other nodes. They do now. Changed behaviour: a container reached from another node sees that node's tunnel address (the first address of its container subnet) as the client, no longer the node's own address; applications that allow clients by node address have to allow the cluster's container range. | 0S | done, released in v1.121.4-beta, closed 2026-12-29 |
+| M379 — An Instance Is Shown as Running While It Has No Container | 379 | Bug (found 2026-12-29 during M375's testbed run): when the agent of a machine is restarted, for an upgrade too, the machine's instances stay `running` with their old address until they are started again, although their containers are gone. Service addresses go on sending connections to them, which then hang; a readiness probe does not prevent it. Fix: a stopping agent first records its instances as `pending` with a reason and waits until they have left their services, a starting agent does the same for instances whose container is gone, before it starts any; a service with only one instance on the node is interrupted 4 to 5 s longer at each agent restart. | 0S | done, released in v1.121.5-beta, closed 2026-12-30 |
 
 **Start with M1.** If the reconciliation loop and fact store work correctly, everything else layers on top. If they don't, nothing else matters.

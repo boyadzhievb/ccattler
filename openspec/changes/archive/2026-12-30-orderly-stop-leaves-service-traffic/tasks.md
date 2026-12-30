@@ -146,5 +146,8 @@ Milestone M379. **Proposal and implementation approved by the user on 2026-12-29
     `security-audit` **pass**, no finding. Each fix undone alone makes at least one new test fail; 6 of the 7 new tests fail on round 1's code, `TestUnreadStateIsRecordedLater` passes there (it guards the new skipping of settled states).
     - Two doc mismatches, fixed by the main session (user, 2026-12-30): decision 8 said that later cycles never repeat, but they do until one has recorded everything; CALL_GRAPH named `currentPlacement` instead of `readCurrentPlacement`.
     - Noted, not changed: for a status answer that is not JSON two testbed checks now wait until their time limit before they fail, instead of failing at once; the agent's tests have several similar failing or counting test stores.
-- [ ] 3.4 Pushed by the user; the Test workflow passes. Verify: run ID.
-- [ ] 3.5 Full Deploy Testbed run on the same commit, started by the user. Verify: run ID and `full run` in its summary.
+- [x] 3.4 Pushed by the user; the Test workflow passes. Verify: run ID.
+  - Done (2026-12-30): Test run 52791175560 on `d6401ad1`, all jobs passed (test, lint, build, audit, govulncheck). On the same push also E2E Cluster Test 52791175638, CodeQL 52791175440, Trivy 52791175570, Pages 52791175508: passed.
+- [x] 3.5 Full Deploy Testbed run on the same commit, started by the user. Verify: run ID and `full run` in its summary.
+  - Done (2026-12-30): run 52828894099 on `d6401ad1`, passed, a full run (default workloads, no check group skipped, every replay case: 51 passed, 0 failed, 0 skipped). `deploy-run:agent-restart-traffic` ran in its place in
+    `cluster_test.sh` for the first time: 0 of 450 new connections failed.
