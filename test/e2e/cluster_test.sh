@@ -330,6 +330,10 @@ cleanup() {
     if declare -F extra_node_address_cleanup_on_exit >/dev/null; then
         extra_node_address_cleanup_on_exit || true
     fi
+    # agent_restart_traffic_checks.sh: enable the nodes and remove the services of an interrupted check (M379).
+    if declare -F agent_restart_traffic_cleanup_on_exit >/dev/null; then
+        agent_restart_traffic_cleanup_on_exit || true
+    fi
     if [[ $exit_code -ne 0 ]]; then
         collect_vm_logs || true
         log "Test FAILED — keeping VMs running for investigation"
@@ -1437,6 +1441,13 @@ if [[ "$WHOAMI_DEPLOYED" == "true" ]] && ! check_skipped node-failure; then
     # shellcheck source=test/e2e/extra_address_checks.sh
     source "$SCRIPT_DIR/extra_address_checks.sh"
     run_extra_node_address_check
+    # Step 5.11e: an agent restart breaks no new service connection (M379). The connections come from the
+    # control node, a third node with an agent only in the deploy cluster.
+    if [[ "$CLUSTER_ENV" == "deploy" ]]; then
+        # shellcheck source=test/e2e/agent_restart_traffic_checks.sh
+        source "$SCRIPT_DIR/agent_restart_traffic_checks.sh"
+        run_agent_restart_traffic_check
+    fi
 fi
 
 # ---- Step 5.12: Sticky session validation (--extended only) ----

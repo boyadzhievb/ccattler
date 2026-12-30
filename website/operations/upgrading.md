@@ -81,6 +81,12 @@ by an instance with a random ID, possibly on another node.
 
 Stateless and per-node services behave as before.
 
+## An agent restart takes its instances out of the service first
+
+**Changed behaviour.** When an agent stops, its instances are now shown as `pending` with the reason `node agent stopping or restarting` and leave their services before their containers are stopped. A starting agent marks an instance whose container is gone as `pending` (`no container found after agent start`) before it starts any. Both are shown by an `instance.pending` event too. `pending` keeps the instance's ID and node; nothing replaces it.
+
+A service with **only one instance** on the restarted node is interrupted for about 4 to 5 seconds longer at each agent restart. A warm-zero service no longer becomes inactive because its instances are `pending`. During the upgrade to this version, the agent that stops is still the old one, so only the correction by the new agent applies. No step is needed for the upgrade or a rollback.
+
 ## Restarted containers keep their MAC address
 
 An instance now keeps its MAC address with its IP address. A container started before the upgrade has no recorded MAC, so its first restart still gets a new one. The node reaches it at once. Other containers on the same machine may need up to about 40 seconds to reach it, once.

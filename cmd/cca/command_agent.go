@@ -563,18 +563,10 @@ func startAgentHTTPProxy(ctx context.Context, factStore store.StateStore, gateCe
 		nodeID, proxyListenAddress, proxyTLSListenAddress)
 }
 
-// performAgentShutdownCleanup cleans up the data plane provider, VXLAN overlay,
-// and stops all running workloads when the agent is shutting down.
+// performAgentShutdownCleanup takes the node's instances out of service, removes its network and stops all
+// running workloads when the agent is shutting down.
 func performAgentShutdownCleanup(nodeAgent *agent.Agent, runtimeAdapter runtime.Runtime) {
 	defer nodeAgent.KeepHeartbeats()() // until everything below has ended (M358)
-	if nodeAgent.DataPlaneProvider() != nil {
-		if cleanupError := nodeAgent.DataPlaneProvider().Cleanup(context.Background()); cleanupError != nil {
-			logging.Default().Error("data plane cleanup failed", "error", cleanupError.Error())
-		}
-	}
-	if nodeAgent.VXLANReconciler() != nil {
-		nodeAgent.VXLANReconciler().Cleanup(context.Background())
-	}
 	nodeAgent.StopAllWorkloads(context.Background())
 	if closer, closes := runtimeAdapter.(io.Closer); closes {
 		_ = closer.Close()

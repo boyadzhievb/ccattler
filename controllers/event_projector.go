@@ -243,6 +243,9 @@ func classifyWatchEventAsSemanticEvent(watchEvent store.Event) (string, string, 
 	}
 
 	observedInstancePrefix := types.PrefixObserved + "/instance/"
+	if instanceID, reason, isPendingReason := splitPendingReason(factKey, factValue); isPendingReason {
+		return "instance.pending", "instance/" + instanceID, "is pending: " + reason
+	}
 	if strings.HasPrefix(factKey, observedInstancePrefix) && strings.HasSuffix(factKey, "/state") {
 		fullPath := strings.TrimPrefix(factKey, observedInstancePrefix)
 		fullPath = strings.TrimSuffix(fullPath, "/state")
@@ -339,4 +342,15 @@ func classifyWatchEventAsSemanticEvent(watchEvent store.Event) (string, string, 
 	}
 
 	return "", "", ""
+}
+
+// splitPendingReason returns the instance and reason of a written status reason that says why an agent recorded
+// the instance as pending (M379 D10). It comes from the change itself, which a later start may have replaced.
+func splitPendingReason(factKey string, factValue string) (string, string, bool) {
+	instancePath, isInstanceKey := strings.CutPrefix(factKey, types.ScanObservedInstances)
+	instanceID, _ := splitInstanceSubPath(instancePath)
+	if !isInstanceKey || factKey != types.KeyObservedInstanceStatusReason(instanceID) || !types.IsPendingReason(factValue) {
+		return "", "", false
+	}
+	return instanceID, factValue, true
 }

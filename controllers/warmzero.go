@@ -29,12 +29,15 @@ func NewWarmZeroController() *WarmZeroController {
 
 func (warmZeroController *WarmZeroController) Name() string { return "warm-zero" }
 
+// Watch returns the prefixes the controller reconciles from, derived/instance included: the markers there
+// change an instance's effective state (M379 D7).
 func (warmZeroController *WarmZeroController) Watch() []string {
 	return []string{
 		types.ScanDesiredServices,
 		types.ScanObservedServices,
 		types.ScanDerivedServices,
 		types.ScanObservedInstances,
+		types.ScanDerivedInstances,
 		types.ScanEndpoints,
 	}
 }
@@ -43,11 +46,11 @@ func (warmZeroController *WarmZeroController) Watch() []string {
 // state transitions:
 //   - idle too long with running instances → inactive (autoscaler scales to 0)
 //   - activating with endpoints available → active
-//   - active with no running instances → inactive
+//   - active with no instance that runs, starts or waits → inactive (M379 D7)
 func (warmZeroController *WarmZeroController) Reconcile(_ context.Context, facts []store.Fact) ([]Change, error) {
 	warmZeroConfigs := extractWarmZeroConfigs(facts)
 	activationStates := extractActivationStates(facts)
-	instanceCounts := countRunningInstancesPerService(facts)
+	instanceCounts := countInstancesPerService(facts)
 	endpointCounts := countEndpointsPerService(facts)
 	lastRequestTimes := extractLastRequestTimes(facts)
 
@@ -56,12 +59,12 @@ func (warmZeroController *WarmZeroController) Reconcile(_ context.Context, facts
 
 	for serviceName, warmZeroConfig := range warmZeroConfigs {
 		currentState := activationStates[serviceName]
-		runningCount := instanceCounts[serviceName]
+		instances := instanceCounts[serviceName]
 		endpointCount := endpointCounts[serviceName]
 		lastRequestTime := lastRequestTimes[serviceName]
 
 		newState := warmZeroController.computeDesiredState(
-			currentState, runningCount, endpointCount,
+			currentState, instances, endpointCount,
 			lastRequestTime, warmZeroConfig.idleTimeoutSeconds, currentTime,
 		)
 
@@ -77,8 +80,9 @@ func (warmZeroController *WarmZeroController) Reconcile(_ context.Context, facts
 	return changes, nil
 }
 
+// computeDesiredState returns the service's new activation state, or nothing when it stays.
 func (warmZeroController *WarmZeroController) computeDesiredState(
-	currentState string, runningCount int, endpointCount int,
+	currentState string, instances serviceInstanceCount, endpointCount int,
 	lastRequestTime time.Time, idleTimeoutSeconds int, currentTime time.Time,
 ) string {
 	switch currentState {
@@ -88,7 +92,7 @@ func (warmZeroController *WarmZeroController) computeDesiredState(
 		}
 		return ""
 	case "active":
-		if runningCount == 0 {
+		if instances.running+instances.awaited == 0 {
 			return "inactive"
 		}
 		if !lastRequestTime.IsZero() && idleTimeoutSeconds > 0 {
@@ -99,10 +103,10 @@ func (warmZeroController *WarmZeroController) computeDesiredState(
 		}
 		return ""
 	case "inactive", "":
-		if runningCount > 0 && endpointCount > 0 {
+		if instances.running > 0 && endpointCount > 0 {
 			return "active"
 		}
-		if currentState == "" && runningCount == 0 {
+		if currentState == "" && instances.running == 0 {
 			return "inactive"
 		}
 		return ""
@@ -157,30 +161,26 @@ func extractActivationStates(facts []store.Fact) map[string]string {
 	return collectServiceStringValuesByField(facts, types.ScanDerivedServices, "activation/state")
 }
 
-func countRunningInstancesPerService(facts []store.Fact) map[string]int {
-	serviceForInstance := make(map[string]string)
-	runningInstances := make(map[string]bool)
+// serviceInstanceCount counts the instances of one service that keep it active.
+type serviceInstanceCount struct {
+	running int // running counts the instances that run.
+	awaited int // awaited counts those that start or wait to be started, as during an agent restart (M379).
+}
 
-	for _, fact := range store.FactsWithPrefix(facts, types.ScanObservedInstances) {
-		instanceID, suffix, hasSuffix := splitEntityFactKeyAtFirstSlash(fact.Key, types.ScanObservedInstances)
-		if !hasSuffix {
-			continue
+// countInstancesPerService counts per service the instances that run and those neither stopped nor failed,
+// by their effective state.
+func countInstancesPerService(facts []store.Fact) map[string]serviceInstanceCount {
+	counts := make(map[string]serviceInstanceCount)
+	for _, fields := range parseInstanceFieldsFromFacts(facts) {
+		count := counts[fields["service"]]
+		switch effectiveInstanceState(fields) {
+		case types.InstanceRunning:
+			count.running++
+		case types.InstanceStopped, types.InstanceFailed, "":
+		default:
+			count.awaited++
 		}
-		switch suffix {
-		case "service":
-			serviceForInstance[instanceID] = string(fact.Value)
-		case "state":
-			if string(fact.Value) == string(types.InstanceRunning) {
-				runningInstances[instanceID] = true
-			}
-		}
-	}
-
-	counts := make(map[string]int)
-	for instanceID, serviceName := range serviceForInstance {
-		if runningInstances[instanceID] {
-			counts[serviceName]++
-		}
+		counts[fields["service"]] = count
 	}
 	return counts
 }

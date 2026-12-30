@@ -77,3 +77,9 @@ func TestE2EExtraAddressJudgementReadsTheEvidence(testContext *testing.T) {
 	testContext.Parallel()
 	runShellSelfTest(testContext, "test/e2e/extra_address_checks_selftest.sh")
 }
+
+// TestE2EAgentRestartTrafficJudgementReadsTheEvidence runs the self-test of the agent restart check (M379).
+func TestE2EAgentRestartTrafficJudgementReadsTheEvidence(testContext *testing.T) {
+	testContext.Parallel()
+	runShellSelfTest(testContext, "test/e2e/agent_restart_traffic_checks_selftest.sh")
+}

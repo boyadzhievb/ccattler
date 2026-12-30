@@ -4,7 +4,8 @@
 
 ### Requirement: An instance leaves the service before its agent stops it
 When an agent is asked to stop, no service address SHALL lead to an instance of its node by the time the agent removes the node's network rules or stops the instance's container. The agent SHALL wait for this at most
-5 s, and SHALL still end within the service manager's stop limit. (M379.)
+5 s, SHALL log when that time ends the wait early, and SHALL still end within the service manager's stop limit. Known limit: a node with the iptables data plane and many services may take longer than this to follow, and
+its new connections can fail until it has (M380). (M379.)
 
 #### Scenario: Agent restarted
 - **GIVEN** a service with a readiness probe and one instance on each of two nodes, and new connections made to its address from other nodes all the time
@@ -36,6 +37,12 @@ When an agent is asked to stop, no service address SHALL lead to an instance of 
 - **THEN** the instance leaves the service before its container is stopped, like every other
 - Test: `TestStoppingAgentLeavesServicesFirst/only_instance`
 
+#### Scenario: The wait is cut short
+- **GIVEN** endpoints that disappear so late that the 5 s end before the other nodes had their 4 s
+- **WHEN** the agent goes on with its stop
+- **THEN** its log says so
+- Test: `TestEndpointSettleCutShortIsLogged`
+
 #### Scenario: Nothing to wait for
 - **GIVEN** a node none of whose instances has an endpoint
 - **WHEN** its agent is asked to stop
@@ -65,7 +72,8 @@ and the reason of an intentional stop SHALL differ from that of a container foun
 
 ### Requirement: An instance without a container is not recorded as running
 At the beginning of each cycle, before any container is started, an agent SHALL record as `pending` every instance placed on its node that is recorded as `running` or `starting` and has no container; in the first cycle
-after its own start also one whose container has ended. An instance whose container runs or cannot be read SHALL be left as it is. (M379.)
+after its own start also one whose container has ended. An instance whose container runs or cannot be read SHALL be left as it is, and an evicted one is
+ended by the rules of its node's drain (node-drain). (M379.)
 
 #### Scenario: Another instance's init step runs
 - **GIVEN** a node whose agent was killed or lost its power, and whose containers are gone

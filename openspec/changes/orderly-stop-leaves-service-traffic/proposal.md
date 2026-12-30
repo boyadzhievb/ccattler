@@ -23,7 +23,7 @@ go on sending new connections to them. Measured on cca-iso, with one of two inst
 - **`pending` keeps the instance's identity and node;** nothing replaces it because of that. The events name the reason, which they do not do today: an intentional stop reads differently from a missing container.
 - **The whole stop gets one time limit** below the service manager's 90 s. The removal of the network rules has none today.
 - **Two consequences are handled:** a drain still moves a stateful instance whose agent was restarted meanwhile (M368), and a warm-zero service is not scaled to zero because its only instance is being restarted.
-- **Changed behaviour:** `cca get instances` and the events show `pending` between the stop and the new start. The restart of an agent takes about 2 to 3 s longer, and so does the interruption of a service whose only
+- **Changed behaviour:** `cca get instances` and the events show `pending` between the stop and the new start. The restart of an agent takes about 4 to 5 s longer, and so does the interruption of a service whose only
   instance is on that node.
 
 ## Capabilities

@@ -5,6 +5,9 @@
 # and WORKLOADS_DIR, DATAPLANE_TYPE and the values file it copied. The check is deploy-run:network-before-init.
 # New connections go to an instance at random (M373): one round asks the service address up to five times.
 
+# shellcheck source=scale_down_wait.sh
+source "$(dirname "${BASH_SOURCE[0]}")/scale_down_wait.sh"
+
 NETWORK_START_CHECK_ID="deploy-run:network-before-init"
 NETWORK_START_CHECK_SERVICE="network-start-check"
 NETWORK_START_CHECK_INIT_COMMAND="sleep 75"   # the init step, as workloads/network-start-check.cca has it
@@ -319,20 +322,11 @@ network_start_check_body() {
 
 # network_start_check_remove scales the test service to 0 and waits until it has no instance.
 network_start_check_remove() {
-    local status_json count
     control_plane_cca scale "$NETWORK_START_CHECK_SERVICE" 0 >/dev/null \
         || fail "$NETWORK_START_CHECK_ID FAILED: cannot scale the test service to 0"
-    local deadline=$((SECONDS + NETWORK_START_CHECK_REMOVAL_TIMEOUT))
-    while true; do
-        if status_json=$(fetch_cluster_status); then
-            count=$(jq --arg service "$NETWORK_START_CHECK_SERVICE" \
-                '[.instances[]? | select(.service == $service and .state != "stopped")] | length' <<< "$status_json")
-            [[ "$count" == "0" ]] && return 0
-        fi
-        [[ $SECONDS -lt $deadline ]] || fail "$NETWORK_START_CHECK_ID FAILED: the test service still has instances" \
-            "after scale to 0"
-        sleep "$NETWORK_START_CHECK_POLL_SECONDS"
-    done
+    scale_down_wait "$NETWORK_START_CHECK_REMOVAL_TIMEOUT" "$NETWORK_START_CHECK_POLL_SECONDS" stopped \
+        "$NETWORK_START_CHECK_SERVICE" \
+        || fail "$NETWORK_START_CHECK_ID FAILED: the test service still has instances after scale to 0"
 }
 
 # run_network_start_check runs the body in a subshell and removes the test service on every way out of it.

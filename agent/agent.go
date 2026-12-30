@@ -160,6 +160,7 @@ type Agent struct {
 	unconfirmedRemovals      map[string]bool                      // unconfirmedRemovals marks instances that stay here and whose container removal is not confirmed.
 	failedStops              map[string]*failedStop               // failedStops holds the containers whose stop is not confirmed, by instance (M358).
 	stopRetryBaseDelay       time.Duration                        // stopRetryBaseDelay is the wait before the second attempt of such a stop.
+	containerlessRecorded    bool                                 // containerlessRecorded is set once a cycle recorded the instances without a container (M379).
 	networkLeftoversStored   []byte                               // networkLeftoversStored is this node's network_leftovers fact, nil without one.
 	networkLeftoversRead     bool                                 // networkLeftoversRead is set once that fact has been read from the store (M360).
 	networkSetup             *networkReadiness                    // networkSetup is latched by the first successful network pass; nil when nothing waits (M372).
@@ -264,12 +265,6 @@ func (nodeAgent *Agent) SetAdvertiseAddress(advertiseAddress string) {
 	nodeAgent.dataPlaneReconciler.advertiseAddress = advertiseAddress
 }
 
-// DataPlaneProvider returns the configured data plane provider, or nil if
-// no data plane is configured. Used during shutdown for cleanup.
-func (nodeAgent *Agent) DataPlaneProvider() network.DataPlaneProvider {
-	return nodeAgent.dataPlaneReconciler.dataPlaneProvider
-}
-
 // SetVXLANReconciler configures the agent to manage VXLAN overlay tunnels
 // for cross-node container networking. When set, the agent creates a VXLAN
 // interface, publishes its subnet, and programs routes to peer nodes.
@@ -278,12 +273,6 @@ func (nodeAgent *Agent) SetVXLANReconciler(vxlanReconciler *VXLANReconciler) {
 	if creator, needsNetworkFirst := nodeAgent.runtime.(runtime.ContainerNetworkCreator); needsNetworkFirst {
 		vxlanReconciler.containerNetwork = creator
 	}
-}
-
-// VXLANReconciler returns the configured VXLAN reconciler, or nil if overlay
-// networking is not enabled. Used during shutdown for cleanup.
-func (nodeAgent *Agent) VXLANReconciler() *VXLANReconciler {
-	return nodeAgent.vxlanReconciler
 }
 
 // SetDNSForwarder configures the per-node caching DNS forwarder. When set,
@@ -638,7 +627,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 		return claimError // without it no container is started, stopped or recovered
 	}
 	// Find instances placed on this node.
-	desired, evictedIDs, incarnations, err := nodeAgent.scanPlacementsForThisNode(ctx)
+	desired, evictedIDs, incarnations, settledStates, err := nodeAgent.scanPlacementsForThisNode(ctx)
 	if err != nil {
 		return err
 	}
@@ -667,8 +656,9 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 		desiredByID[instanceInfo.id] = true
 	}
 	cycleVolumeView := newCycleView(desired, running)
-	cycleVolumeView.incarnations = incarnations
+	cycleVolumeView.incarnations, cycleVolumeView.settledStates = incarnations, settledStates
 	nodeAgent.publishStoppedWithoutContainer(ctx, evictedIDs, cycleVolumeView)
+	nodeAgent.recordMissingContainers(ctx, cycleVolumeView, evictedIDs) // before any start (M379 D5)
 
 	// Sort instances: services without init steps first, so infrastructure
 	// services (databases, caches) start before dependent services that need
@@ -701,7 +691,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 		case !exists || !runtimeStatus.Running:
 			nodeAgent.reconcileInstanceWithoutRunningContainer(ctx, instanceInfo, runtimeStatus, exists)
 		default:
-			nodeAgent.clearUnreadableContainerReason(ctx, instanceInfo)
+			nodeAgent.clearResolvedStatusReason(ctx, instanceInfo)
 			nodeAgent.reconcileRunningInstance(ctx, instanceInfo, runtimeStatus, cycleVolumeView)
 		}
 	}
@@ -811,39 +801,45 @@ type appliedResourceAllocation struct {
 // findInstancesPlacedOnThisNode returns the instances placed on this node that
 // should run (scanPlacementsForThisNode's first result).
 func (nodeAgent *Agent) findInstancesPlacedOnThisNode(ctx context.Context) ([]placedInstanceInfo, error) {
-	placedInstances, _, _, scanError := nodeAgent.scanPlacementsForThisNode(ctx)
+	placedInstances, _, _, _, scanError := nodeAgent.scanPlacementsForThisNode(ctx)
 	return placedInstances, scanError
 }
 
 // scanPlacementsForThisNode scans the per-node placement index, returning the
-// instances to run (not stopped, failed or evicted), the evicted IDs and the
-// incarnation of every placed one, each read before the instance's state (M339).
-func (nodeAgent *Agent) scanPlacementsForThisNode(ctx context.Context) ([]placedInstanceInfo, []string, map[string]instanceIncarnation, error) {
+// instances to run (not stopped, failed or evicted), the evicted IDs, the
+// incarnation of every placed one, each read before the instance's state (M339),
+// and those read as neither running nor starting (M379 D5).
+func (nodeAgent *Agent) scanPlacementsForThisNode(ctx context.Context) ([]placedInstanceInfo, []string,
+	map[string]instanceIncarnation, map[string]bool, error) {
 	scanPrefix := types.ScanPlacementsForNode(nodeAgent.nodeID)
 	placements, err := nodeAgent.store.Scan(ctx, scanPrefix)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	var result []placedInstanceInfo
 	var evictedIDs []string
 	incarnations := make(map[string]instanceIncarnation, len(placements))
+	settledStates := make(map[string]bool, len(placements))
 	for _, placementFact := range placements {
 		instanceID := strings.TrimPrefix(placementFact.Key, scanPrefix)
 		incarnations[instanceID] = nodeAgent.instanceFacts.readRecordedIncarnation(ctx, instanceID)
 
-		// Skip instances marked by controllers via derived/ markers.
-		if nodeAgent.isInstanceMarkedForSkip(ctx, instanceID) {
-			continue
+		// An unread state may be running or starting: it is not settled.
+		stateFact, stateError := nodeAgent.store.Get(ctx, types.KeyObservedInstanceState(instanceID))
+		var instanceState types.InstanceState // "" without a read fact
+		if stateError == nil {
+			instanceState = types.InstanceState(stateFact.Value)
+		}
+		if (stateError == nil || errors.Is(stateError, store.ErrKeyNotFound)) &&
+			instanceState != types.InstanceRunning && instanceState != types.InstanceStarting {
+			settledStates[instanceID] = true
 		}
 
-		// Skip instances that are stopped or failed in observed state.
-		stateFact, err := nodeAgent.store.Get(ctx, types.KeyObservedInstanceState(instanceID))
-		if err == nil {
-			instanceState := types.InstanceState(stateFact.Value)
-			if instanceState == types.InstanceStopped || instanceState == types.InstanceFailed {
-				continue
-			}
+		// Skip stopped and failed instances, and those marked by controllers via derived/ markers.
+		if instanceState == types.InstanceStopped || instanceState == types.InstanceFailed ||
+			nodeAgent.isInstanceMarkedForSkip(ctx, instanceID) {
+			continue
 		}
 
 		// Check for drain eviction marker written by the DrainController.
@@ -870,7 +866,7 @@ func (nodeAgent *Agent) scanPlacementsForThisNode(ctx context.Context) ([]placed
 			incarnation:       incarnations[instanceID],
 		})
 	}
-	return result, evictedIDs, incarnations, nil
+	return result, evictedIDs, incarnations, settledStates, nil
 }
 
 // reconcileDesiredInstance brings up a single instance that should be running
@@ -2281,16 +2277,20 @@ func (nodeAgent *Agent) observeInstanceState(ctx context.Context, instanceID str
 	return types.InstanceStarting, statusError == nil || errors.Is(statusError, runtime.ErrNotFound)
 }
 
-// publishInstanceStateUnlessStopped writes state and node when they changed
-// (M266 D1), plus instanceFacts, in one transaction comparing the state
-// revision read (never over stopped, M241 2i.1) and placementGuard (M267
-// R2-1). True when committed, or when nothing differs (no transaction).
-func (nodeAgent *Agent) publishInstanceStateUnlessStopped(ctx context.Context, instanceInfo placedInstanceInfo, state types.InstanceState, instanceFacts []store.Op) bool {
+// publishInstanceStateUnlessStopped writes state, node and instanceFacts in one transaction comparing the state
+// revision read (never over stopped, M241 2i.1) and placementGuard (M267 R2-1), only what differs (M266 D1).
+// With replacedStates, only such a state is replaced (M379). False when something was to be written and was not.
+func (nodeAgent *Agent) publishInstanceStateUnlessStopped(ctx context.Context, instanceInfo placedInstanceInfo, state types.InstanceState,
+	instanceFacts []store.Op, replacedStates ...types.InstanceState) bool {
 	instanceID := instanceInfo.id
 	stateKey := types.KeyObservedInstanceState(instanceID)
 	var expectedRevision int64 // 0: the key must not exist yet
 	var publishChanges []store.Op
 	currentStateFact, getError := nodeAgent.store.Get(ctx, stateKey)
+	if len(replacedStates) > 0 && (errors.Is(getError, store.ErrKeyNotFound) ||
+		getError == nil && !slices.Contains(replacedStates, types.InstanceState(currentStateFact.Value))) {
+		return true // nothing to replace
+	}
 	switch {
 	case getError == nil && types.InstanceState(currentStateFact.Value) == types.InstanceStopped:
 		logging.Default().Info("instance stopped meanwhile, not publishing its state",

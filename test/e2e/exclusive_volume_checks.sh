@@ -10,6 +10,9 @@
 # Both are proven able to fail in the same run: two containers are started together on one directory, and the throwaway
 # database is killed once. A run in which these are not noticed fails too.
 
+# shellcheck source=scale_down_wait.sh
+source "$(dirname "${BASH_SOURCE[0]}")/scale_down_wait.sh"
+
 EXCLUSIVE_OVERLAP_CHECK_ID="deploy-run:exclusive-volume-no-overlap"
 DATABASE_SHUTDOWN_CHECK_ID="deploy-run:database-clean-shutdown"
 EXCLUSIVE_CHECK_CCA="${EXCLUSIVE_CHECK_CCA:-sudo /usr/local/bin/cca}"  # how cca is called on the control node
@@ -246,9 +249,6 @@ exclusive_watch_judge() {
 exclusive_check_remove() {
     ssh_vm "$CTRL_NODE" "$EXCLUSIVE_CHECK_CCA scale $EXCLUSIVE_CHECK_SERVICE 0" >/dev/null \
         || fail "$EXCLUSIVE_OVERLAP_CHECK_ID: cannot scale the throwaway database to 0"
-    local deadline=$((SECONDS + EXCLUSIVE_CHECK_STEP_TIMEOUT))
-    until [[ "$(fetch_cluster_status | jq --arg service "$EXCLUSIVE_CHECK_SERVICE" '[.instances[]? | select(.service == $service)] | length')" == 0 ]]; do
-        [[ $SECONDS -lt $deadline ]] || fail "$EXCLUSIVE_OVERLAP_CHECK_ID: the throwaway database still has instances after scale to 0"
-        sleep 3
-    done
+    scale_down_wait "$EXCLUSIVE_CHECK_STEP_TIMEOUT" 3 "" "$EXCLUSIVE_CHECK_SERVICE" \
+        || fail "$EXCLUSIVE_OVERLAP_CHECK_ID: the throwaway database still has instances after scale to 0"
 }

@@ -24,9 +24,10 @@ const (
 	exclusiveStopGracePeriod = 30 * time.Second
 
 	// agentStopGraceLimit is the longest grace period at the agent's own stop. The service manager allows 90 s:
-	// 5 s for the loop to end, 5 s for list and mount report, 5 s for the plan, this limit, 10 s after the kill.
-	// An instance whose start is still under way is first waited for, up to 10 s by the runtime (M374), and gets
-	// that much less: agentStopTotalLimit ends every stop, with the loop's 5 s at 85 s.
+	// 5 s for the loop to end; 10 s for the withdrawal and the network cleanup and, beside them, list, mount
+	// report and plan; this limit; 10 s after the kill (M379 D4). An instance whose start is still under way is first
+	// waited for, up to 10 s by the runtime (M374), and gets that much less: agentStopTotalLimit ends every stop,
+	// with the loop's 5 s at 85 s.
 	agentStopGraceLimit = 60 * time.Second
 
 	// agentStopPlanTimeout bounds the reads that decide the grace periods at the agent's own stop.
@@ -34,6 +35,10 @@ const (
 
 	// agentStopTotalLimit bounds the agent's whole stop: with the 5 s for the loop to end it stays below 90 s.
 	agentStopTotalLimit = 80 * time.Second
+
+	// agentStopNetworkCleanupLimit is how long the container stops wait for the removal of the node's network
+	// rules; one that takes longer goes on beside them.
+	agentStopNetworkCleanupLimit = 5 * time.Second
 )
 
 // errContainerStillListed is the error of a stop that returned success while the runtime still has the container.
@@ -360,19 +365,69 @@ func (nodeAgent *Agent) KeepHeartbeats() func() {
 	}
 }
 
-// StopAllWorkloads stops every container of the runtime when the agent stops, all in parallel. Call it after
-// Run has returned.
+// StopAllWorkloads ends the node's part when the agent stops: its instances leave service, then its network is
+// removed and every container stopped, in parallel, within agentStopTotalLimit. Call it after Run has returned.
 func (nodeAgent *Agent) StopAllWorkloads(ctx context.Context) {
 	ctx, cancelStopAll := context.WithTimeout(ctx, agentStopTotalLimit)
 	defer cancelStopAll()
-	mounts := nodeAgent.readMountsAhead(ctx)
-	statuses, listError := nodeAgent.runtime.List(ctx)
-	if listError != nil {
-		logging.Default().Error("cannot list containers to stop", "agent", nodeAgent.nodeID, "error", listError.Error())
-		return
+	plannedStops := nodeAgent.planStopsAhead(ctx)
+	nodeAgent.withdrawFromService(ctx) // no rule is removed and no container stopped before it has ended
+	networkRemoved := nodeAgent.removeNodeNetwork(ctx)
+	nodeAgent.stopInParallel(ctx, plannedStops())
+	select {
+	case <-networkRemoved:
+	case <-ctx.Done():
 	}
+}
+
+// planStopsAhead lists the containers and plans their stops beside the withdrawal. The returned function waits
+// for the plan; it is empty when the containers cannot be listed.
+func (nodeAgent *Agent) planStopsAhead(ctx context.Context) func() []plannedStop {
+	var planned []plannedStop
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mounts := nodeAgent.readMountsAhead(ctx)
+		statuses, listError := nodeAgent.runtime.List(ctx)
+		if listError != nil {
+			logging.Default().Error("cannot list containers to stop", "agent", nodeAgent.nodeID, "error", listError.Error())
+			return
+		}
+		planned = nodeAgent.planAgentStop(ctx, statuses, mounts)
+	}()
+	return func() []plannedStop {
+		<-done
+		return planned
+	}
+}
+
+// removeNodeNetwork removes the data plane rules and the tunnel, waiting at most agentStopNetworkCleanupLimit.
+// The returned channel is closed when the removal has ended.
+func (nodeAgent *Agent) removeNodeNetwork(ctx context.Context) <-chan struct{} {
+	removed := make(chan struct{})
+	go func() {
+		defer close(removed)
+		if dataPlaneProvider := nodeAgent.dataPlaneReconciler.dataPlaneProvider; dataPlaneProvider != nil {
+			if cleanupError := dataPlaneProvider.Cleanup(ctx); cleanupError != nil {
+				logging.Default().Error("data plane cleanup failed", "error", cleanupError.Error())
+			}
+		}
+		if nodeAgent.vxlanReconciler != nil {
+			nodeAgent.vxlanReconciler.Cleanup(ctx)
+		}
+	}()
+	select {
+	case <-removed:
+	case <-time.After(agentStopNetworkCleanupLimit):
+		logging.Default().Warn("the network is not removed yet, stopping the containers beside it", "agent", nodeAgent.nodeID)
+	}
+	return removed
+}
+
+// stopInParallel stops the planned containers, all at once, and returns when every stop has returned.
+func (nodeAgent *Agent) stopInParallel(ctx context.Context, planned []plannedStop) {
 	var stops sync.WaitGroup
-	for _, stop := range nodeAgent.planAgentStop(ctx, statuses, mounts) {
+	for _, stop := range planned {
 		stops.Add(1)
 		go func() {
 			defer stops.Done()

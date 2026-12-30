@@ -39,8 +39,9 @@ After the loop has ended, and before the data plane is cleaned up: record all pl
 containers.
 
 ### D3: How long the agent waits
-Until the store has no endpoint of these instances any more, then two passes of the other nodes' network setup (2 s), because each node writes its rules once a second. At most 5 s together with the writes.
-No wait when none of the instances had an endpoint. The node cannot see whether the others have written their rules, so **the 2 s are an assumption, not a measured value: open validation item**, task 3.2, for nftables, iptables and eBPF separately. If one of them needs longer, the value goes back to the user; the 5 s limit stays.
+Until the store has no endpoint of these instances any more, then 4 s for the other nodes' network setup (2 s until decision 7), which each node does once a second. At most 5 s together with the writes.
+No wait when none of the instances had an endpoint. The node cannot see whether the others have written their rules, so the 4 s are no guarantee: they cover the longest delay measured on an overloaded node with eBPF
+(about 3.6 s), not iptables with many services (M380). When the endpoints take longer than about 1 s to go, the 5 s limit shortens the wait, which is logged.
 
 - *Rejected, a fixed pause:* too long when no service is concerned, too short when the server is busy.
 - *Rejected, every node confirms that it wrote its rules:* a fact per node and change, for a gain of about a second.
@@ -113,8 +114,8 @@ none. The endpoint controller then deletes one endpoint per instance and port; t
 
 ## Risks / Trade-offs
 
-- **A service with its only instance on the node** is interrupted for about 2 to 3 s longer at each agent restart → accepted (decision 2); changelog and `upgrading.md`.
-- **The 2 s are not enough on a slow node** → its connections fail as today, for a shorter time. Measured on cca-iso, and the testbed check is strict.
+- **A service with its only instance on the node** is interrupted for about 4 to 5 s longer at each agent restart → accepted (decisions 2 and 7); changelog and `upgrading.md`.
+- **The 4 s are not enough on a very slow node** → its connections fail as today, for a shorter time. Measured on cca-iso, and the testbed check is strict.
 - **More events:** two per instance and restart, the state change and the reason (D10).
 - **Cloud credentials** are requested again (D8). Not measured; cca has no other reason to keep them, since the container is new.
 
@@ -124,10 +125,31 @@ No step by hand. An old agent stops in the old way, so the first restart into th
 
 ## Decisions of the user
 
-Decided on 2026-12-29. **The proposal is approved, the implementation is not yet.**
+Decided on 2026-12-29. The implementation was authorized the same day, after the proposal was committed (`a9175b04`).
 
 1. **`pending` in status and events during an agent restart** (D1): approved. It preserves the instance's identity and placement and must not be read as a lost or stopped instance that needs a replacement. The event
    records the reason, so that operators can tell it from an ordinary start or a recovery (D10).
 2. **Every instance leaves the service before its container is stopped, also a service's only one** (D3, option a): approved, with the additional 2 to 3 s of interruption per agent restart. A uniform rule is preferred to
    one that depends on an agent's possibly outdated view of other instances.
 3. **Conditions:** the 2 s stay an explicit open validation item for nftables, iptables and eBPF (D3, task 3.2), and the bounded waits fit into the service manager's 90 s (D4).
+
+Decided on 2026-12-29 after the first measurement (tasks.md 3.2):
+
+4. **The 2 s and the 5 s stay.** They are too short for the iptables data plane with many services: its pass took 4 to 5 s with 47 service addresses, and 7 and 14 of about 785 connections failed, within about 1 s, instead
+   of 372. Waiting longer would take about 10 s, lengthen the interruption of every single-instance service, and not fit into the 90 s without shortening a stop period. The slow pass is a bug of its own: M380.
+5. **Evicted instances** are left to the rules of their node's drain (M368) by the correction at the beginning of a cycle (D5). "Every instance" there would have contradicted them: a job's instance keeps its state, so that
+   the job is not counted as finished. At the agent's stop (D2) evicted instances are withdrawn like all others.
+6. **A warning in the log** when the 5 s end the wait during the 2 s.
+
+Decided on 2026-12-30, after a failure was reproduced with an overloaded node (tasks.md 3.2):
+
+7. **4 s instead of 2 s after the endpoints are gone; the 5 s limit stays.** Replaces the 2 s of decisions 3, 4 and 6. While Airflow's `db migrate` ran on the node that made the connections, one eBPF pass took 3.3 s and 5
+   of 450 connections failed; about 3.6 s were needed. Accepted with it: a service with a single instance on the node is interrupted 4 to 5 s longer instead of 2 to 3 s, and the warning of decision 6 comes more often,
+   whenever the endpoints take longer than about 1 s to go. iptables with many services stays a known limit (M380).
+
+Decided on 2026-12-30, after review round 1 (finding C1, tasks.md 3.3):
+
+8. **A failed record is repeated before the first start** (D5). In the first cycle after an agent start, the instances that could not be recorded, and only those, are recorded again for at most 5 s before anything is
+   started: otherwise one stayed `running` with its endpoint and no container while the cycle started others, which can take minutes. Without a failure nothing waits. If the store fails for longer, the agent goes on and
+   the next cycle records them, again with at most 5 s of repeating (known limit). Once a cycle has recorded every such
+   instance, later cycles do not repeat.

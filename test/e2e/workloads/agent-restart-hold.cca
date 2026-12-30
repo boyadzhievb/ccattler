@@ -1,0 +1,14 @@
+# Second throwaway service of the agent restart check (M379, agent_restart_traffic_checks.sh): its init step runs on
+# the restarted node and holds that agent's first pass. The check scales it to 0 when done.
+service agent-restart-hold {
+    image "{{ default "docker.io" .registry }}/redis:7"
+    instances 1
+    resources {
+        cpu 50m
+        memory 64Mi
+    }
+    init {
+        exec "sleep 91"
+        timeout 150s
+    }
+}

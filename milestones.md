@@ -136,6 +136,9 @@ v1.121.4-beta (both 2026-12-29).
 **M379 goes before M376** (user decision 2026-12-29: it breaks connections at every orderly agent restart).
 This sets their priority only; no implementation is approved.
 
+**M376, then M381, then M383, then M382** (user decision 2026-12-30), after M379 and outside it. M383 needs a security
+review. No implementation is approved.
+
 **M180 gets a dedicated HA session of its own** (user decision 2026-12-28) before any claim that several servers work
 correctly, and before M184. Its first task is fencing on lease loss: a server that cannot prove its leadership stops its
 controllers and waits for them, and none of them commits after the lease is lost.
@@ -276,7 +279,11 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
 | M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
 | M378 — An Interrupted Setup Step Leaves Its Container Behind | 378 | Bug (found 2026-12-28 while reproducing M374): containers of setup (`init`) steps stay on a machine with their snapshots after the step was interrupted and are never removed. Whether a setup step can also go on running after its agent has stopped is not known yet. | 0S | open, to be reproduced first, no OpenSpec change yet, priority not set by the user |
-| M379 — An Instance Is Shown as Running While It Has No Container | 379 | Bug (found 2026-12-29 during M375's testbed run): when the agent of a machine is restarted, for an upgrade too, the machine's instances stay `running` with their old address until they are started again, although their containers are gone. Service addresses go on sending connections to them, which then hang; a readiness probe does not prevent it. | 0S | proposal written 2026-12-29 ([change](openspec/changes/orderly-stop-leaves-service-traffic/)), order M379, then M376 (user, 2026-12-29), proposal approved (user, 2026-12-29), implementation not authorized yet |
+| M379 — An Instance Is Shown as Running While It Has No Container | 379 | Bug (found 2026-12-29 during M375's testbed run): when the agent of a machine is restarted, for an upgrade too, the machine's instances stay `running` with their old address until they are started again, although their containers are gone. Service addresses go on sending connections to them, which then hang; a readiness probe does not prevent it. Fix: a stopping agent first records its instances as `pending` with a reason and waits until they have left their services, a starting agent does the same for instances whose container is gone, before it starts any; a service with only one instance on the node is interrupted 4 to 5 s longer at each agent restart. | 0S | proposal written 2026-12-29 ([change](openspec/changes/orderly-stop-leaves-service-traffic/)), order M379, then M376 (user, 2026-12-29), approved for implementation (user, 2026-12-29), in progress |
+| M380 — With iptables, a Node Follows Service Changes Only after Several Seconds | 380 | Bug (found 2026-12-29 while testing M379): a machine that uses iptables runs separate commands for every service address each time it updates its rules. With 47 addresses one update takes 4 to 5 seconds, and more services make it slower. Until then its new connections still go to instances that have left a service. | 0S | open, no OpenSpec change yet, priority not set by the user, implementation not approved |
+| M381 — Stopping an Instance Holds Up All Work on Its Machine | 381 | Bug (found 2026-12-30 while testing M379): while an instance with a long `termination_grace_period` is being stopped, the agent of its machine starts and stops no other instance. With Airflow's worker (600 s) a new instance waited for more than 3 minutes. | 0S | open, order M376, M381, M383, M382 (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
+| M382 — A CPU Value below 10m Is Accepted but the Container Never Starts | 382 | Bug (found 2026-12-26): `cca apply` accepts a `cpu` value from 1m to 9m, but the kernel refuses such a small limit, so the container fails at every start. Such a value is now refused with a clear error. | 0S | open, lower priority (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
+| M383 — Cloud Credentials Are Never Issued or Delivered | 383 | Bug (found 2026-12-30): a service with a `cloud_identity` is accepted, but no part of the running product exchanges, stores or delivers its cloud credentials, although the feature was marked done. | 0S | open, high priority, security review required (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
 
 ### Future (unscheduled)
 
@@ -2794,6 +2801,8 @@ Filed on 2026-12-24 (user decision), found during M336's option G trial on cca-i
   it hung until its 300 s limit, the second attempt took 13 s. The steps and their limit were not changed.
 - **Seen a fourth time (2026-12-25, 01:58 to 02:03 UTC, during M358's checks):** the same step between the same machines, again until its 300 s limit. No packet
   capture was taken, so it is the same picture, not a proven same cause. It held up the whole machine meanwhile (M359).
+- **Seen a fifth time (2026-12-30, 14:59:29 to 15:04:29 UTC, during M379's checks, build with M379):** the same step between the same machines, until its 300 s limit; the
+  second attempt took 12 s. Shown on the hanging connection itself: 1,571 bytes unsent, `mss:1448 pmtu:65535 backoff:7`, and on `lo` "need to frag (mtu 1450)" from the service address to itself. No lock was waited for in the database.
 - **Suspected, not proven:** init steps run in the host's network. There the service address is local, so the connection starts with
   the local interface's large packet size, and full-size packets are dropped at the tunnel. To be verified independently, with a
   packet capture.
@@ -2940,7 +2949,7 @@ Filed on 2026-12-25, found during M358's checks on cca-iso. Not caused by M358: 
 - [ ] A regression test first: while a setup step of one instance runs, another instance on the machine is started, a third is stopped, and the waiting ones show a reason.
 - [ ] Decide where long steps run. M358's rule stays: a waiting instance runs no setup step, and ownership is asked again right before the start.
 
-Related: M355 (why this step hung), M358 (a graceful stop holds up the loop for its grace period, up to 30 s by default).
+Related: M355 (why this step hung), M358 (a graceful stop holds up the loop for its grace period, up to 30 s by default), M381 (that stop, filed as its own bug).
 
 ### M361 — A Service That Cannot Start Is Replaced About Once a Second
 
@@ -3096,7 +3105,7 @@ Related: M374 (the same cause for an instance's own container), M359 (setup step
 
 ### M379 — An Instance Is Shown as Running While It Has No Container
 
-**Tier:** 0S · **Status:** proposal written 2026-12-29 ([change](openspec/changes/orderly-stop-leaves-service-traffic/)), order M379, then M376 (user, 2026-12-29), proposal approved (user, 2026-12-29), implementation not authorized yet
+**Tier:** 0S · **Status:** proposal written 2026-12-29 ([change](openspec/changes/orderly-stop-leaves-service-traffic/)), order M379, then M376 (user, 2026-12-29), approved for implementation (user, 2026-12-29), in progress
 
 #### Phase 379 — An Instance Is Shown as Running While It Has No Container (M379, product bug)
 
@@ -3128,6 +3137,89 @@ Filed on 2026-12-29 by the user's decision, found while diagnosing Deploy Testbe
 
 Related: M359 (a setup step holds up the machine), M364 (one owner for an instance's lifecycle), M375 (its testbed check). Evidence: `~/ccattler-handoff/m375-2026-12-29/check-fix/`, `~/ccattler-handoff/m379-2026-12-29/`.
 
+### M380 — With iptables, a Node Follows Service Changes Only after Several Seconds
+
+**Tier:** 0S · **Status:** open, no OpenSpec change yet, priority not set by the user, implementation not approved
+
+#### Phase 380 — With iptables, a Node Follows Service Changes Only after Several Seconds (M380, product bug)
+
+Filed on 2026-12-29 by the user's decision, outside M379.
+- **Measured (cca-iso, 2 processors per machine, 47 service addresses, 40 s each):** time between two network passes with iptables 4.4 s on average, 5.1 s at most; nftables 1.7 and 3.2 s; eBPF 1.3 and 2.0 s. A pass is due
+  every second.
+- **Seen in the trace of its commands:** also when nothing has changed, a pass runs `ip addr add` for every address and `iptables -C` for many of them, one process each. nftables writes everything with one command.
+- **Effect:** every change of a service's instances reaches the node that much later, not only at an agent restart. In M379, 7 and 14 of about 785 new connections failed because of it.
+- **Who is affected:** machines started with `--dataplane iptables`, and those without nftables, where it is chosen by itself.
+- [ ] Reproduce with a benchmark: the length of a pass against the number of services, unchanged and changed rules, before anything is optimised.
+- [ ] Then decide with the user: read what exists once per pass and run commands only for what differs, or also write all changes with one `iptables-restore`.
+
+Related: M379 (the wait of a stopping agent), whose known limit ends with this. Evidence: `~/ccattler-handoff/m379-2026-12-29/impl/` (`passes.sh`, `new-w1*`).
+
+### M381 — Stopping an Instance Holds Up All Work on Its Machine
+
+**Tier:** 0S · **Status:** open, order M376, M381, M383, M382 (user, 2026-12-30), no OpenSpec change yet, implementation not approved
+
+#### Phase 381 — Stopping an Instance Holds Up All Work on Its Machine (M381, product bug)
+
+Filed on 2026-12-30 by the user's decision, found during M379's checks on cca-iso. Not caused by M379. The same effect as M359, with another cause.
+- **Seen (cca-iso-worker-2, 2026-12-30):** Airflow's `worker` (`termination_grace_period 600s`) failed its liveness probe for the fifth time at 09:08:38 UTC and was stopped. Its process did not end: Celery still showed it as active at
+  09:13:25. `agent-restart-traffic-da15f0daf7`, placed on the machine at 09:09:18, had not been started when it was scaled away at 09:12:21. The wait was ended by hand (`kill -9` on the Celery process).
+- **Seen again (2026-12-30, 15:02 UTC, same machine and service):** the probe failed after a reboot of the machine with Airflow's Redis. `agent-restart-traffic`, placed there at 15:05:32, was not started in 3 minutes.
+- **From the code:** `executeReconciliationCycle` (`agent/agent.go`) calls `cleanupUndesiredInstance` for one instance after another, and `stopInstanceWithGracePeriod` (`agent/instance_stop.go`) returns only when the process has ended
+  or its stop period is over. Until then the machine starts and stops nothing else. Restarts in place (`stopAndConfirm`) wait in the same way.
+- **How long:** the service's `termination_grace_period`, up to 24 h; 30 s for an instance with an exclusive volume and no period of its own; without either the instance is killed at once. Several such stops add up.
+- **Who is affected:** every machine with a service that needs long to stop, at an update, a scale-down, an eviction or a failed liveness probe. `examples/airflow.cca` uses 600 s.
+- [ ] A regression test first: while one instance uses its stop period, another on the machine is started, a third is stopped, and a waiting one shows a reason.
+- Decided by the user (2026-12-30): a milestone of its own, distinct from M359, unless the investigation shows the same root cause and that it belongs in M359's scope.
+- [ ] Investigate whether the root cause is M359's; then decide with the user where long stops run. M358's rule stays: nothing that uses an exclusive volume starts before the container that holds it is confirmed gone.
+
+Related: M359 (a setup step holds up the machine), M364 (one owner for an instance's lifecycle), M358 (stop periods and volumes). Evidence: M379's `tasks.md`, 3.2; `~/ccattler-handoff/m379-2026-12-30/d-overload2.txt`.
+
+### M382 — A CPU Value below 10m Is Accepted but the Container Never Starts
+
+**Tier:** 0S · **Status:** open, lower priority (user, 2026-12-30), no OpenSpec change yet, implementation not approved
+
+#### Phase 382 — A CPU Value below 10m Is Accepted but the Container Never Starts (M382, product bug)
+
+Filed on 2026-12-30 by the user's decision; until then it was noted under "Unscheduled work".
+- **Seen twice with `cpu 5m` (cca-iso, 2026-12-26 and 2026-12-30):** `cca apply` accepts it, and every start fails with `failed to write "500 100000": … cpu.max: invalid argument`.
+- **From the code:** `runtime/containerd.go` turns the value into a quota of 100 µs per millicore in a period of 100 ms. The kernel refuses a quota under 1 ms, which is `10m`. `cpu 0` sets no limit and is not affected.
+- **From the code only, not tried:** a vertical autoscaler whose `min` is below `10m` can lower a running service to such a value. containerd cannot resize, so the instance is stopped and then cannot start again.
+- **The spec accepts such values today:** `openspec/specs/resource-requests/spec.md` rounds `cpu 0.0005` up to 1 millicore, and its tests check that. Refusing them changes that requirement.
+- Decided by the user (2026-12-30): the configuration is refused with a clear error; a workload that cannot start is not accepted. The spec requirement above changes with it.
+- [ ] A regression test first: `cca apply` refuses `cpu 5m` with an error that names the service, the field, the value and the minimum of `10m`, and writes nothing; `cpu 0` and `cpu 10m` are still accepted.
+- [ ] The same for the bounds of vertical scaling and for every other way a service's `cpu` can be set.
+- [ ] Decide what happens to services stored with such a value by an earlier version.
+
+Related: the archived change `2026-11-23-resource-request-units`. Evidence: M379's `tasks.md`, 3.2.
+
+### M383 — Cloud Credentials Are Never Issued or Delivered
+
+**Tier:** 0S · **Status:** open, high priority (user, 2026-12-30), no OpenSpec change yet, implementation not approved
+
+#### Phase 383 — Cloud Credentials Are Never Issued or Delivered (M383, product bug, security review required)
+
+Filed on 2026-12-30 by the user's decision, found during M379's design. Not caused by M379. M25 to M30 (phases 28 to 33) are marked done; that the controller has no production caller was noted before (M283) and not filed.
+- **Effect:** `cca lint` accepts a service with `cloud_identity` and a `credential_broker` block without a warning (tried 2026-12-30), and `cca get cloud-identities` lists the identity, but the container gets no credentials and nothing says so.
+- **From the code, every link after the declaration is missing** (production callers, a9175b04):
+
+  | Link | State |
+  |---|---|
+  | `CredentialBrokerController` (`controllers/credential_broker.go`) | not in `serverControllers` (`cmd/cca/server_controllers.go`), created only by tests; so no workload token is minted either |
+  | cloud adapters (`NewAWSSTSAdapter`, `NewGCPSTSAdapter`, `NewAzureADAdapter`) | created only by tests |
+  | storing the credential (`CredentialStore`, prefix `credentials/`) | never called; the controller keeps only state and times of what the cloud answered and drops the credential itself |
+  | agent (`agent/credentials.go`) | `CredentialProvider` has no implementation and no caller; nothing in the agent reads `cloud_identity` |
+
+- **So starting the controller alone would make it worse:** it would record credentials as `active` that no container ever receives.
+- **Working today:** the token signing key and its public endpoints (`/.well-known/openid-configuration`, `/oidc/jwks`), which user tokens use too.
+- [ ] Confirm the production startup path on a running server first: apply such a service, show which facts and controllers exist and what the container gets.
+- [ ] Decide with the user: complete the whole path, or refuse `cloud_identity` and `credential_broker` with a clear error until it is complete. The second could come first, as a small step.
+- [ ] If completed: `security-audit` of the design before the code and of the code after it: token subject and audience, who may bind a service to an identity, access to `credentials/` for each node, lifetime and removal, nothing secret in
+  facts, logs or events, and calls to the cloud inside a controller's `Reconcile`.
+- [ ] An end-to-end test through the production wiring, from the configuration to the file or variable in the container, with a stand-in for the cloud's token service. A test that every controller of the product is started, or listed as not started with a reason.
+- [ ] Correct what the documents and the changelog say about the feature until then.
+
+Related: M379 (its design's row for cloud credentials has no effect until this works), M283 (the signing key).
+
 ## Unscheduled work
 
 - [ ] Test bug, not identified: one `go test -race ./controllers/...` run failed on 2026-12-27 during M370's final review (45e6f634) and passed three times after it without a code change. The name of the test was not kept. Next time it fails: keep the whole output.
@@ -3138,8 +3230,7 @@ Related: M359 (a setup step holds up the machine), M364 (one owner for an instan
 - [ ] `website/operations/disaster-recovery.md`, "Verifying the active leader", reads the key `/ccattler/leader`; the leader is in `/ccattler/leader/controlplane/holder`.
 - [ ] Found while fixing M372 (2026-12-27), read in the code, **not reproduced**, older than M372: (a) `bridgeFDBEntryExists` (`agent/vxlan.go`) matches part of an address, so with nodes `x.x.x.20` and `x.x.x.2` the second gets no flood entry; its unicast entry is still written. (b) iptables: after a killed agent, the jumps of services deleted meanwhile stay in `CCA_SERVICES`; with addresses used again (M213) they would win over the new service. Needs a way to delete services, so fix it before or with M206. (c) iptables: a service's jump comes before a sticky gate's jump on the same address and port, so the gate's chain is never reached and **sticky gates do not stick at the service address** (the order was seen with real iptables in a namespace on 2026-12-27; needs its own milestone).
 - [ ] Cookie gates are not limited in number (M372's targeted review, M1, 2026-12-27, Medium): each opens a listener on every node; about 28,000 of them use up a node's local ports, so its network setup fails, init steps wait (M372) and the node's own new connections fail. Needs `workload.create` for the whole cluster. Options: a limit checked at apply, or one listener for all cookie gates. Priority: user.
-
-- [ ] A CPU limit below `10m` is accepted by `cca apply`, but no container starts with it: the kernel refuses a quota under 1 ms ("write cpu.max: invalid argument"). Seen on cca-iso, 2026-12-26, with `cpu 5m`. Refuse it at apply or raise the quota to the minimum.
+- [ ] Minor cleanup, cosmetic (seen 2026-12-30 on cca-iso during M379): a stateful instance that is created again and waits, `pending`, for its drained node still shows its old status reason, for example `running`. No milestone of its own (user, 2026-12-30): fix it when that status transition is next touched; M368 stays closed.
 
 ### Runner hardening (unscheduled; architecture review 2026-11-10)
 

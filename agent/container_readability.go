@@ -30,9 +30,15 @@ func (nodeAgent *Agent) reportUnreadableContainer(ctx context.Context, instanceI
 	nodeAgent.publishStatusReason(ctx, instanceInfo, reason)
 }
 
-// clearUnreadableContainerReason sets the reason of an instance whose container is read and runs back to running.
-func (nodeAgent *Agent) clearUnreadableContainerReason(ctx context.Context, instanceInfo placedInstanceInfo) {
-	if nodeAgent.hasUnreadableContainerReason(ctx, instanceInfo.id) {
+// clearResolvedStatusReason sets the reason of an instance whose container is read and runs back to running,
+// when it says that the container cannot be read, or that the instance is pending for an agent restart (M379).
+func (nodeAgent *Agent) clearResolvedStatusReason(ctx context.Context, instanceInfo placedInstanceInfo) {
+	reasonFact, readError := nodeAgent.store.Get(ctx, types.KeyObservedInstanceStatusReason(instanceInfo.id))
+	if readError != nil {
+		return
+	}
+	reason := string(reasonFact.Value)
+	if strings.HasPrefix(reason, unreadableContainerReason) || types.IsPendingReason(reason) {
 		nodeAgent.publishStatusReason(ctx, instanceInfo, "running")
 	}
 }

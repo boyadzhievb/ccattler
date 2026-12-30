@@ -12,8 +12,8 @@ import (
 )
 
 // publishStoppedWithoutContainer writes stopped for each evicted instance the cycle's listing showed no
-// container of, if it is stateless or still shown running: nothing else would, so it would never go on.
-// A job's instance is left alone, as stopped would count as succeeded (D9).
+// container of, unless it may never have been started and is stateful: nothing else would, so it would never go
+// on. A job's instance is left alone, as stopped would count as succeeded (D9).
 func (nodeAgent *Agent) publishStoppedWithoutContainer(ctx context.Context, evictedIDs []string, view cycleView) {
 	for _, instanceID := range evictedIDs {
 		if view.hasContainer(instanceID) {
@@ -29,8 +29,7 @@ func (nodeAgent *Agent) publishStoppedWithoutContainer(ctx context.Context, evic
 			continue // the next cycle reads again
 		}
 		state := types.InstanceState(stateFact.Value)
-		if state == types.InstanceStopped || state == types.InstanceFailed ||
-			(state != types.InstanceRunning && !nodeAgent.isKnownStateless(ctx, instanceID)) {
+		if state == types.InstanceStopped || state == types.InstanceFailed || nodeAgent.mayNeverHaveStarted(ctx, instanceID, state) {
 			continue // a stateful one that was never started keeps waiting on its node
 		}
 		movedElsewhere, placementRevision, placementError := nodeAgent.isInstanceMovedToAnotherNode(ctx, instanceID)
@@ -41,4 +40,14 @@ func (nodeAgent *Agent) publishStoppedWithoutContainer(ctx context.Context, evic
 		}
 		nodeAgent.publishRemovedInstanceState(ctx, instanceID, incarnation, movedElsewhere, placementRevision)
 	}
+}
+
+// mayNeverHaveStarted reports whether an evicted instance without a container has to wait on its node: it is
+// stateful or unreadable, not shown running, and not pending after a start, as after an agent restart (M379 D6).
+func (nodeAgent *Agent) mayNeverHaveStarted(ctx context.Context, instanceID string, state types.InstanceState) bool {
+	if state == types.InstanceRunning || nodeAgent.isKnownStateless(ctx, instanceID) {
+		return false
+	}
+	startedAt, readError := nodeAgent.readOptionalFact(ctx, types.KeyObservedInstanceStartedAt(instanceID))
+	return state != types.InstancePending || readError != nil || startedAt == ""
 }

@@ -707,7 +707,7 @@ stateful-dns         → intent-resolver, instance
 init                 → instance
 rollout              → intent-resolver, instance, scheduler
 autoscale            → instance, failure, node-failure, init, warm-zero, rollout
-warm-zero            → instance, endpoint, rollout
+warm-zero            → instance, scheduler, endpoint, rollout, failure, node-failure, init, eviction
 eviction             → instance, node-failure, cloud-node-lifecycle, rollout
 route                → endpoint
 network-policy       → endpoint, scheduler

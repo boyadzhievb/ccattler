@@ -2367,7 +2367,25 @@ Stop of a container with an exclusive volume (D3, D5):
   agent shutdown: the same, all containers in parallel, within the service manager's 90 s limit
     (a longer period is cut to 60 s and logged; containers without an exclusive volume are killed at once);
     heartbeats go on from the loop's end until the whole shutdown has ended; the volume records are read once and decide
-    grace periods only
+    grace periods only. Order (M379, `StopAllWorkloads`, one limit of 80 s from the loop's end):
+      1 container list, mount report and stop plan are read, at the same time as 2 and 3
+      2 withdrawal, at most 5 s with its writes: every placed instance recorded running or starting becomes pending
+        "node agent stopping or restarting" (compare-and-swap, never `stopped`), 50 at a time, those with an
+        endpoint first; if one of them had an endpoint, beside those writes
+        wait until the store has none, then 4 s for the other nodes' rules (an overloaded eBPF node needed 3.6 s;
+        iptables with many services may need longer, M380); a limit that ends during those 4 s is logged
+      3 the node's network rules and tunnel are removed, waited for at most 5 s, then beside the stops
+      4 no container stop begins before 2 has ended
+
+Beginning of an agent's cycle, after the container list and before any start (M379):
+  placed, recorded running or starting, not in the list              → pending "no container found" (first
+    cycle: "no container found after agent start", and there also an ended container that no crash-loop wait owns)
+  running, state unknown, leftover or unended (M374); incarnation unreadable; runtime does not answer → unchanged
+  state as the placement scan read it (no further read for any other); unread counts as running or starting
+  evicted                                                           → unchanged here, Flow 47 ends it
+  first pass: the records that failed, and only those, are tried again every 500 ms for at most 5 s (hanging store
+    calls included) before any start; a placement gone meanwhile is no failure; then one warning with the count
+  a failed pass (an unreadable incarnation too) is repeated as a first one; the reason goes back to "running" once the container runs
   a container without a task ("not found") has no process and blocks no start (e.g. after a reboot); it still has
     the volume mounted, so it blocks release and detach until it is gone
 
@@ -2817,6 +2835,7 @@ cca enable-node {node}                      api: DELETE desired/node/{node}/admi
 - A drain therefore waits until replacements run. The log names the blocked service.
 - The agent shows an instance `running` while it stops it. Its mark stays until it is `pending` or `stopped`, also after the node was enabled, so no other drain counts it (D8).
 - An instance evicted before its container existed is published `stopped` and replaced; a stateful one stays `pending` on its node (D7).
+- A stateful `pending` one that has `observed/instance/{id}/started_at` was started before (an agent restart leaves it so, M379): without a container it is published `stopped` like the others. Without that key it stays `pending`.
 - A stateful instance still shown `running` without a container, because the write after its removal failed or the agent crashed in between, is published `stopped` like after any eviction (D8).
 - Neither applies to a job's instance (`derived/instance/{id}/job_owner`, or unreadable): `stopped` would count as succeeded. It keeps its state and waits for its node (D9). A job evicted while its container runs still counts as succeeded; that is older.
 - Only an available node ends a drain: `alive` with no administrative state. `disabled`, `unreachable`, a missing or unknown value keep the facts.

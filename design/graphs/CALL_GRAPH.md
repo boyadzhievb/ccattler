@@ -35,6 +35,8 @@ executeReconciliationCycle
 │   ├── store.Scan(placement/node/{nodeID}/)       [each key's revision → placedInstanceInfo.placementRevision, M267 R2-1]
 │   ├── instanceFactWriter.readRecordedIncarnation [derived/instance/{id}/incarnation, number + revision, BEFORE the
 │   │                                               state read and runtime.List, M339]
+│   ├── store.Get(observed/instance/{id}/state)     [skip if stopped/failed; a state read as neither running nor
+│   │                                               starting, or absent, is returned as settled, M379 D5]
 │   ├── isInstanceMarkedForSkip
 │   │   ├── store.Get(derived/instance/{id}/node_failure)
 │   │   ├── isControllerStopped → store.Get(derived/instance/{id}/controller_stopped) == "true" → skip
@@ -42,7 +44,6 @@ executeReconciliationCycle
 │   │       ├── readOptionalFact(observed/instance/{id}/ordinal)
 │   │       ├── readPlacedServiceName, readOptionalFact(effective/service/{svc}/stateful)
 │   │       └── types.IsStatefulInstance; an unreadable fact → not skipped
-│   ├── store.Get(observed/instance/{id}/state)     [skip if stopped/failed]
 │   ├── store.Get(derived/node/{nodeID}/drain/evict/{id}) [skip if drain; ID returned as evicted]
 │   └── readPlacedServiceName                       [observed/instance/{id}/service, else from the ID]
 │
@@ -50,6 +51,17 @@ executeReconciliationCycle
 ├── publishStoppedWithoutContainer              (agent/evicted_instance.go, M368 D7)
 │   └── evicted ∧ not listed ∧ state running, or isKnownStateless ∧ state not stopped/failed
 │       └── isInstanceMovedToAnotherNode → publishRemovedInstanceState → PUT observed/instance/{id}/state = stopped
+│       (mayNeverHaveStarted, M379 D6: not running, not stateless, and pending without observed/instance/{id}/started_at
+│        or in another state → left as it is)
+│
+├── recordMissingContainers                     (agent/outdated_state.go, M379 D5; before any start)
+│   └── per placed instance in ID order, not evicted, not in cycleView.settledStates: not listed, or (first pass, not in crash-loop wait,
+│       isEndedContainer) → recordPendingConcurrently (first pass 50 at a time, later 1) → recordPendingWithReason → publishInstanceStateUnlessStopped(pending, status_reason,
+│       only over running|starting); reason "no container found[ after agent start]" (types/pending_reason.go).
+│       containerlessRecorded set once a pass had no read or write failure (an unreadable incarnation is one; a placement
+│       gone, readCurrentPlacement → store.ErrKeyNotFound, is none)
+│       └── first pass: retryFailedRecords (the failed IDs only, every 500 ms, ≤ 5 s under its own deadline) →
+│           recordPendingConcurrently; before any start
 │
 ├── sort(desired): no-init-step services first
 │
@@ -333,7 +345,7 @@ command_demo_storage_test.go.
 | Key Pattern | Where Read |
 |---|---|
 | `placement/node/{nodeID}/{instanceID}` | findInstancesPlacedOnThisNode |
-| `derived/instance/{id}/incarnation` | readRecordedIncarnation: scanPlacementsForThisNode, currentPlacement, removalIncarnation, clearLeftSecretDeliveryWait (M339) |
+| `derived/instance/{id}/incarnation` | readRecordedIncarnation: scanPlacementsForThisNode, readCurrentPlacement, removalIncarnation, clearLeftSecretDeliveryWait (M339) |
 | `observed/instance/{id}/incarnation` | startedIncarnation (when not started by this process), isObservedOnRecordedIncarnation: probes, telemetry (M339) |
 | `derived/instance/{id}/node_failure` | isInstanceMarkedForSkip |
 | `derived/instance/{id}/controller_stopped` | isControllerStopped (isInstanceMarkedForSkip, isInstanceMovedToAnotherNode) |
@@ -374,7 +386,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 
 | Key Pattern | Where Written |
 |---|---|
-| `observed/instance/{id}/state` | publishInstanceStateToStore (by CAS via publishInstanceStateUnlessStopped, M241 2i.1; only when the read value differs, M266 D1; also `pending` with the reason by publishRefusalReason when a refused start finds running/starting, M316 2.4); `stopped` by publishRemovedInstanceState, `pending` by markMovedInstancePending |
+| `observed/instance/{id}/state` | publishInstanceStateToStore (by CAS via publishInstanceStateUnlessStopped, M241 2i.1; only when the read value differs, M266 D1; also `pending` with the reason by publishRefusalReason when a refused start finds running/starting, M316 2.4); `stopped` by publishRemovedInstanceState, `pending` by markMovedInstancePending; `pending` with a types.PendingReason by recordPendingWithReason (M379: agent stop and start of a cycle, only over running/starting) |
 | `observed/instance/{id}/service`, `/ip`, marker | publishInstanceStateWithIPHandling (guarded publish transaction, when changed, M267 3c.6; `ip` DELETE only right after a start without an IP, M278) |
 | `observed/instance/{id}/node` | publishInstanceStateUnlessStopped (same transaction as the state, M267 D4; only when the stored node differs, M266 D1); read by markMovedInstancePending |
 | `observed/instance/{id}/created-at` | createInstanceCreatedAtOnce (create-only, placementGuard) |
@@ -386,7 +398,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `observed/instance/{id}/probe/readiness` | DELETE in the start publish (M241 B4) and by markMovedInstancePending (M267 D4); PUT by the probe scheduler through writeInstanceFact (guarded, M267 R3-S1) |
 | `observed/instance/{id}/last_exit`, `/exit-reason` | crash-loop publish of beginCrashLoopWait (exitReasonChanges / exitReasonChange); exit-reason DELETE in the running-path publish |
 | `observed/instance/{id}/restarts` | incrementRestartCountInStore → instanceFacts.writeGuarded |
-| `observed/instance/{id}/status_reason` | statusReasonChange in the publishes; publishStatusReason → instanceFacts.writeGuarded ("waiting for volumes", "starting"); publishRefusalReason (M316) in the same CAS transaction as the pending state, when the refusal changes it |
+| `observed/instance/{id}/status_reason` | statusReasonChange in the publishes; publishStatusReason → instanceFacts.writeGuarded ("waiting for volumes", "starting"); publishRefusalReason (M316) in the same CAS transaction as the pending state, when the refusal changes it; recordPendingWithReason (M379) likewise; clearResolvedStatusReason puts "running" back |
 | `observed/instance/{id}/pull_status` | pull-backoff publish of recordImagePullFailure; DELETE clearPullStatusFromStore (guarded) or instanceFactWriter.deleteUnlessPlacedElsewhere (cleanup) |
 | `observed/instance/{id}/secret-wait` | waiting-for-secrets publish of recordSecretDeliveryWait; DELETE clearSecretDeliveryWait (guarded) / clearLeftSecretDeliveryWait (cleanup) |
 | `observed/instance/{id}/init/{step}/state`, `/reason`, `init_progress` | executeInitStep, executeInitializationSteps, publishInitProgress, clearInitProgress → instanceFacts.writeGuarded |
@@ -414,7 +426,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `startInstanceAndPublishState` | `reconcileDesiredInstance` |
 | `publishInstanceStateToStore` | (keepUnresolvedIP → publishInstanceStateWithIPHandling, M278) `handleInstanceStartError`, `beginCrashLoopWait`, `recordSecretDeliveryWait`, pull paths; returns true when committed, and the status reason, last exit and secret-wait status follow only then (M267 R3-S2) |
 | `publishInstanceStateWithIPHandling` | `publishInstanceStateToStore` (keepUnresolvedIP), `startInstanceAndPublishState` (clearUnresolvedIP: just started here, so no resolved IP deletes ip and allocation, M278), `publishRunningInstance` from `executeReconciliationCycle` (if running; clearUnresolvedIP while `uncommittedStartFacts[id]` exists, else keepUnresolvedIP, M278 R2.2) |
-| `publishInstanceStateUnlessStopped` | `publishInstanceStateWithIPHandling`, `publishRefusalReason` (M316 2.4) (CAS on the state and on the scanned `placement/node/{self}/{id}` revision, node in the same transaction; never over another component's stopped, M241 2i.1, M267 D4, R2-1; state and node only when changed, no transaction when nothing differs, M266 D1) |
+| `publishInstanceStateUnlessStopped` | `publishInstanceStateWithIPHandling`, `publishRefusalReason` (M316 2.4), `recordPendingWithReason` (M379; passes the states it may replace) (CAS on the state and on the scanned `placement/node/{self}/{id}` revision, node in the same transaction; never over another component's stopped, M241 2i.1, M267 D4, R2-1; state and node only when changed, no transaction when nothing differs, M266 D1) |
 | `resolvePublishedContainerIP` | `publishInstanceStateWithIPHandling` (before any write, M267 3c.6) |
 | `scanPlacementsForThisNode` | `executeReconciliationCycle`, `findInstancesPlacedOnThisNode` |
 | `reconcileRunningInstance` | `executeReconciliationCycle` (if running) |
@@ -426,6 +438,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `dropNoOpChanges` | `publishInstanceStateWithIPHandling`, `instanceFactWriter.writeGuarded`, `instanceFactWriter.deleteUnlessPlacedElsewhere` (unchanged puts and missing deletes dropped, M266) |
 | `instanceFactWriter.deleteUnlessPlacedElsewhere` | `teardownStaleInstance` (pull status), `releaseStaleInstanceNetwork` (allocation), pull-backoff sweep in `executeReconciliationCycle`, `clearLeftSecretDeliveryWait` (M267 3e) |
 | `instanceFactWriter.currentPlacement` | `reportWorkloadTelemetry` (M267 3e) |
+| `instanceFactWriter.readCurrentPlacement` | `currentPlacement`, `recordPendingWithReason` (M379) |
 | `createInstanceCreatedAtOnce` | `publishInstanceStateToStore` (after a commit) |
 | `exitReasonChanges` / `exitReasonChange` | `recordInstanceExit` / `recordInstanceStartFailure` (into the crash-loop publish, M267 3e) |
 | `handleInstanceStartError` | `startInstanceAndPublishState` (runtime.Start error) |
@@ -480,7 +493,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `ContainerRuntime.recoverOwnContainers` → `listContainers` (owner label), `reportUnownedContainers`, `inspectAll`, `ownInstance`, `trackRecovered`; returns the instances it could not establish | `List` (lists them as state unknown), `containerID` (untracked `Status`, `StopWithGracePeriod`, `ensureNoStoppedContainer` of `Start`) |
 | `requireSupportedNerdctl` → `ContainerRuntime.CheckVersion` → `versionAtLeast` | `executeAgentCommand` (runtime container), `executeLiveContainerCommand` |
 | `lockOwner` → `prepareLockDirectory`; `defaultOwnerLockDirectory` | `ContainerRuntime.ClaimOwner`; `NewContainerRuntime` |
-| `reportUnreadableContainer` (state unknown), `clearUnreadableContainerReason` (running) → `hasUnreadableContainerReason` | `executeReconciliationCycle` |
+| `reportUnreadableContainer` (state unknown), `clearResolvedStatusReason` (running; also a types.PendingReason, M379) → `hasUnreadableContainerReason` | `executeReconciliationCycle` |
 | `establishedInstance` → `buildContainerName` | `findInstanceContainers` (Status, Stop), `readListedContainer` (List), `readContainerdMounts` |
 | `containersUsing` (foreign as `container/NAMESPACE/NAME`, `ContainerMounts.DisplayName`), `otherUsers` | `volumeHolderReason`, `selectSuccession`, `unconfirmedStopReason`, conflict checks |
 | `ContainerRuntime.ContainerMounts` → `listEveryNamespace` (→ `listContainers` own, `listNamespaces`, `listContainers` per namespace → `decodeContainerList`), `inspectAll` (per namespace `inspectNamespace` → `inspectBatch`, after a failure `listContainers` and one more batch; the rest `inspectNative` → `containerExists`), `mountsOfInspection` | agent mount readings |
@@ -500,7 +513,12 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `ContainerdRuntime.endTask` → `signalAndAwaitExit` | graceful signal, then SIGKILL; also after a failed graceful attempt |
 | `forgetUnlistedStops` | `executeReconciliationCycle` (after `List`) |
 | `isReplacementImageReady` | `replaceOutdatedContainer` (image before the stop) |
-| `StopAllWorkloads` | `performAgentShutdownCleanup` (cmd/cca, after `Run` returned) → `readMountsAhead` beside `List`, `planAgentStop`, parallel stops, 80 s in all; performAgentShutdownCleanup holds KeepHeartbeats over cleanups, stops and Close |
+| `StopAllWorkloads` | `performAgentShutdownCleanup` (cmd/cca, after `Run` returned; holds KeepHeartbeats over it and Close) → one limit of 80 s: `planStopsAhead` (`List`, `readMountsAhead`, `planAgentStop`, beside the next two) → `withdrawFromService` (`agent/service_withdrawal.go`, 5 s: `ScanPlacementsForNode`, `endpointedInstances`, `endpointedFirst` → `recordPendingConcurrently` (50 workers, `recordPendingWithReason` per instance) beside `awaitEndpointRemoval` + 4 s, returns after both) → `removeNodeNetwork` (data plane and VXLAN Cleanup, waited for 5 s) → `stopInParallel` (M379 D2, D4) |
+| `recordPendingWithReason` | `recordPendingConcurrently` |
+| `recordPendingConcurrently` | `withdrawFromService`, `recordMissingContainers` (first pass 50 workers, later ones 1), `retryFailedRecords`; returns the failed IDs |
+| `retryFailedRecords` | `recordMissingContainers` (first pass only) |
+| `isEndedContainer` | `recordMissingContainers` |
+| `recordMissingContainers` | `executeReconciliationCycle` |
 | `decideExclusiveAttach` | `ensureVolumeAttached` (M326 table with the claim and `detaching`) |
 | `restoreMissingVolumeFacts` | `ensureVolumeAttached` (attached here), `repairRunningVolumeFacts` |
 | `repairRunningInstanceVolumeFacts` | `executeReconciliationCycle` running branch (once per instance per process; takes the cycleView) |
@@ -1167,6 +1185,8 @@ executeEventsCommand / executeEventsFollowMode
 Event target assembly (server side):
 ```
 classifyWatchEventAsSemanticEvent(watchEvent)
+├── splitPendingReason: observed/instance/{id}/status_reason holding a types.PendingReason
+│   → kind instance.pending, "is pending: {reason}" (M379 D10; other status reasons make no event)
 ├── parse fact key → instanceID + subPath via splitInstanceSubPath
 │   e.g. "eb7509a28e/init/step/1" → id="eb7509a28e", sub="init/step/1"
 ├── build target: "instance/" + instanceID (bare ID only)

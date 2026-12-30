@@ -385,8 +385,12 @@ The agent never publishes `failed` from observing a container (M238). An exited 
 
 ### executeReconciliationCycle → running instance path
 ```
-executeReconciliationCycle                                   :539
+executeReconciliationCycle                                   :620
+├── recordMissingContainers  [M379, before any start: placed, recorded running/starting, no container → pending
+│                             "no container found"; running/starting as scanned, or unread; CALL_GRAPH]
+│   └── first pass: retryFailedRecords (500 ms, ≤ 5 s) before any start
 └── FOR EACH running instance:
+    ├── clearResolvedStatusReason  [unreadable-container or M379 pending reason → "running"]
     ├── repairRunningInstanceVolumeFacts(ctx, info, cycleView)  [M320 decision 7, M326 decision 9; once per instance per agent
     │   process, with a storage provider]: per declared exclusive volume whose record is on this node: attached naming this
     │   instance → restore a missing home node/locality; available | detaching | attached naming none or an instance not placed
@@ -921,6 +925,8 @@ executeReconciliationCycle: container not in this node's desired set
 | `publishInstanceStateWithIPHandling` | publishInstanceStateToStore (keepUnresolvedIP), startInstanceAndPublishState (clearUnresolvedIP: just started here, M278), publishRunningInstance (running path; clearUnresolvedIP while uncommittedStartFacts[id] exists, else keepUnresolvedIP, M278 R2.2) |
 | `publishInstanceStateToStore` | (keepUnresolvedIP → publishInstanceStateWithIPHandling, M278) handleInstanceStartError, beginCrashLoopWait, recordSecretDeliveryWait, recordImagePullFailure, ensureImageAvailable (pulling), prepareInstanceSecretMaterial (pending) — every caller passes the facts of the same publish as sameCycleFacts, and the start and running paths their host ports (others nil, 3g); returns true when committed (M267 3e) |
 | `publishRunningInstance` | executeReconciliationCycle (running path, M267 3e) |
+| `recordPendingWithReason` | recordPendingConcurrently, from retryFailedRecords, recordMissingContainers (start of a cycle) and withdrawFromService (agent stop, before any container stop; M379) |
+| `recordMissingContainers` | executeReconciliationCycle |
 | `initStepChanges` | executeInitializationSteps, executeInitStep (M267 3f S1) |
 
 ---

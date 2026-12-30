@@ -131,3 +131,45 @@ func assertNotLost(t *testing.T, factStore store.StateStore, failureController *
 		}
 	}
 }
+
+// recordingDataPlane says what the instance was shown as when the rules were removed.
+type recordingDataPlane struct {
+	slowDataPlane
+	stateAtCleanup *string          // stateAtCleanup receives the instance's state at the removal.
+	factStore      store.StateStore // factStore holds the state.
+}
+
+// Cleanup records the state.
+func (recording recordingDataPlane) Cleanup(ctx context.Context) error {
+	if fact, readError := recording.factStore.Get(ctx, types.KeyObservedInstanceState("db-aaaa")); readError == nil {
+		*recording.stateAtCleanup = string(fact.Value)
+	}
+	return nil
+}
+
+// TestStoppingAgentLeavesServicesBeforeTheNetworkIsRemoved: spec service-traffic, "Order of the stop", on the
+// command's own shutdown: the instance is pending before the node's network rules are removed (M379).
+func TestStoppingAgentLeavesServicesBeforeTheNetworkIsRemoved(t *testing.T) {
+	ctx := context.Background()
+	factStore := store.NewMemoryStore()
+	t.Cleanup(func() { _ = factStore.Close() })
+	runtimeAdapter := runtime.NewSimulatorRuntime()
+	if startError := runtimeAdapter.Start(ctx, runtime.Spec{ID: "db-aaaa", Image: "postgres:16"}); startError != nil {
+		t.Fatal(startError)
+	}
+	if _, writeError := types.WritePlacement(ctx, factStore, types.Placement{InstanceID: "db-aaaa", NodeID: "node-1"}); writeError != nil {
+		t.Fatal(writeError)
+	}
+	if _, writeError := factStore.Put(ctx, types.KeyObservedInstanceState("db-aaaa"), []byte(types.InstanceRunning)); writeError != nil {
+		t.Fatal(writeError)
+	}
+	stateAtCleanup := ""
+	nodeAgent := agent.New("node-1", factStore, runtimeAdapter)
+	nodeAgent.SetDataPlaneProvider(recordingDataPlane{stateAtCleanup: &stateAtCleanup, factStore: factStore})
+
+	performAgentShutdownCleanup(nodeAgent, runtimeAdapter)
+
+	if stateAtCleanup != string(types.InstancePending) {
+		t.Errorf("the instance was %q when the network rules were removed, want pending", stateAtCleanup)
+	}
+}

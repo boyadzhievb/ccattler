@@ -91,12 +91,19 @@ func (instanceFactWriter instanceFactWriter) writeGuarded(ctx context.Context, i
 // without a placement scan (telemetry): false when not placed here or unread.
 // Call it before observing, so that the write is refused if the instance changed since.
 func (instanceFactWriter instanceFactWriter) currentPlacement(ctx context.Context, instanceID string) (placedInstanceInfo, bool) {
+	instanceInfo, readError := instanceFactWriter.readCurrentPlacement(ctx, instanceID)
+	return instanceInfo, readError == nil
+}
+
+// readCurrentPlacement is currentPlacement telling why: store.ErrKeyNotFound when
+// the instance is not placed here, another error when that could not be read.
+func (instanceFactWriter instanceFactWriter) readCurrentPlacement(ctx context.Context, instanceID string) (placedInstanceInfo, error) {
 	placementFact, readError := instanceFactWriter.factStore.Get(ctx, types.KeyPlacementNodeInstance(instanceFactWriter.nodeID, instanceID))
 	if readError != nil {
-		return placedInstanceInfo{}, false
+		return placedInstanceInfo{}, readError
 	}
 	return placedInstanceInfo{id: instanceID, placementRevision: placementFact.Revision,
-		incarnation: instanceFactWriter.readRecordedIncarnation(ctx, instanceID)}, true
+		incarnation: instanceFactWriter.readRecordedIncarnation(ctx, instanceID)}, nil
 }
 
 // deleteUnlessPlacedElsewhere is the cleanup of an instance that left this

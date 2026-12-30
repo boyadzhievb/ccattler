@@ -1,0 +1,16 @@
+# Throwaway service of the agent restart check (M379, agent_restart_traffic_checks.sh): connections are made to its
+# address while the agent of a node with one of its two instances is restarted. The check scales it to 2, placing one
+# instance on each worker, and to 0 when done.
+service agent-restart-traffic {
+    image "{{ default "docker.io" .registry }}/whoami:latest"
+    instances 1
+    expose 80
+    readiness {
+        tcp
+        every 3s
+    }
+    resources {
+        cpu 50m
+        memory 64Mi
+    }
+}

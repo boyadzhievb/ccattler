@@ -211,7 +211,7 @@ VM state: `test/e2e/vm-deploy/.vmherd/`. Health check of this cluster, by hand o
 
 | Group | What it does | Time (run 43876417058) |
 |---|---|---|
-| `node-failure` | stops the agent on worker-1, VIP must keep serving; then `deploy-run:disabled-node-after-agent-restart` (M370) `deploy-run:network-before-init` (M372) and `deploy-run:extra-node-address` (M375) | 44 s plus about 2 min, plus about 3 min, plus some seconds |
+| `node-failure` | stops the agent on worker-1, VIP must keep serving; then `deploy-run:disabled-node-after-agent-restart` (M370) `deploy-run:network-before-init` (M372), `deploy-run:extra-node-address` (M375) and, in the deploy cluster only, `deploy-run:agent-restart-traffic` (M379) | 44 s plus about 2 min, plus about 3 min, plus some seconds, plus about 2 min |
 | `multiport` | whoami-multiport per-port VIP rules and cross-node traffic | 3 s |
 | `warmzero` | scale to zero and cold start (warmzero workload) | — (not in the default workloads) |
 | `gate-tls` | gate TLS T1–T19 (T19 = `deploy-run:gate-cert-not-client`, M280: a gate certificate, and a ClientAuth certificate minted from the gate CA on the control node, are refused as clients at the handshake by etcd and the API, judged by the peer certificate alert that `openssl s_client` reports after verifying the server (M287); T12's cca-server restart also runs `deploy-run:user-token-survives-restart`, M283: an `e2e-admin` user token works before and after it) | 1 min 20 s |
@@ -298,6 +298,21 @@ before M372 and passes with M372. **Not yet validated in a Deploy Testbed run.**
   worker-1 and has the address the status gives: the status can call an instance `running` that has no container (M379).
   Without one the check fails as not proven. Self-test: `extra_address_checks_selftest.sh`, in CI
   through `TestE2EExtraAddressJudgementReadsTheEvidence`.
+
+**An agent restart breaks no new connection (M379, Step 5.11e, `agent_restart_traffic_checks.sh`)** is part of the
+`node-failure` group and runs whenever `whoami` is deployed, in the deploy cluster only: its connections come from the
+control node, which has to run an agent that is neither of the two workers. **Not yet validated:** no cluster run has
+executed it.
+- `deploy-run:agent-restart-traffic`: a throwaway service with a `tcp` readiness probe
+  (`workloads/agent-restart-traffic.cca`) runs one instance on each worker, and a second one
+  (`workloads/agent-restart-hold.cca`) runs its init step `sleep 91` on worker-1. Each instance is put on its node by
+  disabling the others meanwhile (the test service is applied with one instance and then scaled to 2); all nodes are
+  enabled again before the measurement, and both instances must then still run on the two workers. The control node makes 10 new connections a second to the first service's address for 45 s, and worker-1's
+  agent is restarted 5 s in. Any failed connection fails the check. It fails as not proven when the two instances do not
+  run on the two workers, when the address does not answer before the restart, when the init step did not run at the
+  restart or did not run again during the measurement, or when the connections were not all made. The services are scaled
+  to 0 and the nodes enabled on every way out, also when the run is interrupted. Self-test:
+  `agent_restart_traffic_checks_selftest.sh`, in CI through `TestE2EAgentRestartTrafficJudgementReadsTheEvidence`.
 
 **Two nodes in network namespaces (M375, `agent/vxlan_overlay_linux_test.go` and
 `agent/vxlan_tunnel_address_linux_test.go`)** run the agent's tunnel setup with the real `ip`, `bridge`, `nft` and
