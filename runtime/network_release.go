@@ -72,18 +72,29 @@ func (containerdRuntime *ContainerdRuntime) releaseExtentOf(ctx context.Context,
 	if containerdRuntime.creationPending(instanceID) {
 		return errNamespaceCreationPending
 	}
+	inventory, releaseError := containerdRuntime.readNetworkResources()
+	// The variant not in use is read before any lock and outside the release's time (M376); only with a record.
+	var other otherVariantEntries
+	otherHolds := false
+	if releaseError == nil && inventory.byID[instanceID] != nil && inventory.byID[instanceID].owned() {
+		other, otherHolds = containerdRuntime.otherVariantHolds(ctx, instanceID)
+	}
 	started := time.Now() // before the time limit starts: a release that hangs is charged at least all of it
 	releaseContext, cancelRelease := context.WithTimeout(ctx, containerdRuntime.releaseTimeout)
 	defer cancelRelease()
-	// A first look without the lock and without asking containerd: most IDs have nothing.
-	inventory, releaseError := containerdRuntime.readNetworkResources()
-	if releaseError == nil && inventory.byID[instanceID] != nil &&
-		(extent == releaseEverything || !containerdRuntime.settled(releaseContext, instanceID, inventory.byID[instanceID])) {
+	// The first look was without the lock and without asking containerd: most IDs have nothing.
+	pending := releaseError == nil && inventory.byID[instanceID] != nil &&
+		(extent == releaseEverything || !containerdRuntime.settled(releaseContext, instanceID, inventory.byID[instanceID]))
+	if releaseError == nil && !pending && otherHolds { // nothing else is left of a network-only release
+		cleanupError := containerdRuntime.clearReleasedUnderLock(releaseContext, instanceID)
+		containerdRuntime.logOtherVariantFailure(other.variant, instanceID, cleanupError)
+	}
+	if pending {
 		sweeper := &containerdRuntime.sweeper
 		if deferred := sweeper.admitRelease(instanceID, containerdRuntime.host.now(), containerdRuntime.releaseBudget); deferred != nil {
 			return deferred
 		}
-		switch releaseError = containerdRuntime.releaseUnderLock(releaseContext, instanceID, extent); {
+		switch releaseError = containerdRuntime.releaseUnderLock(releaseContext, instanceID, extent, otherHolds); {
 		case errors.Is(releaseError, errStillNeeded):
 			sweeper.startOver(instanceID)
 		case releaseError != nil:
@@ -112,14 +123,19 @@ func (containerdRuntime *ContainerdRuntime) settled(ctx context.Context, instanc
 	return natError == nil && own.count() == 0 && own.chain == ""
 }
 
-// releaseUnderLock proves and releases while no start creates network resources or takes an address (D7, D12).
-func (containerdRuntime *ContainerdRuntime) releaseUnderLock(ctx context.Context, instanceID string, extent releaseExtent) error {
-	unlock, lockError := lockNetwork(ctx, containerdRuntime.host.lockDirectory, true)
+// withReleaseProof runs the act while no start creates network resources or takes an address (D7, D12), after
+// proving that a record names what there is of the ID and that nothing uses it; both locks together are waited
+// for at most lockWait. Without anything named after the ID the act does not run.
+func (containerdRuntime *ContainerdRuntime) withReleaseProof(ctx context.Context, instanceID string,
+	lockWait time.Duration, act func(*networkResources) error) error {
+	lockContext, cancelLockWait := context.WithTimeout(ctx, lockWait) // the proofs and the act keep ctx
+	defer cancelLockWait()
+	unlock, lockError := lockNetwork(lockContext, containerdRuntime.host.lockDirectory, true)
 	if lockError != nil {
 		return lockError
 	}
 	defer unlock()
-	unlockAddresses, lockError := containerdRuntime.lockAddresses(ctx)
+	unlockAddresses, lockError := containerdRuntime.lockAddresses(lockContext)
 	if lockError != nil {
 		return lockError
 	}
@@ -142,6 +158,22 @@ func (containerdRuntime *ContainerdRuntime) releaseUnderLock(ctx context.Context
 	if absenceError != nil {
 		return absenceError
 	}
+	return act(resources)
+}
+
+// releaseUnderLock releases to the extent what the proofs allow; with clearOther, the variant of iptables not
+// in use afterwards, under the same locks.
+func (containerdRuntime *ContainerdRuntime) releaseUnderLock(ctx context.Context, instanceID string,
+	extent releaseExtent, clearOther bool) error {
+	release := func(resources *networkResources) error {
+		return containerdRuntime.releaseProven(ctx, instanceID, resources, extent, clearOther)
+	}
+	return containerdRuntime.withReleaseProof(ctx, instanceID, containerdRuntime.releaseTimeout, release)
+}
+
+// releaseProven releases resources that are proven to be CCattler's and unused. The caller holds the locks.
+func (containerdRuntime *ContainerdRuntime) releaseProven(ctx context.Context, instanceID string,
+	resources *networkResources, extent releaseExtent, clearOther bool) error {
 	if recordError := containerdRuntime.keepProof(instanceID, resources, extent); recordError != nil {
 		return recordError
 	}
@@ -151,6 +183,9 @@ func (containerdRuntime *ContainerdRuntime) releaseUnderLock(ctx context.Context
 	}
 	if removalError := containerdRuntime.removeResources(ctx, instanceID, resources, extent); removalError != nil {
 		return &failedRemovalError{cause: removalError}
+	}
+	if clearOther {
+		containerdRuntime.clearOtherVariant(ctx, instanceID) // logs only (M376)
 	}
 	return nil
 }

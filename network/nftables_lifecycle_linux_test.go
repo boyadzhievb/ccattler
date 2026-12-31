@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/boyadzhievb/ccattler/runtime/egresstest"
 )
 
 const (
@@ -104,7 +106,7 @@ func (node *trafficNode) assertAnswersFrom(t *testing.T, address string, count i
 // listTable returns the CCattler table as nft lists it.
 func listTable(t *testing.T) string {
 	t.Helper()
-	return runTool(t, "nft", "list", "table", "ip", nftablesTableName)
+	return egresstest.RunArguments(t, "nft", "list", "table", "ip", nftablesTableName)
 }
 
 // sortedTable is the listing with its blocks and map entries in a fixed order: nft lists chains in the
@@ -155,7 +157,7 @@ func assertNothingLeft(t *testing.T, service ServiceVIPConfig) {
 func onNftables(t *testing.T, body func(t *testing.T, node *trafficNode)) {
 	t.Helper()
 	t.Run("nftables", func(t *testing.T) {
-		if runInPrivateNetwork(t) {
+		if egresstest.RunInPrivateNetwork(t, trafficNetworkProbe) {
 			body(t, newTrafficNode(t, []bool{false, false, true}, func() DataPlaneProvider { return NewNftablesDataPlane() }))
 		}
 	})
@@ -317,20 +319,20 @@ func (node *trafficNode) assertProtocolsApart(t *testing.T, stream ServiceVIPCon
 // handDeletions remove or change a part of the service's rules, as something outside CCattler would.
 var handDeletions = map[string]func(t *testing.T, service ServiceVIPConfig){
 	"table": func(t *testing.T, _ ServiceVIPConfig) {
-		runTool(t, "nft", "delete", "table", "ip", nftablesTableName)
+		egresstest.RunArguments(t, "nft", "delete", "table", "ip", nftablesTableName)
 	},
 	"rules": func(t *testing.T, service ServiceVIPConfig) {
-		runTool(t, "nft", "flush", "chain", "ip", nftablesTableName,
+		egresstest.RunArguments(t, "nft", "flush", "chain", "ip", nftablesTableName,
 			hashedFirewallName(nftablesServiceChainPrefix, service.ServiceName))
 	},
 	"map entry": func(t *testing.T, service ServiceVIPConfig) {
-		runTool(t, "nft", "delete", "element", "ip", nftablesTableName, nftablesVIPDispatchMap,
+		egresstest.RunArguments(t, "nft", "delete", "element", "ip", nftablesTableName, nftablesVIPDispatchMap,
 			"{ "+service.VirtualIP+" . tcp . 80 }")
 	},
 	"changed map entry": func(t *testing.T, service ServiceVIPConfig) {
-		runTool(t, "nft", "delete", "element", "ip", nftablesTableName, nftablesVIPDispatchMap,
+		egresstest.RunArguments(t, "nft", "delete", "element", "ip", nftablesTableName, nftablesVIPDispatchMap,
 			"{ "+service.VirtualIP+" . tcp . 80 }")
-		runTool(t, "nft", "add", "element", "ip", nftablesTableName, nftablesVIPDispatchMap,
+		egresstest.RunArguments(t, "nft", "add", "element", "ip", nftablesTableName, nftablesVIPDispatchMap,
 			"{ "+service.VirtualIP+" . tcp . 80 : drop }")
 	},
 }
@@ -345,7 +347,7 @@ func TestDeletedPartsComeBack(t *testing.T) {
 				name += " of a removed service"
 			}
 			t.Run(name, func(t *testing.T) {
-				if runInPrivateNetwork(t) {
+				if egresstest.RunInPrivateNetwork(t, trafficNetworkProbe) {
 					assertHealed(t, remove, serviceRemoved)
 				}
 			})
@@ -405,7 +407,7 @@ add element ip cca vip_dispatch { ` + olderVersionAddress + ` . tcp . 80 : goto 
 
 // TestFirstPassReplacesAnOlderTable: a new agent leaves exactly its own rules (spec "Agent restart").
 func TestFirstPassReplacesAnOlderTable(t *testing.T) {
-	if !runInPrivateNetwork(t) {
+	if !egresstest.RunInPrivateNetwork(t, trafficNetworkProbe) {
 		return
 	}
 	node := newTrafficNode(t, []bool{false, false, true}, func() DataPlaneProvider { return NewNftablesDataPlane() })

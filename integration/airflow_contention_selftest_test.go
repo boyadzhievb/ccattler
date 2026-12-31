@@ -83,3 +83,9 @@ func TestE2EAgentRestartTrafficJudgementReadsTheEvidence(testContext *testing.T)
 	testContext.Parallel()
 	runShellSelfTest(testContext, "test/e2e/agent_restart_traffic_checks_selftest.sh")
 }
+
+// TestE2EEgressAfterFlushJudgementReadsTheEvidence runs the self-test of the egress check (M376).
+func TestE2EEgressAfterFlushJudgementReadsTheEvidence(testContext *testing.T) {
+	testContext.Parallel()
+	runShellSelfTest(testContext, "test/e2e/egress_after_flush_checks_selftest.sh")
+}

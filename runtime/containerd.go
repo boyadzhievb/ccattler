@@ -82,6 +82,7 @@ type ContainerdRuntime struct {
 	containerAddresses map[string]string        // containerAddresses maps instance IDs to the address CNI gave them.
 	networkName        string                   // networkName is the CNI network for container IP assignment.
 	networkCIDR        string                   // networkCIDR is the subnet CIDR for the container network.
+	egressKeeper       *EgressKeeper            // egressKeeper keeps the node's egress rule, nil before SetNetwork (M376).
 	dnsAddress         string                   // dnsAddress is the DNS server address for containers.
 	dnsSearchDomain    string                   // dnsSearchDomain is the search domain for containers.
 	cniNetwork         gocni.CNI                // cniNetwork is the lazily-initialized go-cni instance.
@@ -105,6 +106,8 @@ type ContainerdRuntime struct {
 	// creations are the namespace creations that have not ended, by instance ID; guarded by mutex.
 	creations map[string]*namespaceCreation
 	sweeper   networkSweeper // sweeper releases leftover networks and retries failures (M360).
+	// otherPause keeps releases away from the iptables variant not in use after it did not answer (M376).
+	otherPause otherVariantPause
 	// unsettledStarts keeps the start lock of every start that did not end after a stop, by instance ID (M374 D1).
 	unsettledStarts map[string]func()
 	// startGivenUp is closed when a start is given up as unsettled; nil until a stop has waited since (M374).
@@ -164,6 +167,8 @@ func (containerdRuntime *ContainerdRuntime) SetNodeName(nodeName string) {
 func (containerdRuntime *ContainerdRuntime) SetNetwork(networkName string, subnetCIDR string) {
 	containerdRuntime.networkName = networkName
 	containerdRuntime.networkCIDR = subnetCIDR
+	containerdRuntime.egressKeeper = NewEgressKeeper(networkName, LegacyTablesFile, subnetCIDR)
+	containerdRuntime.egressKeeper.existingHolders = containerdRuntime.readExistingHolders
 }
 
 // SetDNS configures the DNS server address injected into containers.
@@ -1429,3 +1434,10 @@ func buildSecretOCIMounts(secretMounts map[string]string) []specs.Mount {
 	}
 	return ociMounts
 }
+
+// ContainerEgress returns the keeper of the node's egress rule, nil before SetNetwork (M376).
+func (containerdRuntime *ContainerdRuntime) ContainerEgress() *EgressKeeper {
+	return containerdRuntime.egressKeeper
+}
+
+var _ ContainerEgressProvider = (*ContainerdRuntime)(nil)

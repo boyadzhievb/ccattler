@@ -36,17 +36,29 @@ type nftRule struct {
 	comment string // comment names its owner.
 }
 
+// firewallRunner runs a firewall tool and returns its output.
+type firewallRunner func(ctx context.Context, tool firewallTool, args ...string) (string, error)
+
 // nftListing is what "nft -j list" prints.
 type nftListing struct {
 	Entries []struct {
 		Table *struct {
-			Family string `json:"family"` // Family is the table's address family.
-			Name   string `json:"name"`   // Name is the table's name.
+			Family string          `json:"family"` // Family is the table's address family.
+			Name   string          `json:"name"`   // Name is the table's name.
+			Flags  json.RawMessage `json:"flags"`  // Flags are set for a dormant table.
 		} `json:"table"` // Table is set for a table.
+		Chain *struct {
+			Name   string `json:"name"`   // Name is the chain's name.
+			Type   string `json:"type"`   // Type is the chain's type.
+			Hook   string `json:"hook"`   // Hook is where the chain is called.
+			Prio   int    `json:"prio"`   // Prio is its priority there.
+			Policy string `json:"policy"` // Policy is what a packet without a verdict gets.
+		} `json:"chain"` // Chain is set for a chain.
 		Rule *struct {
-			Chain   string `json:"chain"`   // Chain holds the rule.
-			Handle  int    `json:"handle"`  // Handle is the rule's number.
-			Comment string `json:"comment"` // Comment is the rule's comment.
+			Chain   string            `json:"chain"`   // Chain holds the rule.
+			Handle  int               `json:"handle"`  // Handle is the rule's number.
+			Comment string            `json:"comment"` // Comment is the rule's comment.
+			Expr    []json.RawMessage `json:"expr"`    // Expr are the rule's matches and verdict.
 		} `json:"rule"` // Rule is set for a rule.
 	} `json:"nftables"` // Entries are the listed objects.
 }
@@ -65,9 +77,9 @@ func nftComment(network string, instanceID string) string {
 }
 
 // listNft runs "nft -j list" for the arguments and decodes the answer; an answer without a listing is an error.
-func (containerdRuntime *ContainerdRuntime) listNft(ctx context.Context, what ...string) (nftListing, error) {
+func listNft(ctx context.Context, run firewallRunner, what ...string) (nftListing, error) {
 	var listing nftListing
-	output, listError := containerdRuntime.host.runFirewall(ctx, nftablesTool, append([]string{"-j", "list"}, what...)...)
+	output, listError := run(ctx, nftablesTool, append([]string{"-j", "list"}, what...)...)
 	if listError != nil {
 		return listing, listError
 	}
@@ -77,20 +89,30 @@ func (containerdRuntime *ContainerdRuntime) listNft(ctx context.Context, what ..
 	return listing, nil
 }
 
+// nftTableListed reports whether "nft list tables" names the table.
+func nftTableListed(ctx context.Context, run firewallRunner, family string, table string) (bool, error) {
+	tables, listError := listNft(ctx, run, "tables")
+	if listError != nil {
+		return false, listError
+	}
+	for _, entry := range tables.Entries {
+		if entry.Table != nil && entry.Table.Family == family && entry.Table.Name == table {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // readNftRules returns the rules of the plugins' chain; none when the listed tables do not include theirs.
-func (containerdRuntime *ContainerdRuntime) readNftRules(ctx context.Context) ([]nftRule, error) {
-	tables, listError := containerdRuntime.listNft(ctx, "tables")
+func readNftRules(ctx context.Context, run firewallRunner) ([]nftRule, error) {
+	found, listError := nftTableListed(ctx, run, nftFamily, nftTable)
 	if listError != nil {
 		return nil, fmt.Errorf("read the nftables rules: %w", listError)
-	}
-	found := false
-	for _, entry := range tables.Entries {
-		found = found || (entry.Table != nil && entry.Table.Family == nftFamily && entry.Table.Name == nftTable)
 	}
 	if !found {
 		return nil, nil
 	}
-	listing, listError := containerdRuntime.listNft(ctx, "table", nftFamily, nftTable)
+	listing, listError := listNft(ctx, run, "table", nftFamily, nftTable)
 	if listError != nil {
 		return nil, fmt.Errorf("read the nftables rules: %w", listError)
 	}

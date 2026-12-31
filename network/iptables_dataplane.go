@@ -53,9 +53,9 @@ const maxJumpRuleRemovalAttempts = 20
 // probabilityDecimals is how precisely a statistic probability is written; the kernel keeps 31 bits.
 const probabilityDecimals = 10
 
-// iptablesRestoreWaitSeconds is how long iptables-restore waits for the xtables lock of another program.
-// iptables-legacy takes that lock; iptables-nft has none and accepts the option.
-const iptablesRestoreWaitSeconds = 5
+// iptablesLockWaitSeconds is how long every iptables command waits for the xtables lock of another program,
+// the check of the node's egress rule among them (M376). iptables-nft has no such lock and accepts the option.
+const iptablesLockWaitSeconds = 5
 
 // stickyClientSeconds is how long a sticky gate remembers a client, counted from its first connection.
 const stickyClientSeconds = 1800
@@ -107,7 +107,7 @@ func CheckIptablesAvailable() error {
 	if _, err := exec.LookPath("iptables"); err != nil {
 		return fmt.Errorf("iptables binary not found: %w", err)
 	}
-	output, runErr := exec.Command("iptables", "-t", "nat", "-S").CombinedOutput()
+	output, runErr := iptablesCommand("-t", "nat", "-S").CombinedOutput()
 	if runErr != nil {
 		return fmt.Errorf("iptables nat table not usable: %w (output: %s)", runErr, string(output))
 	}
@@ -367,7 +367,7 @@ func masqueradeRuleArgs(action string) []string {
 // ensureIptablesRule runs add when check says that what it looks for is missing, and reports whether it did.
 // A check that fails in another way adds nothing, or every such pass would add a copy.
 func ensureIptablesRule(check, add []string) (bool, error) {
-	output, checkError := exec.Command("iptables", check...).CombinedOutput() //nolint:gosec // iptables commands with validated arguments
+	output, checkError := iptablesCommand(check...).CombinedOutput()
 	if checkError == nil {
 		return false, nil
 	}
@@ -440,7 +440,7 @@ func replaceChain(chainName string, rules [][]string) error {
 	input.WriteString("COMMIT\n")
 
 	restore := exec.Command("iptables-restore", "--noflush", //nolint:gosec // constant arguments
-		fmt.Sprintf("--wait=%d", iptablesRestoreWaitSeconds))
+		fmt.Sprintf("--wait=%d", iptablesLockWaitSeconds))
 	restore.Stdin = strings.NewReader(input.String())
 	if output, err := restore.CombinedOutput(); err != nil {
 		return fmt.Errorf("replacing chain %s: %s: %w", chainName, strings.TrimSpace(string(output)), err)
@@ -566,7 +566,7 @@ func removeJumpRuleFromMainChain(serviceChain string) error {
 
 // listMainChainRules returns the lines that list CCA_SERVICES, none when the chain does not exist.
 func listMainChainRules() ([]string, error) {
-	output, err := exec.Command("iptables", "-t", "nat", "-S", iptablesMainChain).CombinedOutput()
+	output, err := iptablesCommand("-t", "nat", "-S", iptablesMainChain).CombinedOutput()
 	if err != nil {
 		failure := fmt.Errorf("listing %s: %s: %w", iptablesMainChain, strings.TrimSpace(string(output)), err)
 		return nil, ignoreMissingChain(failure)
@@ -635,16 +635,23 @@ func sanitizeChainName(serviceName string) string {
 	return sanitized.String()
 }
 
+// iptablesCommand is an iptables command that waits for the xtables lock instead of failing when it is held.
+// Every iptables command of the data plane is made here.
+func iptablesCommand(arguments ...string) *exec.Cmd {
+	waiting := append([]string{"-w", strconv.Itoa(iptablesLockWaitSeconds)}, arguments...)
+	return exec.Command("iptables", waiting...) //nolint:gosec // iptables commands with validated arguments
+}
+
 // runIptables executes an iptables command for callers that ignore its failure, as the removals at cleanup do.
 func runIptables(arguments ...string) error {
-	return exec.Command("iptables", arguments...).Run() //nolint:gosec // iptables commands with validated arguments
+	return iptablesCommand(arguments...).Run()
 }
 
 // runIptablesStrict executes an iptables command and returns any error.
 // Used for operations that must succeed (like adding a rule to an
 // existing chain).
 func runIptablesStrict(arguments ...string) error {
-	output, err := exec.Command("iptables", arguments...).CombinedOutput() //nolint:gosec // iptables commands with validated arguments
+	output, err := iptablesCommand(arguments...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("iptables %s: %s: %w", strings.Join(arguments, " "), strings.TrimSpace(string(output)), err)
 	}

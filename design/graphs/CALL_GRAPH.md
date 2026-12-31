@@ -8,6 +8,10 @@ to trace flow. Load this file instead.
 ### Agent.Run → entry point
 ```
 Agent.Run
+├── startEgressLoop                             [first of all; runtime.ContainerEgressProvider only; Run returns only
+│   │                                        after it has ended, M376]
+│   └── keepContainerEgress                     [goroutine; at once, then every egressCheckInterval, 1s; not part
+│                                            of the readiness; see NETWORK_GRAPH "Egress rule"]
 ├── nodeReporter.RegisterNode
 ├── nodeReporter.PublishAliveState
 ├── nodeReporter.WriteHeartbeat
@@ -513,7 +517,7 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `ContainerdRuntime.endTask` → `signalAndAwaitExit` | graceful signal, then SIGKILL; also after a failed graceful attempt |
 | `forgetUnlistedStops` | `executeReconciliationCycle` (after `List`) |
 | `isReplacementImageReady` | `replaceOutdatedContainer` (image before the stop) |
-| `StopAllWorkloads` | `performAgentShutdownCleanup` (cmd/cca, after `Run` returned; holds KeepHeartbeats over it and Close) → one limit of 80 s: `planStopsAhead` (`List`, `readMountsAhead`, `planAgentStop`, beside the next two) → `withdrawFromService` (`agent/service_withdrawal.go`, 5 s: `ScanPlacementsForNode`, `endpointedInstances`, `endpointedFirst` → `recordPendingConcurrently` (50 workers, `recordPendingWithReason` per instance) beside `awaitEndpointRemoval` + 4 s, returns after both) → `removeNodeNetwork` (data plane and VXLAN Cleanup, waited for 5 s) → `stopInParallel` (M379 D2, D4) |
+| `StopAllWorkloads` | `performAgentShutdownCleanup` (cmd/cca, after `Run` returned; holds KeepHeartbeats over it and Close) → one limit of 80 s: `planStopsAhead` (`List`, `readMountsAhead`, `planAgentStop`, beside the next two) → `withdrawFromService` (`agent/service_withdrawal.go`, 5 s: `ScanPlacementsForNode`, `endpointedInstances`, `endpointedFirst` → `recordPendingConcurrently` (50 workers, `recordPendingWithReason` per instance) beside `awaitEndpointRemoval` + 4 s, returns after both) → `removeNodeNetwork` (data plane and VXLAN Cleanup, waited for 5 s) → `stopInParallel` (M379 D2, D4) → `removeContainerEgress` (`List`; with no container left `EgressKeeper.Remove`, M376 D7) |
 | `recordPendingWithReason` | `recordPendingConcurrently` |
 | `recordPendingConcurrently` | `withdrawFromService`, `recordMissingContainers` (first pass 50 workers, later ones 1), `retryFailedRecords`; returns the failed IDs |
 | `retryFailedRecords` | `recordMissingContainers` (first pass only) |

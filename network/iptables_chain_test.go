@@ -19,6 +19,7 @@ import (
 // "gaps" every change after which an address of "watch" has no jump to a chain with rules.
 const natTableScript = `#!/bin/sh
 directory=${0%/*}
+[ "$1" = -w ] && shift 2 # the wait for the xtables lock is no part of what the command does
 line="${0##*/} $*"
 echo "$line" >>"$directory/commands"
 if echo "$line" | grep -qEf "$directory/fail"; then echo "Operation not permitted: $line" >&2; exit 1; fi

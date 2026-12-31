@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/boyadzhievb/ccattler/network"
+	"github.com/boyadzhievb/ccattler/runtime/egresstest"
 	"github.com/boyadzhievb/ccattler/types"
 )
 
@@ -22,7 +23,7 @@ func TestLongGateNameDoesNotHoldInitSteps(t *testing.T) {
 	}
 	for backend, newProvider := range providers {
 		t.Run(backend, func(t *testing.T) {
-			if !runInPrivateNetwork(t) {
+			if !egresstest.RunInPrivateNetwork(t, privateNetworkProbe) {
 				return
 			}
 			if output, probeError := exec.Command("nft", "list", "tables").CombinedOutput(); probeError != nil {

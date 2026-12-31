@@ -46,10 +46,16 @@ func (readiness *networkReadiness) record(passError error) {
 	}
 	readiness.mutex.Lock()
 	defer readiness.mutex.Unlock()
-	readiness.lastError = strings.ReplaceAll(passError.Error(), "\n", "; ")
-	if len(readiness.lastError) > maxNetworkReasonLength {
-		readiness.lastError = readiness.lastError[:maxNetworkReasonLength] + "..."
+	readiness.lastError = networkFailureReason(passError)
+}
+
+// networkFailureReason is a network failure on one line, cut to what a status reason carries.
+func networkFailureReason(failure error) string {
+	reason := strings.ReplaceAll(failure.Error(), "\n", "; ")
+	if len(reason) > maxNetworkReasonLength {
+		reason = reason[:maxNetworkReasonLength] + "..."
 	}
+	return reason
 }
 
 // isReady reports whether a pass has succeeded.

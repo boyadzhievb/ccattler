@@ -39,7 +39,7 @@ cca role check <principal> [flags]   # check if principal has capability
 # cluster management
 cca status                     # show cluster status (GET /api/status; needs workload.read, filtered to your teams)
 cca health                     # control-plane health: store + controller leader, exit 1 if unhealthy
-cca describe <type> <name>     # detailed view (service, node, instance, gate)
+cca describe <type> <name>     # detailed view (service, node, instance, gate); a node shows "Container egress" while its containers may have no way out
 cca get <resource>             # services, instances, nodes, volumes, networking, secrets, config, endpoints, gates
 cca scale <service> <count> [--approve-above-limit <count>]
                                # declared services only (404 otherwise); warns from 500; above 600 a cluster.admin

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/boyadzhievb/ccattler/runtime/egresstest"
 )
 
 const (
@@ -23,7 +25,7 @@ const (
 // etcd's ports and returns whether the container reaches each of them.
 func startContainerSide(t *testing.T) (reaches func() (client, peer bool)) {
 	t.Helper()
-	processID := startInNamespace(t, "container")
+	processID := egresstest.StartListening(t, instanceProcessVariable, "container")
 	linkNamespace(t, ContainerBridgeInterface, containerGateway, processID, containerAddress)
 	for _, port := range []int{etcdClientPort, etcdPeerPort} {
 		listener, listenError := net.Listen("tcp", ":"+strconv.Itoa(port))
@@ -51,7 +53,7 @@ var sharedRuleTexts = map[string][]string{
 // listIptables returns the rules of the two iptables tables.
 func listIptables(t *testing.T) string {
 	t.Helper()
-	return runTool(t, "iptables", "-t", "nat", "-S") + runTool(t, "iptables", "-S")
+	return egresstest.RunArguments(t, "iptables", "-t", "nat", "-S") + egresstest.RunArguments(t, "iptables", "-S")
 }
 
 // TestFlushedFirewallComesBack: after all rules are flushed, one pass of the same agent brings back the
@@ -64,7 +66,7 @@ func TestFlushedFirewallComesBack(t *testing.T) {
 	onEveryFirewall(t, []bool{false, false, true}, func(t *testing.T, node *trafficNode) {
 		backend, list := "iptables", listIptables
 		if _, usesNftables := node.provider.(*NftablesDataPlane); usesNftables {
-			backend, list = "nftables", func(t *testing.T) string { return runTool(t, "nft", "list", "ruleset") }
+			backend, list = "nftables", func(t *testing.T) string { return egresstest.RunArguments(t, "nft", "list", "ruleset") }
 		}
 		reaches := startContainerSide(t)
 		node.writeRules(t)
@@ -72,7 +74,7 @@ func TestFlushedFirewallComesBack(t *testing.T) {
 			t.Fatalf("a container reaches etcd before the flush: client %v, peer %v", client, peer)
 		}
 		for _, flush := range flushes[backend] {
-			runTool(t, flush...)
+			egresstest.RunArguments(t, flush...)
 		}
 		if client, peer := reaches(); !client || !peer {
 			t.Fatalf("a container does not reach etcd with the rules flushed: client %v, peer %v", client, peer)
@@ -111,7 +113,7 @@ var sharedRuleRemovals = map[string][]string{
 func TestMissingSharedRuleIsRestored(t *testing.T) {
 	for name, removals := range sharedRuleRemovals {
 		t.Run(name, func(t *testing.T) {
-			if !runInPrivateNetwork(t) {
+			if !egresstest.RunInPrivateNetwork(t, trafficNetworkProbe) {
 				return
 			}
 			provider := NewIptablesDataPlane()
@@ -126,7 +128,7 @@ func TestMissingSharedRuleIsRestored(t *testing.T) {
 				t.Errorf("a pass with nothing missing changed the rules:\n%s\nbefore:\n%s", again, written)
 			}
 			for _, removal := range removals {
-				runTool(t, append([]string{"iptables"}, strings.Fields(removal)...)...)
+				egresstest.RunArguments(t, append([]string{"iptables"}, strings.Fields(removal)...)...)
 			}
 			if listIptables(t) == written {
 				t.Fatal("nothing was removed")

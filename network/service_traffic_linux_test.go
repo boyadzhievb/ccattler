@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/boyadzhievb/ccattler/runtime/egresstest"
 )
 
 // TestConnectionsSpreadWhilePassesRun: with little traffic, a pass before every connection, each of three
@@ -77,14 +79,14 @@ func TestOpenConnectionSurvivesPasses(t *testing.T) {
 // addForeignRules writes a table and a chain of another owner and returns how to read them.
 func addForeignRules(t *testing.T) func() string {
 	t.Helper()
-	runTool(t, "nft", "add", "table", "ip", "foreign")
-	runTool(t, "nft", "add", "chain", "ip", "foreign", "keep", "{ type filter hook input priority 10; }")
-	runTool(t, "nft", "add", "rule", "ip", "foreign", "keep", "tcp", "dport", "9999", "drop")
-	runTool(t, "iptables", "-t", "nat", "-N", "FOREIGN")
-	runTool(t, "iptables", "-t", "nat", "-A", "FOREIGN", "-p", "tcp", "--dport", "9998", "-j", "RETURN")
-	runTool(t, "iptables", "-t", "nat", "-A", "OUTPUT", "-p", "tcp", "--dport", "9998", "-j", "FOREIGN")
+	egresstest.RunArguments(t, "nft", "add", "table", "ip", "foreign")
+	egresstest.RunArguments(t, "nft", "add", "chain", "ip", "foreign", "keep", "{ type filter hook input priority 10; }")
+	egresstest.RunArguments(t, "nft", "add", "rule", "ip", "foreign", "keep", "tcp", "dport", "9999", "drop")
+	egresstest.RunArguments(t, "iptables", "-t", "nat", "-N", "FOREIGN")
+	egresstest.RunArguments(t, "iptables", "-t", "nat", "-A", "FOREIGN", "-p", "tcp", "--dport", "9998", "-j", "RETURN")
+	egresstest.RunArguments(t, "iptables", "-t", "nat", "-A", "OUTPUT", "-p", "tcp", "--dport", "9998", "-j", "FOREIGN")
 	return func() string {
-		return runTool(t, "nft", "list", "table", "ip", "foreign") + runTool(t, "iptables", "-t", "nat", "-S", "FOREIGN")
+		return egresstest.RunArguments(t, "nft", "list", "table", "ip", "foreign") + egresstest.RunArguments(t, "iptables", "-t", "nat", "-S", "FOREIGN")
 	}
 }
 
@@ -92,14 +94,14 @@ func addForeignRules(t *testing.T) func() string {
 func removeServiceRules(t *testing.T, node *trafficNode) {
 	t.Helper()
 	if _, usesNftables := node.provider.(*NftablesDataPlane); usesNftables {
-		runTool(t, "nft", "delete", "table", "ip", nftablesTableName)
+		egresstest.RunArguments(t, "nft", "delete", "table", "ip", nftablesTableName)
 		return
 	}
 	chainName := hashedFirewallName(iptablesServiceChainPrefix, node.services[0].ServiceName)
-	runTool(t, "iptables", "-t", "nat", "-D", iptablesMainChain, "-d", trafficServiceAddress+"/32",
+	egresstest.RunArguments(t, "iptables", "-t", "nat", "-D", iptablesMainChain, "-d", trafficServiceAddress+"/32",
 		"-p", "tcp", "--dport", fmt.Sprint(trafficPort), "-j", chainName)
-	runTool(t, "iptables", "-t", "nat", "-F", chainName)
-	runTool(t, "iptables", "-t", "nat", "-X", chainName)
+	egresstest.RunArguments(t, "iptables", "-t", "nat", "-F", chainName)
+	egresstest.RunArguments(t, "iptables", "-t", "nat", "-X", chainName)
 }
 
 // TestRemovedServiceRulesComeBack: the next pass restores removed rules, spreading and without harm to open
@@ -231,7 +233,7 @@ func addStickyClients(t *testing.T) []string {
 	clients := make([]string, stickyClientCount)
 	for index := range clients {
 		clients[index] = fmt.Sprintf("10.201.0.%d", index+1)
-		runTool(t, "ip", "addr", "add", clients[index]+"/32", "dev", "lo")
+		egresstest.RunArguments(t, "ip", "addr", "add", clients[index]+"/32", "dev", "lo")
 	}
 	return clients
 }
@@ -301,7 +303,7 @@ func TestStickyClientsStayThroughPasses(t *testing.T) {
 // TestStickyClientsStayWhenInstancesChange: adding or removing an instance of a gate moves no client whose
 // own instance remains (spec "Another instance is removed or added").
 func TestStickyClientsStayWhenInstancesChange(t *testing.T) {
-	if !runInPrivateNetwork(t) {
+	if !egresstest.RunInPrivateNetwork(t, trafficNetworkProbe) {
 		return
 	}
 	node := newTrafficNode(t, []bool{false, false, true}, func() DataPlaneProvider { return NewIptablesDataPlane() })
@@ -418,13 +420,13 @@ func TestRefusedChainKeepsItsRules(t *testing.T) {
 			func(chain string) string { return strings.Join(fake.natRules(chain), "\n") })
 	})
 	t.Run("real", func(t *testing.T) {
-		if !runInPrivateNetwork(t) {
+		if !egresstest.RunInPrivateNetwork(t, trafficNetworkProbe) {
 			return
 		}
-		runTool(t, "ip", "link", "set", "lo", "up")
+		egresstest.RunArguments(t, "ip", "link", "set", "lo", "up")
 		assertRefusedKeepsItsRules(t, NewIptablesDataPlane(),
 			func() { refuseRulesNaming(t, "10.100.2.1:80") },
-			func(chain string) string { return runTool(t, "iptables", "-t", "nat", "-S", chain) })
+			func(chain string) string { return egresstest.RunArguments(t, "iptables", "-t", "nat", "-S", chain) })
 	})
 }
 

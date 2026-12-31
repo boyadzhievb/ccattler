@@ -161,8 +161,10 @@ type Agent struct {
 	failedStops              map[string]*failedStop               // failedStops holds the containers whose stop is not confirmed, by instance (M358).
 	stopRetryBaseDelay       time.Duration                        // stopRetryBaseDelay is the wait before the second attempt of such a stop.
 	containerlessRecorded    bool                                 // containerlessRecorded is set once a cycle recorded the instances without a container (M379).
-	networkLeftoversStored   []byte                               // networkLeftoversStored is this node's network_leftovers fact, nil without one.
-	networkLeftoversRead     bool                                 // networkLeftoversRead is set once that fact has been read from the store (M360).
+	leftoversFact            ownedFact                            // leftoversFact is this node's network_leftovers fact (M360).
+	egressFact               ownedFact                            // egressFact is this node's container_egress fact (M376).
+	egressProblem            types.ContainerEgressProblem         // egressProblem is why the egress rule is not right, empty when it is.
+	egressCheckInterval      time.Duration                        // egressCheckInterval is the time between two checks of the egress rule.
 	networkSetup             *networkReadiness                    // networkSetup is latched by the first successful network pass; nil when nothing waits (M372).
 	firstNetworkWait         time.Duration                        // firstNetworkWait bounds the first cycle's wait for the network.
 	networkPassInterval      time.Duration                        // networkPassInterval is the time between two network passes.
@@ -186,6 +188,7 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 		heartbeatSlot:            make(chan struct{}, 1),
 		firstNetworkWait:         firstNetworkWaitTimeout,
 		networkPassInterval:      dataPlaneReconcileInterval,
+		egressCheckInterval:      egressCheckInterval,
 		appliedInstanceResources: make(map[string]appliedResourceAllocation),
 		imagePullBackoffs:        make(map[string]*imagePullBackoffEntry),
 		crashLoopBackoffs:        make(map[string]*crashLoopBackoffEntry),
@@ -351,6 +354,11 @@ func (nodeAgent *Agent) drainTestHooks() {
 // reconciliation, then enters a loop that reconciles on every tick of the
 // interval timer and on every placement-key change observed via the store watch.
 func (nodeAgent *Agent) Run(ctx context.Context) error {
+	// The egress rule is kept from the start: it waits for neither the store nor the data plane (M376).
+	// Run returns only after the loop has ended, so that it never meets the removal of the rule.
+	egressLoopEnded := nodeAgent.startEgressLoop(ctx)
+	defer func() { <-egressLoopEnded }()
+
 	// Register this node and write initial heartbeat. No fact about the
 	// administrator's decision is written here (M370 D2).
 	nodeAgent.nodeReporter.RegisterNode(ctx)

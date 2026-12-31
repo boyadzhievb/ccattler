@@ -211,7 +211,7 @@ VM state: `test/e2e/vm-deploy/.vmherd/`. Health check of this cluster, by hand o
 
 | Group | What it does | Time (run 43876417058) |
 |---|---|---|
-| `node-failure` | stops the agent on worker-1, VIP must keep serving; then `deploy-run:disabled-node-after-agent-restart` (M370) `deploy-run:network-before-init` (M372), `deploy-run:extra-node-address` (M375) and, in the deploy cluster only, `deploy-run:agent-restart-traffic` (M379) | 44 s plus about 2 min, plus about 3 min, plus some seconds, plus about 2 min |
+| `node-failure` | stops the agent on worker-1, VIP must keep serving; then `deploy-run:disabled-node-after-agent-restart` (M370) `deploy-run:network-before-init` (M372), `deploy-run:extra-node-address` (M375) and, in the deploy cluster only, `deploy-run:agent-restart-traffic` (M379) and `deploy-run:egress-after-flush` (M376) | 44 s plus about 2 min, plus about 3 min, plus some seconds, plus about 2 min |
 | `multiport` | whoami-multiport per-port VIP rules and cross-node traffic | 3 s |
 | `warmzero` | scale to zero and cold start (warmzero workload) | — (not in the default workloads) |
 | `gate-tls` | gate TLS T1–T19 (T19 = `deploy-run:gate-cert-not-client`, M280: a gate certificate, and a ClientAuth certificate minted from the gate CA on the control node, are refused as clients at the handshake by etcd and the API, judged by the peer certificate alert that `openssl s_client` reports after verifying the server (M287); T12's cca-server restart also runs `deploy-run:user-token-survives-restart`, M283: an `e2e-admin` user token works before and after it) | 1 min 20 s |
@@ -313,6 +313,29 @@ control node, which has to run an agent that is neither of the two workers. It p
   restart or did not run again during the measurement, or when the connections were not all made. The services are scaled
   to 0 and the nodes enabled on every way out, also when the run is interrupted. Self-test:
   `agent_restart_traffic_checks_selftest.sh`, in CI through `TestE2EAgentRestartTrafficJudgementReadsTheEvidence`.
+
+**Containers keep their way out after a flush (M376, Step 5.11f, `egress_after_flush_checks.sh`)** is part of the
+`node-failure` group, in the deploy cluster only. Run by hand on cca-iso (2026-12-31): fails before M376, passes with it. **Not yet validated in a Deploy Testbed run.**
+- `deploy-run:egress-after-flush`: all firewall rules of worker-1 are flushed (nft, and iptables-legacy when it has
+  tables), once with the agent running and once with it killed. From a container there, within 60 s, the deploy host
+  (the machine outside the cluster, its registry) must answer, a `whoami` on another node must see the tunnel address and
+  one on the same node the container's own. It fails as not proven when no rule gave the containers a way out before a
+  flush or the flush left one: at the first flush the plugin's rules must have been there and be gone (the running agent
+  may have restored its own already), at the second neither the plugin's nor the node's own may remain. It also fails as
+  not proven when the instances needed are not there. On every way out it restores worker-1: it starts the agent if it is
+  stopped, waits until the agent says that it runs, then restarts it, which starts the containers again with their rules.
+  Self-test: `egress_after_flush_checks_selftest.sh`, in CI through
+  `TestE2EEgressAfterFlushJudgementReadsTheEvidence`.
+
+**The egress rule in namespaces (M376, `runtime/egress_linux_test.go`, `agent/container_egress_linux_test.go`,
+support in `runtime/egresstest`)** runs the real `nft`, `iptables` on nf_tables and `iptables-legacy` in unprivileged
+namespaces; a variant that a machine lacks is skipped by name. `TestEgressUsesThePluginsFirewall` compares with the
+real `bridge` plugin when it is in `/opt/cni/bin` or `CNI_PATH`. A data plane pass that never ends and a store that
+does not answer must not delay the check. eBPF is not run there. `runtime/egress_stale_linux_test.go` switches the
+iptables variant and checks that rules of removed containers do not stop the rule, and
+`network/iptables_lock_linux_test.go` holds the xtables lock while each step of the iptables data plane starts.
+The private network of a test and the start of a process in a namespace are `egresstest.RunInPrivateNetwork` and
+`egresstest.StartListening`, also for the agent and network tests below.
 
 **Two nodes in network namespaces (M375, `agent/vxlan_overlay_linux_test.go` and
 `agent/vxlan_tunnel_address_linux_test.go`)** run the agent's tunnel setup with the real `ip`, `bridge`, `nft` and

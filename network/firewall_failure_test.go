@@ -19,6 +19,7 @@ import (
 // the chain does not exist. It remembers the LOG rule.
 const fakeFirewallScript = `#!/bin/sh
 directory=${0%/*}
+[ "$1" = -w ] && shift 2 # the wait for the xtables lock is no part of what the command does
 line="${0##*/} $*"
 echo "$line" >>"$directory/commands"
 input=

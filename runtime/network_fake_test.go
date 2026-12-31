@@ -533,6 +533,8 @@ func (machine *fakeMachine) runNAT(args []string) (string, error) {
 		return "", machine.natError
 	}
 	switch args[0] {
+	case "--version": // nf_tables, and no tables file lists iptables-legacy: no rules elsewhere
+		return "iptables v1.8.9 (nf_tables)\n", nil
 	case "-S":
 		output := "-P PREROUTING ACCEPT\n-P POSTROUTING ACCEPT\n"
 		for _, chain := range slices.Sorted(maps.Keys(machine.chains)) {

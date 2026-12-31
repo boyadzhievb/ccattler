@@ -16,15 +16,19 @@ import (
 )
 
 const (
-	// volumetestImportPath is the import path no production code may use.
-	volumetestImportPath = "github.com/boyadzhievb/ccattler/types/volumetest"
-
 	// guardRepositoryRoot is the repository root, seen from this package's directory.
 	guardRepositoryRoot = "../.."
 
 	// guardReleaseWorkflow is the workflow whose `go build` lines define the release executables.
 	guardReleaseWorkflow = ".github/workflows/release.yml"
 )
+
+// testSupportPackages are the untagged test-support packages, by import path with their directory: no production
+// code may use one (design/Anti-pattern.md).
+var testSupportPackages = map[string]string{
+	"github.com/boyadzhievb/ccattler/types/volumetest":   "types/volumetest",
+	"github.com/boyadzhievb/ccattler/runtime/egresstest": "runtime/egresstest",
+}
 
 // releaseBuildTarget is one `go build` line of the release workflow.
 type releaseBuildTarget struct {
@@ -33,13 +37,9 @@ type releaseBuildTarget struct {
 }
 
 // TestNoProductionFileImportsVolumetest: the untagged test-support exception (M326, design/Anti-pattern.md "No
-// Dead Code") holds only while no production file imports this package. Production means every .go file that is
-// not a _test.go file and is outside this package; build tags are ignored, so a tagged file counts too.
+// Dead Code") holds only while no production file imports such a package. Production means every .go file that is
+// not a _test.go file and is outside the package; build tags are ignored, so a tagged file counts too.
 func TestNoProductionFileImportsVolumetest(t *testing.T) {
-	ownDirectory, absError := filepath.Abs(".")
-	if absError != nil {
-		t.Fatal(absError)
-	}
 	walkError := filepath.WalkDir(guardRepositoryRoot, func(path string, entry fs.DirEntry, walkError error) error {
 		if walkError != nil {
 			return walkError
@@ -50,8 +50,11 @@ func TestNoProductionFileImportsVolumetest(t *testing.T) {
 			}
 			return nil
 		}
-		absolutePath, _ := filepath.Abs(path)
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || filepath.Dir(absolutePath) == ownDirectory {
+		relativePath, relativeError := filepath.Rel(guardRepositoryRoot, path)
+		if relativeError != nil {
+			return relativeError
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
 		parsedFile, parseError := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
@@ -60,8 +63,9 @@ func TestNoProductionFileImportsVolumetest(t *testing.T) {
 			return nil
 		}
 		for _, importSpec := range parsedFile.Imports {
-			if importPath, _ := strconv.Unquote(importSpec.Path.Value); importPath == volumetestImportPath {
-				t.Errorf("production file %s imports %s: only tests may", path, volumetestImportPath)
+			importPath, _ := strconv.Unquote(importSpec.Path.Value)
+			if directory, guarded := testSupportPackages[importPath]; guarded && filepath.Dir(relativePath) != directory {
+				t.Errorf("production file %s imports %s: only tests may", path, importPath)
 			}
 		}
 		return nil
@@ -167,8 +171,8 @@ func TestNoReleaseExecutableDependsOnVolumetest(t *testing.T) {
 			continue
 		}
 		for _, dependency := range strings.Split(string(output), "\n") {
-			if strings.TrimSpace(dependency) == volumetestImportPath {
-				t.Errorf("release executable %s (tags %q) depends on %s", build.target, build.tags, volumetestImportPath)
+			if _, guarded := testSupportPackages[strings.TrimSpace(dependency)]; guarded {
+				t.Errorf("release executable %s (tags %q) depends on %s", build.target, build.tags, dependency)
 			}
 		}
 	}

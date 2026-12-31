@@ -13,23 +13,18 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/boyadzhievb/ccattler/runtime/egresstest"
 )
 
 // instanceProcessVariable makes a run of the test binary an instance of the given name, not a test run.
 const instanceProcessVariable = "CCA_TEST_INSTANCE"
-
-// privateNetworkVariable marks the run of a test that already has a network of its own.
-const privateNetworkVariable = "CCA_TEST_PRIVATE_NETWORK"
 
 // trafficNetworkProbe needs the links and rule kinds the data planes use.
 const trafficNetworkProbe = "ip link add probe0 type veth peer name probe1 && ip link add probe2 type dummy && " +
@@ -43,34 +38,6 @@ const (
 	connectionTimeout     = 2 * time.Second // connectionTimeout bounds one dial or read.
 	datagramLimit         = 64              // datagramLimit is more than any datagram of these tests.
 )
-
-// runInPrivateNetwork runs the calling test again in an unprivileged network namespace and returns true
-// inside it; where that cannot be, the test is skipped. agent has its like, for other tools.
-func runInPrivateNetwork(t *testing.T) bool {
-	t.Helper()
-	if os.Getenv(privateNetworkVariable) != "" {
-		return true
-	}
-	t.Setenv("PATH", os.Getenv("PATH")+":/usr/sbin:/sbin")
-	t.Setenv("XTABLES_LOCKFILE", filepath.Join(t.TempDir(), "xtables.lock"))
-	probe := exec.Command("unshare", "-rn", "sh", "-c", trafficNetworkProbe)
-	if output, probeError := probe.CombinedOutput(); probeError != nil {
-		t.Skipf("no unprivileged network namespace with ip, nft and iptables: %v: %s", probeError, output)
-	}
-	// -test.run matches a subtest part by part.
-	parts := strings.Split(t.Name(), "/")
-	for index, part := range parts {
-		parts[index] = "^" + regexp.QuoteMeta(part) + "$"
-	}
-	again := exec.Command("unshare", "-rn", os.Args[0], "-test.run="+strings.Join(parts, "/"), "-test.v") //nolint:gosec // this test binary
-	again.Env = append(os.Environ(), privateNetworkVariable+"=1")
-	output, runError := again.CombinedOutput()
-	t.Logf("in the private network:\n%s", output)
-	if runError != nil {
-		t.Errorf("in the private network: %v", runError)
-	}
-	return false
-}
 
 // TestMain serves as an instance when the harness started this binary for that, and runs the tests otherwise.
 func TestMain(m *testing.M) {
@@ -129,81 +96,38 @@ func serveInstance(name string) {
 	}
 }
 
-// runTool runs a command of the test's network setup and returns its output; a failure ends the test.
-func runTool(t *testing.T, arguments ...string) string {
-	t.Helper()
-	output, runError := exec.Command(arguments[0], arguments[1:]...).CombinedOutput() //nolint:gosec // test setup
-	if runError != nil {
-		t.Fatalf("%s: %v: %s", strings.Join(arguments, " "), runError, output)
-	}
-	return string(output)
-}
-
-// runIn runs each command line in the network namespace of the process.
-func runIn(t *testing.T, processID int, commandLines ...string) {
-	t.Helper()
-	for _, commandLine := range commandLines {
-		runTool(t, append([]string{"nsenter", "-t", strconv.Itoa(processID), "-n"}, strings.Fields(commandLine)...)...)
-	}
-}
-
-// startInNamespace starts an instance process in a new network namespace and returns its process ID once it
-// listens. It ends with the test.
-func startInNamespace(t *testing.T, name string) int {
-	t.Helper()
-	instance := exec.Command(os.Args[0]) //nolint:gosec // this test binary
-	instance.Env = append(os.Environ(), instanceProcessVariable+"="+name)
-	instance.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET}
-	input, inputError := instance.StdinPipe()
-	output, outputError := instance.StdoutPipe()
-	if inputError != nil || outputError != nil {
-		t.Fatal(inputError, outputError)
-	}
-	if startError := instance.Start(); startError != nil {
-		t.Fatal(startError)
-	}
-	t.Cleanup(func() {
-		_ = input.Close()
-		_ = instance.Wait()
-	})
-	if line, readError := bufio.NewReader(output).ReadString('\n'); readError != nil || line != "listening\n" {
-		t.Fatalf("instance %s does not listen: %q %v", name, line, readError)
-	}
-	return instance.Process.Pid
-}
-
 // linkNamespace joins the node to the namespace of the process with a veth pair whose far end is eth0.
 func linkNamespace(t *testing.T, nodeEnd, nodeAddress string, processID int, farAddress string) {
 	t.Helper()
-	runTool(t, "ip", "link", "add", nodeEnd, "type", "veth", "peer", "name", "eth0", "netns", strconv.Itoa(processID))
-	runTool(t, "ip", "addr", "add", nodeAddress+"/24", "dev", nodeEnd)
-	runTool(t, "ip", "link", "set", nodeEnd, "up")
-	runIn(t, processID, "ip link set lo up", "ip addr add "+farAddress+"/24 dev eth0", "ip link set eth0 up")
+	egresstest.RunArguments(t, "ip", "link", "add", nodeEnd, "type", "veth", "peer", "name", "eth0", "netns", strconv.Itoa(processID))
+	egresstest.RunArguments(t, "ip", "addr", "add", nodeAddress+"/24", "dev", nodeEnd)
+	egresstest.RunArguments(t, "ip", "link", "set", nodeEnd, "up")
+	egresstest.RunIn(t, processID, "ip link set lo up", "ip addr add "+farAddress+"/24 dev eth0", "ip link set eth0 up")
 }
 
 // startLocalInstance starts an instance on the node in subnet 10.100.<subnet>.0/24 and returns its backend.
 func startLocalInstance(t *testing.T, name string, subnet int) DataPlaneBackend {
 	t.Helper()
-	processID := startInNamespace(t, name)
+	processID := egresstest.StartListening(t, instanceProcessVariable, name)
 	gateway := fmt.Sprintf("10.100.%d.1", subnet)
 	address := fmt.Sprintf("10.100.%d.2", subnet)
 	linkNamespace(t, "veth"+name, gateway, processID, address)
-	runIn(t, processID, "ip route add default via "+gateway)
+	egresstest.RunIn(t, processID, "ip route add default via "+gateway)
 	return DataPlaneBackend{Address: address, Port: trafficPort}
 }
 
 // startRemoteInstance starts an instance behind a namespace that stands for another node, which forwards.
 func startRemoteInstance(t *testing.T, name string) DataPlaneBackend {
 	t.Helper()
-	otherNode := startInNamespace(t, "other-node")
-	processID := startInNamespace(t, name)
+	otherNode := egresstest.StartListening(t, instanceProcessVariable, "other-node")
+	processID := egresstest.StartListening(t, instanceProcessVariable, name)
 	linkNamespace(t, "uplink", "192.0.2.1", otherNode, "192.0.2.2")
-	runTool(t, "ip", "route", "add", "10.100.9.0/24", "via", "192.0.2.2")
-	runIn(t, otherNode,
+	egresstest.RunArguments(t, "ip", "route", "add", "10.100.9.0/24", "via", "192.0.2.2")
+	egresstest.RunIn(t, otherNode,
 		"ip link add down0 type veth peer name eth0 netns "+strconv.Itoa(processID),
 		"ip addr add 10.100.9.1/24 dev down0", "ip link set down0 up",
 		"sh -c echo${IFS}1>/proc/sys/net/ipv4/ip_forward")
-	runIn(t, processID, "ip link set lo up", "ip addr add 10.100.9.2/24 dev eth0", "ip link set eth0 up",
+	egresstest.RunIn(t, processID, "ip link set lo up", "ip addr add 10.100.9.2/24 dev eth0", "ip link set eth0 up",
 		"ip route add default via 10.100.9.1")
 	return DataPlaneBackend{Address: "10.100.9.2", Port: trafficPort}
 }
@@ -362,7 +286,7 @@ func assertStillCarryData(t *testing.T, connections []*openConnection) {
 // behindOtherNode says for each instance whether it is behind another node.
 func newTrafficNode(t *testing.T, behindOtherNode []bool, newProvider func() DataPlaneProvider) *trafficNode {
 	t.Helper()
-	runTool(t, "ip", "link", "set", "lo", "up")
+	egresstest.RunArguments(t, "ip", "link", "set", "lo", "up")
 	backends := make([]DataPlaneBackend, len(behindOtherNode))
 	for index, remote := range behindOtherNode {
 		name := string(rune('a' + index))
@@ -389,7 +313,7 @@ func onEveryFirewall(t *testing.T, behindOtherNode []bool, body func(t *testing.
 	}
 	for _, backend := range providers {
 		t.Run(backend.name, func(t *testing.T) {
-			if runInPrivateNetwork(t) {
+			if egresstest.RunInPrivateNetwork(t, trafficNetworkProbe) {
 				body(t, newTrafficNode(t, behindOtherNode, backend.newProvider))
 			}
 		})

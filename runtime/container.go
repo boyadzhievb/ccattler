@@ -55,6 +55,7 @@ type ContainerRuntime struct {
 	configFileTempDirectories map[string]string      // configFileTempDirectories maps workload IDs to the temp directory holding their materialized config files.
 	networkName               string                 // networkName is the container network to connect containers to for IP assignment.
 	networkCIDR               string                 // networkCIDR is the subnet CIDR for the container network (e.g. "10.100.0.0/16").
+	egressKeeper              *EgressKeeper          // egressKeeper keeps the node's egress rule, nil before SetNetwork (M376).
 	networkReady              atomic.Bool            // networkReady is true once the container network has been verified or created.
 	dnsAddress                string                 // dnsAddress is the DNS server address passed to containers via --dns (empty = use runtime default).
 	dnsSearchDomain           string                 // dnsSearchDomain is the search domain passed to containers via --dns-search (e.g. "cca.local").
@@ -123,6 +124,8 @@ func NewContainerRuntime() *ContainerRuntime {
 func (containerRuntime *ContainerRuntime) SetNetwork(networkName string, subnetCIDR string) {
 	containerRuntime.networkName = networkName
 	containerRuntime.networkCIDR = subnetCIDR
+	containerRuntime.egressKeeper = NewEgressKeeper(networkName, LegacyTablesFile, subnetCIDR)
+	containerRuntime.egressKeeper.existingHolders = containerRuntime.readExistingHolders
 }
 
 // SetDNS configures the DNS server address and search domain that containers
@@ -912,3 +915,10 @@ func buildContainerName(serviceName string, instanceID string) string {
 	}
 	return "cca-" + instanceID
 }
+
+// ContainerEgress returns the keeper of the node's egress rule, nil before SetNetwork (M376).
+func (containerRuntime *ContainerRuntime) ContainerEgress() *EgressKeeper {
+	return containerRuntime.egressKeeper
+}
+
+var _ ContainerEgressProvider = (*ContainerRuntime)(nil)

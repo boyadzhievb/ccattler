@@ -65,7 +65,9 @@
       changed_when: false
 
     - name: Flush nftables CCattler rules
-      shell: nft list table ip cca 2>/dev/null && nft delete table ip cca || true
+      shell: |
+        nft list table ip cca 2>/dev/null && nft delete table ip cca || true
+        nft list table ip cca_egress 2>/dev/null && nft delete table ip cca_egress || true
       changed_when: false
 
     - name: Flush iptables CCattler chains
@@ -74,6 +76,9 @@
         iptables -t nat -D PREROUTING -j CCA_SERVICES 2>/dev/null || true
         iptables -t nat -D OUTPUT -j CCA_SERVICES 2>/dev/null || true
         iptables -t nat -X CCA_SERVICES 2>/dev/null || true
+        iptables -t nat -D POSTROUTING -j CCA_EGRESS 2>/dev/null || true
+        iptables -t nat -F CCA_EGRESS 2>/dev/null || true
+        iptables -t nat -X CCA_EGRESS 2>/dev/null || true
       changed_when: false
 
     - name: Remove systemd units and drop-ins

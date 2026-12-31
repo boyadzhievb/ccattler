@@ -496,17 +496,30 @@ allocateAddress   [lockAddresses]                              network_address.g
 releaseNetwork(id) → releaseExtentOf(id, releaseNetworkOnly)   network_release.go
 ├── creationPending
 ├── readNetworkResources → attributeDestroyed                  network_resources.go; nothing of id → done
-├── [network extent] settled → keptOnly, readOwnNATEntries     nothing to do
+├── with a record (owned()), before any lock: otherVariantHolds                 network_variant.go:97, M376
+│   │   logs only: no admitRelease, no error, no charge; outside the release's time
+│   ├── otherPause.running → logOtherVariantSkipped            (1 min after a timeout, all IDs)
+│   ├── readOtherVariant (limit 1s): runFirewall(iptables --version) → placeOfVersion; other = iptables-nft, or
+│   │       iptables-legacy when legacyNATTableExists → readNATTable(tool) → ownIptablesEntries
+│   └── failure → noteOtherVariantFailure → otherPause.begin (its own command timed out) | logOtherVariantFailure
+├── [network extent] settled → keptOnly, readOwnNATEntries     nothing to do in the variant in use
+├── [network extent] settled and something found: clearReleasedUnderLock :129
+│       → withReleaseProof (lock wait 1s) → clearOtherVariant; error → logOtherVariantFailure
 ├── sweeper.admitRelease(id), network_schedule.go
-├── releaseUnderLock   [lockNetwork exclusive, lockAddresses]
+├── releaseUnderLock → withReleaseProof (network_release.go:129) [lockNetwork exclusive, lockAddresses;
+│   │       both waited for at most releaseTimeout]
+│   ├── readNetworkResources; nothing of id → done; damaged record → damagedRecordError
 │   ├── proveAbsence → readEveryContainer → readContainerdMounts, holderNames; readStartMark +
 │   │       readLeftoverState (marked state left → not absent, M374); host.namespaceHasProcess
 │   ├── owned()                                                else unprovenNetworkError
-│   ├── keepProof → writeNetworkRecord (takes over an earlier version's address)
-│   ├── [full extent, no never_ran] stillFinished → judge      network_judgement.go; else errStillNeeded
-│   └── removeResources → deleteThroughPlugin, host.removeNamespace, removeSurvivingNATRules
-│       (network_nat.go: readFirewalls → readNATTable, readNftRules; deleteNftRule, network_nft.go),
-│       restoreReservations (network extent), confirmReleased
+│   └── releaseProven
+│       ├── keepProof → writeNetworkRecord (takes over an earlier version's address)
+│       ├── [full extent, no never_ran] stillFinished → judge  network_judgement.go; else errStillNeeded
+│       ├── removeResources → deleteThroughPlugin, host.removeNamespace, removeSurvivingNATRules
+│       │   (network_nat.go: readFirewalls → readNATTable, readNftRules; removeIptablesEntries; deleteNftRule,
+│       │   network_nft.go), restoreReservations (network extent), confirmReleased
+│       └── after success, only if found before the locks: clearOtherVariant :115 → otherVariantHolds (read
+│               again, pause checked again), removeIptablesEntries (limit 1s) → noteOtherVariantFailure  M376
 ├── sweeper.startOver (errStillNeeded), sweeper.charge (time of a failed release)
 └── sweeper.note(id, outcome)                                  network_sweep.go
 
@@ -537,12 +550,51 @@ api buildNodeDescribe → readNodeNetworkLeftovers → cca describe node (printN
 Judge reads: `placement/node/{node}/{id}`, `derived/instance/{id}/incarnation`, `.../controller_stopped`, `observed/instance/{id}/ordinal`, `.../service`, `effective/service/{svc}/instances`, `desired/service/{svc}/image`.
 Files: record `/var/lib/ccattler/network/{id}.json` (`address`, `hardware_address`), locks `/run/ccattler/container-network.lock` and `container-address.lock`, reservations `/var/lib/cni/networks/{network}/{IP}`, `/var/lib/cni/results/cca-net-{id}-eth0`, `/var/run/netns/cca-{id}`.
 
+### Egress rule (M376, agent/container_egress.go, runtime/egress*.go)
+
+```
+ContainerdRuntime / ContainerRuntime.SetNetwork → NewEgressKeeper(cca-net, /proc/net/ip_tables_names, subnet),
+    existingHolders = the runtime's readExistingHolders
+Agent.Run → startEgressLoop → keepContainerEgress (every 1s)          agent/container_egress.go
+├── EgressKeeper.Ensure                                               runtime/egress.go   (one limit of 5s)
+│   ├── readChosenPlace → listEgressTable(iptables) → iptablesRuleIsRight
+│   │                     └── without iptables: nftRuleIsRight → nftTableListed, listNft → nftListingIsRight
+│   ├── restore (only when not right)
+│   │   ├── describePlace (iptables --version)
+│   │   ├── checkEvidence → containerRulesIn → readNftRules | listEgressTable(iptables-nft / -legacy,
+│   │   │                   legacyTableExists first) → masqueradeHolders
+│   │     └── existingOf (only with holders) → existingHolders: containerd readExistingHolders |
+│   │         nerdctl readExistingHolders → listEveryNamespace      [removed containers do not count; unread: refuse]
+│   │   ├── writeNftRule (nft -f -, nftTransaction) | writeIptablesRule (iptables-restore --noflush, natTransaction)
+│   │   └── readChosenPlace                                            [again]
+│   ├── clearOtherPlaces → removeFrom                                  [once per process and change, D5]
+│   └── foreignEgressJumps                                             [reported, left alone]
+├── noteEgressReason                                                   [log on change]
+└── publishEgressProblem                                               PUT / DELETE observed/node/{node}/container_egress
+StopAllWorkloads → removeContainerEgress → EgressKeeper.Remove → removeIptablesRule, removeFrom → removeNftRule
+publishNetworkLeftovers, publishEgressProblem → ownedFact.load, ownedFact.converge      agent/node_fact.go
+api buildNodeDescribe → readNodeContainerEgress → cca describe node (printNodeContainerEgress)
+removeSurvivingNATRules, natRuleHolders → readFirewalls → parseRuleListing, readNftRules, masqueradeHolders
+
+Reverse index (release, M376)
+readNATTable            ← readFirewalls (iptables), readOtherVariant (the variant not in use)
+ownIptablesEntries      ← readOwnNATEntries, readOtherVariant
+removeIptablesEntries   ← removeSurvivingNATRules, clearOtherVariant
+withReleaseProof        ← releaseUnderLock, clearReleasedUnderLock
+otherVariantHolds       ← releaseExtentOf (before the locks), clearOtherVariant (under them)
+clearOtherVariant       ← releaseProven, clearReleasedUnderLock
+otherPause              ← otherVariantHolds, noteOtherVariantFailure
+placeOfVersion          ← describePlace, readOtherVariant
+legacyNATTableExists    ← EgressKeeper.legacyTableExists, readOtherVariant
+```
+
 ### Store keys (VXLAN)
 
 | Key Pattern | Op | Purpose |
 |---|---|---|
 | `network/node/{nodeID}/subnet` | Write/Read | Node's /24 container subnet |
 | `observed/node/{nodeID}/address` | Read | Peer node advertise address |
+| `observed/node/{nodeID}/container_egress` | Write/Delete | Why the egress rule is not right (M376) |
 
 ### Constants (VXLAN)
 
@@ -640,6 +692,7 @@ IptablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
 │   ├── FOR EACH sharedIptablesRules() :339  [main chain, PREROUTING and OUTPUT jumps, masquerade,
 │   │       LOG and DROP for cca0 → 2379,2380]
 │   │   └── ensureIptablesRule(check, add) :369  [adds only on exit 1; other failures are returned]
+│   │       (every iptables command of this plane is made by iptablesCommand: -w 5, iptables-legacy's lock, M376)
 │   └── one log line when something was restored; initialized only without any failure
 ├── ensureDummyInterface()                                     :387
 ├── FOR EACH service:
@@ -999,6 +1052,8 @@ it connected to. The `bpf_skb_ct_lookup` direction check enforces this.
 | `answersDNSQuery` | `readDNSPacket` |
 | `StoreBackedResolver.ResolveEndpoints` | `SimulatorProxy.RouteRequest`, `UserSpaceProxy` |
 | `VXLANReconciler.Reconcile` | `Agent.executeNetworkPass` (`dataPlaneLoop`) |
+| `EgressKeeper.Ensure` | `Agent.keepContainerEgress` (`startEgressLoop`) |
+| `EgressKeeper.Remove` | `Agent.removeContainerEgress` (`StopAllWorkloads`) |
 | `VXLANReconciler.EnsureSubnetPublished` | `Agent.Run` (startup), `AwaitSubnet` (`executeAgentCommand`) |
 | `NftablesDataPlane.ReconcileVIPDataPlane` | `Agent.dataPlaneLoop` via `DataPlaneProvider` |
 | `IptablesDataPlane.ReconcileVIPDataPlane` | `Agent.dataPlaneLoop` via `DataPlaneProvider` |

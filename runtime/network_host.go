@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
@@ -30,11 +31,19 @@ const (
 // firewallTool is a program that holds the masquerade rules.
 type firewallTool string
 
-// The two tools the CNI plugins write rules with (D10).
+// The two tools the CNI plugins write rules with (D10), and the further commands of iptables (M376).
 const (
-	iptablesTool firewallTool = "iptables" // iptablesTool holds rules in the nat table.
-	nftablesTool firewallTool = "nft"      // nftablesTool holds them in the plugins' own table.
+	iptablesTool              firewallTool = "iptables"                // iptablesTool holds rules in the nat table.
+	nftablesTool              firewallTool = "nft"                     // nftablesTool holds them in the plugins' own table.
+	iptablesRestoreTool       firewallTool = "iptables-restore"        // iptablesRestoreTool writes in one transaction.
+	iptablesNftTool           firewallTool = "iptables-nft"            // iptablesNftTool is the nf_tables variant by name.
+	iptablesNftRestoreTool    firewallTool = "iptables-nft-restore"    // iptablesNftRestoreTool is its restore.
+	iptablesLegacyTool        firewallTool = "iptables-legacy"         // iptablesLegacyTool is the legacy variant by name.
+	iptablesLegacyRestoreTool firewallTool = "iptables-legacy-restore" // iptablesLegacyRestoreTool is its restore.
 )
+
+// firewallWaitDelay bounds the wait for the output of a tool that was ended.
+const firewallWaitDelay = time.Second
 
 // networkHost is the machine a container's network lives on.
 type networkHost struct {
@@ -48,7 +57,8 @@ type networkHost struct {
 	removeNamespace     func(path string) error         // removeNamespace unmounts and removes it.
 	namespaceHasProcess func(path string) (bool, error) // namespaceHasProcess asks the kernel who lives in it.
 	// runFirewall runs a firewall tool, iptables on the nat table. A tool that is not installed is exec.ErrNotFound.
-	runFirewall func(ctx context.Context, tool firewallTool, args ...string) (string, error)
+	runFirewall      func(ctx context.Context, tool firewallTool, args ...string) (string, error)
+	legacyTablesFile string // legacyTablesFile lists the tables of iptables-legacy.
 	// dialContainer connects from the node to the probe port at a container's address; nil means connected.
 	dialContainer   func(ctx context.Context, address string) error
 	deleteNeighbour func(ctx context.Context, address string) error // deleteNeighbour forgets the node's MAC for it.
@@ -74,6 +84,7 @@ func newMachineNetworkHost() networkHost {
 		removeNamespace:      deleteNetworkNamespace,
 		namespaceHasProcess:  namespaceHasProcess,
 		runFirewall:          runFirewallTool,
+		legacyTablesFile:     LegacyTablesFile,
 		dialContainer:        dialContainerAddress,
 		deleteNeighbour:      deleteBridgeNeighbour,
 		now:                  time.Now,
@@ -85,12 +96,21 @@ func newMachineNetworkHost() networkHost {
 	}
 }
 
-// runFirewallTool runs the tool with the arguments, iptables as "iptables -w -t nat" as the CNI plugins do.
+// runFirewallTool runs the tool with the arguments, iptables and its named variants as "iptables -w -t nat" as
+// the CNI plugins do. "--version" is asked as it is.
 func runFirewallTool(ctx context.Context, tool firewallTool, args ...string) (string, error) {
-	if tool == iptablesTool {
+	listsRules := tool == iptablesTool || tool == iptablesNftTool || tool == iptablesLegacyTool
+	if listsRules && !slices.Equal(args, []string{"--version"}) {
 		args = append([]string{"-w", "-t", "nat"}, args...)
 	}
-	command := exec.CommandContext(ctx, string(tool), args...) //nolint:gosec // two fixed programs; rule fields come from validated IDs
+	return runFirewallProgram(ctx, "", tool, args...)
+}
+
+// runFirewallProgram runs the program with the input on standard input and returns what it printed.
+func runFirewallProgram(ctx context.Context, input string, tool firewallTool, args ...string) (string, error) {
+	command := exec.CommandContext(ctx, string(tool), args...) //nolint:gosec // fixed programs; rule fields come from validated values
+	command.Stdin = strings.NewReader(input)
+	command.WaitDelay = firewallWaitDelay
 	var errorOutput strings.Builder
 	command.Stderr = &errorOutput
 	output, runError := command.Output()

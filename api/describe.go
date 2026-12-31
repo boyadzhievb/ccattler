@@ -66,6 +66,8 @@ type NodeDescribe struct {
 	Instances           []DescribeInstanceSummary `json:"instances"`
 	Events              []DescribeEvent           `json:"events,omitempty"`
 	NetworkLeftovers    *types.NetworkLeftovers   `json:"network_leftovers,omitempty"` // NetworkLeftovers is what the node could not release or keeps (M360).
+	// ContainerEgress says why the node's containers may have no way out of the cluster (M376).
+	ContainerEgress *types.ContainerEgressProblem `json:"container_egress,omitempty"`
 }
 
 // InstanceDescribe is the detailed view of a single instance, aggregating all
@@ -281,8 +283,22 @@ func buildNodeDescribe(ctx context.Context, factStore store.StateStore, eventLog
 	describe.Instances = collectInstancesPlacedOnNode(ctx, factStore, nodeID)
 	describe.Events = collectRecentEventsForDescribe(ctx, eventLog, nodeID, 10)
 	describe.NetworkLeftovers = readNodeNetworkLeftovers(ctx, factStore, nodeID)
+	describe.ContainerEgress = readNodeContainerEgress(ctx, factStore, nodeID)
 
 	return describe, nil
+}
+
+// readNodeContainerEgress returns the node's container_egress fact, nil without one.
+func readNodeContainerEgress(ctx context.Context, factStore store.StateStore, nodeID string) *types.ContainerEgressProblem {
+	fact, readError := factStore.Get(ctx, types.KeyObservedNodeContainerEgress(nodeID))
+	if readError != nil {
+		return nil
+	}
+	problem, decoded := types.DecodeContainerEgressProblem(fact.Value)
+	if !decoded {
+		return nil
+	}
+	return &problem
 }
 
 // readNodeNetworkLeftovers returns the node's network_leftovers fact, nil without one.

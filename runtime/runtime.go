@@ -192,6 +192,13 @@ type ExecCapturer interface {
 	ExecCapture(ctx context.Context, instanceID string, execSpec ExecSpec, policy ExecCapturePolicy) (ExecCaptureResult, error)
 }
 
+// ContainerEgressProvider is implemented by runtimes whose containers reach machines outside the cluster through
+// the bridge plugin's masquerade (M376).
+type ContainerEgressProvider interface {
+	// ContainerEgress returns the keeper of the node's own egress rule, nil without a container network.
+	ContainerEgress() *EgressKeeper
+}
+
 // ContainerNetworkCreator is an optional interface for runtimes whose container network has to exist before
 // the node's tunnel address does (nerdctl refuses a subnet in which an interface has an address, M375).
 type ContainerNetworkCreator interface {

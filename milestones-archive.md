@@ -3540,6 +3540,8 @@ Related: M356 (an instance keeps its ID), M358 (its cluster checks kill the agen
 
 Closed on 2026-12-28 by the user's decision. Released in v1.121.2-beta. Closing runs on abc7c256: Test 52286006940, full Deploy Testbed 52286042235 (eBPF, 51/0/0; `deploy-run:same-id-after-agent-crash` passed). Change: [container-network-release](openspec/changes/archive/2026-12-28-container-network-release/).
 **Limits:** CI skips the network tests that need root; they last passed by hand on 2026-12-26. Power loss, a node without `iptables` and hanging plugins were checked on cca-iso only.
+- **Extended by M376 (user, 2026-12-31):** the network release also removes the instance's own rules from the iptables variant that the node does not use now, with M360's proof of ownership and absence. A failure there is logged
+  and does not hold up the release. Reason: M376, review finding F2. Details: design decision 10 of `container-egress-after-flush`.
 
 ### Phase 367 — A Restarted Container Cannot Be Reached for Half a Minute (M367, product bug)
 
@@ -3701,6 +3703,7 @@ Filed on 2026-12-27 by the user's decision, found during M373's cluster tests. O
 - [x] The Test workflow and a full Deploy Testbed run, with the new check, pass on the committed SHA. On ecdded5c Test passed and Deploy Testbed failed: the check asked from an instance without a container (task 3.7). Checklist: the change's `tasks.md`.
 - **Accepted exception to the duplication rule (user, 2026-12-29):** about 22 lines of test-only setup exist twice, `startOverlayNamespace` in `agent/vxlan_overlay_linux_test.go` and `startInNamespace` in
   `network/service_traffic_net_linux_test.go`. Reason: a shared test package only for them would widen the fix and add an abstraction that may not be worth it. It covers these two places only. Revisit when the setup gets another user or the two copies drift apart.
+  **Ended by M376 (user, 2026-12-31):** the setup got a third user, so all of them now use one helper in `runtime/egresstest`.
 
 Closed on 2026-12-29 by the user's decision. Released in v1.121.4-beta. Closing runs on 9c6fc400: Test 52557262337, full Deploy Testbed 52557333862 (eBPF, 51/0/0), E2E 52557262334 (nftables). Change: [overlay-source-address](openspec/changes/archive/2026-12-29-overlay-source-address/).
 **Limits:**

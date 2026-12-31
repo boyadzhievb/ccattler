@@ -355,6 +355,21 @@ func (containerRuntime *ContainerRuntime) listEveryNamespace(ctx context.Context
 	return ownIDs, all, nil
 }
 
+// readExistingHolders returns the IDs under which existing containers of any namespace can hold rules of the
+// plugin: nerdctl's "namespace-ID", and the instance label, which names containerd's own containers.
+func (containerRuntime *ContainerRuntime) readExistingHolders(ctx context.Context) (map[string]bool, error) {
+	_, listed, listError := containerRuntime.listEveryNamespace(ctx)
+	if listError != nil {
+		return nil, listError
+	}
+	existing := make(map[string]bool, 2*len(listed))
+	for _, container := range listed {
+		existing[container.namespace+"-"+container.id] = true
+		existing[container.instanceID] = true
+	}
+	return existing, nil
+}
+
 // mountsOfInspection reads an inspection's bind mount sources and process state. A failed or incomplete one is
 // unreadable.
 func mountsOfInspection(inspected nativeContainer, inspectError error) (ContainerMounts, error) {

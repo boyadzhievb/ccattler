@@ -1051,6 +1051,15 @@ func printNodeNetworkLeftovers(leftovers *types.NetworkLeftovers) {
 	}
 }
 
+// printNodeContainerEgress says why the node's containers may have no way out of the cluster (M376).
+func printNodeContainerEgress(problem *types.ContainerEgressProblem) {
+	if problem == nil {
+		return
+	}
+	fmt.Println()
+	fmt.Printf("Container egress: %s (since %s)\n", problem.Reason, problem.Since.Format(time.RFC3339))
+}
+
 // printNodeDescribe renders a NodeDescribe as human-readable text output.
 func printNodeDescribe(nodeDetail api.NodeDescribe) {
 	fmt.Printf("ID:            %s\n", nodeDetail.ID)
@@ -1096,6 +1105,7 @@ func printNodeDescribe(nodeDetail api.NodeDescribe) {
 	}
 
 	printNodeNetworkLeftovers(nodeDetail.NetworkLeftovers)
+	printNodeContainerEgress(nodeDetail.ContainerEgress)
 
 	if len(nodeDetail.Restrictions) > 0 {
 		fmt.Println()

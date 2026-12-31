@@ -54,6 +54,7 @@
 - name: Remove data plane state of every backend
   shell: |
     nft delete table ip cca 2>/dev/null
+    nft delete table ip cca_egress 2>/dev/null
     for table in nat filter; do
       iptables -t $table -S 2>/dev/null | grep -- '-j CCA_' | sed 's/^-A /-D /' |
         while read -r rule; do iptables -t $table $rule; done

@@ -13,6 +13,7 @@ import (
 	goruntime "runtime"
 	"testing"
 
+	"github.com/boyadzhievb/ccattler/runtime/egresstest"
 	"golang.org/x/sys/unix"
 )
 
@@ -28,6 +29,7 @@ func init() {
 
 // TestMain runs the tests, or in the re-executed binary the creation from the main thread.
 func TestMain(testRunner *testing.M) {
+	egresstest.ServeRole()
 	if path := os.Getenv(mainThreadEnvironment); path != "" {
 		if problem := createFromMainThread(path); problem != "" {
 			fmt.Println(problem)

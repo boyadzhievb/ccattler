@@ -278,7 +278,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M365 — The Delay between Replacements of a Failing Instance Never Grows | 365 | Product bug (found 2026-12-26): when the instances of a service kept failing to start, they were replaced at nearly full speed, because the growing delay between replacements was reset after each one. The delay now grows until an instance has run. | 0S | open, no OpenSpec change yet, priority not set |
 | M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone | 369 | Suspected product bug (found 2026-12-26 by reading the code, not reproduced): with the eBPF data plane, a client pinned by `sticky source-ip` may be sent to its earlier backend for up to 5 minutes after that backend is gone. | 0S | open, **not reproduced**, no OpenSpec change yet, priority not set |
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
-| M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. | 0S | open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved |
+| M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. Fix: the agent keeps one masquerade rule of its own for the node's container subnet, checked every second with every data plane; `cca describe node` shows when it cannot. | 0S | open, OpenSpec change `container-egress-after-flush` approved with its implementation (user, 2026-12-30), in progress |
 | M378 — An Interrupted Setup Step Leaves Its Container Behind | 378 | Bug (found 2026-12-28 while reproducing M374): containers of setup (`init`) steps stay on a machine with their snapshots after the step was interrupted and are never removed. Whether a setup step can also go on running after its agent has stopped is not known yet. | 0S | open, to be reproduced first, no OpenSpec change yet, priority not set by the user |
 | M380 — With iptables, a Node Follows Service Changes Only after Several Seconds | 380 | Bug (found 2026-12-29 while testing M379): a machine that uses iptables runs separate commands for every service address each time it updates its rules. With 47 addresses one update takes 4 to 5 seconds, and more services make it slower. Until then its new connections still go to instances that have left a service. | 0S | open, no OpenSpec change yet, priority not set by the user, implementation not approved |
 | M381 — Stopping an Instance Holds Up All Work on Its Machine | 381 | Bug (found 2026-12-30 while testing M379): while an instance with a long `termination_grace_period` is being stopped, the agent of its machine starts and stops no other instance. With Airflow's worker (600 s) a new instance waited for more than 3 minutes. | 0S | open, order M376, M381, M383, M382 (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
@@ -3068,7 +3068,7 @@ Filed on 2026-12-26 by the user's decision: recorded only, no design or implemen
 
 ### M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster
 
-**Tier:** 0S · **Status:** open, no OpenSpec change yet, order M374, M375, M376 (user, 2026-12-28), implementation not approved
+**Tier:** 0S · **Status:** in progress, proposal and implementation approved (user, 2026-12-30)
 
 #### Phase 376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster (M376, product bug)
 
@@ -3077,10 +3077,15 @@ Filed on 2026-12-28 by the user's decision, found during M373's flush test. Olde
   running container reached services and containers on other nodes again within about 2 s, but not `192.168.126.1:5000`, which it had reached before.
 - **Cause:** the container network plugin (CNI) writes a masquerade chain per container (`CNI-...`) when the container's network is set up. A flush
   removes these rules, and no pass of the agent looks for them.
-- **Not checked:** whether a restart of the agent or of the container brings them back.
-- [ ] A regression test first: flush all rules, the same container reaches a machine outside the cluster after the next pass.
-- [ ] Decide: one masquerade rule of our own for the node's container subnet, checked on every pass like the shared rules (M373, D10), or restoring
-  the plugin's rules per container.
+- **Measured (cca-iso, 2026-12-30, build with M379):** the same on all three data planes, eBPF too: 5 and 25 s after `nft flush ruleset` a running container does
+  not reach the outside. It still reaches containers on other nodes, but these see its own address instead of the node's tunnel address (M375).
+  An orderly agent restart brings the rules back, because it starts every container again; an agent that was killed and comes back does not.
+- **Tried by hand on all three nodes:** one rule, `POSTROUTING -s <node subnet> ! -d <node subnet> -j MASQUERADE`, restores both. Evidence:
+  `~/ccattler-handoff/m376-2026-12-30/results.md`.
+- **Decided by the user (2026-12-30):** one masquerade rule of CCattler's own for each container subnet of the node, checked every second with every data plane
+  (a loop of its own, design decision 7). The plugin's rules stay. Checklist: [tasks.md](openspec/changes/container-egress-after-flush/tasks.md) of the change.
+- **Depends on M360's network release (user, 2026-12-31, design decision 10):** review round 1 found that after a switch of the iptables variant the containers' old rules in the other variant keep the
+  node's rule from being written. Rules of removed containers no longer count; for instances that restart under the same ID, M360's release now also removes their own rules from the variant not in use.
 
 Related: M373 (shared rules come back), M360 (which network rules of a container are ours).
 

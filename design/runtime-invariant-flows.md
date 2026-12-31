@@ -134,6 +134,20 @@ Order in one network pass:
 3. A missing address is added first, then every other IPv4 address is removed, so the interface never has none. IPv6 link-local addresses stay. Nothing runs when it is right.
 4. The routes to the peers are programmed, also when 2 or 3 failed; the pass then counts as failed. The kernel removes the routes with the last address, so this also restores them.
 
+**The egress rule (M376, spec [node-network](../openspec/specs/node-network/spec.md)).** The plugin writes a masquerade rule per container once, at its start, so a firewall flush takes the running containers' way out. The agent keeps one rule of its own for the node's container subnet: source in the subnet, destination neither in a subnet of the node nor in `224.0.0.0/4`, masquerade. In iptables it is the chain `CCA_EGRESS` of `nat` with one plain jump from `POSTROUTING`; without iptables, the nftables table `ip cca_egress`. The name is the only mark: nothing else is searched or changed.
+
+**Where it runs.** With a runtime whose containers use the bridge plugin, a loop of its own checks the rule, at once at the agent's start and then every second. It starts before the agent's first store write and waits for neither the store nor the data plane and tunnel loop, whose reads can hang while the store is away. `Run` returns only after it has ended, so the orderly stop never meets it.
+
+One check, at most 5 s:
+
+1. The interface is the plugin's: `iptables` when it can read `nat`; `nft` only when `iptables` is not installed; otherwise nothing is written and the reason is reported.
+2. A right rule: nothing is written. A missing and a failed reading are different; after a failed one nothing is written.
+3. Before a write, the containers' rules of `cca-net` must not be in another place (the plugin's nftables table, the other iptables variant; iptables-legacy only when `/proc/net/ip_tables_names` lists `nat`). If they are, nothing is written and both places are named.
+4. The whole part is replaced in one transaction and read again.
+5. After a change of the interface, our part is removed from the places not chosen, once per process and change.
+
+A problem is logged when its reason changes and stored as `observed/node/{node}/container_egress` until it is over. It is not part of the readiness that setup steps wait for (M372). Reading and writing that fact is limited to 1 s, so a store that does not answer slows the checks by at most that.
+
 **Cross-host traffic requires three facts:** remote node advertise address, instance host port mapping, and the endpoint fact. Missing any one causes fallback to container IP (unreachable cross-host).
 
 ---
@@ -2376,6 +2390,8 @@ Stop of a container with an exclusive volume (D3, D5):
         iptables with many services may need longer, M380); a limit that ends during those 4 s is logged
       3 the node's network rules and tunnel are removed, waited for at most 5 s, then beside the stops
       4 no container stop begins before 2 has ended
+      5 after every stop has returned, the egress rule (M376, section 7) is removed when the runtime lists no
+        container; with one left, or a list that fails, the rule stays
 
 Beginning of an agent's cycle, after the container list and before any start (M379):
   placed, recorded running or starting, not in the list              → pending "no container found" (first
@@ -2648,6 +2664,9 @@ agent start (VXLAN): read the node's subnet; missing or empty → allocate (CAS)
 
 start (containerd runtime), with a network
     network release(id)                  nothing of the ID, or only record and reservation → nothing
+      only record and reservation left, rules of the ID found in the variant not in use (M376) → proofs
+                                         and locks (waited for at most 1 s together), only those removed; any
+                                         failure logged, the start goes on
       failed or not proven → instance pending "the network is not released: ..."; never failed
     record or reservation unreadable or damaged, address taken, allocation paused or out of time
                                          → pending, before anything is made
@@ -2738,7 +2757,12 @@ mount report and listing: one question which directories are exclusive volumes' 
 
 release(id, extent)  — network extent: start, stop, failed start, StopAll; full extent: the sweep, and a
                        failed start whose record says never_ran
-    nothing named after the ID → done
+    nothing named after the ID → done   (the variant not in use is not asked: no record, no proof, M376)
+    network extent, only record and reservation → the variant not in use is looked at (M376)
+    before any lock and outside the release's time, with a record: read the ID's rules in the iptables
+    variant not in use (1 s; skipped for 1 min for all IDs after that variant did not answer in time)
+    found: after the release is confirmed, under its locks, read again and remove them (1 s each); a failure
+    is logged and the release stays successful
     removal of this ID failed and its pause is not over → the stored reason, no attempt
     failing releases have used 10 s of this cycle → queued for the sweep, no attempt
     exclusive network lock, then the address lock

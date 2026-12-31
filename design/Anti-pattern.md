@@ -25,7 +25,7 @@ when all three conditions hold:
   `TestNoReleaseExecutableDependsOnVolumetest` (types/volumetest/volumetest_guard_test.go). The second reads the
   `go build` targets and tags of `.github/workflows/release.yml` and fails when a line cannot be parsed or none is found.
 
-Packages under this exception today: `types/volumetest`. A new one is added here and to that guard, or it is tagged.
+Packages under this exception today: `types/volumetest` and `runtime/egresstest` (M376), both in that guard. A new one is added here and to that guard, or it is tagged.
 
 The patterns review checks each condition for any such package.
 

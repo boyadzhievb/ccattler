@@ -265,6 +265,7 @@ IptablesDataPlane.ReconcileVIPDataPlane(ctx, serviceConfigs)
 │   │   etcd LOG rate 1/min (-C / -I) and DROP cca0 → 2379,2380 (-C / -A)
 │   ├── FOR EACH: ensureIptablesRule(check, add)     [iptables_dataplane.go:369]
 │   │   └── add only when the check exits 1 (missing); any other status is an error and adds nothing
+│   ├── every iptables command: iptablesCommand (-w iptablesLockWaitSeconds = 5, the xtables lock, M376)
 │   └── restored after the first setup → one log line
 │   (every rule is tried; initialized only when all are in place; errors returned, the pass goes on)
 ├── ensureDummyInterface()                           [iptables_dataplane.go:387]
@@ -477,6 +478,7 @@ ShadowDataPlane.ReconcileVIPDataPlane(ctx, configs)  [shadow_dataplane.go:50]
 | `reconcileServiceChain` | `IptablesDataPlane.ReconcileVIPDataPlane` (for each service) |
 | `randomShareMatch` | `reconcileServiceChain`, `reconcileSourceIPStickyChain` |
 | `dnatDestination` | `reconcileServiceChain`, `reconcileSourceIPStickyChain` |
+| `iptablesCommand` | `CheckIptablesAvailable`, `ensureIptablesRule`, `listMainChainRules`, `runIptables`, `runIptablesStrict` |
 | `replaceChain` | `reconcileServiceChain`, `reconcileSourceIPStickyChain`, `reconcileCookieStickyChain` |
 | `ensureJumpFromMainToService` | `reconcileServiceChain`, `reconcileSourceIPStickyChain`, `reconcileCookieStickyChain` |
 | `reconcileSourceIPStickyChain` | `IptablesDataPlane.ReconcileRouteDataPlane` |
@@ -531,3 +533,5 @@ ShadowDataPlane.ReconcileVIPDataPlane(ctx, configs)  [shadow_dataplane.go:50]
 | `vipDummyInterface` | `"cca-vip0"` | `iptables_dataplane.go:45` | VIP address management |
 | `maxJumpRuleRemovalAttempts` | `20` | `iptables_dataplane.go:51` | `removeJumpRuleFromMainChain` |
 | `shadowDataPlaneMaxLoggedDivergences` | `10` | `shadow_dataplane.go:19` | `compareVIPRulesets` |
+
+The node's egress rule (M376) is not part of any data plane: a loop of its own in the agent keeps it beside them, see NETWORK_GRAPH "Egress rule".

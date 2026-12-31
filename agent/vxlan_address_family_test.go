@@ -7,19 +7,19 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/boyadzhievb/ccattler/network"
+	"github.com/boyadzhievb/ccattler/runtime/egresstest"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
 )
 
-// privateNetworkVariable marks the run of a test that already has a network of its own.
-const privateNetworkVariable = "CCA_TEST_PRIVATE_NETWORK"
+// privateNetworkProbe uses what these tests need of a private network: the real ip, bridge and iptables.
+const privateNetworkProbe = "ip link add probe0 type vxlan id 1 dstport 4789 && iptables -t nat -N CCA_PROBE && bridge -V"
 
 // TestUnusablePeerWithoutIPv4IsSkipped: a peer whose address or subnet is not IPv4 gets no command and is no
 // failure; the peers beside it are programmed (F4, spec "One known node cannot be used").
@@ -63,37 +63,10 @@ func TestUnusableOwnAddressStaysAFailure(t *testing.T) {
 	}
 }
 
-// runInPrivateNetwork runs the calling test again in an unprivileged network namespace with the real ip,
-// bridge and iptables. It returns true inside; without such a namespace the test is skipped.
-func runInPrivateNetwork(t *testing.T) bool {
-	t.Helper()
-	if os.Getenv(privateNetworkVariable) != "" {
-		return true
-	}
-	t.Setenv("PATH", os.Getenv("PATH")+":/usr/sbin:/sbin")
-	probe := exec.Command("unshare", "-rn", "sh", "-c",
-		"ip link add probe0 type vxlan id 1 dstport 4789 && iptables -t nat -N CCA_PROBE && bridge -V")
-	if output, probeError := probe.CombinedOutput(); probeError != nil {
-		t.Skipf("no unprivileged network namespace with ip, bridge and iptables: %v: %s", probeError, output)
-	}
-	// -test.run matches a subtest part by part.
-	parts := strings.Split(t.Name(), "/")
-	for index, part := range parts {
-		parts[index] = "^" + regexp.QuoteMeta(part) + "$"
-	}
-	again := exec.Command("unshare", "-rn", os.Args[0], "-test.run="+strings.Join(parts, "/"), "-test.v") //nolint:gosec // this test binary
-	again.Env = append(os.Environ(), privateNetworkVariable+"=1")
-	output, runError := again.CombinedOutput()
-	if runError != nil {
-		t.Errorf("in the private network: %v\n%s", runError, output)
-	}
-	return false
-}
-
 // TestLongNameAndIPv6PeerDoNotHoldInitSteps: with a 63-character service and a node with an IPv6 address the
 // network of a node is set up, and the waiting init step runs (F1, F4).
 func TestLongNameAndIPv6PeerDoNotHoldInitSteps(t *testing.T) {
-	if !runInPrivateNetwork(t) {
+	if !egresstest.RunInPrivateNetwork(t, privateNetworkProbe) {
 		return
 	}
 	for _, command := range []string{"link add lan0 type dummy", "addr add 192.0.2.1/24 dev lan0", "link set lan0 up"} {

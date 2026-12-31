@@ -6,7 +6,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"strconv"
@@ -107,35 +106,28 @@ func (nodeAgent *Agent) readFact(ctx context.Context, key string) (store.Fact, b
 	return *fact, true, nil
 }
 
-// publishNetworkLeftovers writes the fact when it changes and deletes it when nothing is left. Only this agent
-// writes it, so its copy is the current one; a failed write is repeated next cycle.
+// publishNetworkLeftovers writes the fact when it changes and deletes it when nothing is left; a failed write
+// is repeated next cycle.
 func (nodeAgent *Agent) publishNetworkLeftovers(ctx context.Context, leftovers types.NetworkLeftovers) {
-	if !nodeAgent.networkLeftoversRead {
-		fact, readError := nodeAgent.store.Get(ctx, types.KeyObservedNodeNetworkLeftovers(nodeAgent.nodeID))
-		if readError != nil && !errors.Is(readError, store.ErrKeyNotFound) {
-			return
-		}
-		nodeAgent.networkLeftoversRead = true
-		if readError == nil {
-			nodeAgent.networkLeftoversStored = fact.Value
-		}
+	loaded := nodeAgent.leftoversFact.load(func() (*store.Fact, error) {
+		return nodeAgent.store.Get(ctx, types.KeyObservedNodeNetworkLeftovers(nodeAgent.nodeID))
+	})
+	if !loaded {
+		return
 	}
 	var wanted []byte
 	if !leftovers.Empty() {
 		wanted = leftovers.Encode()
 	}
-	if bytes.Equal(wanted, nodeAgent.networkLeftoversStored) {
-		return
-	}
-	var writeError error
-	if wanted == nil {
-		writeError = nodeAgent.store.Delete(ctx, types.KeyObservedNodeNetworkLeftovers(nodeAgent.nodeID))
-	} else {
-		_, writeError = nodeAgent.store.Put(ctx, types.KeyObservedNodeNetworkLeftovers(nodeAgent.nodeID), wanted)
-	}
-	if writeError != nil && !errors.Is(writeError, store.ErrKeyNotFound) {
+	writeError := nodeAgent.leftoversFact.converge(wanted,
+		func(value []byte) error {
+			_, putError := nodeAgent.store.Put(ctx, types.KeyObservedNodeNetworkLeftovers(nodeAgent.nodeID), value)
+			return putError
+		},
+		func() error {
+			return nodeAgent.store.Delete(ctx, types.KeyObservedNodeNetworkLeftovers(nodeAgent.nodeID))
+		})
+	if writeError != nil {
 		logging.Default().Error("failed to publish the leftover networks", "agent", nodeAgent.nodeID, "error", writeError.Error())
-		return
 	}
-	nodeAgent.networkLeftoversStored = wanted
 }

@@ -171,3 +171,10 @@ func KeyObservedNodeContainerOwner(nodeID string) string {
 func KeyObservedNodeNetworkLeftovers(nodeID string) string {
 	return KeyObservedNode(nodeID) + "/network_leftovers"
 }
+
+// KeyObservedNodeContainerEgress returns why the node's containers may have no way out (M376 D6). Written and
+// deleted by that node's agent only.
+// Path: observed/node/{nodeID}/container_egress
+func KeyObservedNodeContainerEgress(nodeID string) string {
+	return KeyObservedNode(nodeID) + "/container_egress"
+}

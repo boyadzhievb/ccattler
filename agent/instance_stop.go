@@ -366,7 +366,8 @@ func (nodeAgent *Agent) KeepHeartbeats() func() {
 }
 
 // StopAllWorkloads ends the node's part when the agent stops: its instances leave service, then its network is
-// removed and every container stopped, in parallel, within agentStopTotalLimit. Call it after Run has returned.
+// removed and every container stopped, in parallel, within agentStopTotalLimit; the egress rule goes last. Call
+// it after Run has returned.
 func (nodeAgent *Agent) StopAllWorkloads(ctx context.Context) {
 	ctx, cancelStopAll := context.WithTimeout(ctx, agentStopTotalLimit)
 	defer cancelStopAll()
@@ -374,6 +375,7 @@ func (nodeAgent *Agent) StopAllWorkloads(ctx context.Context) {
 	nodeAgent.withdrawFromService(ctx) // no rule is removed and no container stopped before it has ended
 	networkRemoved := nodeAgent.removeNodeNetwork(ctx)
 	nodeAgent.stopInParallel(ctx, plannedStops())
+	nodeAgent.removeContainerEgress(ctx) // last: a container may still report while it shuts down (M376 D7)
 	select {
 	case <-networkRemoved:
 	case <-ctx.Done():

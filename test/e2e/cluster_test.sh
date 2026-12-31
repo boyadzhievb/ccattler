@@ -334,6 +334,10 @@ cleanup() {
     if declare -F agent_restart_traffic_cleanup_on_exit >/dev/null; then
         agent_restart_traffic_cleanup_on_exit || true
     fi
+    # egress_after_flush_checks.sh: restore the node of an interrupted check (M376).
+    if declare -F egress_after_flush_cleanup_on_exit >/dev/null; then
+        egress_after_flush_cleanup_on_exit || true
+    fi
     if [[ $exit_code -ne 0 ]]; then
         collect_vm_logs || true
         log "Test FAILED — keeping VMs running for investigation"
@@ -1447,6 +1451,11 @@ if [[ "$WHOAMI_DEPLOYED" == "true" ]] && ! check_skipped node-failure; then
         # shellcheck source=test/e2e/agent_restart_traffic_checks.sh
         source "$SCRIPT_DIR/agent_restart_traffic_checks.sh"
         run_agent_restart_traffic_check
+        # Step 5.11f: containers keep their way out after a firewall flush (M376). The deploy host is the
+        # machine outside the cluster.
+        # shellcheck source=test/e2e/egress_after_flush_checks.sh
+        source "$SCRIPT_DIR/egress_after_flush_checks.sh"
+        run_egress_after_flush_check
     fi
 fi
 

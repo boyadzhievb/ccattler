@@ -18,6 +18,7 @@ import (
 
 	"github.com/boyadzhievb/ccattler/network"
 	"github.com/boyadzhievb/ccattler/runtime"
+	"github.com/boyadzhievb/ccattler/runtime/egresstest"
 	"github.com/boyadzhievb/ccattler/store"
 	"github.com/boyadzhievb/ccattler/types"
 )
@@ -32,7 +33,7 @@ func startTunnelNode(t *testing.T) *VXLANReconciler {
 		"ip link set lo up", "ip link add lan0 type dummy", "ip addr add 192.0.2.1/24 dev lan0",
 		"ip link set lan0 up",
 	} {
-		overlayTool(t, commandLine)
+		egresstest.Run(t, commandLine)
 	}
 	facts := store.NewMemoryStore()
 	t.Cleanup(func() { _ = facts.Close() })
@@ -55,7 +56,7 @@ func startTunnelNode(t *testing.T) *VXLANReconciler {
 // tunnelAddresses is the tunnel interface's IPv4 addresses, as ip prints them.
 func tunnelAddresses(t *testing.T) string {
 	t.Helper()
-	return overlayTool(t, "ip -4 -o addr show dev cca-vxlan0")
+	return egresstest.Run(t, "ip -4 -o addr show dev cca-vxlan0")
 }
 
 // assertOnlyTunnelAddress wants the interface to have the wanted address and no other IPv4 one.
@@ -70,7 +71,7 @@ func assertOnlyTunnelAddress(t *testing.T) {
 // assertPeerRoute wants the route to the other node's containers.
 func assertPeerRoute(t *testing.T) {
 	t.Helper()
-	if routes := overlayTool(t, "ip route show dev cca-vxlan0"); !strings.Contains(routes, overlayPeerSubnet) {
+	if routes := egresstest.Run(t, "ip route show dev cca-vxlan0"); !strings.Contains(routes, overlayPeerSubnet) {
 		t.Errorf("routes of the tunnel interface: %q, want one to %s", routes, overlayPeerSubnet)
 	}
 }
@@ -114,7 +115,7 @@ func readLog(t *testing.T, path string) string {
 func inTunnelNetwork(t *testing.T, body func(t *testing.T, reconciler *VXLANReconciler)) {
 	t.Helper()
 	requireOverlayTools(t)
-	if runInPrivateNetwork(t) {
+	if egresstest.RunInPrivateNetwork(t, privateNetworkProbe) {
 		body(t, startTunnelNode(t))
 	}
 }
@@ -126,9 +127,9 @@ func TestTunnelAddressIsRestored(t *testing.T) {
 			t.Fatal(passError)
 		}
 		assertOnlyTunnelAddress(t)
-		linkLocal := overlayTool(t, "ip -6 -o addr show dev cca-vxlan0 scope link")
-		overlayTool(t, "ip addr del 10.100.1.0/32 dev cca-vxlan0")
-		if routes := overlayTool(t, "ip route show dev cca-vxlan0"); strings.Contains(routes, overlayPeerSubnet) {
+		linkLocal := egresstest.Run(t, "ip -6 -o addr show dev cca-vxlan0 scope link")
+		egresstest.Run(t, "ip addr del 10.100.1.0/32 dev cca-vxlan0")
+		if routes := egresstest.Run(t, "ip route show dev cca-vxlan0"); strings.Contains(routes, overlayPeerSubnet) {
 			t.Fatalf("the route is still there without the address: %q", routes)
 		}
 		if passError := reconciler.Reconcile(context.Background()); passError != nil {
@@ -136,7 +137,7 @@ func TestTunnelAddressIsRestored(t *testing.T) {
 		}
 		assertOnlyTunnelAddress(t)
 		assertPeerRoute(t)
-		if after := overlayTool(t, "ip -6 -o addr show dev cca-vxlan0 scope link"); (linkLocal == "") != (after == "") {
+		if after := egresstest.Run(t, "ip -6 -o addr show dev cca-vxlan0 scope link"); (linkLocal == "") != (after == "") {
 			t.Errorf("the IPv6 link-local address changed: %q, then %q", linkLocal, after)
 		}
 	})
@@ -150,7 +151,7 @@ func TestTunnelAddressFollowsSubnet(t *testing.T) {
 			"ip link set cca-vxlan0 up mtu 1450", "ip addr add 10.100.7.0/32 dev cca-vxlan0",
 			"ip route add " + overlayPeerSubnet + " via 10.100.2.0 dev cca-vxlan0 onlink",
 		} {
-			overlayTool(t, commandLine)
+			egresstest.Run(t, commandLine)
 		}
 		commandLog := wrapIP(t, "")
 		if passError := reconciler.Reconcile(context.Background()); passError != nil {
@@ -340,7 +341,7 @@ func TestLeftTunnelAddressDoesNotBlockContainerNetwork(t *testing.T) {
 			"ip link add cca-vxlan0 type vxlan id 42 dstport 4789 dev lan0 local 192.0.2.1",
 			"ip link set cca-vxlan0 up mtu 1450", "ip addr add 10.100.1.0/32 dev cca-vxlan0",
 		} {
-			overlayTool(t, commandLine)
+			egresstest.Run(t, commandLine)
 		}
 		withNerdctlAgent(t, reconciler)
 		broken := filepath.Join(nerdctl, "broken")

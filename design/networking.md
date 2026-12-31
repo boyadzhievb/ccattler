@@ -255,7 +255,9 @@ A container's network outlives the agent process that made it, so its release do
 
 A replaced instance holds its address for one to two minutes, so the addresses in use grow with the rate of replacements; how fast failing instances are replaced is not limited here (M365).
 
-**Firewall.** The bridge plugin writes masquerade rules with `iptables` (a chain per instance) or, without it, in the nftables table `inet cni_plugins_masquerade`, chain `masq_checks`. Every inspection reads both and every release cleans both: in nftables exactly the rules with the instance's whole comment, by handle. A tool that is not installed has no rules; one that fails, or neither being installed, means nothing counts as released.
+**Firewall.** The bridge plugin writes masquerade rules with `iptables` (a chain per instance) or, without it, in the nftables table `inet cni_plugins_masquerade`, chain `masq_checks`. Every inspection reads both and every release cleans both: in nftables exactly the rules with the instance's whole comment, by handle. A tool that is not installed has no rules; one that fails, or neither being installed, means nothing counts as released. A release also removes the instance's own rules and chain from the iptables variant the node does not use (M376; `iptables --version` says which that is). That variant is read before any lock, only for an ID that a record names, and at most 1 s; only when something is there is it read again and removed under the release's locks and proofs, after the release itself is confirmed (again at most 1 s each). A start under the ID does the same when only the record and the reserved address are left; it then waits at most 1 s for the network and address locks together, so that another start in progress does not hold it up. Without a record of CCattler naming the ID nothing is asked or removed: the rules' own name is not proof of ownership. iptables-legacy is asked only when `/proc/net/ip_tables_names` lists `nat`. A failure never fails, defers or charges a release or start, and is logged with variant, instance, chain and cause. When one of that variant's commands does not end within its limit (another program holds the xtables lock), no instance asks it for one minute; each skipped instance is logged, and it is asked again afterwards. This is kept in the agent's memory, so a new agent asks once more. Rules of an ID that never comes back, or that no record names, stay.
+
+**The node's egress rule (M376).** A flush removes the plugin's rules. Beside them the agent keeps one masquerade rule for the node's container subnet, checked every second, in a loop of the agent's own, with every data plane: the chain `CCA_EGRESS` (iptables, `nat`) or, without iptables, the table `ip cca_egress` (nftables). Before a write it looks for the plugin's rules in the places it does not write to and refuses when one belongs to a container that exists (or that cannot be told); rules of removed containers, left by a switch of the iptables variant, do not count. With iptables-legacy this check holds the xtables lock for a moment, so every iptables command of the data plane waits up to 5 s for it. It matches what the plugin's rules match, is never counted as a container's when addresses are released, and touches no other rule. An orderly stop removes it after the containers. The plugin's own rules, for host ports too, are not restored. A UDP exchange that began while the rule was missing recovered in our measurements; it can stay broken where the kernel has already fixed the source of its first packet. Another program's rule that ends the table before ours is not covered. To remove by hand: `nft delete table ip cca_egress`, or `iptables -t nat -D POSTROUTING -j CCA_EGRESS`, `-F CCA_EGRESS` and `-X CCA_EGRESS`.
 
 **Locks.** A start holds `/run/ccattler/container-network.lock` shared until its container exists; a release holds it exclusively. `/run/ccattler/container-address.lock` is held exclusively around every address allocation and every release. A namespace is created on a thread other than the agent's main one, with a time limit; one that hangs holds only its own instance.
 
@@ -292,6 +294,7 @@ Additions for M122 are marked with `[M122]`.
 ```
 network/node/{node-id}/subnet           [M122] → "10.100.X.0/24"  (subnet allocation)
 observed/node/{node-id}/advertise_address          → "192.168.1.10"   (physical IP)
+observed/node/{node-id}/container_egress   [M376] → {"reason", "since"}, only while the egress rule is not right
 observed/instance/{id}/ip                          → "10.100.1.2"     (container IP)
 network/vip/service/{service}                      → "10.200.0.1"     (service VIP; DNS answers from it)
 network/vip/service/{service}/port                 → "80"             (VIP port)
@@ -328,6 +331,8 @@ Default policy is **deny-all** unless an explicit allow rule matches. Deny rules
 | `agent/dataplane.go` | Agent data plane sub-reconciler |
 | `agent/vxlan.go` | **[M122]** Agent VXLAN sub-reconciler |
 | `agent/vxlan_address.go` | **[M375]** Tunnel address |
+| `agent/container_egress.go` | **[M376]** Egress rule loop, its report and removal |
+| `runtime/egress*.go` | **[M376]** The rule in iptables and nftables |
 | `runtime/network_reachability.go` | Proof that a restarted container answers (M367) |
 
 ---
