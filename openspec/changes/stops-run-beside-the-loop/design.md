@@ -62,6 +62,25 @@ In the pass over the placed instances it comes before every other case. This cov
 `Run` ends the context of the goroutines and waits for them within the 5 s the loop has already; then `StopAllWorkloads` stops all containers as today. The process runtime ignores its context, so its goroutine may outlive the wait: a second
 stop of the same process beside it is harmless, both only signal and wait.
 
+### D8: A container whose program provably never started is killed at once (design amendment, user, 2026-12-31)
+Added after the finding of task 1.3 and approved by the user as option A. It goes beyond the boundary "no change in `runtime/`" of the approved proposal. The user approved that narrow change.
+
+**The case.** An agent is killed after a container was created and before its program was started: containerd has a task `created`, and the start mark (M374) is there. If the instance is then stopped and not started again, the stop gives that
+container its whole stop period under the machine's start lock. It ends early only when runc's waiting process obeys the stop signal of the image. Seen with runc 1.1.15, rootless, on the workstation: WINCH, USR1 and 37 are ignored; TERM, INT and
+QUIT end it. **Not yet seen with runc 1.4.0 of the testbed.** Meanwhile every start on the machine waits up to 15 s for the lock and is then refused, so D1 alone does not help there.
+Added 2026-12-31: seen on cca-iso with runc 1.4.0-0ubuntu1, which ignores WINCH too; with D8 the container was gone about 1 s after its stop began.
+
+**The change.** Such a container is killed at once, without the stop signal and the stop period: it has no program that could shut down.
+
+Boundaries set by the user:
+1. **The proof stays mandatory:** the valid, durable start mark for exactly this generation of the container, by M374's own proof (`proveNeverStarted`: name, attempt number, containerd's and runc's state, only runc's waiting process).
+2. **Immediate end:** the configured stop signal and stop period are bypassed for this container only.
+3. **Nothing wider:** a missing, damaged, stale or contradictory mark, or one of an earlier version, means the careful handling of today. Every container whose program may have started keeps its stop signal and its whole period.
+4. **M358 is preserved:** an exclusive volume is released only when the process and the container are gone and every mount is confirmed released.
+5. **A failure stays closed:** when the kill or the removal fails, the instance keeps what it owns and the failure is reported. It is never concluded that the volume is free.
+
+Alternative: leave it and file a bug. Rejected: this change would then not keep its promise in that case.
+
 ## Store writes
 
 No new key. `observed/instance/{id}/state`, `status-reason` and the readiness: this agent only, by its guarded writes (node, incarnation and placement revision compared). The writes after a stop are the ones of today, with the revisions
@@ -76,6 +95,7 @@ read when the result is taken up. Worst case for a cycle: the writes of today, p
 | The store does not answer when the stop has ended | the teardown returns early as today; the entry stays until a cycle has taken the result up |
 | The instance comes back, or its incarnation changes | D5; what follows is decided from fresh reads (D2) |
 | The agent is killed | the entry is lost; the new agent stops the container again with a whole period, as today |
+| A never started container cannot be proven, killed or removed | D8, boundaries 3 to 5 |
 | Very many stops at a time | one goroutine each, as at the agent's own stop |
 
 ## Risks / Trade-offs
@@ -83,7 +103,7 @@ read when the result is taken up. Worst case for a cycle: the writes of today, p
 - [Old and new container on one machine for the whole stop period: up to 2 times the requests, memory pressure on a full machine] → accepted in `service-rollout` for every stop; measured on cca-iso with two Airflow workers, result to the
   user before the release; M246 is the real solution.
 - [Other code reads "no result yet" as "gone"] → a test runs every cause of a stop with the race detector and checks after each cycle that nothing of the instance was released; the interval test of exclusive volumes runs with long stops.
-- [A stop with M374's start mark holds the machine's start lock while it waits] → reachable only if a marked container has a running task; checked in 1.3 before anything is built, and reported to the user if it can happen.
+- [A stop with M374's start mark holds the machine's start lock while it waits] → found by task 1.3 to be possible for a container that was created and never started; ended by D8.
 - [Existing tests expect the result in the same cycle] → D3 keeps this. No assertion is changed without a recorded reason.
 
 ## Migration Plan
@@ -101,3 +121,4 @@ All four approved as recommended.
 2. M359 stays a milestone of its own.
 3. An instance restarted in place leaves service when its stop begins (D5).
 4. The replacement starts at once beside the old container, as the scheduler assumes, although the machine may need memory for both (Risks).
+5. (After task 1.3, 2026-12-31) Option A: D8 is part of M381, with its five boundaries and the regression coverage in tasks 2.6 and 3.7. Implementation approved together with the main fix; no commit or push approved with it.

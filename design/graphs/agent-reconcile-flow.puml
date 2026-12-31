@@ -230,7 +230,7 @@ buildspec --> allocip
 rectangle "startInstanceAndPublishState" {
   (runtime.Start) as rtstart
   (retryBridgeAttachmentIfNeeded) as retrybridge
-  (executeLifecycleHook) as lifecycle
+  (executePostStartHook) as lifecycle
   (HostPortsForInstance) as hostports
   (publishInstanceHostPorts) as pubhostports
   (runtime.Status) as rtstatus
@@ -427,7 +427,7 @@ startup -> rt : startInstanceAndPublishState()\n→ runtime.Start(spec)
 rt --> startup : started, IP=10.x.y.z
 startup -> etcd : publishInstanceStateToStore(running)
 startup -> startup : retryBridgeAttachmentIfNeeded()
-startup -> startup : executeLifecycleHook(post_start)
+startup -> startup : executePostStartHook -> runLifecycleHook(post_start)
 
 == Step 5b: Instance WITH init steps (e.g. worker) ==
 agent -> startup : reconcileDesiredInstance(worker)

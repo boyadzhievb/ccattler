@@ -2366,7 +2366,7 @@ Start of instance I on N, after the image is fetched and before any init step (D
 Replacement on the same node (new ID, rollout, rollback, failure): image for B → stop A → the
 runtime confirms A gone → B claims → B starts. Same ID: stop, confirm, start in a later cycle.
 
-Stop of a container with an exclusive volume (D3, D5):
+Stop of a container with an exclusive volume (D3, D5; it runs beside the agent's loop, Flow 50):
   image's stop signal (SIGTERM if none or not a signal 1 to 64) → termination_grace_period (30 s if unset) → SIGKILL
   a graceful attempt that fails for any cause → SIGKILL in the same attempt. The first attempt that reached the container
   sets a deadline (its start + grace period); a retry gets the time left, none once it has passed. A lookup that fails or
@@ -2378,6 +2378,7 @@ Stop of a container with an exclusive volume (D3, D5):
   a waiting instance recorded running or starting becomes pending in the same write: no endpoint, no name; this also
   holds for one waiting for the removal of its own old container (config change, another image, resize, retries)
   the agent looks at the runtime again after a stop that reported success
+  while it is under way the record stays, no claim and no second stop (Flow 50)
   agent shutdown: the same, all containers in parallel, within the service manager's 90 s limit
     (a longer period is cut to 60 s and logged; containers without an exclusive volume are killed at once);
     heartbeats go on from the loop's end until the whole shutdown has ended; the volume records are read once and decide
@@ -2607,6 +2608,7 @@ agent reconcile cycle, per placement on this node:
       recorded n > 0 and started < n (or none), or another image than recorded
           → pre_stop hook, stop with the grace period, forget the crash back-off
           → next cycle starts it (not counted as a restart); a failed stop is retried every cycle
+          → the stop may outlast many cycles: what follows it is decided from fresh reads (Flow 50)
     container missing or exited:
       earlier incarnation or another image → start at once, not counted as a restart
     every start (also a failed one)
@@ -2942,3 +2944,55 @@ SIGTERM / SIGINT
 - Losing the leadership while the server goes on running is not this flow: the controllers are stopped (10 s) and the process stays.
 - A crash, `kill -9` or a second signal releases nothing; the lease expires.
 - A difference of more than 2 s between two servers' clocks is not covered (M180).
+
+## Flow 50: A stop runs beside the agent's loop (M381)
+
+**Problem**: A cycle waited inside the runtime's stop, up to the service's `termination_grace_period` (24 h at most). No other instance of the machine was started, stopped, updated or reported meanwhile, and a waiting one showed no reason.
+
+**Invariant**: A stop holds up no other instance, and nothing follows it before the container is confirmed gone. Only the waiting leaves the loop: every decision, store write and field of the agent stays in it.
+
+```
+cycle decides to stop instance I (scale-down, replacement, move, drain, rollout: teardown;
+new configuration, new resources, later incarnation, earlier container with the volume: restart in place)
+ ├── the loop: period, hook, deadline; moved?, incarnation, volume step A as before
+ │     restart in place (D5): I → pending "being stopped before its restart, killed at the latest at T"
+ │     (guarded write; out of service from here)
+ ├── note I in runningStops; one goroutine, given everything as values: pre_stop hook, then the runtime's stop.
+ │     It touches no field of the agent and writes no fact; it leaves its result in its entry and wakes the loop
+ └── after its starts and stops the cycle waits, at most 1 s in all, for the stops it began (D3):
+       ended in time → taken up in the same cycle, as a stop was before
+
+while the stop is under way (every later cycle)
+ ├── teardown and restart return before doing anything; no second signal, no hook
+ ├── I placed here (again): not started, not reported as running → pending with the reason (D5)
+ ├── an instance that needs I's exclusive volume waits: "volume V is still used by I, which is being stopped,
+ │     killed at the latest at T" (D6); T is the deadline, so it is written once
+ └── sweeps (volumes, secrets, instance data, networks) and forgetUnlistedStops leave I alone (D2)
+
+the stop has ended → the loop is woken (channel with room for one signal, D4)
+ next cycle: goes through the finished entries as well as the runtime's list (a container that is gone is not
+ listed) and enters the same path, which takes the result in place of a new stop, then as before:
+ runtime asked whether the container is gone → volume step B → data → state (moved: pending, else stopped,
+ both guarded) → address. Placement, incarnation and volume records are read again (D2)
+ not confirmed → `failedStops`: growing pauses, first deadline, no second hook
+```
+
+| Case | What happens |
+|---|---|
+| the runtime does not answer | only the goroutine of that stop waits |
+| the store does not answer when the stop has ended | the teardown returns early; the entry stays until a cycle has taken the result up |
+| agent asked to stop (D7) | the goroutines' context ends; `Run` waits for them within its 5 s, then `StopAllWorkloads` stops every container |
+| agent killed | the entry is lost; the new agent stops the container again with a whole period, beside its loop |
+
+**A container that never started is killed at once (D8).** A stop of a container that still has its start mark (M374) acts on it under the machine's start lock, and every start waits for that lock. For a task that a killed start left "created" there is no program to shut down:
+
+```
+containerd runtime, stop with a period, containers with a task, valid mark for the instance
+ ├── each one that M374's proof (proveNeverStarted) accepts is left out of the graceful stop
+ │     └── removeProvenLeftovers proves it again under the network lock, sends SIGKILL, deletes task and
+ │           container; then the mounts are verified and the mark withdrawn (M358 order)
+ │           any step fails → the stop fails, the mark and the volume claim stay
+ └── every other container: the image's stop signal and the whole period, as before
+```
+
+Not proven, and therefore stopped with its period under the start lock, is also a never-started container whose runc state is younger than 15 s (`leftoverMinimumAge`), or one without a network record (no `--cluster-cidr`), or whose readings are not answered.

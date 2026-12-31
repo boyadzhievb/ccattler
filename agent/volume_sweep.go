@@ -62,7 +62,7 @@ func (nodeAgent *Agent) sweepVolumeRecord(ctx context.Context, record *types.Exc
 	volumeName := record.VolumeName
 	open := false
 	for _, instanceID := range record.AttachmentInstancesOnNode(nodeAgent.nodeID) {
-		if view.isPlaced(instanceID) || view.hasContainer(instanceID) {
+		if view.isPlaced(instanceID) || nodeAgent.mayHaveContainer(view, instanceID) {
 			continue
 		}
 		open = true
@@ -75,7 +75,7 @@ func (nodeAgent *Agent) sweepVolumeRecord(ctx context.Context, record *types.Exc
 	if record.Node() != nodeAgent.nodeID || claimant == "" || !nodeAgent.isLeftForSweep(record, view) {
 		return open
 	}
-	if view.hasContainer(claimant) || nodeAgent.releasedThisCycle(volumeName) {
+	if nodeAgent.mayHaveContainer(view, claimant) || nodeAgent.releasedThisCycle(volumeName) {
 		return true // the claimant's own teardown owns the release, or this cycle's step B just tried it
 	}
 	holdsRelease, proceed := nodeAgent.releaseOrHandOverVolume(ctx, record, claimant, view)

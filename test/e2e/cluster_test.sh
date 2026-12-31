@@ -338,6 +338,10 @@ cleanup() {
     if declare -F egress_after_flush_cleanup_on_exit >/dev/null; then
         egress_after_flush_cleanup_on_exit || true
     fi
+    # long_stop_checks.sh: enable the nodes and remove the services of an interrupted check (M381).
+    if declare -F long_stop_cleanup_on_exit >/dev/null; then
+        long_stop_cleanup_on_exit || true
+    fi
     if [[ $exit_code -ne 0 ]]; then
         collect_vm_logs || true
         log "Test FAILED — keeping VMs running for investigation"
@@ -1456,6 +1460,11 @@ if [[ "$WHOAMI_DEPLOYED" == "true" ]] && ! check_skipped node-failure; then
         # shellcheck source=test/e2e/egress_after_flush_checks.sh
         source "$SCRIPT_DIR/egress_after_flush_checks.sh"
         run_egress_after_flush_check
+        # Step 5.11g: a long stop, and a never-started container, hold up nothing else on their machine (M381).
+        # shellcheck source=test/e2e/long_stop_checks.sh
+        source "$SCRIPT_DIR/long_stop_checks.sh"
+        run_long_stop_check
+        run_unstarted_check
     fi
 fi
 

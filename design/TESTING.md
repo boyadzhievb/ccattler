@@ -211,7 +211,7 @@ VM state: `test/e2e/vm-deploy/.vmherd/`. Health check of this cluster, by hand o
 
 | Group | What it does | Time (run 43876417058) |
 |---|---|---|
-| `node-failure` | stops the agent on worker-1, VIP must keep serving; then `deploy-run:disabled-node-after-agent-restart` (M370) `deploy-run:network-before-init` (M372), `deploy-run:extra-node-address` (M375) and, in the deploy cluster only, `deploy-run:agent-restart-traffic` (M379) and `deploy-run:egress-after-flush` (M376) | 44 s plus about 2 min, plus about 3 min, plus some seconds, plus about 2 min |
+| `node-failure` | stops the agent on worker-1, VIP must keep serving; then `deploy-run:disabled-node-after-agent-restart` (M370) `deploy-run:network-before-init` (M372), `deploy-run:extra-node-address` (M375) and, in the deploy cluster only, `deploy-run:agent-restart-traffic` (M379) `deploy-run:egress-after-flush` (M376) `deploy-run:long-stop-holds-up-nothing` and `deploy-run:unstarted-container-holds-up-nothing` (M381) | 44 s plus about 2 min, plus about 3 min, plus some seconds, plus about 2 min, plus about 2 min (the second M381 check, measured on cca-iso) |
 | `multiport` | whoami-multiport per-port VIP rules and cross-node traffic | 3 s |
 | `warmzero` | scale to zero and cold start (warmzero workload) | — (not in the default workloads) |
 | `gate-tls` | gate TLS T1–T19 (T19 = `deploy-run:gate-cert-not-client`, M280: a gate certificate, and a ClientAuth certificate minted from the gate CA on the control node, are refused as clients at the handshake by etcd and the API, judged by the peer certificate alert that `openssl s_client` reports after verifying the server (M287); T12's cca-server restart also runs `deploy-run:user-token-survives-restart`, M283: an `e2e-admin` user token works before and after it) | 1 min 20 s |
@@ -326,6 +326,26 @@ control node, which has to run an agent that is neither of the two workers. It p
   stopped, waits until the agent says that it runs, then restarts it, which starts the containers again with their rules.
   Self-test: `egress_after_flush_checks_selftest.sh`, in CI through
   `TestE2EEgressAfterFlushJudgementReadsTheEvidence`.
+
+**A long stop holds up nothing else (M381, Step 5.11g, `long_stop_checks.sh`)** is part of the `node-failure` group,
+in the deploy cluster only. Both checks passed on cca-iso on 2026-12-31 (build 4df2444c8c21); the full Deploy
+Testbed run is still open.
+- `deploy-run:long-stop-holds-up-nothing`: a throwaway service (`workloads/long-stop-check.cca`) that ignores its stop
+  signal for a stop period of 120 s runs on worker-1, the other nodes disabled, and is scaled to 0. Once it has logged
+  the signal, a second service is scaled to 1 there; it must run within 45 s while the first one's process is still
+  alive. It fails as not proven when the signal is not logged, when the old process was gone first, or when no instance
+  was placed on worker-1. On every way out the nodes are enabled, both services scaled to 0 and the process killed, so
+  that the stop period is not waited out. Self-test: `long_stop_checks_selftest.sh`, in CI through
+  `TestE2ELongStopJudgementReadsTheEvidence`.
+- `deploy-run:unstarted-container-holds-up-nothing` (D8, `workloads/unstarted-check.cca`): a witness runs once on
+  worker-1 (its image is then there) and is removed. An instance of an image that stops on SIGWINCH (period 120 s) runs
+  there; the agent is restarted, frozen with SIGSTOP while the start has its mark and a process, and killed;
+  containerd's task must be `CREATED` with the mark there, else up to 5 attempts, then not proven. The service is scaled
+  to 0 and after 20 s (a leftover is judged from 15 s on) the agent is started. Once the container is gone, or the start
+  lock is held alone while it is there (not within 45 s: not proven), the witness is scaled to 1. Pass: it runs on
+  worker-1 within 40 s of that, the container is gone, and the agent's journal since its start has no start that gave up
+  on a start lock. On every way out the agent is resumed and started, the nodes enabled, both services scaled to 0 and a
+  left task killed.
 
 **The egress rule in namespaces (M376, `runtime/egress_linux_test.go`, `agent/container_egress_linux_test.go`,
 support in `runtime/egresstest`)** runs the real `nft`, `iptables` on nf_tables and `iptables-legacy` in unprivileged

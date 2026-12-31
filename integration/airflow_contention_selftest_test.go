@@ -89,3 +89,9 @@ func TestE2EEgressAfterFlushJudgementReadsTheEvidence(testContext *testing.T) {
 	testContext.Parallel()
 	runShellSelfTest(testContext, "test/e2e/egress_after_flush_checks_selftest.sh")
 }
+
+// TestE2ELongStopJudgementReadsTheEvidence runs the self-test of the long stop check (M381).
+func TestE2ELongStopJudgementReadsTheEvidence(testContext *testing.T) {
+	testContext.Parallel()
+	runShellSelfTest(testContext, "test/e2e/long_stop_checks_selftest.sh")
+}

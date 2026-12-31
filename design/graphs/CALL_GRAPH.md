@@ -29,7 +29,9 @@ Agent.Run
 ├── executeReconciliationCycle                  [initial]
 ├── probeScheduler.Run                          [goroutine]
 └── runWatchLoop                                [retry loop]
-    └── executeReconciliationCycle              [on 1s ticker OR watch event]
+    └── executeAndLogCycle → executeReconciliationCycle [on 1s ticker, watch event, or stopEnded (a stop beside
+                                                 the loop has ended, M381 D4)]
+on return, first of the deferred: endStops        [cancel the stops beside the loop, wait ≤ 3 s (M381 D7)]
 ```
 
 ### executeReconciliationCycle → the core loop
@@ -68,8 +70,12 @@ executeReconciliationCycle
 │           recordPendingConcurrently; before any start
 │
 ├── sort(desired): no-init-step services first
+├── awaitStopsTogether                          [shared wait of 1 s; the passes begin stops without waiting, M381 D3]
 │
 ├── FOR EACH desired instance:
+│   ├── IF runningStops[id] (before every other case): followRunningStop   [agent/running_stops.go, M381 D5]
+│   │       under way → publishBeingStopped (pending, "being stopped before its restart, killed at the latest at T")
+│   │       ended → removeBeforeRestart (takes the result up)
 │   ├── IF incarnation unreadable: nothing this cycle   [M339]
 │   ├── IF not running:
 │   │   └── reconcileInstanceWithoutRunningContainer  [M233: missing → start; exited → back-off wait,
@@ -90,13 +96,15 @@ executeReconciliationCycle
 │               [one guarded transaction with the host ports (an overflow first, after a `starting` publish:
 │                preparePublishChangesWithHostPorts, 3g R6-1, 3h R7-1); committed → uncommittedStartFacts entry dropped, 3f B2]
 │
-├── cleanup: remove containers not in desired set
+├── cleanUpStaleInstances: containers not in desired set, and entries of runningStops whose container is gone;
+│   │                      in ID order → cleanUpStaleInstance
 │   ├── running → cleanupUndesiredInstance       [pre_stop hook, graceful stop]
 │   ├── exited  → cleanupStoppedStaleInstance    [no hook, container already dead]
 │   └── both → teardownStaleInstance(id, cycleView, removeContainer func() error), M267 D2/D4, M326:
 │       (removalIncarnation: the scan's, else read now and refused if the container is of an earlier one;
 │        unreadable → return untouched; guards the pull-status, allocation, stopped and pending writes, M339)
 │       ├── FIRST deferredStopError(id)  [agent/stop_retry.go: an unconfirmed stop not yet due → return]
+│       ├── FIRST runningStops[id] under way → return (M381)
 │       ├── FIRST isInstanceMovedToAnotherNode (→ isControllerStopped)
 │       │   read error → return untouched (WARN); the next cycle retries the whole cleanup
 │       ├── volume step A (M326, only with a storageProvider): planVolumeReleases  (agent/volume_release.go)
@@ -114,7 +122,8 @@ executeReconciliationCycle
 │       │       └── none, state detaching → nothing (a teardown entered again)
 │       ├── instanceFactWriter.deleteUnlessPlacedElsewhere(pull-status)  (kept while placed on another node: keyed by ID, B2)
 │       ├── then remove (token, removeContainer = hook/stop, returns its error)
-│       ├── removalOutcome(id, removeContainer())  [agent/instance_stop.go, M358 D3: only runtime Status ErrNotFound = gone]
+│       ├── removeContainer() → errStopUnderWay: RETURN; the cycle that takes the result up enters here again (M381 D2)
+│       ├── removalOutcome(id, stopError)  [agent/instance_stop.go, M358 D3: only runtime Status ErrNotFound = gone]
 │       │   └── noteStopOutcome: failedStops[id], retries 5 s doubling to 30 s; a retry gets the time left of the deadline set by the first attempt that was not StopNotAttempted (failed lookups, nerdctl not run); no pre_stop on retries
 │       ├── volume step B (finishVolumeReleases, after the removal): gone? (else markReleasePending) → exclusive: finishExclusiveRelease = fresh
 │       │   types.ReadExclusiveVolumeRecord (still detaching, this node, id) → isStillMounted (containersMounting: any container; fresh mount report; also before
@@ -130,6 +139,11 @@ executeReconciliationCycle
 │       │   the move check read (a move during pre_stop/grace → no stopped, 3f P2; it
 │       │   checks the move again and marks a moved instance pending, 3g R6-3)
 │       └── releaseStaleInstanceNetwork: ReleaseIP; instanceFactWriter.deleteUnlessPlacedElsewhere(network/allocation/{id})
+│
+├── takeUpShortStops                            [M381 D3: awaitStops for the stops this cycle began, then the ended ones
+│       through the same paths: followRunningStop or cleanUpStaleInstance]
+├── instancesToKeep                             [placed here or in runningStops; the sweeps below read it. They and
+│                                               forgetUnlistedStops leave an instance with a stop alone, M381 D2]
 │
 ├── finishPendingVolumeReleases(cycleView)      [M326 decision 8, agent/volume_sweep.go; only with a storageProvider; due on the first cycle of a
 │   │                                            process and while a release from an earlier cycle is pending (pendingVolumeReleases)]
@@ -208,11 +222,11 @@ reconcileDesiredInstance(instanceInfo)
 │   └── ensureVolumesReadyForStart  (volume_gate.go) [BAIL if false, revoke token; publishes "waiting for volumes: <reason>" only when not ready]
 │       └── ensureVolumesAttachedForInstance(ctx, instanceInfo, declaredVolumes)  (volume_attach.go) → (notReadyReason, error), per volume in name order
 │           ├── checkVolumesFree  [agent/volume_ownership.go, M358 D1/D2: every exclusive volume, before any claim:
-│           │   unconfirmedStopReason (a holder in failedStops), decideExclusiveAttach wait, then exclusiveOwnershipReason]
+│           │   unconfirmedStopReason (a holder in runningStops or failedStops), decideExclusiveAttach wait, then exclusiveOwnershipReason]
 │           │   ├── loadVolumeConflicts  [Scan observed/node/{self}/volume_conflict/ once per process]
 │           │   ├── volumeHolderReason → readContainerMounts → containersUsing(path)  [2+ users → recordVolumeConflict;
 │           │   │   own container: Status.Unended → removeUnstartedContainer → runtime.UnstartedRemover
-│           │   │   (kept: wait, no stop); else not running → stopAndConfirm]
+│           │   │   (kept: wait, no stop); else not running → stopAheadOfStart → ensureStopBegun, awaitStops, stopAndConfirm]
 │           │   └── stored conflict, then recordedOwnerReason → volumeCandidates  [no owner + several → unknown-owner conflict]
 │           └── ensureVolumeAttached  [exclusiveOwnershipReason again before ready or claim]
 │               ├── types.ReadExclusiveVolumeRecord   [ScanPrefixesAtOneRevision over observed/volume/{name}; read error → error, never "no node"]
@@ -269,7 +283,7 @@ reconcileDesiredInstance(instanceInfo)
 └── startInstanceAndPublishState
     ├── runtime.Start(spec)                      [BAIL on error → publish failed]
     ├── retryBridgeAttachmentIfNeeded
-    ├── executeLifecycleHook(post_start)
+    ├── executePostStartHook → runLifecycleHook
     ├── runtime.Status → get IP
     └── publishInstanceStateWithIPHandling(state, ip, clearUnresolvedIP, host ports, start facts) — ONE guarded transaction (M267 3e; no resolved IP → DELETE ip, allocation, M278):
         host ports (hostPortChangesIfSupported; overflow beyond the limit first, after publishing starting, else no
@@ -489,9 +503,18 @@ Transaction count, and `types` is resolved through the imports (3g R6-2). The au
 | `mountScanPace.due` / `allowNow` (`agent/mount_scan_pace.go`) | `readContainerMounts`, `attachExclusiveVolumeForInstance` / `removalOutcome`, teardown with exclusive volumes, `startInstanceAndPublishState` |
 | `lookupStorageProvider` | ownership checks, `storageProviderForVolume` (a type read error is never taken as shared) |
 | `reconcileVolumeConflicts` | `executeReconciliationCycle` (before the start loop) → `reconcileVolumeConflict` → `recordVolumeConflict`, `publishConflictReasons`, `clearConflictReasons` |
-| `stopAndConfirm` | `replaceOutdatedContainer`, `detectConfigChange`, `volumeHolderReason`, `removeBeforeRestart` |
-| `removeBeforeRestart` → `stopAndConfirm`, `waitForPreviousContainer` → `publishRefusalReason` (pending) | `executeReconciliationCycle` (unconfirmed removal), `replaceOutdatedContainer`, `detectConfigChange`, `reconcileResourceChanges` (returns stopRequested: no running publish) |
-| `stopInstanceWithGracePeriod` | `stopAndConfirm`, `cleanupUndesiredInstance`, `cleanupStoppedStaleInstance` (→ `stopGracePeriod` → `usesExclusiveVolume`; `stopReadings` = mount report and volume records) |
+| `stopAndConfirm` | `removeForRestart`, `stopAheadOfStart` |
+| `removeForRestart` → `ensureStopBegun`, `publishBeingStopped`, `stopAndConfirm`, `onRemoved` | `removeBeforeRestart`, `replaceOutdatedContainer`, `detectConfigChange`, `reconcileResourceChanges` (M381) |
+| `ensureStopBegun` → `stopGracePeriod`, `go carryOutStop` (→ `runLifecycleHook`, `stopContainer`; writes its entry only) | `removeForRestart`, `stopAheadOfStart`, `stopInstanceWithGracePeriod` |
+| `takeUpStop`, `awaitStops` | `stopInstanceWithGracePeriod`; `awaitStops` also `stopAheadOfStart`, `takeUpShortStops` |
+| `preStopHookCommand` | `cleanupUndesiredInstance`, `replaceOutdatedContainer`, `detectConfigChange`, `reconcileResourceChanges` |
+| `isBeingStopped` | `mayHaveContainer`, `recordMissingContainers`, `forgetUnlistedStops` (M381) |
+| `mayHaveContainer` | `publishStoppedWithoutContainer`, `sweepVolumeRecord` |
+| `instancesToKeep` | `executeReconciliationCycle` (the set its later sweeps leave alone) |
+| `types.KillDeadlinePhrase` | `stopUnderWayError.Error`, `unconfirmedStopReason`, `types.BeingStoppedReason` (← `publishBeingStopped`) |
+| `stoppingInstances` | `sweepNetworkLeftovers` (its judge answers unknown for them; a copy, read from any goroutine) |
+| `removeBeforeRestart` → `removeForRestart` (→ `waitForPreviousContainer` → `publishRefusalReason` (pending) on failure) | `executeReconciliationCycle` (unconfirmed removal), `followRunningStop` |
+| `stopInstanceWithGracePeriod` | `stopAndConfirm`, `cleanupUndesiredInstance`, `cleanupStoppedStaleInstance` (begins or takes up the stop; `errStopUnderWay` without a result, M381; `stopGracePeriod` → `usesExclusiveVolume`; `stopReadings` = mount report and volume records) |
 | `deferredStopError`, `noteStopOutcome` | `stopAndConfirm`, `teardownStaleInstance` (deferred); `removalOutcome` (note) |
 | `ClaimContainerOwner` → `ensureContainerOwnerID` (observed/node/{node}/container_owner) → `ContainerRuntime.ClaimOwner` → `lockOwner` | `cca agent` at start (held: exit), `executeReconciliationCycle` (first; error ends the cycle) |
 | `ContainerRuntime.recoverOwnContainers` → `listContainers` (owner label), `reportUnownedContainers`, `inspectAll`, `ownInstance`, `trackRecovered`; returns the instances it could not establish | `List` (lists them as state unknown), `containerID` (untracked `Status`, `StopWithGracePeriod`, `ensureNoStoppedContainer` of `Start`) |

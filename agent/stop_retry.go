@@ -72,17 +72,19 @@ func (nodeAgent *Agent) deferredStopError(instanceID string) error {
 	return failed.failure
 }
 
-// forgetUnlistedStops drops the failures of containers the runtime no longer lists.
+// forgetUnlistedStops drops the failures of containers the runtime no longer lists, except of one whose stop
+// is beside the loop and not taken up yet (M381).
 func (nodeAgent *Agent) forgetUnlistedStops(listed []runtime.Status) {
 	maps.DeleteFunc(nodeAgent.failedStops, func(instanceID string, _ *failedStop) bool {
-		return !slices.ContainsFunc(listed, func(status runtime.Status) bool { return status.ID == instanceID })
+		return !nodeAgent.isBeingStopped(instanceID) &&
+			!slices.ContainsFunc(listed, func(status runtime.Status) bool { return status.ID == instanceID })
 	})
 }
 
-// unconfirmedStopReason says that the volume waits for a previous container whose stop is not confirmed: one
-// that mounts its directory or that its record names. Empty when there is none.
+// unconfirmedStopReason says that the volume waits for a previous container that is being stopped or whose
+// stop is not confirmed: one that mounts its directory or that its record names. Empty when there is none.
 func (nodeAgent *Agent) unconfirmedStopReason(ctx context.Context, instanceID string, record *types.ExclusiveVolumeRecord) string {
-	if len(nodeAgent.failedStops) == 0 {
+	if len(nodeAgent.failedStops) == 0 && len(nodeAgent.runningStops) == 0 {
 		return ""
 	}
 	holders := []string{record.Instance()}
@@ -90,7 +92,14 @@ func (nodeAgent *Agent) unconfirmedStopReason(ctx context.Context, instanceID st
 		holders = append(containersUsing(reports, record.MountPath()), holders...)
 	}
 	for _, holder := range holders {
-		if holder != instanceID && nodeAgent.failedStops[holder] != nil {
+		if holder == instanceID {
+			continue
+		}
+		if stop := nodeAgent.runningStops[holder]; stop != nil {
+			return fmt.Sprintf("volume %s is still used by %s, which is being stopped, %s",
+				record.VolumeName, holder, types.KillDeadlinePhrase(stop.deadline))
+		}
+		if nodeAgent.failedStops[holder] != nil {
 			return fmt.Sprintf("volume %s is still used by %s: its stop is not confirmed", record.VolumeName, holder)
 		}
 	}

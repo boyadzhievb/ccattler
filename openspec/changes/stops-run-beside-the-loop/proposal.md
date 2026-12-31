@@ -20,7 +20,8 @@ In the last case the instance stays recorded as `running` and in service while i
 - **What must wait still waits, and says why.** The same instance, and one that needs the same exclusive volume, start only after the old container is confirmed gone (M358). The reason names the instance being stopped and the time
   it is killed at the latest.
 - **Changed behaviour:** an instance that is restarted in place is `pending` and out of service from the beginning of its stop, not only after it.
-- **Unchanged:** how long a stop may take, the signals, `pre_stop`, the retries of a stop that is not confirmed, and the agent's own stop.
+- **A container whose program provably never started is killed at once** (amendment, user, 2026-12-31): the agent was killed between its creation and its start. It has nothing to shut down.
+- **Unchanged:** otherwise how long a stop may take, the signals, `pre_stop`, the retries of a stop that is not confirmed, and the agent's own stop.
 
 ## Capabilities
 
@@ -34,7 +35,8 @@ None.
 
 ## Impact
 
-- Code: `agent/` only (the loop, the stop, the teardown of a stale instance, the reason of a volume that is waited for) and one more reason in `types/pending_reason.go`. No new command, option, fact or store key, no change in `runtime/`.
+- Code: `agent/` only (the loop, the stop, the teardown of a stale instance, the reason of a volume that is waited for) and one more reason in `types/pending_reason.go`. No new command, option, fact or store key.
+- Code in `runtime/` (amendment, user, 2026-12-31): only the stop of a container whose program provably never started, see design D8.
 - Documents: a new flow in `design/runtime-invariant-flows.md`, `CALL_GRAPH.md`, `INSTANCE_LIFECYCLE_GRAPH.md`, `design/TESTING.md`.
 - Upgrade: nothing by hand, nodes in any order.
 - **More overlap on a machine:** the scheduler stops counting an instance when its stop is asked for (accepted in `service-rollout`, to be changed by M246). Until now this bug often delayed the replacement; it now runs beside the

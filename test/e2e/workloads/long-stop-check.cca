@@ -1,0 +1,23 @@
+# Throwaway services of the long stop check (M381, long_stop_checks.sh). The first ignores its stop signal for its
+# whole stop period and writes a line when it gets it; the check scales it to 0 and then scales the second to 1 on
+# the same node, and both to 0 when done.
+service long-stop-check {
+    image "{{ default "docker.io" .registry }}/redis:7"
+    instances 1
+    command "trap 'echo long-stop-got-term' TERM; while true; do sleep 1; done"
+    termination_grace_period 120s
+    resources {
+        cpu 50m
+        memory 64Mi
+    }
+}
+
+service long-stop-witness {
+    image "{{ default "docker.io" .registry }}/redis:7"
+    instances 0
+    command "sleep 86414"
+    resources {
+        cpu 50m
+        memory 64Mi
+    }
+}

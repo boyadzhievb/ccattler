@@ -22,7 +22,15 @@ func (nodeAgent *Agent) sweepNetworkLeftovers(ctx context.Context) {
 	if !sweeps {
 		return
 	}
-	leftovers, known := sweeper.SweepNetworkLeftovers(ctx, nodeAgent.judgeInstance)
+	// An instance whose stop is beside the loop is left alone (M381). The runtime may ask from that stop's
+	// goroutine, so the judge holds a copy of the IDs.
+	stopping := nodeAgent.stoppingInstances()
+	leftovers, known := sweeper.SweepNetworkLeftovers(ctx, func(ctx context.Context, instanceID string) runtime.InstanceJudgement {
+		if stopping[instanceID] {
+			return runtime.InstanceJudgement{}
+		}
+		return nodeAgent.judgeInstance(ctx, instanceID)
+	})
 	if known {
 		nodeAgent.publishNetworkLeftovers(ctx, leftovers)
 	}

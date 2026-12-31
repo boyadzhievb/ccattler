@@ -104,3 +104,25 @@ When the agent is asked to stop while instances are being stopped, it SHALL give
 - **WHEN** the agent is killed and started again
 - **THEN** the new agent stops the container again with a whole stop period, as before, and the other instances do not wait for it
 - Test: `TestAgentRestartedDuringALongStop`
+
+### Requirement: A container that never started is killed at once
+A container whose program provably never started SHALL be ended without its stop signal and stop period, and its stop SHALL hold up no start of another container. The proof SHALL be the valid start mark of exactly this container and start,
+confirmed by the runtime's own state. Without that proof the container SHALL be stopped as before. (M381, amendment of 2026-12-31.)
+
+#### Scenario: Proven
+- **GIVEN** a container that was created and not started when the agent was killed, with its start mark, a stop period of 600 s, and an image whose stop signal the waiting process ignores
+- **WHEN** its instance is stopped and another instance is started on the machine
+- **THEN** the container is gone within the time of a kill, it got no stop signal, and the other instance starts without waiting for the start lock's time limit
+- Test: `TestNeverStartedContainerIsKilledAtOnce`, `deploy-run:unstarted-container-holds-up-nothing`
+
+#### Scenario: Not proven
+- **GIVEN** the same container and, in turn: no mark, a damaged one, one of another start, one that names another container, and a container whose program runs
+- **WHEN** its instance is stopped
+- **THEN** nothing is killed at once: it is handled as before this change, with its stop signal and its whole stop period, or kept
+- Test: `TestUnprovenContainerKeepsItsStopPeriod`, one case for each
+
+#### Scenario: It cannot be ended
+- **GIVEN** the proven container with an exclusive volume and, in turn: the kill fails, the removal fails, the volume is still mounted elsewhere
+- **WHEN** its instance is stopped
+- **THEN** the stop is reported as failed with the cause, the volume stays claimed, and no other instance starts on it until all of it is gone
+- Test: `TestNeverStartedContainerKeepsItsVolumeUntilGone`, one case for each

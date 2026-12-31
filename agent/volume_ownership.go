@@ -311,7 +311,7 @@ func (nodeAgent *Agent) volumeHolderReason(ctx context.Context, instanceInfo pla
 	case statusError == nil && ownStatus.Unended:
 		return nodeAgent.removeUnstartedContainer(ctx, instanceInfo, volumeName)
 	}
-	if stopError := nodeAgent.stopAndConfirm(ctx, instanceInfo.id, instanceInfo.service); stopError != nil {
+	if stopError := nodeAgent.stopAheadOfStart(ctx, instanceInfo.id, instanceInfo.service); stopError != nil {
 		return fmt.Sprintf("volume %s is still used by the previous container of %s: %v", volumeName, instanceInfo.id, stopError)
 	}
 	return ""

@@ -526,7 +526,8 @@ releaseNetwork(id) → releaseExtentOf(id, releaseNetworkOnly)   network_release
 Stop → stopInstance → holdOffStarts (isUnsettled → ErrStartNotSettled; instance lock shared, ≤ 10 s;
     cancelWhenUnsettled → watchUnsettled ends the wait when the start is given up)
     → mayHaveLeftover (hasNoTask: no answer is an error) → removeAndConfirm, or stopWithLeftover (sortByTask, tasked containers, cleanUpLeftover,
-      task-less ones)
+      task-less ones; with a mark and a stop period, mayHaveRun leaves out the tasked containers proveNeverStarted
+      accepts, and removeProvenLeftovers kills them at once, M381 D8)
     → releaseNetworkOrLog                                      after the removal is confirmed
 Status (no container) → statusWithoutContainer → forgottenOf; List → appendLeftovers (Status.Leftover)
 

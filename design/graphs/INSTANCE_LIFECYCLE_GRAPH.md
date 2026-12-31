@@ -327,7 +327,7 @@ reconcileDesiredInstance(instanceInfo)                        :752
     │   └── START OK: continue
     │
     ├── retryBridgeAttachmentIfNeeded(ctx)                   :438
-    ├── executeLifecycleHook(ctx, id, svc, "post_start")     :1441
+    ├── executePostStartHook(ctx, id, svc) → runLifecycleHook
     ├── runtime.Status(id) → get IP
     ├── observeInstanceState(id) → running | starting   [exited → starting (instant exit, M238)]
     ├── start facts, all in the publish transaction below (M267 3e):
@@ -389,7 +389,7 @@ executeReconciliationCycle                                   :620
 ├── recordMissingContainers  [M379, before any start: placed, recorded running/starting, no container → pending
 │                             "no container found"; running/starting as scanned, or unread; CALL_GRAPH]
 │   └── first pass: retryFailedRecords (500 ms, ≤ 5 s) before any start
-└── FOR EACH running instance:
+└── FOR EACH running instance without an entry in runningStops (with one: followRunningStop only, M381 D5):
     ├── clearResolvedStatusReason  [unreadable-container or M379 pending reason → "running"]
     ├── repairRunningInstanceVolumeFacts(ctx, info, cycleView)  [M320 decision 7, M326 decision 9; once per instance per agent
     │   process, with a storage provider]: per declared exclusive volume whose record is on this node: attached naming this
@@ -402,7 +402,7 @@ executeReconciliationCycle                                   :620
     │   │   │   both set and different (ID recreated while the old container ran)
     │   │   └── isContainerOfEarlierIncarnation: recorded n > 0 and started < n, started = memory
     │   │       (startedIncarnations), else observed/instance/{id}/incarnation (read error → no change)
-    │   └── outdated → isReplacementImageReady (exclusive volume: image first) → pre_stop hook → stopAndConfirm
+    │   └── outdated → isReplacementImageReady (exclusive volume: image first) → removeForRestart (pre_stop hook and stop beside the loop, M381)
     │       → confirmed: forget crash-loop back-off, next cycle starts anew (not counted as a restart);
     │         unconfirmed: nothing starts, retried (M358 D3)
     │
@@ -411,7 +411,8 @@ executeReconciliationCycle                                   :620
     │   ├── computeServiceConfigHash(ctx, service)           :1562  [empty input → hash of "", never ""; M236 inputs above]
     │   │   └── read error → no compare, instance keeps running (a blip is not a change)
     │   └── compare with observed/instance/{id}/config-hash
-    │       → if changed: stopAndConfirm → restart (secret material removed only after the confirmed stop)
+    │       → if changed: removeForRestart → restart (secret material removed only after the confirmed stop, in this
+    │         cycle or the one that takes the result up, M381)
     │
     ├── reconcileResourceChanges(ctx, instanceInfo)
     │   └── live resize CPU/memory if supported
@@ -837,7 +838,9 @@ Instance data removal (M234): `cleanupUndesiredInstance` and `cleanupStoppedStal
 ```
 executeReconciliationCycle: container not in this node's desired set
 ├── running → cleanupUndesiredInstance(id, cycleView)       agent.go
-│             removeContainer = pre_stop hook + stopInstanceWithGracePeriod (returns its error, M326)
+│             removeContainer = stopInstanceWithGracePeriod with the pre_stop command (returns its error, M326)
+│             the hook and the runtime's stop run in carryOutStop beside the loop; errStopUnderWay until they
+│             ended, and the teardown returns. A later or the same cycle takes the result up (M381, Flow 50)
 └── exited  → cleanupStoppedStaleInstance(id, cycleView)    agent.go
               removeContainer = stopInstanceWithGracePeriod (no hook; "not running" includes paused, M358)
     (a container whose state cannot be read takes the running path)

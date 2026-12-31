@@ -16,7 +16,7 @@ import (
 // on. A job's instance is left alone, as stopped would count as succeeded (D9).
 func (nodeAgent *Agent) publishStoppedWithoutContainer(ctx context.Context, evictedIDs []string, view cycleView) {
 	for _, instanceID := range evictedIDs {
-		if view.hasContainer(instanceID) {
+		if nodeAgent.mayHaveContainer(view, instanceID) {
 			continue
 		}
 		jobName, jobError := nodeAgent.readOptionalFact(ctx, types.KeyDerivedJobInstanceOwner(instanceID))

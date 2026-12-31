@@ -8,6 +8,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"slices"
 	"syscall"
 	"time"
 
@@ -258,7 +259,8 @@ func (containerdRuntime *ContainerdRuntime) hasNoTask(namespacedCtx context.Cont
 
 // stopWithLeftover removes the containers that have a task as usual, then judges and removes the leftover, then
 // removes the containers without one: their record stays while something of them is there (M374 D4). With a
-// valid mark the containers with a task are acted on under the start lock only.
+// valid mark the containers with a task are acted on under the start lock only; a proven never-started one
+// gets no stop period (M381 D8).
 func (containerdRuntime *ContainerdRuntime) stopWithLeftover(namespacedCtx context.Context, instanceID string,
 	containers []containerd.Container, gracePeriod time.Duration) error {
 	cleanup, tasked, taskless, sortError := containerdRuntime.sortByTask(namespacedCtx, instanceID, containers)
@@ -268,7 +270,11 @@ func (containerdRuntime *ContainerdRuntime) stopWithLeftover(namespacedCtx conte
 	attempted := false
 	removeTasked := func() error {
 		attempted = attempted || len(tasked) > 0
-		return containerdRuntime.removeEach(namespacedCtx, instanceID, tasked, gracePeriod)
+		withPeriod := tasked
+		if gracePeriod > 0 {
+			withPeriod = containerdRuntime.mayHaveRun(namespacedCtx, cleanup, tasked)
+		}
+		return containerdRuntime.removeEach(namespacedCtx, instanceID, withPeriod, gracePeriod)
 	}
 	if _, marked, _ := containerdRuntime.readStartMark(instanceID); marked {
 		cleanup.first = removeTasked
@@ -289,6 +295,25 @@ func (containerdRuntime *ContainerdRuntime) stopWithLeftover(namespacedCtx conte
 	default:
 		return fmt.Errorf("stop %s: %w", instanceID, cleanupError)
 	}
+}
+
+// mayHaveRun leaves out the containers that M374's proof shows to have never started: no program of theirs
+// could use a stop period, so the removal of leftovers proves them again and ends them at once, or keeps them
+// (M381 D8). Whatever is not proven stays in, to be stopped with its signal and whole period.
+func (containerdRuntime *ContainerdRuntime) mayHaveRun(namespacedCtx context.Context, cleanup leftoverCleanup,
+	tasked []containerd.Container) []containerd.Container {
+	mark, marked, markError := containerdRuntime.readStartMark(cleanup.instanceID)
+	if !marked || markError != nil {
+		return tasked
+	}
+	return slices.DeleteFunc(slices.Clone(tasked), func(container containerd.Container) bool {
+		state, stateError := containerdRuntime.readLeftoverState(namespacedCtx, container.ID())
+		if stateError != nil {
+			return false
+		}
+		_, proofError := containerdRuntime.proveNeverStarted(namespacedCtx, cleanup, mark, container.ID(), state)
+		return proofError == nil
+	})
 }
 
 // sortByTask divides the instance's containers by whether they have a task, and reads for the cleanup their

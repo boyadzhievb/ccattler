@@ -159,6 +159,10 @@ type Agent struct {
 	volumeOverlapChecked     bool                                 // volumeOverlapChecked is set once this process has looked for an existing overlap.
 	unconfirmedRemovals      map[string]bool                      // unconfirmedRemovals marks instances that stay here and whose container removal is not confirmed.
 	failedStops              map[string]*failedStop               // failedStops holds the containers whose stop is not confirmed, by instance (M358).
+	runningStops             map[string]*runningStop              // runningStops are the stops beside the loop not taken up yet, by instance (M381).
+	stopEnded                chan struct{}                        // stopEnded wakes the loop when a stop beside it has ended.
+	stopWaitLeft             time.Duration                        // stopWaitLeft is what remains of the cycle's shared wait for its stops.
+	stopsAwaitedTogether     bool                                 // stopsAwaitedTogether is set in a cycle's passes, which wait at their end; unset only in tests' direct calls.
 	stopRetryBaseDelay       time.Duration                        // stopRetryBaseDelay is the wait before the second attempt of such a stop.
 	containerlessRecorded    bool                                 // containerlessRecorded is set once a cycle recorded the instances without a container (M379).
 	leftoversFact            ownedFact                            // leftoversFact is this node's network_leftovers fact (M360).
@@ -208,6 +212,9 @@ func New(nodeID string, stateStore store.StateStore, runtimeAdapter runtime.Runt
 		keptVolumeClaimants:      make(map[string]string),
 		unconfirmedRemovals:      make(map[string]bool),
 		failedStops:              make(map[string]*failedStop),
+		runningStops:             make(map[string]*runningStop),
+		stopEnded:                make(chan struct{}, 1),
+		stopWaitLeft:             sharedStopWaitLimit,
 		stopRetryBaseDelay:       failedStopBaseDelay,
 		legacyKeyFilePath:        LegacySecretMasterKeyPath,
 		probeScheduler:           NewProbeScheduler(nodeID, stateStore, runtimeAdapter, defaultAgentReconcileInterval),
@@ -391,6 +398,7 @@ func (nodeAgent *Agent) Run(ctx context.Context) error {
 	// Run returns only after the loop has ended, so that no pass meets the removal of the network.
 	networkLoopEnded := nodeAgent.startNetworkLoop(ctx)
 	defer func() { <-networkLoopEnded }()
+	defer nodeAgent.endStops() // first of all: the stops beside the loop end with it (M381 D7)
 	nodeAgent.networkSetup.awaitFirstSuccess(ctx, nodeAgent.firstNetworkWait)
 
 	// Initial reconcile.
@@ -436,13 +444,16 @@ func (nodeAgent *Agent) runWatchLoop(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-nodeAgent.stopEnded: // what waited for the container starts now, not at the next tick (M381 D4)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			nodeAgent.executeAndLogCycle(ctx)
 		case <-ticker.C:
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if reconcileErr := nodeAgent.executeReconciliationCycle(ctx); reconcileErr != nil {
-				logging.Default().Error("reconcile error", "agent", nodeAgent.nodeID, "error", reconcileErr.Error())
-			}
+			nodeAgent.executeAndLogCycle(ctx)
 			nodeAgent.nodeReporter.CollectAndReportTelemetry(ctx)
 		case watchEvent, ok := <-placementCh:
 			if !ok {
@@ -457,10 +468,15 @@ func (nodeAgent *Agent) runWatchLoop(ctx context.Context) error {
 			if watchEvent.Type == store.EventCompacted {
 				logging.Default().Warn("watch revision compacted, triggering full resync", "agent", nodeAgent.nodeID)
 			}
-			if reconcileErr := nodeAgent.executeReconciliationCycle(ctx); reconcileErr != nil {
-				logging.Default().Error("reconcile error", "agent", nodeAgent.nodeID, "error", reconcileErr.Error())
-			}
+			nodeAgent.executeAndLogCycle(ctx)
 		}
+	}
+}
+
+// executeAndLogCycle runs one reconciliation cycle of the loop and logs why it failed.
+func (nodeAgent *Agent) executeAndLogCycle(ctx context.Context) {
+	if reconcileError := nodeAgent.executeReconciliationCycle(ctx); reconcileError != nil {
+		logging.Default().Error("reconcile error", "agent", nodeAgent.nodeID, "error", reconcileError.Error())
 	}
 }
 
@@ -684,11 +700,16 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 
 	nodeAgent.reconcileVolumeConflicts(ctx) // before any start: an existing overlap blocks claims (M358)
 
+	defer nodeAgent.awaitStopsTogether()() // both passes begin their stops, then wait for them once (M381 D3)
+
 	// Reconcile each desired instance: start missing, observe running, resize if needed.
 	for _, instanceInfo := range desired {
 		runtimeStatus, exists := runningByID[instanceInfo.id]
 		delete(runningByID, instanceInfo.id)
 		switch {
+		case nodeAgent.runningStops[instanceInfo.id] != nil:
+			// Before every other case: neither started nor reported as running (M381 D5).
+			nodeAgent.followRunningStop(ctx, instanceInfo, nodeAgent.runningStops[instanceInfo.id])
 		case instanceInfo.incarnation.unreadable:
 			// Nothing is stopped, started or published without it (M339).
 		case runtimeStatus.StateUnknown:
@@ -704,39 +725,30 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 		}
 	}
 
-	// Clean up stale instances no longer placed on this node. Both running
-	// and stopped containers must be removed — a stopped container whose
-	// instance ID was replaced by the scheduler will never be restarted and
-	// would leak containerd resources (tasks, snapshots, log directories).
-	for instanceID, runtimeStatus := range runningByID {
-		delete(nodeAgent.unconfirmedRemovals, instanceID)
-		if runtimeStatus.Running || runtimeStatus.StateUnknown {
-			nodeAgent.cleanupUndesiredInstance(ctx, instanceID, cycleVolumeView)
-		} else {
-			nodeAgent.cleanupStoppedStaleInstance(ctx, instanceID, cycleVolumeView)
-		}
-	}
+	nodeAgent.cleanUpStaleInstances(ctx, runningByID, desiredByID, cycleVolumeView)
+	nodeAgent.takeUpShortStops(ctx, desired, desiredByID, runningByID, cycleVolumeView)
+	keptByID := nodeAgent.instancesToKeep(desiredByID) // what the sweeps below leave alone
 	nodeAgent.finishPendingVolumeReleases(ctx, cycleVolumeView)
 	nodeAgent.sweepNetworkLeftovers(ctx) // after the starts: it delays none of them (M360)
 
-	nodeAgent.sweepSecretMaterial(ctx, desiredByID, running)
+	nodeAgent.sweepSecretMaterial(ctx, keptByID, running)
 
 	// Clean up pull-backoff state for instances no longer placed on this node.
 	for backoffInstanceID := range nodeAgent.imagePullBackoffs {
-		if !desiredByID[backoffInstanceID] {
+		if !keptByID[backoffInstanceID] {
 			delete(nodeAgent.imagePullBackoffs, backoffInstanceID)
 			nodeAgent.instanceFacts.deleteUnlessPlacedElsewhere(ctx, backoffInstanceID,
 				nodeAgent.removalIncarnation(ctx, backoffInstanceID, cycleVolumeView), types.KeyObservedInstancePullStatus(backoffInstanceID))
 		}
 	}
 
-	nodeAgent.cleanupStaleCrashLoopBackoffs(desiredByID)
-	nodeAgent.cleanupStaleVolumeGateState(desiredByID)
-	nodeAgent.cleanupStaleUncommittedStartFacts(desiredByID)
-	nodeAgent.cleanupStaleStartedIncarnations(desiredByID)
-	maps.DeleteFunc(nodeAgent.unconfirmedRemovals, func(instanceID string, _ bool) bool { return !desiredByID[instanceID] })
-	nodeAgent.cleanupStaleImageFallbackLogs(desiredByID)
-	nodeAgent.sweepInstanceData(ctx, desiredByID, running)
+	nodeAgent.cleanupStaleCrashLoopBackoffs(keptByID)
+	nodeAgent.cleanupStaleVolumeGateState(keptByID)
+	nodeAgent.cleanupStaleUncommittedStartFacts(keptByID)
+	nodeAgent.cleanupStaleStartedIncarnations(keptByID)
+	maps.DeleteFunc(nodeAgent.unconfirmedRemovals, func(instanceID string, _ bool) bool { return !keptByID[instanceID] })
+	nodeAgent.cleanupStaleImageFallbackLogs(keptByID)
+	nodeAgent.sweepInstanceData(ctx, keptByID, running)
 
 	// Clean up init-step backoff state for instances no longer placed on this node.
 	for backoffKey := range nodeAgent.initStepBackoffs {
@@ -745,7 +757,7 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 			continue
 		}
 		instanceID := backoffKey[:separatorIndex]
-		if !desiredByID[instanceID] {
+		if !keptByID[instanceID] {
 			delete(nodeAgent.initStepBackoffs, backoffKey)
 		}
 	}
@@ -765,6 +777,64 @@ func (nodeAgent *Agent) executeReconciliationCycle(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// cleanUpStaleInstances cleans up the containers no longer placed on this node, running and stopped ones (a
+// stopped one of a replaced ID would never be restarted and would leak), and the instances whose container a
+// stop beside the loop has removed since (M381 D2). In the order of their IDs.
+func (nodeAgent *Agent) cleanUpStaleInstances(ctx context.Context, staleByID map[string]runtime.Status,
+	desiredByID map[string]bool, view cycleView) {
+	for instanceID := range nodeAgent.runningStops {
+		if !desiredByID[instanceID] && !view.hasContainer(instanceID) {
+			staleByID[instanceID] = runtime.Status{ID: instanceID}
+		}
+	}
+	for _, instanceID := range slices.Sorted(maps.Keys(staleByID)) {
+		delete(nodeAgent.unconfirmedRemovals, instanceID)
+		nodeAgent.cleanUpStaleInstance(ctx, staleByID[instanceID], view)
+	}
+}
+
+// cleanUpStaleInstance picks the teardown by whether the container runs.
+func (nodeAgent *Agent) cleanUpStaleInstance(ctx context.Context, runtimeStatus runtime.Status, view cycleView) {
+	if runtimeStatus.Running || runtimeStatus.StateUnknown {
+		nodeAgent.cleanupUndesiredInstance(ctx, runtimeStatus.ID, view)
+	} else {
+		nodeAgent.cleanupStoppedStaleInstance(ctx, runtimeStatus.ID, view)
+	}
+}
+
+// takeUpShortStops waits, within the shared wait, for the stops this cycle began and finishes what follows
+// those that ended, through the same paths (M381 D3).
+func (nodeAgent *Agent) takeUpShortStops(ctx context.Context, placed []placedInstanceInfo, desiredByID map[string]bool,
+	staleByID map[string]runtime.Status, view cycleView) {
+	var begun []string
+	for _, instanceID := range slices.Sorted(maps.Keys(nodeAgent.runningStops)) {
+		if nodeAgent.runningStops[instanceID].begunCycle == nodeAgent.reconcileCycleCount {
+			begun = append(begun, instanceID)
+		}
+	}
+	if len(begun) == 0 {
+		return
+	}
+	for _, instanceID := range begun {
+		nodeAgent.awaitStops(ctx, nodeAgent.runningStops[instanceID])
+	}
+	nodeAgent.invalidateContainerMounts()
+	placedByID := make(map[string]placedInstanceInfo, len(placed))
+	for _, instanceInfo := range placed {
+		placedByID[instanceInfo.id] = instanceInfo
+	}
+	for _, instanceID := range begun {
+		stop := nodeAgent.runningStops[instanceID]
+		switch {
+		case stop == nil || !stop.hasEnded():
+		case desiredByID[instanceID]:
+			nodeAgent.followRunningStop(ctx, placedByID[instanceID], stop)
+		default:
+			nodeAgent.cleanUpStaleInstance(ctx, staleByID[instanceID], view)
+		}
+	}
 }
 
 // reconcileRunningInstance handles a desired instance whose container runs: an
@@ -1103,7 +1173,7 @@ func (nodeAgent *Agent) startInstanceAndPublishState(ctx context.Context, instan
 
 	nodeAgent.retryBridgeAttachmentIfNeeded(ctx)
 
-	nodeAgent.executeLifecycleHook(ctx, instanceInfo.id, instanceInfo.service, "post_start")
+	nodeAgent.executePostStartHook(ctx, instanceInfo.id, instanceInfo.service)
 
 	runtimeIP := ""
 	if runtimeStatus, statusErr := nodeAgent.runtime.Status(ctx, instanceInfo.id); statusErr == nil && runtimeStatus.IP != "" {
@@ -1232,8 +1302,8 @@ func (nodeAgent *Agent) cleanupStoppedStaleInstance(ctx context.Context, instanc
 	nodeAgent.teardownStaleInstance(ctx, instanceID, view, func() error {
 		logging.Default().Info("cleaning up stopped stale container", "agent", nodeAgent.nodeID, "instance", instanceID)
 		// "Not running" includes paused: the same stop as for a running one (M358).
-		stopError := nodeAgent.stopInstanceWithGracePeriod(ctx, instanceID, nodeAgent.lookupServiceNameForInstance(ctx, instanceID))
-		if stopError != nil {
+		stopError := nodeAgent.stopInstanceWithGracePeriod(ctx, instanceID, nodeAgent.lookupServiceNameForInstance(ctx, instanceID), "")
+		if stopError != nil && !errors.Is(stopError, errStopUnderWay) {
 			logging.Default().Error("failed to remove stopped container", "instance", instanceID, "error", stopError.Error())
 		}
 		return stopError
@@ -1250,6 +1320,9 @@ func (nodeAgent *Agent) cleanupStoppedStaleInstance(ctx context.Context, instanc
 func (nodeAgent *Agent) teardownStaleInstance(ctx context.Context, instanceID string, view cycleView, removeContainer func() error) {
 	if nodeAgent.deferredStopError(instanceID) != nil {
 		return // the last stop was not confirmed and the next attempt is not due yet (M358)
+	}
+	if stop := nodeAgent.runningStops[instanceID]; stop != nil && !stop.hasEnded() {
+		return // nothing follows before the container is gone (M381)
 	}
 	movedElsewhere, checkedPlacementRevision, readError := nodeAgent.isInstanceMovedToAnotherNode(ctx, instanceID)
 	if readError != nil {
@@ -1268,7 +1341,11 @@ func (nodeAgent *Agent) teardownStaleInstance(ctx context.Context, instanceID st
 			return
 		}
 	}
-	removalError := nodeAgent.removalOutcome(ctx, instanceID, removeContainer()) // a success alone is not enough (M358 D3)
+	stopError := removeContainer()
+	if errors.Is(stopError, errStopUnderWay) {
+		return // the cycle that takes the result up goes on from here, with fresh reads (M381 D2)
+	}
+	removalError := nodeAgent.removalOutcome(ctx, instanceID, stopError) // a success alone is not enough (M358 D3)
 	if nodeAgent.storageProvider != nil {
 		if removalError == nil && len(releasePlan.exclusiveVolumes) > 0 {
 			nodeAgent.mountPace.allowNow()       // the release asks the mounts
@@ -1473,11 +1550,9 @@ func (nodeAgent *Agent) sweepInstanceData(ctx context.Context, desiredByID map[s
 func (nodeAgent *Agent) cleanupUndesiredInstance(ctx context.Context, instanceID string, view cycleView) {
 	nodeAgent.teardownStaleInstance(ctx, instanceID, view, func() error {
 		serviceName := nodeAgent.lookupServiceNameForInstance(ctx, instanceID)
-		if serviceName != "" {
-			nodeAgent.executeLifecycleHook(ctx, instanceID, serviceName, "pre_stop")
-		}
-		stopError := nodeAgent.stopInstanceWithGracePeriod(ctx, instanceID, serviceName)
-		if stopError != nil {
+		hookCommand := nodeAgent.preStopHookCommand(ctx, instanceID, serviceName)
+		stopError := nodeAgent.stopInstanceWithGracePeriod(ctx, instanceID, serviceName, hookCommand)
+		if stopError != nil && !errors.Is(stopError, errStopUnderWay) {
 			logging.Default().Error("failed to stop instance", "instance", instanceID, "error", stopError.Error())
 		}
 		return stopError
@@ -1530,11 +1605,10 @@ func (nodeAgent *Agent) replaceOutdatedContainer(ctx context.Context, instanceIn
 	if !nodeAgent.isReplacementImageReady(ctx, instanceInfo) {
 		return true // the old container keeps running until the new image is here (M358)
 	}
-	nodeAgent.executeLifecycleHook(ctx, instanceInfo.id, instanceInfo.service, "pre_stop")
-	if !nodeAgent.removeBeforeRestart(ctx, instanceInfo) {
-		return true
-	}
-	delete(nodeAgent.crashLoopBackoffs, instanceInfo.id) // a new incarnation starts without the old one's back-off
+	hookCommand := nodeAgent.preStopHookCommand(ctx, instanceInfo.id, instanceInfo.service)
+	nodeAgent.removeForRestart(ctx, instanceInfo, hookCommand, func() {
+		delete(nodeAgent.crashLoopBackoffs, instanceInfo.id) // a new incarnation starts without the old one's back-off
+	})
 	return true
 }
 
@@ -1831,49 +1905,50 @@ func (nodeAgent *Agent) detectConfigChange(ctx context.Context, instanceInfo pla
 	logging.Default().Info("config changed, restarting instance",
 		"agent", nodeAgent.nodeID, "instance", instanceInfo.id,
 		"service", instanceInfo.service)
-	nodeAgent.executeLifecycleHook(ctx, instanceInfo.id, instanceInfo.service, "pre_stop")
-	if !nodeAgent.removeBeforeRestart(ctx, instanceInfo) {
-		return true // the container still needs its secret material
-	}
-	if nodeAgent.secretMaterialStore != nil {
-		nodeAgent.secretMaterialStore.RemoveInstance(instanceInfo.id) // config restart re-fetches current secret values
-	}
+	hookCommand := nodeAgent.preStopHookCommand(ctx, instanceInfo.id, instanceInfo.service)
+	// The container needs its secret material until it is gone.
+	nodeAgent.removeForRestart(ctx, instanceInfo, hookCommand, func() {
+		if nodeAgent.secretMaterialStore != nil {
+			nodeAgent.secretMaterialStore.RemoveInstance(instanceInfo.id) // config restart re-fetches current secret values
+		}
+	})
 	return true
 }
 
-// executeLifecycleHook runs a pre_stop or post_start hook command inside a
-// running instance. Hooks are best-effort: failures are logged but do not
-// block the stop/start operation.
-func (nodeAgent *Agent) executeLifecycleHook(ctx context.Context, instanceID string, serviceName string, hookType string) {
-	var hookKey string
-	switch hookType {
-	case "pre_stop":
-		hookKey = types.KeyDesiredServiceLifecyclePreStop(serviceName)
-	case "post_start":
-		hookKey = types.KeyDesiredServiceLifecyclePostStart(serviceName)
-	default:
-		return
+// preStopHookCommand returns the pre_stop command to run before the instance's stop, "" when there is none.
+func (nodeAgent *Agent) preStopHookCommand(ctx context.Context, instanceID string, serviceName string) string {
+	if serviceName == "" || nodeAgent.failedStops[instanceID] != nil {
+		return "" // the hook already ran before the first attempt (M358)
 	}
+	hookFact, getError := nodeAgent.store.Get(ctx, types.KeyDesiredServiceLifecyclePreStop(serviceName))
+	if getError != nil {
+		return ""
+	}
+	return string(hookFact.Value)
+}
 
-	hookFact, getError := nodeAgent.store.Get(ctx, hookKey)
+// executePostStartHook runs the service's post_start command inside the started instance.
+func (nodeAgent *Agent) executePostStartHook(ctx context.Context, instanceID string, serviceName string) {
+	hookFact, getError := nodeAgent.store.Get(ctx, types.KeyDesiredServiceLifecyclePostStart(serviceName))
 	if getError != nil || len(hookFact.Value) == 0 {
 		return
 	}
-	hookCommand := string(hookFact.Value)
-	if hookType == "pre_stop" && nodeAgent.failedStops[instanceID] != nil {
-		return // the hook already ran before the first attempt (M358)
-	}
+	runLifecycleHook(ctx, nodeAgent.runtime, nodeAgent.nodeID, instanceID, postStartHook, string(hookFact.Value))
+}
 
+// runLifecycleHook runs a hook command inside a running instance. Hooks are best-effort: failures are logged
+// but do not block the stop or start.
+func runLifecycleHook(ctx context.Context, runtimeAdapter runtime.Runtime, nodeID, instanceID, hookType, hookCommand string) {
 	hookContext, cancelHook := context.WithTimeout(ctx, lifecycleHookTimeout)
 	defer cancelHook()
 
 	logging.Default().Info("executing lifecycle hook",
-		"agent", nodeAgent.nodeID, "instance", instanceID,
+		"agent", nodeID, "instance", instanceID,
 		"hook", hookType, "command", hookCommand)
 
-	if execError := nodeAgent.runtime.Exec(hookContext, instanceID, runtime.ExecSpec{Command: hookCommand}); execError != nil {
+	if execError := runtimeAdapter.Exec(hookContext, instanceID, runtime.ExecSpec{Command: hookCommand}); execError != nil {
 		logging.Default().Warn("lifecycle hook failed",
-			"agent", nodeAgent.nodeID, "instance", instanceID,
+			"agent", nodeID, "instance", instanceID,
 			"hook", hookType, "error", execError.Error())
 	}
 }
@@ -2516,10 +2591,10 @@ func (nodeAgent *Agent) reconcileResourceChanges(ctx context.Context, instanceIn
 			"agent", nodeAgent.nodeID,
 			"instance", instanceInfo.id,
 		)
-		nodeAgent.executeLifecycleHook(ctx, instanceInfo.id, instanceInfo.service, "pre_stop")
-		if nodeAgent.removeBeforeRestart(ctx, instanceInfo) {
+		hookCommand := nodeAgent.preStopHookCommand(ctx, instanceInfo.id, instanceInfo.service)
+		nodeAgent.removeForRestart(ctx, instanceInfo, hookCommand, func() {
 			delete(nodeAgent.appliedInstanceResources, instanceInfo.id)
-		}
+		})
 		return true
 	}
 

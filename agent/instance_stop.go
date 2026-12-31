@@ -166,30 +166,26 @@ func (nodeAgent *Agent) stopGracePeriod(ctx context.Context, instanceID string, 
 	return 0, false
 }
 
-// stopRuntimeContainer asks the runtime to stop the instance, gracefully when graceful and it can.
-func (nodeAgent *Agent) stopRuntimeContainer(ctx context.Context, instanceID string, gracePeriod time.Duration, graceful bool) error {
-	if gracefulStopper, supportsGrace := nodeAgent.runtime.(runtime.GracefulStopper); supportsGrace && graceful {
+// stopContainer asks the runtime to stop the instance, gracefully when graceful and it can.
+func stopContainer(ctx context.Context, runtimeAdapter runtime.Runtime, instanceID string, gracePeriod time.Duration, graceful bool) error {
+	if gracefulStopper, supportsGrace := runtimeAdapter.(runtime.GracefulStopper); supportsGrace && graceful {
 		return gracefulStopper.StopWithGracePeriod(ctx, instanceID, gracePeriod)
 	}
-	return nodeAgent.runtime.Stop(ctx, instanceID)
+	return runtimeAdapter.Stop(ctx, instanceID)
 }
 
-// stopInstanceWithGracePeriod stops an instance with the grace period it is due (stopGracePeriod). The first
-// attempt that reaches the container sets its deadline; a later one gets the time left until then, none once it
-// has passed. One that does not reach the container changes nothing (M358).
-func (nodeAgent *Agent) stopInstanceWithGracePeriod(ctx context.Context, instanceID string, serviceName string) error {
-	if failed := nodeAgent.failedStops[instanceID]; failed != nil && !failed.killDeadline.IsZero() {
-		defer nodeAgent.invalidateContainerMounts()
-		return nodeAgent.stopRuntimeContainer(ctx, instanceID, max(0, time.Until(failed.killDeadline)), true)
+// stopInstanceWithGracePeriod stops an instance beside the loop with the grace period it is due and the hook
+// given, or takes up the stop begun for it. errStopUnderWay while there is no result (M381 D1, D2). The
+// wait here for a single stop outside a cycle's passes is used by tests only, never by production stop handling.
+func (nodeAgent *Agent) stopInstanceWithGracePeriod(ctx context.Context, instanceID string, serviceName string, hookCommand string) error {
+	stop := nodeAgent.ensureStopBegun(ctx, instanceID, serviceName, hookCommand)
+	if !nodeAgent.stopsAwaitedTogether {
+		nodeAgent.awaitStops(ctx, stop)
 	}
-	gracePeriod, graceful := nodeAgent.stopGracePeriod(ctx, instanceID, serviceName, nodeAgent.currentReadings())
-	defer nodeAgent.invalidateContainerMounts()
-	started := time.Now()
-	stopError := nodeAgent.stopRuntimeContainer(ctx, instanceID, gracePeriod, graceful)
-	if !runtime.StopNotAttempted(stopError) {
-		nodeAgent.failedStop(instanceID).killDeadline = started.Add(gracePeriod) // forgotten once confirmed gone
+	if !stop.hasEnded() {
+		return stop.underWay()
 	}
-	return stopError
+	return nodeAgent.takeUpStop(instanceID, stop)
 }
 
 // confirmContainerRemoved looks at the runtime again: only "not found" says the container is gone.
@@ -220,11 +216,16 @@ func (nodeAgent *Agent) removalOutcome(ctx context.Context, instanceID string, s
 }
 
 // stopAndConfirm stops an instance that stays here. Until the removal is confirmed it is remembered, and the
-// next cycle stops it again before anything is started or reported about it.
+// next cycle stops it again before anything is started or reported about it. While the stop is under way
+// nothing is done (M381).
 func (nodeAgent *Agent) stopAndConfirm(ctx context.Context, instanceID string, serviceName string) error {
 	stopError := nodeAgent.deferredStopError(instanceID) // nil when an attempt is due
 	if stopError == nil {
-		stopError = nodeAgent.removalOutcome(ctx, instanceID, nodeAgent.stopInstanceWithGracePeriod(ctx, instanceID, serviceName))
+		stopError = nodeAgent.stopInstanceWithGracePeriod(ctx, instanceID, serviceName, "")
+		if errors.Is(stopError, errStopUnderWay) {
+			return stopError
+		}
+		stopError = nodeAgent.removalOutcome(ctx, instanceID, stopError)
 	}
 	if stopError != nil {
 		nodeAgent.unconfirmedRemovals[instanceID] = true
@@ -237,9 +238,31 @@ func (nodeAgent *Agent) stopAndConfirm(ctx context.Context, instanceID string, s
 // removeBeforeRestart stops the container of an instance that stays here. Until it is gone the instance
 // waits: it is pending, so that it gets no traffic. Returns whether the container is gone (M358).
 func (nodeAgent *Agent) removeBeforeRestart(ctx context.Context, instanceInfo placedInstanceInfo) bool {
+	return nodeAgent.removeForRestart(ctx, instanceInfo, "", nil)
+}
+
+// removeForRestart is removeBeforeRestart with the hook to run first and onRemoved, which runs if the stop
+// begun with it is confirmed, in this cycle or a later one. After a failed attempt it runs only if the call
+// that retries passes it again (M381).
+func (nodeAgent *Agent) removeForRestart(ctx context.Context, instanceInfo placedInstanceInfo, hookCommand string,
+	onRemoved func()) bool {
+	var stop *runningStop
+	if nodeAgent.deferredStopError(instanceInfo.id) == nil {
+		stop = nodeAgent.ensureStopBegun(ctx, instanceInfo.id, instanceInfo.service, hookCommand)
+		if onRemoved != nil {
+			stop.onRemoved = onRemoved
+		}
+		nodeAgent.publishBeingStopped(ctx, instanceInfo, stop) // out of service from the beginning (D5)
+	}
 	stopError := nodeAgent.stopAndConfirm(ctx, instanceInfo.id, instanceInfo.service)
 	if stopError == nil {
+		if stop != nil && stop.onRemoved != nil {
+			stop.onRemoved()
+		}
 		return true
+	}
+	if errors.Is(stopError, errStopUnderWay) {
+		return false
 	}
 	logging.Default().Error("the previous container is not removed, nothing is started",
 		"agent", nodeAgent.nodeID, "instance", instanceInfo.id, "error", stopError.Error())
@@ -433,7 +456,7 @@ func (nodeAgent *Agent) stopInParallel(ctx context.Context, planned []plannedSto
 		stops.Add(1)
 		go func() {
 			defer stops.Done()
-			stopError := nodeAgent.stopRuntimeContainer(ctx, stop.instanceID, stop.gracePeriod, stop.graceful)
+			stopError := stopContainer(ctx, nodeAgent.runtime, stop.instanceID, stop.gracePeriod, stop.graceful)
 			// A start that did not settle is left to the next agent; the runtime has said so (M374 D1).
 			if stopError != nil && !errors.Is(stopError, runtime.ErrStartNotSettled) {
 				logging.Default().Error("failed to stop container", "agent", nodeAgent.nodeID, "instance", stop.instanceID, "error", stopError.Error())

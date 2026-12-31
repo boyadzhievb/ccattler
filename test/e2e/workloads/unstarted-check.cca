@@ -1,0 +1,22 @@
+# Throwaway services of the never-started container check (M381, long_stop_checks.sh). The check leaves the first
+# one's container created and not started. Its image stops on SIGWINCH, which runc's waiting process ignores, so a
+# stop that used the signal would wait out the stop period. Both start at 0 and are scaled by the check.
+service unstarted-check {
+    image "{{ default "docker.io" .registry }}/wordpress:6-apache"
+    instances 0
+    termination_grace_period 120s
+    resources {
+        cpu 50m
+        memory 128Mi
+    }
+}
+
+service unstarted-witness {
+    image "{{ default "docker.io" .registry }}/redis:7"
+    instances 0
+    command "sleep 86415"
+    resources {
+        cpu 50m
+        memory 64Mi
+    }
+}

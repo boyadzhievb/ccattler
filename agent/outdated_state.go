@@ -68,7 +68,8 @@ func (nodeAgent *Agent) recordMissingContainers(ctx context.Context, view cycleV
 				continue
 			}
 		}
-		if !evicted[instanceID] && !view.settledStates[instanceID] {
+		// Not mayHaveContainer: a listed container that has ended is recorded here too.
+		if !evicted[instanceID] && !view.settledStates[instanceID] && !nodeAgent.isBeingStopped(instanceID) {
 			missing = append(missing, instanceID)
 		}
 	}
