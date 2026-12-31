@@ -281,7 +281,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. Fix: the agent keeps one masquerade rule of its own for the node's container subnet, checked every second with every data plane; `cca describe node` shows when it cannot. | 0S | open, OpenSpec change `container-egress-after-flush` approved with its implementation (user, 2026-12-30), in progress |
 | M378 — An Interrupted Setup Step Leaves Its Container Behind | 378 | Bug (found 2026-12-28 while reproducing M374): containers of setup (`init`) steps stay on a machine with their snapshots after the step was interrupted and are never removed. Whether a setup step can also go on running after its agent has stopped is not known yet. | 0S | open, to be reproduced first, no OpenSpec change yet, priority not set by the user |
 | M380 — With iptables, a Node Follows Service Changes Only after Several Seconds | 380 | Bug (found 2026-12-29 while testing M379): a machine that uses iptables runs separate commands for every service address each time it updates its rules. With 47 addresses one update takes 4 to 5 seconds, and more services make it slower. Until then its new connections still go to instances that have left a service. | 0S | open, no OpenSpec change yet, priority not set by the user, implementation not approved |
-| M381 — Stopping an Instance Holds Up All Work on Its Machine | 381 | Bug (found 2026-12-30 while testing M379): while an instance with a long `termination_grace_period` is being stopped, the agent of its machine starts and stops no other instance. With Airflow's worker (600 s) a new instance waited for more than 3 minutes. | 0S | open, order M376, M381, M383, M382 (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
+| M381 — Stopping an Instance Holds Up All Work on Its Machine | 381 | Bug (found 2026-12-30 while testing M379): while an instance with a long `termination_grace_period` is being stopped, the agent of its machine starts and stops no other instance. With Airflow's worker (600 s) a new instance waited for more than 3 minutes. | 0S | open, order M376, M381, M383, M382 (user, 2026-12-30), change `stops-run-beside-the-loop`, proposal and implementation approved (user, 2026-12-31) |
 | M382 — A CPU Value below 10m Is Accepted but the Container Never Starts | 382 | Bug (found 2026-12-26): `cca apply` accepts a `cpu` value from 1m to 9m, but the kernel refuses such a small limit, so the container fails at every start. Such a value is now refused with a clear error. | 0S | open, lower priority (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
 | M383 — Cloud Credentials Are Never Issued or Delivered | 383 | Bug (found 2026-12-30): a service with a `cloud_identity` is accepted, but no part of the running product exchanges, stores or delivers its cloud credentials, although the feature was marked done. | 0S | open, high priority, security review required (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
 
@@ -3127,7 +3127,7 @@ Related: M379 (the wait of a stopping agent), whose known limit ends with this. 
 
 ### M381 — Stopping an Instance Holds Up All Work on Its Machine
 
-**Tier:** 0S · **Status:** open, order M376, M381, M383, M382 (user, 2026-12-30), no OpenSpec change yet, implementation not approved
+**Tier:** 0S · **Status:** open, order M376, M381, M383, M382 (user, 2026-12-30), change [stops-run-beside-the-loop](openspec/changes/stops-run-beside-the-loop/proposal.md), proposal and implementation approved (user, 2026-12-31)
 
 #### Phase 381 — Stopping an Instance Holds Up All Work on Its Machine (M381, product bug)
 
@@ -3141,9 +3141,9 @@ Filed on 2026-12-30 by the user's decision, found during M379's checks on cca-is
   or its stop period is over. Until then the machine starts and stops nothing else. Restarts in place (`stopAndConfirm`) wait in the same way.
 - **How long:** the service's `termination_grace_period`, up to 24 h; 30 s for an instance with an exclusive volume and no period of its own; without either the instance is killed at once. Several such stops add up.
 - **Who is affected:** every machine with a service that needs long to stop, at an update, a scale-down, an eviction or a failed liveness probe. `examples/airflow.cca` uses 600 s.
-- [ ] A regression test first: while one instance uses its stop period, another on the machine is started, a third is stopped, and a waiting one shows a reason.
+- Reproduced on 2026-12-31 (d9a52b38, agent test harness, stop period 6 s): others wait 6.0 s, at a replacement and at a restart in place. The checklist is the change's `tasks.md`.
 - Decided by the user (2026-12-30): a milestone of its own, distinct from M359, unless the investigation shows the same root cause and that it belongs in M359's scope.
-- [ ] Investigate whether the root cause is M359's; then decide with the user where long stops run. M358's rule stays: nothing that uses an exclusive volume starts before the container that holds it is confirmed gone.
+- Investigated on 2026-12-31: the same kind of fault as M359 (the agent's loop waits), at another place and with other rules; proposed as a separate change. Where long stops run is decision 1 of its design. M358's rule stays: nothing that uses an exclusive volume starts before the container that holds it is confirmed gone.
 
 Related: M359 (a setup step holds up the machine), M364 (one owner for an instance's lifecycle), M358 (stop periods and volumes). Evidence: M379's `tasks.md`, 3.2; `~/ccattler-handoff/m379-2026-12-30/d-overload2.txt`.
 
