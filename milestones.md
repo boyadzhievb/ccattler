@@ -3135,6 +3135,8 @@ Filed on 2026-12-30 by the user's decision, found during M379's checks on cca-is
 - **Seen (cca-iso-worker-2, 2026-12-30):** Airflow's `worker` (`termination_grace_period 600s`) failed its liveness probe for the fifth time at 09:08:38 UTC and was stopped. Its process did not end: Celery still showed it as active at
   09:13:25. `agent-restart-traffic-da15f0daf7`, placed on the machine at 09:09:18, had not been started when it was scaled away at 09:12:21. The wait was ended by hand (`kill -9` on the Celery process).
 - **Seen again (2026-12-30, 15:02 UTC, same machine and service):** the probe failed after a reboot of the machine with Airflow's Redis. `agent-restart-traffic`, placed there at 15:05:32, was not started in 3 minutes.
+- **Seen again (2026-12-31, Deploy Testbed run 52979477254, which failed on it):** Celery lost Redis in the node-failure check, failed its probe five times and was stopped at 14:24:35 UTC. It did not exit, and its replacement, placed on
+  the same machine at 14:24:35, stayed `pending` without a reason until the 600 s were over (started 14:34:37). M376 needs a passing full run, which this bug can fail again.
 - **From the code:** `executeReconciliationCycle` (`agent/agent.go`) calls `cleanupUndesiredInstance` for one instance after another, and `stopInstanceWithGracePeriod` (`agent/instance_stop.go`) returns only when the process has ended
   or its stop period is over. Until then the machine starts and stops nothing else. Restarts in place (`stopAndConfirm`) wait in the same way.
 - **How long:** the service's `termination_grace_period`, up to 24 h; 30 s for an instance with an exclusive volume and no period of its own; without either the instance is killed at once. Several such stops add up.

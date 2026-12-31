@@ -129,8 +129,12 @@ Milestone M376. **Proposal and implementation approved by the user on 2026-12-30
     - R2 Medium, confirmed by reading: `clearReleasedUnderLock` repeats the locking, reading and record check of `releaseUnderLock`. Proposed: one helper for both, together with R1.
     - R3 Medium, test support only, confirmed by reading: F3 is only partly done. The server, the client and the command runner in `agent/vxlan_overlay_linux_test.go`, and `runTool` in `network/service_traffic_net_linux_test.go`, still repeat `egresstest`. The reviewer
       measured 69 s instead of 5 s for the agent's overlay and tunnel tests with `-race`, because `egresstest`'s setting against the wait at exit is missing there. Proposed: use `egresstest` there too, no assertion changed.
-- [ ] 3.4 Pushed by the user; the Test workflow passes. Verify: run ID.
+- [x] 3.4 Pushed by the user; the Test workflow passes. Verify: run ID. Done (2026-12-31, 3c4d15ce): Test 52979438539, E2E Cluster Test 52979438558, CodeQL 52979438462 and Trivy 52979438514 passed.
 - [ ] 3.5 Full Deploy Testbed run on M376's commit, started by the user. Verify: run ID, `full run` in its summary, `deploy-run:egress-after-flush` passed.
+  Run 52979477254 (2026-12-31, 3c4d15ce, no check group skipped): `deploy-run:egress-after-flush` PASSED, the run FAILED, so it does not close M376. Classified as a **product defect, M381**, not caused by M376: at the end `worker-5e3a6af905` was
+  still `pending` on worker-2. Its agent was stopping `worker-f29cfdb2d8` (Celery, `termination_grace_period 600s`, did not exit after its stop signal) from 14:24:35 and started nothing else meanwhile. Killed when the 600 s were over, the
+  waiting instance started at 14:34:37 and ran. That worker failed its liveness probe from 14:21:11 on, after the node-failure check cut its connection to Redis (14:20:49): 4 of the 5 failures came before the egress check began (14:24:19), and the
+  check only flushes worker-1. No network lock was held on worker-2 and no iptables command ran. Evidence: `~/ccattler-handoff/m376-2026-12-30/results/deploy-worker2-*.txt`.
 
 ## Workflow follow-up
 
