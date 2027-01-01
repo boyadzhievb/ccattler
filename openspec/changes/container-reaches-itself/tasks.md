@@ -50,9 +50,12 @@ Milestone M384. **Proposal and implementation approved by the user on 2027-01-01
     - Patterns (`code-reviewer`): one **Medium**, confirmed by the main session, test code only: `runInPrivateNamespaces` nearly copies `egresstest.RunInPrivateNetwork`, the corrected reading of a skip included. **Fixed** (user's go, 2027-01-01): the shared helper gives private mounts too, the copy is deleted. Also noted and **fixed**: 3 of 12 mutations of the testbed check were not caught by its self-test (the service and state filters); each of them now fails it.
   - After the fixes (main session, d5560): `go test -count=1 -v ./runtime/... ./network ./agent`: 2441 passes, the same tests skipped as before the change of the shared helper, one failure, the known test bug `TestServiceChangesUnderTraffic/nftables`. golangci-lint 0 issues, `shellcheck -x` and both
     self-tests clean. No second review round: the product code did not change.
-- [ ] 3.4 Pushed by the user; the Test workflow and E2E pass. Verify: run IDs.
+- [x] 3.4 Pushed by the user; the Test workflow and E2E pass. Verify: run IDs.
   - Pushed 2027-01-01 (`dcd6bf31`). Test 53144661998, CodeQL 53144661987, Trivy 53144662524: passed.
   - E2E 53144661914: **failed during the installation, before any check ran**. Testbed fault, not M384: `Install base packages` on `cca-lan-ctrl` did not get the lock of `/var/lib/apt/lists`, held by another `apt-get` (PID 1129). The steps that failed after it follow from that. Not rerun. Fixed in the infrastructure (user's go, 2027-01-01): every apt task in `deploy/ansible` waits up to 600 s for the lock (`lock_timeout`), checked by `TestAnsibleAptStepsWaitForTheLock`. Who ran that `apt-get` is not known; the system's own update after the boot is likely.
+  - `98c3bd7f` (with the lock wait): Test 53147379412 passed. E2E 53147379461 (push): cancelled by hand before M384's checks; the installation had worked.
+  - E2E 53149539469 (by hand, `whoami` only): **failed, check gap, not M384**: `extra-node-address` needs a container on worker-1, and the disabled-node check before it had moved the only ones there, `whoami`'s, to worker-2. `service-reaches-itself` comes after it and did not run.
+  - **E2E 53150619856 (by hand, `whoami,wordpress`, `98c3bd7f`, nftables): passed**, no check group skipped; `extra-node-address` and `service-reaches-itself` passed.
 - [ ] 3.5 Full Deploy Testbed run on M384's commit. Verify: run ID, `full run` in its summary, `deploy-run:service-reaches-itself` passed.
 
 ## Workflow follow-up

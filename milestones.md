@@ -125,7 +125,7 @@ changelog bullet per milestone from its own row. Open design questions stay with
 
 After the bundles: M323, M324 and M325 (priority open), then M331 and M332 (bugs filed 2026-12-20), then M264, M302,
 M333, M300, M334, then M281. M371 (feature, low priority, filed 2026-12-26) has no place
-in the order yet.
+in the order yet. M386 (feature, design only, filed 2027-01-01) comes after the open bugs too.
 
 **M372 goes before the next full Deploy Testbed run** (user decision 2026-12-27): that one run then covers M372 and
 the milestones that wait for a closing run, M370 among them. M356's D9 is not started before that. Done: full run
@@ -288,6 +288,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M383 — Cloud Credentials Are Never Issued or Delivered | 383 | Bug (found 2026-12-30): a service with a `cloud_identity` is accepted, but no part of the running product exchanges, stores or delivers its cloud credentials, although the feature was marked done. | 0S | open, high priority, security review required (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
 | M384 — A Container Gets No Answer When a Service Address Picks the Container Itself | 384 | Bug fix: a container did not reach itself. Nothing in it could connect to `127.0.0.1` or its own IP, and a call to the address of its own service got no answer when the address picked that same container (with three instances about one call in three). Both now answer, with every data plane. Changed behaviour: software that listens on or connects to `127.0.0.1` inside its container now works. Running containers get this at their next start; an upgrade that restarts the agent starts them again. | 0S | open, before M383 (user, 2027-01-01), OpenSpec change `container-reaches-itself`, approved for implementation (user, 2027-01-01), implemented and reviewed, closing runs open |
 | M385 — Container Runtime Contract Suite | 385 | Tests (2027-01-01, from M384): one contract suite asks real containers, made by the production code of every supported runtime, whether they work as promised, first whether a container reaches itself. Test setup that repairs the product, hidden defaults and silently skipped tests are caught. | 0S | open, after M384 and before M383 (user, 2027-01-01), no OpenSpec change yet, implementation not approved |
+| M386 — Gate Traffic Selection: Design | 386 | Design only (2027-01-01): how a gate chooses between several services by weight, the base for canary, blue/green, A/B testing and shadow traffic. Settles backend selection, weights, sticky sessions, atomic updates, unavailable backends and observability. Replaces the future item Gate Traffic Splitting. | 2 | open, feature, after the open bugs, no OpenSpec change yet |
 
 ### Future (unscheduled)
 
@@ -297,7 +298,6 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | *(future)* Agent Stop & Restart Traffic Continuity | — | Found in the M170 deploy runs. (1) A deliberate agent stop (`systemctl stop`, upgrade) stops its containers but leaves their endpoints until the 30s heartbeat staleness threshold, so VIP requests reach dead backends for ~30s; the agent should withdraw its endpoints (observed instance state) before exiting, as `cca node drain` would. A crash keeps the Flow 13 fast path. (2) On restart the agent starts instances before re-creating `cca-vxlan0`, leaving cross-node traffic from that node broken for ~7s; reconcile the overlay and data plane before the first instance start. Flow 13 update and integration tests. |
 | *(future)* Production GitOps | — | Stage 3 of the GitOps proposal (`design/chats/chat-03nov.md`): signed commit verification, webhook-triggered fetches (a webhook only triggers a fetch, never carries config), approval policies, pull request previews (`cca source diff` against a branch), rollback by repinning a revision, declarative source definitions. Depends: M207. |
 | *(future)* API TLS Rate Limiting | — | Rate-limit failed TLS handshakes per source IP on the `cca server` API listener. After N failed handshakes from the same IP within a sliding window (e.g. 10 failures in 60s), temporarily block that IP for a cooldown period. Prevents a misconfigured client (wrong certs, broken TLS) from flooding the server with handshake errors, which starves goroutines and causes etcd operation timeouts — leading to leadership loss and controller stall. Implementation: wrap `tls.Listener` with a rate-limiting accept loop that tracks per-IP failure counts. Log blocked IPs at WARN level. No configuration needed beyond sensible defaults. Discovered during M130 validation when a caddy-sync daemon with wrong certificates caused leadership loss on the deploy cluster. |
-| *(future)* Gate Traffic Splitting | — | Weighted backend routing for `gate` blocks. DSL: `gate canary { host app.example.com; backend api-v1 weight 90; backend api-v2 weight 10 }`. Compiler emits `desired/route/{name}/backend/{service}/weight` facts. Route controller distributes backends proportionally in `derived/route/{name}/backends` (e.g. 9 v1 entries + 1 v2 entry for round-robin). Data plane round-robin naturally approximates weights. For exact splitting, BPF `numgen` mod N with weighted slot assignment. Inspired by Kubernetes Gateway API HTTPRoute `backendRefs[].weight`. Enables canary deployments and A/B testing without a separate proxy. |
 | *(future)* WireGuard Node Encryption | — | Transparent encryption of all inter-node traffic using WireGuard tunnels. Agent creates `cca-wg0` WireGuard interface on startup, generates key pair, publishes public key as `observed/node/{id}/wireguard/pubkey` fact. WireGuardReconciler watches node facts, programs peer entries for every other node (`wg set cca-wg0 peer <pubkey> endpoint <ip>:51820 allowed-ips <subnet>`). VXLAN traffic routed over WireGuard by adjusting FDB entries to use `cca-wg0` as the outgoing device. DSL opt-in: `cluster { encryption wireguard }` in the cluster config. No third-party dependencies — uses standard Linux WireGuard kernel module (`ip link add cca-wg0 type wireguard`). Key rotation via periodic regeneration and fact update — peers converge within one reconciliation cycle. |
 | *(future)* Gate L7 Metrics | — | Request-level observability for `gate` blocks. The agent HTTP proxy (`network/userspace_proxy.go`) already sees every L7 request via Host header routing. Add per-gate metrics: request count, latency histogram (p50/p95/p99), status code distribution, error rate. Emit as `derived/metric/gate/{name}/{metric}` facts on each proxy reconciliation cycle. `cca top gates` CLI command reads and displays metrics in real-time. `cca metric export` outputs Prometheus exposition format for external scraping. No kernel instrumentation needed — measured at the userspace proxy layer. |
 | *(future)* BPF L7 Policy | — | eBPF-based L7 request filtering for HTTP traffic. tc BPF program inspects HTTP request headers (method, path) on `cca-net` bridge and enforces allow/deny rules compiled from DSL `firewall` blocks with L7 matchers: `firewall web-api { allow from backend method GET path "/api/*" }`. Compiler emits `derived/network/rule/{name}/l7/{index}` facts with method/path patterns. BPF program parses TCP payload for HTTP/1.1 request line, matches against BPF hash map of compiled rules, drops non-matching packets. Kernel 6.1+ (BPF packet parsing helpers). Complements existing L3/L4 identity-based policy with application-layer granularity. |
@@ -3225,6 +3225,37 @@ required matrix on a real cluster).
 
 Related: M384 (the bug), M304 (the pattern, the store suite), M306 to M309 (the other suites), M259 (the CI style checks, for the guard).
 
+### M386 — Gate Traffic Selection: Design
+
+**Tier:** 2 · **Status:** open, feature, after the open bugs, no OpenSpec change yet
+
+#### Phase 386 — Gate Traffic Selection: Design (M386, design only)
+
+Filed on 2027-01-01 by the user's decision, from the question of how CCattler can offer the usual deployment strategies. **One design milestone first; implementation milestones are filed only after this design is approved.**
+
+**Two separate systems, not seven mechanisms:**
+- **Instance rollout** (how new instances replace old ones): rolling update exists, and ramped is the same with `max_unavailable 1`. Recreate is missing. The existing rolling update is not redesigned.
+- **Traffic selection** (which version gets a request): blue/green, canary, A/B testing and shadow share one mechanism in the HTTP gate. Today a gate names exactly one service (`RouteDecl.ServiceName`, `lang/ast.go`).
+
+**Decided (user, 2027-01-01):**
+- The gate selects the service first; service discovery then selects an instance. Weights are shares of traffic and do not depend on instance counts. This replaces the earlier idea of repeating backends in a list.
+- Selection is stable for a user or session when the gate is configured to be sticky. A/B testing needs stable cohorts, from a configured cookie or a trusted user identifier, not a random choice per request.
+- A configuration change is applied atomically. A backend with weight 0 gets no ordinary traffic. An unavailable backend cannot silently receive traffic. The distribution can be observed per backend.
+- Weighted splitting gives a canary by hand. Automatic promotion is not built before per-version metrics are trustworthy (Gate L7 Metrics).
+- Mirroring is opt-in, asynchronous and bounded, restricted to named methods and routes, and never affects the original response. GET alone is not proof that a request is safe to repeat.
+
+**The design settles:**
+- [ ] Backend selection and the meaning of weights, with the syntax (`backend shop-v1 weight 90` is a proposal only).
+- [ ] Sticky sessions: how they work with weights, and what happens to existing sessions when a weight changes or becomes 0.
+- [ ] Atomic updates: what "atomic" covers, since every node's agent runs its own gate proxy.
+- [ ] Unavailable backends: does the traffic go to the other backend or get an error, and how is that shown?
+- [ ] Observability: which figures per backend, and what Gate L7 Metrics has to deliver for them.
+- [ ] Which gates can split: a gate without `sticky` or `tls` only forwards connections today. Calls between services inside the cluster do not pass a gate; state that limit or plan for it.
+- [ ] Ownership: may a gate send traffic to services of different tenants?
+
+**Planned split after approval (not filed yet):** 1. weighted backends (canary, blue/green by hand); 2. header and cookie matching (A/B testing); 3. request mirroring (shadow); 4. progressive rollout controller (automatic canary, needs Gate L7 Metrics); 5. Recreate, an instance rollout policy
+that does not depend on the others. It causes an outage on purpose and is only an explicit choice; start-new-then-stop-old stays the default.
+
 ## Unscheduled work
 
 - [ ] Test bug, not identified: one `go test -race ./controllers/...` run failed on 2026-12-27 during M370's final review (45e6f634) and passed three times after it without a code change. The name of the test was not kept. Next time it fails: keep the whole output.
@@ -3235,6 +3266,8 @@ Related: M384 (the bug), M304 (the pattern, the store suite), M306 to M309 (the 
   `cannot assign requested address`. The client has 28,232 local ports (32768 to 60999); 28,213 succeeded and 20 were held open. Not rerun. Options: limit the number of connections, or widen the port range in the test's own namespace. Look at `TestInstanceChangesUnderTraffic` too, which connects the same way.
 - [ ] Test bug: `TestNetworkPartition_EndpointStaleness` (`integration`) timed out on "endpoints created" when `go test -race` ran `./runtime ./runtime/egresstest ./integration` together on d5560 (2027-01-01, M384). The same command on ecc8c7dd, without M384, failed it the same way, and `TestNodeFailureUpdatesNetworking` and
   `TestControlPlaneRestart_NoDataLoss` too. `./integration` alone with `-race` passed on both. So: too little time under load. Logs: `~/ccattler-handoff/m384-2027-01-01/` (`race.log`, `base_race_loaded.log`).
+- [ ] Check gap (M375): `deploy-run:extra-node-address` ends with "not proven" when only `whoami` is deployed, which is the default of a hand-started E2E run. The disabled-node check before it leaves worker-1 without a container. Seen in E2E 53149539469
+  (2027-01-01). A push run deploys `whoami,wordpress`. Options: the same default for hand-started runs, or a container of the check's own.
 - [ ] Test bug: `TestScheduledScalingSetsMinimumDuringWindow` (`integration/phase10_test.go`) fails when it runs between 23:59 and midnight: its window ends at `23:59`, which `isWithinScheduleWindow` excludes. Seen 2026-12-26, 23:59:19.
 - [ ] `website/operations/disaster-recovery.md`, "Verifying the active leader", reads the key `/ccattler/leader`; the leader is in `/ccattler/leader/controlplane/holder`.
 - [ ] Found while fixing M372 (2026-12-27), read in the code, **not reproduced**, older than M372: (a) `bridgeFDBEntryExists` (`agent/vxlan.go`) matches part of an address, so with nodes `x.x.x.20` and `x.x.x.2` the second gets no flood entry; its unicast entry is still written. (b) iptables: after a killed agent, the jumps of services deleted meanwhile stay in `CCA_SERVICES`; with addresses used again (M213) they would win over the new service. Needs a way to delete services, so fix it before or with M206. (c) iptables: a service's jump comes before a sticky gate's jump on the same address and port, so the gate's chain is never reached and **sticky gates do not stick at the service address** (the order was seen with real iptables in a namespace on 2026-12-27; needs its own milestone).
