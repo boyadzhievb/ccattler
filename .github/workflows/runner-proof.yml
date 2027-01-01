@@ -1,0 +1,60 @@
+# M385 tasks 1.1 and 1.2. Lives only on the branch m385-runner-proof and is never merged.
+name: Runner proof (M385)
+
+on:
+  push:
+    branches: [m385-runner-proof]
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    name: Proof (${{ matrix.runtime }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [containerd, container]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+      - name: Build cca and the probe, fetch etcd
+        env:
+          CGO_ENABLED: "0"
+          ETCD_SHA256: b414b27a5ad05f7cb01395c447c85d3227e3fb1c176e51757a283b817f645ccc
+        run: |
+          go build -o "$RUNNER_TEMP/cca" ./cmd/cca
+          go build -o "$RUNNER_TEMP/probe" ./test/runnerproof/probe
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/etcd.tgz" \
+            https://github.com/etcd-io/etcd/releases/download/v3.5.16/etcd-v3.5.16-linux-amd64.tar.gz
+          echo "$ETCD_SHA256  $RUNNER_TEMP/etcd.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/etcd.tgz" -C "$RUNNER_TEMP" --strip-components=1
+      - name: Prove
+        run: |
+          sudo bash test/runnerproof/prove.sh "${{ matrix.runtime }}" "$RUNNER_TEMP/cca" "$RUNNER_TEMP/etcd" \
+            "$RUNNER_TEMP/probe" "$RUNNER_TEMP/proof"
+
+  skips:
+    name: What the test job skips
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+      - name: The packages with machine-dependent tests, as the test job runs them
+        run: |
+          result=0
+          go test -race -short -count=1 -timeout=10m -json ./runtime/... ./network/... ./agent/... >out.json || result=$?
+          echo "go test ended with $result"
+          echo "passed: $(jq -r 'select(.Action=="pass" and .Test) | .Test' out.json | wc -l)"
+          echo "== skipped"
+          jq -r 'select(.Action=="skip") | "\(.Package | split("/") | last) \(.Test // "(no tests)")"' out.json | sort
+          echo "== reasons"
+          jq -r 'select(.Action=="output" and .Test) | .Output' out.json | grep -E "no unprivileged|needs root|not installed|not usable|not available|proves nothing|skipped inside|not allowed" \
+            | sed -E 's/^ +//' | sort | uniq -c | sort -rn | head -60
