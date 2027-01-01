@@ -1,7 +1,15 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.121.6-beta <Badge type="tip" text="latest" /> {#v1-121-6-beta}
+## v1.121.7-beta <Badge type="tip" text="latest" /> {#v1-121-7-beta}
+
+**2027-01-01** — A Container Gets No Answer When a Service Address Picks the Container Itself.
+
+- **A Container Gets No Answer When a Service Address Picks the Container Itself** (M384) — Bug fix: a container did not reach itself. Nothing in it could connect to `127.0.0.1` or its own IP, and a call to the address of its own service got no answer when the address picked that same container (with three instances about one call in three). Both now answer, with every data plane. Changed behaviour: software that listens on or connects to `127.0.0.1` inside its container now works. Running containers get this at their next start; an upgrade that restarts the agent starts them again.
+
+---
+
+## v1.121.6-beta {#v1-121-6-beta}
 
 **2027-01-01** — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster; Stopping an Instance Holds Up All Work on Its Machine.
 

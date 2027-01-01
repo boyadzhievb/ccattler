@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster; M381 — Stopping an Instance Holds Up All Work on Its Machine (v1.121.6-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M384 — A Container Gets No Answer When a Service Address Picks the Container Itself (v1.121.7-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 
