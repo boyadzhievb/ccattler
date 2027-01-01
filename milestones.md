@@ -143,7 +143,7 @@ review. No implementation is approved. M376 and M381 are closed (user decision 2
 **M384 goes before M383** (user decision 2027-01-01: it can make any E2E run fail). The order is now M384, M383, M382.
 **M385 goes right after M384 and before M383** (user decision 2027-01-01: the runtime baseline is established before container setup
 changes again). M384 is done: released in
-v1.121.7-beta (2027-01-01). The order is now M385, M383, M382. No implementation is approved.
+v1.121.7-beta (2027-01-01). The order is now M385, M383, M382. Only M385's implementation is approved.
 
 **M180 gets a dedicated HA session of its own** (user decision 2026-12-28) before any claim that several servers work
 correctly, and before M184. Its first task is fencing on lease loss: a server that cannot prove its leadership stops its
@@ -287,7 +287,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M380 — With iptables, a Node Follows Service Changes Only after Several Seconds | 380 | Bug (found 2026-12-29 while testing M379): a machine that uses iptables runs separate commands for every service address each time it updates its rules. With 47 addresses one update takes 4 to 5 seconds, and more services make it slower. Until then its new connections still go to instances that have left a service. | 0S | open, no OpenSpec change yet, priority not set by the user, implementation not approved |
 | M382 — A CPU Value below 10m Is Accepted but the Container Never Starts | 382 | Bug (found 2026-12-26): `cca apply` accepts a `cpu` value from 1m to 9m, but the kernel refuses such a small limit, so the container fails at every start. Such a value is now refused with a clear error. | 0S | open, lower priority (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
 | M383 — Cloud Credentials Are Never Issued or Delivered | 383 | Bug (found 2026-12-30): a service with a `cloud_identity` is accepted, but no part of the running product exchanges, stores or delivers its cloud credentials, although the feature was marked done. | 0S | open, high priority, security review required (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
-| M385 — Container Runtime Contract Suite | 385 | Tests (2027-01-01, from M384): one contract suite asks real containers, made by the production code of every supported runtime, whether they work as promised, first whether a container reaches itself. Test setup that repairs the product, hidden defaults and silently skipped tests are caught. | 0S | open, after M384 and before M383 (user, 2027-01-01), no OpenSpec change yet, implementation not approved |
+| M385 — Container Runtime Contract Suite | 385 | Tests (2027-01-01, from M384): one contract suite asks real containers, made by the production code of every supported runtime, whether they work as promised, first whether a container reaches itself. Test setup that repairs the product, hidden defaults and silently skipped tests are caught. | 0S | open, before M383 (user, 2027-01-01), OpenSpec change `container-runtime-contract`, approved for implementation (user, 2027-01-01), in progress |
 | M386 — Gate Traffic Selection: Design | 386 | Design only (2027-01-01): how a gate chooses between several services by weight, the base for canary, blue/green, A/B testing and shadow traffic. Settles backend selection, weights, sticky sessions, atomic updates, unavailable backends and observability. Replaces the future item Gate Traffic Splitting. | 2 | open, feature, after the open bugs, no OpenSpec change yet |
 
 ### Future (unscheduled)
@@ -3154,7 +3154,7 @@ Related: M379 (its design's row for cloud credentials has no effect until this w
 
 ### M385 — Container Runtime Contract Suite
 
-**Tier:** 0S · **Status:** open, after M384 and before M383 (user, 2027-01-01), no OpenSpec change yet, implementation not approved
+**Tier:** 0S · **Status:** open, before M383 (user, 2027-01-01), OpenSpec change [`container-runtime-contract`](openspec/changes/container-runtime-contract/proposal.md) proposal and implementation approved (user, 2027-01-01, with the seven decisions in its design), in progress
 
 #### Phase 385 — Container Runtime Contract Suite (M385, tests)
 
@@ -3190,8 +3190,8 @@ required matrix on a real cluster).
 **Out of scope:** what belongs to the data plane (M306) and storage (M307) suites. Service routing between nodes, DNS and storage come in only where they are the runtime adapter's own responsibility.
 
 **To decide in the proposal:**
-- [ ] Which runtimes are "supported" and so required. Production can select `containerd`, `container` (nerdctl) and `process`; a process has no network of its own, so its result for these contracts has to be stated, not left out.
-- [ ] Where the privileged level runs, and how nerdctl gets there: no cca-iso node has it installed.
+- [x] **Decided (user, 2027-01-01): `containerd` and `container` (nerdctl) are required; `process` is listed as not applicable for the network contracts.** Which runtimes are "supported" and so required. Production can select `containerd`, `container` (nerdctl) and `process`; a process has no network of its own, so its result for these contracts has to be stated, not left out.
+- [ ] Proposed: a job on GitHub's machines that installs nerdctl, pinned (design D1, D12). Where the privileged level runs, and how nerdctl gets there: no cca-iso node has it installed.
 - [ ] Which of today's tests are skipped in CI. Whether GitHub's runners allow the unprivileged namespaces that M384's tests need is not checked yet.
 
 Related: M384 (the bug), M304 (the pattern, the store suite), M306 to M309 (the other suites), M259 (the CI style checks, for the guard).
@@ -3241,6 +3241,7 @@ that does not depend on the others. It causes an outage on purpose and is only a
   itself, and containers on the iptables and eBPF nodes, got answers. Seen with one service, not tried with an older build. Possible cause, not proven: the rule redirects to a proxy that listens only on localhost. Scripts: `~/m336-iso/m358/selfvip/` on m4800.
 - [ ] Test bug: `TestHangingOtherVariantHoldsUpNoParallelStop/hanging_removal` (`runtime/network_variant_test.go`, M376) failed once in CI with `-race` (Test 53151803824, 2027-01-01): 12 starts took 1.977 s, the limit is 1.583 s (the healthy time of 0.083 s and one and a half times the 1 s limit of a
   call). Two readings that hang would take at least 2 s, so it was one reading and about 0.9 s of a busy runner. The same product code passed in 53144661998 and 53147379412. Not rerun. Option: count the readings that hang instead of measuring the time.
+- [ ] `deploy/lima/lima-deploy.yml` installs nerdctl 2.0.3, but `cca run-container` and `cca agent --runtime container` refuse anything before 2.4.0 (`runtime/container_version.go`). Read in the code on 2027-01-01, not tried. Fixed within M385 (user, 2027-01-01).
 - [ ] Check gap (M375): `deploy-run:extra-node-address` ends with "not proven" when only `whoami` is deployed, which is the default of a hand-started E2E run. The disabled-node check before it leaves worker-1 without a container. Seen in E2E 53149539469
   (2027-01-01). A push run deploys `whoami,wordpress`. Options: the same default for hand-started runs, or a container of the check's own.
 - [ ] Test bug: `TestScheduledScalingSetsMinimumDuringWindow` (`integration/phase10_test.go`) fails when it runs between 23:59 and midnight: its window ends at `23:59`, which `isWithinScheduleWindow` excludes. Seen 2026-12-26, 23:59:19.
