@@ -118,6 +118,8 @@
     done
   changed_when: false
 
+# lock_timeout, here and in every apt task: a machine that has just booted may be running
+# its own package update, which holds the apt lock for longer than Ansible's default of 60 s.
 - name: Install base packages
   apt:
     name:
@@ -130,6 +132,7 @@
       - nftables
     state: present
     update_cache: true
+    lock_timeout: 600
 
 # etcd-client provides etcdctl: the HA etcd role's health checks, the etcd
 # backup runbook (design/TESTING.md) and rotate-root-key.yml snapshots use it.
@@ -139,6 +142,7 @@
       - etcd-server
       - etcd-client
     state: present
+    lock_timeout: 600
   when: "'etcd' in group_names"
 
 - name: Configure dnsmasq upstream servers
@@ -183,6 +187,7 @@
     name: containerd
     state: present
     update_cache: true
+    lock_timeout: 600
 
 - name: Create containerd hosts directory for insecure registry
   file:

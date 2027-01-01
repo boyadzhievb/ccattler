@@ -51,6 +51,8 @@ Milestone M384. **Proposal and implementation approved by the user on 2027-01-01
   - After the fixes (main session, d5560): `go test -count=1 -v ./runtime/... ./network ./agent`: 2441 passes, the same tests skipped as before the change of the shared helper, one failure, the known test bug `TestServiceChangesUnderTraffic/nftables`. golangci-lint 0 issues, `shellcheck -x` and both
     self-tests clean. No second review round: the product code did not change.
 - [ ] 3.4 Pushed by the user; the Test workflow and E2E pass. Verify: run IDs.
+  - Pushed 2027-01-01 (`dcd6bf31`). Test 53144661998, CodeQL 53144661987, Trivy 53144662524: passed.
+  - E2E 53144661914: **failed during the installation, before any check ran**. Testbed fault, not M384: `Install base packages` on `cca-lan-ctrl` did not get the lock of `/var/lib/apt/lists`, held by another `apt-get` (PID 1129). The steps that failed after it follow from that. Not rerun. Fixed in the infrastructure (user's go, 2027-01-01): every apt task in `deploy/ansible` waits up to 600 s for the lock (`lock_timeout`), checked by `TestAnsibleAptStepsWaitForTheLock`. Who ran that `apt-get` is not known; the system's own update after the boot is likely.
 - [ ] 3.5 Full Deploy Testbed run on M384's commit. Verify: run ID, `full run` in its summary, `deploy-run:service-reaches-itself` passed.
 
 ## Workflow follow-up

@@ -4,6 +4,7 @@
     name: nfs-common
     state: present
     update_cache: true
+    lock_timeout: 600
 
 - name: Create NFS mount point
   file:
