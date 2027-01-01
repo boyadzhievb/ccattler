@@ -138,7 +138,10 @@ v1.121.5-beta (2026-12-30).
 This sets their priority only; no implementation is approved.
 
 **M376, then M381, then M383, then M382** (user decision 2026-12-30), after M379 and outside it. M383 needs a security
-review. No implementation is approved.
+review. No implementation is approved. M376 and M381 are closed (user decision 2027-01-01, full Deploy Testbed run
+53050112752), not released yet.
+**M384 goes before M383** (user decision 2027-01-01: it can make any E2E run fail). The order is now M384, M383, M382.
+No implementation is approved.
 
 **M180 gets a dedicated HA session of its own** (user decision 2026-12-28) before any claim that several servers work
 correctly, and before M184. Its first task is fencing on lease loss: a server that cannot prove its leadership stops its
@@ -278,12 +281,13 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M365 — The Delay between Replacements of a Failing Instance Never Grows | 365 | Product bug (found 2026-12-26): when the instances of a service kept failing to start, they were replaced at nearly full speed, because the growing delay between replacements was reset after each one. The delay now grows until an instance has run. | 0S | open, no OpenSpec change yet, priority not set |
 | M369 — With eBPF, a Pinned Client Can Keep a Backend That Is Gone | 369 | Suspected product bug (found 2026-12-26 by reading the code, not reproduced): with the eBPF data plane, a client pinned by `sticky source-ip` may be sent to its earlier backend for up to 5 minutes after that backend is gone. | 0S | open, **not reproduced**, no OpenSpec change yet, priority not set |
 | M371 — Plain TCP from Outside through a Gate | 371 | A `gate` option that opens a TCP port on every node and forwards it to a service, for clients outside the cluster that do not speak HTTP (databases, Redis, MQTT). The nearest thing to a Kubernetes NodePort. | 3 | open, low priority, no design yet |
-| M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. Fix: the agent keeps one masquerade rule of its own for the node's container subnet, checked every second with every data plane; `cca describe node` shows when it cannot. | 0S | open, OpenSpec change `container-egress-after-flush` approved with its implementation (user, 2026-12-30), in progress |
+| M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster | 376 | Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. Fix: the agent keeps one masquerade rule of its own for the node's container subnet, checked every second with every data plane; `cca describe node` shows when it cannot. | 0S | closed (user, 2027-01-01), not released yet, OpenSpec change `container-egress-after-flush` to be archived with the release |
 | M378 — An Interrupted Setup Step Leaves Its Container Behind | 378 | Bug (found 2026-12-28 while reproducing M374): containers of setup (`init`) steps stay on a machine with their snapshots after the step was interrupted and are never removed. Whether a setup step can also go on running after its agent has stopped is not known yet. | 0S | open, to be reproduced first, no OpenSpec change yet, priority not set by the user |
 | M380 — With iptables, a Node Follows Service Changes Only after Several Seconds | 380 | Bug (found 2026-12-29 while testing M379): a machine that uses iptables runs separate commands for every service address each time it updates its rules. With 47 addresses one update takes 4 to 5 seconds, and more services make it slower. Until then its new connections still go to instances that have left a service. | 0S | open, no OpenSpec change yet, priority not set by the user, implementation not approved |
-| M381 — Stopping an Instance Holds Up All Work on Its Machine | 381 | Bug (found 2026-12-30 while testing M379): while an instance with a long `termination_grace_period` is being stopped, the agent of its machine starts and stops no other instance. With Airflow's worker (600 s) a new instance waited for more than 3 minutes. Fix: stops run beside the agent's loop, and what follows a stop still waits until the container is confirmed gone; an instance restarted in place leaves its service when its stop begins, and it and a replacement waiting for its volume say what they wait for and until when; a container that was created and never started is killed at once instead of holding up every start on the machine. | 0S | open, order M376, M381, M383, M382 (user, 2026-12-30), change `stops-run-beside-the-loop`, proposal and implementation approved (user, 2026-12-31) |
+| M381 — Stopping an Instance Holds Up All Work on Its Machine | 381 | Bug (found 2026-12-30 while testing M379): while an instance with a long `termination_grace_period` is being stopped, the agent of its machine starts and stops no other instance. With Airflow's worker (600 s) a new instance waited for more than 3 minutes. Fix: stops run beside the agent's loop, and what follows a stop still waits until the container is confirmed gone; an instance restarted in place leaves its service when its stop begins, and it and a replacement waiting for its volume say what they wait for and until when; a container that was created and never started is killed at once instead of holding up every start on the machine. | 0S | closed (user, 2027-01-01), not released yet, OpenSpec change `stops-run-beside-the-loop` to be archived with the release |
 | M382 — A CPU Value below 10m Is Accepted but the Container Never Starts | 382 | Bug (found 2026-12-26): `cca apply` accepts a `cpu` value from 1m to 9m, but the kernel refuses such a small limit, so the container fails at every start. Such a value is now refused with a clear error. | 0S | open, lower priority (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
 | M383 — Cloud Credentials Are Never Issued or Delivered | 383 | Bug (found 2026-12-30): a service with a `cloud_identity` is accepted, but no part of the running product exchanges, stores or delivers its cloud credentials, although the feature was marked done. | 0S | open, high priority, security review required (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
+| M384 — A Container Gets No Answer When a Service Address Picks the Container Itself | 384 | Bug (found 2027-01-01 from a failed E2E run): when a container calls the address of its own service and the address picks that same container, the call gets no answer. With three instances about one call in three fails, with every data plane. | 0S | open, before M383 (user, 2027-01-01), no OpenSpec change yet, implementation not approved |
 
 ### Future (unscheduled)
 
@@ -3068,7 +3072,7 @@ Filed on 2026-12-26 by the user's decision: recorded only, no design or implemen
 
 ### M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster
 
-**Tier:** 0S · **Status:** in progress, proposal and implementation approved (user, 2026-12-30)
+**Tier:** 0S · **Status:** closed on full Deploy Testbed run 53050112752 (user, 2027-01-01), not released yet; proposal and implementation approved (user, 2026-12-30)
 
 #### Phase 376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster (M376, product bug)
 
@@ -3127,7 +3131,7 @@ Related: M379 (the wait of a stopping agent), whose known limit ends with this. 
 
 ### M381 — Stopping an Instance Holds Up All Work on Its Machine
 
-**Tier:** 0S · **Status:** open, order M376, M381, M383, M382 (user, 2026-12-30), change [stops-run-beside-the-loop](openspec/changes/stops-run-beside-the-loop/proposal.md), proposal and implementation approved (user, 2026-12-31)
+**Tier:** 0S · **Status:** closed on full Deploy Testbed run 53050112752 (user, 2027-01-01), not released yet, change [stops-run-beside-the-loop](openspec/changes/stops-run-beside-the-loop/proposal.md), proposal and implementation approved (user, 2026-12-31)
 
 #### Phase 381 — Stopping an Instance Holds Up All Work on Its Machine (M381, product bug)
 
@@ -3192,6 +3196,27 @@ Filed on 2026-12-30 by the user's decision, found during M379's design. Not caus
 - [ ] Correct what the documents and the changelog say about the feature until then.
 
 Related: M379 (its design's row for cloud credentials has no effect until this works), M283 (the signing key).
+
+### M384 — A Container Gets No Answer When a Service Address Picks the Container Itself
+
+**Tier:** 0S · **Status:** open, before M383 (user, 2027-01-01), no OpenSpec change yet, implementation not approved
+
+#### Phase 384 — A Container Gets No Answer When a Service Address Picks the Container Itself (M384, product bug)
+
+Filed on 2027-01-01 by the user's decision, found from E2E Cluster Test run 53050042878 (fda52462), which failed on `deploy-run:extra-node-address`. Older than M376 and M381.
+- **Seen (cca-iso, 2027-01-01):** 16 calls from an instance of a service with 3 instances to the service's address: 4 to 8 got no answer, and only the caller's own answers were missing. The same with v1.121.5-beta (07987345af67) and with
+  fda52462 (4df2444c8c21), on the eBPF, nftables and iptables nodes. Earlier releases were not tried.
+- **Tried:** with `hairpin_mode` turned on for the container's bridge port all 16 calls were answered on nftables and iptables. On eBPF it changed nothing, so eBPF needs a fix of its own; why is not known yet.
+- **From the code:** `buildCNIConflist` (`runtime/containerd.go`) sets up the bridge without `hairpinMode`, so the bridge does not send a packet back through the port it came from. The nodes have `bridge-nf-call-iptables` on.
+- **Who is affected:** every service with an instance that calls its own service's address; with one instance every such call would fail (follows from the cause, not tried).
+- **Effect on the tests:** the check takes the instance with the lowest ID on worker-1 as its client, so it fails only when that is a `whoami` instance. E2E fails now and then until this is fixed; do not rerun it until green.
+- [ ] A regression test first, for every data plane: an instance calls its service's address until every instance, itself included, has answered. It fails on today's code.
+- [ ] Find out why eBPF does not answer with `hairpin_mode` on.
+- [ ] Decide how containers that already run get the setting after an upgrade, and which source address the container sees on a call from itself.
+- [ ] Look into a second sighting, a separate fault until shown otherwise: on the nftables node (cca-iso-worker-1) containers got a connection reset from the address of `m356-new`, a service with a plain-HTTP gate with cookie stickiness. The node
+  itself, and containers on the iptables and eBPF nodes, got answers. Seen with one service, not tried with an older build. Possible cause, not proven: the rule redirects to a proxy that listens only on localhost.
+
+Related: M375 (the check that met it). Evidence: `~/ccattler-handoff/m381-2026-12-31/results/` (`selfvip-release.txt`, `e2e-53050042878.log`); scripts on cca-iso's host in `~/m336-iso/m358/selfvip/`.
 
 ## Unscheduled work
 
