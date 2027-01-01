@@ -287,7 +287,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M381 — Stopping an Instance Holds Up All Work on Its Machine | 381 | Bug (found 2026-12-30 while testing M379): while an instance with a long `termination_grace_period` is being stopped, the agent of its machine starts and stops no other instance. With Airflow's worker (600 s) a new instance waited for more than 3 minutes. Fix: stops run beside the agent's loop, and what follows a stop still waits until the container is confirmed gone; an instance restarted in place leaves its service when its stop begins, and it and a replacement waiting for its volume say what they wait for and until when; a container that was created and never started is killed at once instead of holding up every start on the machine. | 0S | closed (user, 2027-01-01), not released yet, OpenSpec change `stops-run-beside-the-loop` to be archived with the release |
 | M382 — A CPU Value below 10m Is Accepted but the Container Never Starts | 382 | Bug (found 2026-12-26): `cca apply` accepts a `cpu` value from 1m to 9m, but the kernel refuses such a small limit, so the container fails at every start. Such a value is now refused with a clear error. | 0S | open, lower priority (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
 | M383 — Cloud Credentials Are Never Issued or Delivered | 383 | Bug (found 2026-12-30): a service with a `cloud_identity` is accepted, but no part of the running product exchanges, stores or delivers its cloud credentials, although the feature was marked done. | 0S | open, high priority, security review required (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
-| M384 — A Container Gets No Answer When a Service Address Picks the Container Itself | 384 | Bug (found 2027-01-01 from a failed E2E run): when a container calls the address of its own service and the address picks that same container, the call gets no answer. With three instances about one call in three fails, with every data plane. | 0S | open, before M383 (user, 2027-01-01), no OpenSpec change yet, implementation not approved |
+| M384 — A Container Gets No Answer When a Service Address Picks the Container Itself | 384 | Bug (found 2027-01-01 from a failed E2E run): when a container calls the address of its own service and the address picks that same container, the call gets no answer. With three instances about one call in three fails, with every data plane. | 0S | open, before M383 (user, 2027-01-01), OpenSpec change `container-reaches-itself` written, implementation not approved |
 
 ### Future (unscheduled)
 
@@ -3199,7 +3199,7 @@ Related: M379 (its design's row for cloud credentials has no effect until this w
 
 ### M384 — A Container Gets No Answer When a Service Address Picks the Container Itself
 
-**Tier:** 0S · **Status:** open, before M383 (user, 2027-01-01), no OpenSpec change yet, implementation not approved
+**Tier:** 0S · **Status:** open, before M383 (user, 2027-01-01), OpenSpec change [`container-reaches-itself`](openspec/changes/container-reaches-itself/proposal.md) written and validated, implementation not approved
 
 #### Phase 384 — A Container Gets No Answer When a Service Address Picks the Container Itself (M384, product bug)
 
@@ -3211,12 +3211,19 @@ Filed on 2027-01-01 by the user's decision, found from E2E Cluster Test run 5305
 - **Who is affected:** every service with an instance that calls its own service's address; with one instance every such call would fail (follows from the cause, not tried).
 - **Effect on the tests:** the check takes the instance with the lowest ID on worker-1 as its client, so it fails only when that is a `whoami` instance. E2E fails now and then until this is fixed; do not rerun it until green.
 - [ ] A regression test first, for every data plane: an instance calls its service's address until every instance, itself included, has answered. It fails on today's code.
-- [ ] Find out why eBPF does not answer with `hairpin_mode` on.
+- [x] Find out why eBPF does not answer with `hairpin_mode` on. **Found (2027-01-01): the loopback interface `lo` is down in every container, with every data plane.** eBPF rewrites the address when the container connects, so a call to itself
+  goes straight to the container's own IP, which Linux sends over `lo` and never over the bridge. `createNetworkNamespace` (`runtime/containerd_netns_linux.go`) leaves `lo` as the kernel makes it, down, and go-cni is set up without its loopback network.
+  - cca-iso, build 4df2444c8c21, `m370pn` with 3 instances, 16 calls per state, `lo` set back afterwards: `lo` was down in all 22 containers of the three nodes. eBPF: 5 calls without an answer with `lo` down, 0 with `lo` up. A call to the
+    container's own IP: 0 of 16 answered with `lo` down, 16 of 16 with `lo` up, on all three nodes.
+  - nftables and iptables still need `hairpin_mode`: with `lo` up, 2 and 1 of the 16 calls to the service's address got no answer.
+  - Wider effect: nothing in a container can reach `127.0.0.1` or its own IP. `127.0.0.1` was tried only in a private namespace on d5560 (no answer with `lo` down, answer with `lo` up), not in a container.
+  - The network tests set `lo` up themselves (`linkNamespace`, `egresstest`), so they cannot see this.
+- [x] Decide (user): `lo` is fixed within M384, or as a milestone of its own before it. **Decided (user, 2027-01-01): within M384.** The proposal covers both parts, `lo` up and `hairpin_mode`; implementation is not approved.
 - [ ] Decide how containers that already run get the setting after an upgrade, and which source address the container sees on a call from itself.
 - [ ] Look into a second sighting, a separate fault until shown otherwise: on the nftables node (cca-iso-worker-1) containers got a connection reset from the address of `m356-new`, a service with a plain-HTTP gate with cookie stickiness. The node
   itself, and containers on the iptables and eBPF nodes, got answers. Seen with one service, not tried with an older build. Possible cause, not proven: the rule redirects to a proxy that listens only on localhost.
 
-Related: M375 (the check that met it). Evidence: `~/ccattler-handoff/m381-2026-12-31/results/` (`selfvip-release.txt`, `e2e-53050042878.log`); scripts on cca-iso's host in `~/m336-iso/m358/selfvip/`.
+Related: M375 (the check that met it). Evidence: `~/ccattler-handoff/m381-2026-12-31/results/` (`selfvip-release.txt`, `e2e-53050042878.log`); scripts on cca-iso's host in `~/m336-iso/m358/selfvip/` (the `lo` check: `lorun.sh`, `lonode.sh`, `lorun.out`).
 
 ## Unscheduled work
 
