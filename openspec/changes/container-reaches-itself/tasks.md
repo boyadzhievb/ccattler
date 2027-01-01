@@ -56,7 +56,9 @@ Milestone M384. **Proposal and implementation approved by the user on 2027-01-01
   - `98c3bd7f` (with the lock wait): Test 53147379412 passed. E2E 53147379461 (push): cancelled by hand before M384's checks; the installation had worked.
   - E2E 53149539469 (by hand, `whoami` only): **failed, check gap, not M384**: `extra-node-address` needs a container on worker-1, and the disabled-node check before it had moved the only ones there, `whoami`'s, to worker-2. `service-reaches-itself` comes after it and did not run.
   - **E2E 53150619856 (by hand, `whoami,wordpress`, `98c3bd7f`, nftables): passed**, no check group skipped; `extra-node-address` and `service-reaches-itself` passed.
-- [ ] 3.5 Full Deploy Testbed run on M384's commit. Verify: run ID, `full run` in its summary, `deploy-run:service-reaches-itself` passed.
+- [x] 3.5 Full Deploy Testbed run on M384's commit. Verify: run ID, `full run` in its summary, `deploy-run:service-reaches-itself` passed.
+  - **53151803333 on `0c6959b0` (product code of `dcd6bf31`), eBPF, 2027-01-01: passed, a full run** (default workloads, no check group skipped, replay 51 of 51). `service-reaches-itself` passed on cca-deploy-worker-1.
+  - The Test workflow of the same push (53151803824; only Markdown changed since the green 53147379412) failed in `TestHangingOtherVariantHoldsUpNoParallelStop/hanging_removal`: a test bug (time limit), recorded in milestones.md, not rerun.
 
 ## Workflow follow-up
 

@@ -301,7 +301,7 @@ before M372 and passes with M372. **Not yet validated in a Deploy Testbed run.**
 
 **An instance reaches itself (M384, Step 5.11d2, `service_reaches_itself_checks.sh`)** is part of the `node-failure` group
 and runs whenever `whoami` is deployed. Run by hand on cca-iso (2027-01-01, eBPF, nftables and iptables): fails before M384,
-passes with it. Passed in E2E run 53150619856 (nftables). **Not yet validated in a Deploy Testbed run.**
+passes with it. Passed in E2E run 53150619856 (nftables) and in the full Deploy Testbed run 53151803333 (eBPF).
 - `deploy-run:service-reaches-itself`: from the network namespace of a `whoami` instance on a node, the service address is
   called until every running instance has answered, at most 60 times and for at most 40 s, then `127.0.0.1` and the
   instance's own IP. It fails when a call has no answer, and names each instance that never answered, the calling one as
