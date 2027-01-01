@@ -20,7 +20,7 @@ wait_for() { local limit="$1" what="$2"; shift 2
     blocked "$what did not happen within $limit s"; }
 
 say "the machine as it is"
-uname -r; . /etc/os-release; echo "$PRETTY_NAME"
+uname -r; grep PRETTY_NAME /etc/os-release
 for tool in docker containerd runc nft iptables nerdctl; do printf '%-10s %s\n' "$tool" "$(command -v "$tool" || echo -)"; done
 systemctl is-active docker containerd || true
 echo "br_netfilter: $(lsmod | grep -c '^br_netfilter' || true); unprivileged namespaces restricted: $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo unknown)"
@@ -41,12 +41,29 @@ modprobe br_netfilter || blocked "br_netfilter cannot be loaded"
 sysctl -w net.ipv4.ip_forward=1 net.bridge.bridge-nf-call-iptables=1
 nft list ruleset >/dev/null || blocked "nft does not work"
 
+say "forwarding, as the installation guide tells the operator of a host with Docker"
+GUIDE="$HERE/../../website/installation.md"
+sed -n '/<!-- docker-forwarding:start -->/,/<!-- docker-forwarding:end -->/p' "$GUIDE" | { grep -v '^<!--\|^```' || true; } >rules.sh
+[ "$(grep -c '^sudo iptables -A FORWARD ' rules.sh)" = 2 ] || blocked "the guide's two rules were not found"
+iptables-save | grep '^[-:]' | sed 's/ \[.*//' >before.txt
+CCA_CIDR="$CLUSTER_CIDR" bash -e rules.sh || blocked "the guide's commands"
+iptables-save | grep '^[-:]' | sed 's/ \[.*//' >after.txt
+# Only the two rules may be new, nothing may be gone, and they are the last ones of the chain, after Docker's jumps.
+diff before.txt after.txt >changes.txt || true
+added=$(sed -n 's/^> //p' changes.txt) removed=$(sed -n 's/^< //p' changes.txt)
+expected="-A FORWARD -s $CLUSTER_CIDR -i cca0 -j ACCEPT
+-A FORWARD -d $CLUSTER_CIDR -o cca0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
+iptables -S FORWARD
+[ "$removed$added" = "$expected" ] || blocked "the firewall is not as expected; new: $added; gone: $removed"
+[ "$(iptables -S FORWARD | tail -2)" = "$expected" ] || blocked "the rules are not at the end of FORWARD"
+say "both rules are active, nothing else changed"
+
 say "the cluster"
 "$CCA" --version 2>/dev/null || "$CCA" version
 nohup "$ETCD" --data-dir "$WORK/etcd" >etcd.log 2>&1 &
 wait_for 30 "etcd answers" curl -fs http://127.0.0.1:2379/health
 ADDRESS=$(ip -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
-mkdir -p /etc/ccattler && head -c 32 /dev/urandom >/dev/null
+mkdir -p /etc/ccattler
 [ -e /etc/ccattler/secret-root.key ] || "$CCA" secret generate-root-key || true
 nohup "$CCA" server --endpoints http://127.0.0.1:2379 --cluster-cidr "$CLUSTER_CIDR" --vip-cidr "$VIP_CIDR" --node-id "$NODE" >server.log 2>&1 &
 wait_for 40 "the server answers" curl -s -o /dev/null http://127.0.0.1:9770/
@@ -69,9 +86,20 @@ ip=$(running | jq -r .ip) instance=$(running | jq -r .id)
 vip=$(status | jq -r --arg s "$SERVICE" '.networking[] | select(.service == $s) | .vip')
 say "instance $instance at $ip, service address $vip:$PORT"
 wait_for 20 "the container answers at its IP" curl -fs -m 2 "http://$ip:$PORT/"
-wait_for 20 "the service address answers from the machine" curl -fs -m 2 "http://$vip:$PORT/"
 
-say "what the container sees"
+say "what the container sees, asked from inside it"
 curl -fs "http://$ip:$PORT/interfaces"
-for target in "127.0.0.1:$PORT" "$ip:$PORT" "$vip:$PORT"; do printf '%-22s %s\n' "$target" "$(curl -fs -m 5 "http://$ip:$PORT/call?to=$target")"; done
-say "PROVEN ($RUNTIME): a container made by CCattler runs here"
+failed=0
+for target in "127.0.0.1:$PORT" "$ip:$PORT" "$vip:$PORT"; do
+    # The service's rules may need a moment, so each question is repeated for a while.
+    for _ in 1 2 3 4 5; do
+        answer=$(curl -fs -m 5 "http://$ip:$PORT/call?to=$target" || echo "the container did not say")
+        [ "$answer" = "I am $SERVICE-$instance" ] && break
+        sleep 1
+    done
+    if [ "$answer" = "I am $SERVICE-$instance" ]; then verdict=passed; else verdict=FAILED; failed=$((failed + 1)); fi
+    printf '%-7s %-22s %s\n' "$verdict" "$target" "$answer"
+done
+iptables -nvL FORWARD
+if [ "$failed" -gt 0 ]; then say "NOT PROVEN ($RUNTIME): $failed of 3 contracts failed"; exit 1; fi
+say "PROVEN ($RUNTIME): a container made by CCattler reaches itself in all three ways"

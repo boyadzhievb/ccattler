@@ -39,20 +39,29 @@ jobs:
             "$RUNNER_TEMP/probe" "$RUNNER_TEMP/proof"
 
   skips:
-    name: What the test job skips
+    name: Skips (unprivileged namespaces ${{ matrix.namespaces }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        namespaces: [as they are, allowed]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: go.mod
+      - name: Allow unprivileged namespaces
+        if: matrix.namespaces == 'allowed'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: The packages with machine-dependent tests, as the test job runs them
         run: |
           result=0
           go test -race -short -count=1 -timeout=10m -json ./runtime/... ./network/... ./agent/... >out.json || result=$?
           echo "go test ended with $result"
           echo "passed: $(jq -r 'select(.Action=="pass" and .Test) | .Test' out.json | wc -l)"
+          echo "== failed"
+          jq -r 'select(.Action=="fail" and .Test) | "\(.Package | split("/") | last) \(.Test)"' out.json | sort
           echo "== skipped"
           jq -r 'select(.Action=="skip") | "\(.Package | split("/") | last) \(.Test // "(no tests)")"' out.json | sort
           echo "== reasons"
