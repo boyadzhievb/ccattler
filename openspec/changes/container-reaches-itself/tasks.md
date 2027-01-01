@@ -1,6 +1,6 @@
 # Tasks
 
-Milestone M384. **Not approved yet.** The `lo` fix is part of it (user, 2027-01-01).
+Milestone M384. **Proposal and implementation approved by the user on 2027-01-01**; the decisions are at the end of design.md. No push is approved.
 
 ## 1. Tests first
 

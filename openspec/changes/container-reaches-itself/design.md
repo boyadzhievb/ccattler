@@ -78,8 +78,9 @@ No key is read or written by this change.
 - **Hairpin mode returns a container's own broadcasts to it**, which can upset IPv6 duplicate address detection. → The link-local address stayed valid in the trial; the contract test with the real plugin checks it again.
 - **A test that proves nothing.** → The Go test reads `bridge-nf-call-iptables` in its namespace. Where it is missing or off, the nftables and iptables cases are reported as skipped by name, never as passed. The testbed check covers them.
 
-## Decisions for the user
+## Decided by the user (2027-01-01)
 
-With the approval of this proposal: D3 (source addresses differ between data planes, as they do today) and D4 (running containers are not repaired).
-
-Decided before it: the `lo` fix is part of M384 (user, 2027-01-01).
+1. The `lo` fix is part of M384.
+2. D3: the source address of a call to itself stays what each data plane gives.
+3. D4: running containers are not repaired; they get both settings at their next start.
+4. The proposal is approved for implementation.

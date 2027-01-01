@@ -141,7 +141,7 @@ This sets their priority only; no implementation is approved.
 review. No implementation is approved. M376 and M381 are closed (user decision 2027-01-01, full Deploy Testbed run
 53050112752). Done: released in v1.121.6-beta (2027-01-01).
 **M384 goes before M383** (user decision 2027-01-01: it can make any E2E run fail). The order is now M384, M383, M382.
-No implementation is approved.
+Only M384's implementation is approved (user, 2027-01-01).
 
 **M180 gets a dedicated HA session of its own** (user decision 2026-12-28) before any claim that several servers work
 correctly, and before M184. Its first task is fencing on lease loss: a server that cannot prove its leadership stops its
@@ -285,7 +285,7 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M380 — With iptables, a Node Follows Service Changes Only after Several Seconds | 380 | Bug (found 2026-12-29 while testing M379): a machine that uses iptables runs separate commands for every service address each time it updates its rules. With 47 addresses one update takes 4 to 5 seconds, and more services make it slower. Until then its new connections still go to instances that have left a service. | 0S | open, no OpenSpec change yet, priority not set by the user, implementation not approved |
 | M382 — A CPU Value below 10m Is Accepted but the Container Never Starts | 382 | Bug (found 2026-12-26): `cca apply` accepts a `cpu` value from 1m to 9m, but the kernel refuses such a small limit, so the container fails at every start. Such a value is now refused with a clear error. | 0S | open, lower priority (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
 | M383 — Cloud Credentials Are Never Issued or Delivered | 383 | Bug (found 2026-12-30): a service with a `cloud_identity` is accepted, but no part of the running product exchanges, stores or delivers its cloud credentials, although the feature was marked done. | 0S | open, high priority, security review required (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
-| M384 — A Container Gets No Answer When a Service Address Picks the Container Itself | 384 | Bug (found 2027-01-01 from a failed E2E run): when a container calls the address of its own service and the address picks that same container, the call gets no answer. With three instances about one call in three fails, with every data plane. | 0S | open, before M383 (user, 2027-01-01), OpenSpec change `container-reaches-itself` written, implementation not approved |
+| M384 — A Container Gets No Answer When a Service Address Picks the Container Itself | 384 | Bug (found 2027-01-01 from a failed E2E run): when a container calls the address of its own service and the address picks that same container, the call gets no answer. With three instances about one call in three fails, with every data plane. | 0S | open, before M383 (user, 2027-01-01), OpenSpec change `container-reaches-itself`, approved for implementation (user, 2027-01-01), in progress |
 
 ### Future (unscheduled)
 
@@ -3152,7 +3152,7 @@ Related: M379 (its design's row for cloud credentials has no effect until this w
 
 ### M384 — A Container Gets No Answer When a Service Address Picks the Container Itself
 
-**Tier:** 0S · **Status:** open, before M383 (user, 2027-01-01), OpenSpec change [`container-reaches-itself`](openspec/changes/container-reaches-itself/proposal.md) written and validated, implementation not approved
+**Tier:** 0S · **Status:** open, before M383 (user, 2027-01-01), OpenSpec change [`container-reaches-itself`](openspec/changes/container-reaches-itself/proposal.md) proposal and implementation approved (user, 2027-01-01), in progress
 
 #### Phase 384 — A Container Gets No Answer When a Service Address Picks the Container Itself (M384, product bug)
 
@@ -3171,8 +3171,9 @@ Filed on 2027-01-01 by the user's decision, found from E2E Cluster Test run 5305
   - nftables and iptables still need `hairpin_mode`: with `lo` up, 2 and 1 of the 16 calls to the service's address got no answer.
   - Wider effect: nothing in a container can reach `127.0.0.1` or its own IP. `127.0.0.1` was tried only in a private namespace on d5560 (no answer with `lo` down, answer with `lo` up), not in a container.
   - The network tests set `lo` up themselves (`linkNamespace`, `egresstest`), so they cannot see this.
-- [x] Decide (user): `lo` is fixed within M384, or as a milestone of its own before it. **Decided (user, 2027-01-01): within M384.** The proposal covers both parts, `lo` up and `hairpin_mode`; implementation is not approved.
-- [ ] Decide how containers that already run get the setting after an upgrade, and which source address the container sees on a call from itself.
+- [x] Decide (user): `lo` is fixed within M384, or as a milestone of its own before it. **Decided (user, 2027-01-01): within M384.** The proposal covers both parts, `lo` up and `hairpin_mode`.
+- [x] Decide how containers that already run get the setting after an upgrade, and which source address the container sees on a call from itself. **Decided (user, 2027-01-01):** at their next start, an orderly agent restart included; the source address stays what each data plane gives.
+- Checklist from here on: the change's `tasks.md`.
 - [ ] Look into a second sighting, a separate fault until shown otherwise: on the nftables node (cca-iso-worker-1) containers got a connection reset from the address of `m356-new`, a service with a plain-HTTP gate with cookie stickiness. The node
   itself, and containers on the iptables and eBPF nodes, got answers. Seen with one service, not tried with an older build. Possible cause, not proven: the rule redirects to a proxy that listens only on localhost.
 
