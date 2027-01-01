@@ -1,9 +1,9 @@
-# M385 tasks 1.1 and 1.2. Lives only on the branch m385-runner-proof and is never merged.
+# M385 tasks 1.1 and 1.2. Lives only on the branch runner-proof-m385 and is never merged.
 name: Runner proof (M385)
 
 on:
   push:
-    branches: [m385-runner-proof]
+    branches: [runner-proof-m385]
 
 permissions:
   contents: read
