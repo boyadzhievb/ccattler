@@ -3087,7 +3087,7 @@ Filed on 2026-12-28 by the user's decision, found during M373's flush test. Olde
 - **Tried by hand on all three nodes:** one rule, `POSTROUTING -s <node subnet> ! -d <node subnet> -j MASQUERADE`, restores both. Evidence:
   `~/ccattler-handoff/m376-2026-12-30/results.md`.
 - **Decided by the user (2026-12-30):** one masquerade rule of CCattler's own for each container subnet of the node, checked every second with every data plane
-  (a loop of its own, design decision 7). The plugin's rules stay. Checklist: [tasks.md](openspec/changes/container-egress-after-flush/tasks.md) of the change.
+  (a loop of its own, design decision 7). The plugin's rules stay. Checklist: [tasks.md](openspec/changes/archive/2027-01-01-container-egress-after-flush/tasks.md) of the change.
 - **Depends on M360's network release (user, 2026-12-31, design decision 10):** review round 1 found that after a switch of the iptables variant the containers' old rules in the other variant keep the
   node's rule from being written. Rules of removed containers no longer count; for instances that restart under the same ID, M360's release now also removes their own rules from the variant not in use.
 
@@ -3131,7 +3131,7 @@ Related: M379 (the wait of a stopping agent), whose known limit ends with this. 
 
 ### M381 — Stopping an Instance Holds Up All Work on Its Machine
 
-**Tier:** 0S · **Status:** closed on full Deploy Testbed run 53050112752 (user, 2027-01-01), not released yet, change [stops-run-beside-the-loop](openspec/changes/stops-run-beside-the-loop/proposal.md), proposal and implementation approved (user, 2026-12-31)
+**Tier:** 0S · **Status:** closed on full Deploy Testbed run 53050112752 (user, 2027-01-01), not released yet, change [stops-run-beside-the-loop](openspec/changes/archive/2027-01-01-stops-run-beside-the-loop/proposal.md), proposal and implementation approved (user, 2026-12-31)
 
 #### Phase 381 — Stopping an Instance Holds Up All Work on Its Machine (M381, product bug)
 
@@ -3231,6 +3231,8 @@ Related: M375 (the check that met it). Evidence: `~/ccattler-handoff/m381-2026-1
 - [ ] Kernel crashes on cca-iso-worker-1 (Ubuntu 7.0.0-48), twice on 2026-12-27, separate from M372, cause not known: [record with both logs](design/plans/kernel-crashes-cca-iso.md). On `process did not end within 10s after SIGKILL` read the kernel log first.
 - [ ] Test bug: `TestServiceWithoutVolumeUnaffected` (`integration/storage_test.go`) gives four instances 5 s to run; in one full `-race` run on 2026-12-27 (M372) that was too short on a loaded machine. It passed alone five times and in a whole integration run. No integration test sets a data plane or VXLAN, so M372's wait does not apply to it.
 - [ ] Test bug: `TestE2EAirflowDagLoadJudgementReadsTheEvidence` expects a pass at exactly second 120 and got 119 in the same run (`airflow_dag_load_selftest.sh`, untouched by M372).
+- [ ] Test bug: `TestServiceChangesUnderTraffic/nftables` (`network/nftables_lifecycle_linux_test.go`) uses up the client's local ports on a fast machine. Full suite on d5560, 2027-01-01 (product code of fda52462): 1098 of 29311 new connections failed with
+  `cannot assign requested address`. The client has 28,232 local ports (32768 to 60999); 28,213 succeeded and 20 were held open. Not rerun. Options: limit the number of connections, or widen the port range in the test's own namespace. Look at `TestInstanceChangesUnderTraffic` too, which connects the same way.
 - [ ] Test bug: `TestScheduledScalingSetsMinimumDuringWindow` (`integration/phase10_test.go`) fails when it runs between 23:59 and midnight: its window ends at `23:59`, which `isWithinScheduleWindow` excludes. Seen 2026-12-26, 23:59:19.
 - [ ] `website/operations/disaster-recovery.md`, "Verifying the active leader", reads the key `/ccattler/leader`; the leader is in `/ccattler/leader/controlplane/holder`.
 - [ ] Found while fixing M372 (2026-12-27), read in the code, **not reproduced**, older than M372: (a) `bridgeFDBEntryExists` (`agent/vxlan.go`) matches part of an address, so with nodes `x.x.x.20` and `x.x.x.2` the second gets no flood entry; its unicast entry is still written. (b) iptables: after a killed agent, the jumps of services deleted meanwhile stay in `CCA_SERVICES`; with addresses used again (M213) they would win over the new service. Needs a way to delete services, so fix it before or with M206. (c) iptables: a service's jump comes before a sticky gate's jump on the same address and port, so the gate's chain is never reached and **sticky gates do not stick at the service address** (the order was seen with real iptables in a namespace on 2026-12-27; needs its own milestone).

@@ -315,7 +315,8 @@ control node, which has to run an agent that is neither of the two workers. It p
   `agent_restart_traffic_checks_selftest.sh`, in CI through `TestE2EAgentRestartTrafficJudgementReadsTheEvidence`.
 
 **Containers keep their way out after a flush (M376, Step 5.11f, `egress_after_flush_checks.sh`)** is part of the
-`node-failure` group, in the deploy cluster only. Run by hand on cca-iso (2026-12-31): fails before M376, passes with it. **Not yet validated in a Deploy Testbed run.**
+`node-failure` group, in the deploy cluster only. Run by hand on cca-iso (2026-12-31): fails before M376, passes with it. It passed in full Deploy Testbed run
+53050112752.
 - `deploy-run:egress-after-flush`: all firewall rules of worker-1 are flushed (nft, and iptables-legacy when it has
   tables), once with the agent running and once with it killed. From a container there, within 60 s, the deploy host
   (the machine outside the cluster, its registry) must answer, a `whoami` on another node must see the tunnel address and
@@ -328,8 +329,8 @@ control node, which has to run an agent that is neither of the two workers. It p
   `TestE2EEgressAfterFlushJudgementReadsTheEvidence`.
 
 **A long stop holds up nothing else (M381, Step 5.11g, `long_stop_checks.sh`)** is part of the `node-failure` group,
-in the deploy cluster only. Both checks passed on cca-iso on 2026-12-31 (build 4df2444c8c21); the full Deploy
-Testbed run is still open.
+in the deploy cluster only. Both checks passed on cca-iso on 2026-12-31 (build 4df2444c8c21) and in full Deploy
+Testbed run 53050112752.
 - `deploy-run:long-stop-holds-up-nothing`: a throwaway service (`workloads/long-stop-check.cca`) that ignores its stop
   signal for a stop period of 120 s runs on worker-1, the other nodes disabled, and is scaled to 0. Once it has logged
   the signal, a second service is scaled to 1 there; it must run within 45 s while the first one's process is still
