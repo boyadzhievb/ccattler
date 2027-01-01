@@ -1449,6 +1449,10 @@ if [[ "$WHOAMI_DEPLOYED" == "true" ]] && ! check_skipped node-failure; then
     # shellcheck source=test/e2e/extra_address_checks.sh
     source "$SCRIPT_DIR/extra_address_checks.sh"
     run_extra_node_address_check
+    # Step 5.11d2: an instance reaches itself (M384), on a node that has a whoami instance now.
+    # shellcheck source=test/e2e/service_reaches_itself_checks.sh
+    source "$SCRIPT_DIR/service_reaches_itself_checks.sh"
+    run_service_reaches_itself_check "$(fetch_cluster_status | service_itself_check_node)"
     # Step 5.11e: an agent restart breaks no new service connection (M379). The connections come from the
     # control node, a third node with an agent only in the deploy cluster.
     if [[ "$CLUSTER_ENV" == "deploy" ]]; then

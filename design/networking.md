@@ -45,6 +45,8 @@ Implementations: `SimulatorNetworkProvider` (in-memory, for tests), containerd C
 
 Container IPs are written to the store as `observed/instance/{id}/ip` by the node agent after container start.
 
+With the containerd runtime every container's network namespace has its loopback interface up from the start, and its bridge port has hairpin mode on, so an instance is answered on `127.0.0.1`, on its own IP and on its service's address when that picks itself (M384; [runtime-invariant-flows.md](runtime-invariant-flows.md), section 7).
+
 ### Layer 2: Service VIPs (VIP CIDR)
 
 Each service with exposed ports gets a stable virtual IP from the VIP CIDR (default `10.200.0.0/24`). The `NetworkController` (`controllers/network.go`) allocates VIPs from **desired state** — as soon as a service declares an `expose` port, not when endpoints appear:

@@ -49,8 +49,9 @@ const (
 // InPrivateNetwork reports whether this run of the test already has a network of its own.
 func InPrivateNetwork() bool { return os.Getenv(privateNetworkVariable) != "" }
 
-// RunInPrivateNetwork runs the calling test again in an unprivileged network namespace and returns true inside
-// it. The probe is a shell command line that uses what the test needs there; where it fails, the test is skipped.
+// RunInPrivateNetwork runs the calling test again in an unprivileged network namespace with mounts of its own,
+// which do not reach the machine (unshare makes them private), and returns true inside it. The probe is a shell
+// command line that uses what the test needs there; where it fails, the test is skipped.
 func RunInPrivateNetwork(t *testing.T, probe string) bool {
 	t.Helper()
 	if InPrivateNetwork() {
@@ -58,7 +59,7 @@ func RunInPrivateNetwork(t *testing.T, probe string) bool {
 	}
 	t.Setenv("PATH", os.Getenv("PATH")+":/usr/sbin:/sbin")
 	t.Setenv("XTABLES_LOCKFILE", filepath.Join(t.TempDir(), "xtables.lock"))
-	if output, probeError := exec.Command("unshare", "-rn", "sh", "-c", probe).CombinedOutput(); probeError != nil { //nolint:gosec // the test's own probe
+	if output, probeError := exec.Command("unshare", "-rnm", "sh", "-c", probe).CombinedOutput(); probeError != nil { //nolint:gosec // the test's own probe
 		t.Skipf("no unprivileged network namespace with the tools of this test: %v: %s", probeError, output)
 	}
 	// -test.run matches a subtest part by part.
@@ -66,14 +67,15 @@ func RunInPrivateNetwork(t *testing.T, probe string) bool {
 	for index, part := range parts {
 		parts[index] = "^" + regexp.QuoteMeta(part) + "$"
 	}
-	again := exec.Command("unshare", "-rn", os.Args[0], "-test.run="+strings.Join(parts, "/"), "-test.v") //nolint:gosec // this test binary
+	again := exec.Command("unshare", "-rnm", os.Args[0], "-test.run="+strings.Join(parts, "/"), "-test.v") //nolint:gosec // this test binary
 	again.Env = helperEnvironment(privateNetworkVariable + "=1")
 	output, runError := again.CombinedOutput()
 	t.Logf("in the private network:\n%s", output)
 	if runError != nil {
 		t.Errorf("in the private network: %v", runError)
 	}
-	if strings.Contains(string(output), "--- SKIP") && !strings.Contains(string(output), "--- PASS") {
+	// By name: the parents of a skipped subtest report a pass of their own in that run.
+	if strings.Contains(string(output), "--- SKIP: "+t.Name()+" ") {
 		t.Skip("skipped inside the private network")
 	}
 	return false

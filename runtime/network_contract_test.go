@@ -7,12 +7,14 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +25,9 @@ const (
 	contractNetwork = "cca-contract"    // contractNetwork is the throwaway network of the real plugins.
 	contractBridge  = "ccacontract0"    // contractBridge is its bridge.
 	contractSubnet  = "10.231.231.0/24" // contractSubnet is its subnet.
+
+	linkLocalWait = 10 * time.Second       // linkLocalWait bounds the duplicate address detection.
+	linkLocalPoll = 100 * time.Millisecond // linkLocalPoll is the time between two looks at the address.
 )
 
 // pluginUnderTest is one machine with a plugin, seen through the runtime that reads it.
@@ -44,10 +49,7 @@ func realPluginUnderTest(t *testing.T) pluginUnderTest {
 	}) {
 		t.Skip("the CNI bridge plugin is not installed")
 	}
-	conflist := fmt.Sprintf(`{"cniVersion":%q,"name":%q,"plugins":[{"type":"bridge","bridge":%q,"isGateway":true,`+
-		`"ipMasq":true,"ipam":{"type":"host-local","subnet":%q,"routes":[{"dst":"0.0.0.0/0"}]}}]}`,
-		cniConfVersion, contractNetwork, contractBridge, contractSubnet)
-	plugin, initError := newContainerdCNINetwork([]byte(conflist))
+	plugin, initError := newContainerdCNINetwork(contractConflist(t))
 	if initError != nil {
 		t.Fatal(initError)
 	}
@@ -63,6 +65,17 @@ func realPluginUnderTest(t *testing.T) pluginUnderTest {
 	return pluginUnderTest{runtime: &ContainerdRuntime{networkName: contractNetwork, networkCIDR: contractSubnet,
 		cniNetwork: plugin, host: host, releaseTimeout: time.Minute, releaseBudget: time.Minute,
 		allocationTimeout: time.Minute, namespaceTimeout: time.Minute}}
+}
+
+// contractConflist is the agent's configuration with its bridge plugin alone, on the throwaway bridge.
+func contractConflist(t *testing.T) []byte {
+	t.Helper()
+	bridge := productionBridgePlugin(t, contractNetwork, contractSubnet)
+	bridge["bridge"] = contractBridge
+	conflist, encodeError := json.Marshal(map[string]any{"cniVersion": cniConfVersion, "name": contractNetwork,
+		"plugins": []map[string]any{bridge}})
+	mustSucceed(t, encodeError)
+	return conflist
 }
 
 // removeNetworkDirectory removes what the address plugin leaves of the throwaway network: its two own files,
@@ -259,4 +272,51 @@ func mustSucceed(t *testing.T, operationError error) {
 	if operationError != nil {
 		t.Fatal(operationError)
 	}
+}
+
+// linkLocalAddress waits until the container's IPv6 link-local address is checked and returns its line; an
+// address that is found to be a duplicate, or stays unchecked, fails the test.
+func linkLocalAddress(t *testing.T, namespacePath string) string {
+	t.Helper()
+	deadline := time.After(linkLocalWait)
+	retry := time.NewTicker(linkLocalPoll)
+	defer retry.Stop()
+	for {
+		output, runError := exec.Command("nsenter", "--net="+namespacePath, "ip", "-6", "-o", "addr", "show", //nolint:gosec // test path
+			"dev", "eth0", "scope", "link").CombinedOutput()
+		mustSucceed(t, runError)
+		line := string(output)
+		if strings.Contains(line, "dadfailed") {
+			t.Fatalf("the link-local address is taken for a duplicate: %s", line)
+		}
+		if strings.Contains(line, "inet6 fe80:") && !strings.Contains(line, "tentative") {
+			return line
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("no valid link-local address after %s: %q", linkLocalWait, line)
+		case <-retry.C:
+		}
+	}
+}
+
+// TestBridgePortsReturnTraffic: spec service-traffic, "The setting reaches the bridge port". The real bridge
+// plugin turns hairpin mode on for the container's port, and the container's link-local address is valid.
+func TestBridgePortsReturnTraffic(t *testing.T) {
+	plugin := realPluginUnderTest(t)
+	instanceID := contractID(t)
+	defer plugin.cleanUp(instanceID)
+	mustSucceed(t, plugin.add(t, instanceID))
+
+	ports, listError := os.ReadDir("/sys/class/net/" + contractBridge + "/brif")
+	mustSucceed(t, listError)
+	if len(ports) != 1 {
+		t.Fatalf("the bridge has %d ports, want the one of the container", len(ports))
+	}
+	setting, readError := os.ReadFile("/sys/class/net/" + ports[0].Name() + "/brport/hairpin_mode") //nolint:gosec // sysfs
+	mustSucceed(t, readError)
+	if strings.TrimSpace(string(setting)) != "1" {
+		t.Errorf("hairpin mode of port %s is %q, want 1", ports[0].Name(), setting)
+	}
+	t.Logf("link-local address: %s", linkLocalAddress(t, plugin.runtime.namespacePath(instanceID)))
 }

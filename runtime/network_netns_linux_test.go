@@ -29,6 +29,10 @@ func init() {
 
 // TestMain runs the tests, or in the re-executed binary the creation from the main thread.
 func TestMain(testRunner *testing.M) {
+	if address := os.Getenv(selfDatagramVariable); address != "" {
+		sendDatagramsToItself(address)
+		os.Exit(0)
+	}
 	egresstest.ServeRole()
 	if path := os.Getenv(mainThreadEnvironment); path != "" {
 		if problem := createFromMainThread(path); problem != "" {

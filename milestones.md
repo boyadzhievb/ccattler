@@ -141,7 +141,8 @@ This sets their priority only; no implementation is approved.
 review. No implementation is approved. M376 and M381 are closed (user decision 2027-01-01, full Deploy Testbed run
 53050112752). Done: released in v1.121.6-beta (2027-01-01).
 **M384 goes before M383** (user decision 2027-01-01: it can make any E2E run fail). The order is now M384, M383, M382.
-Only M384's implementation is approved (user, 2027-01-01).
+**M385 goes right after M384 and before M383** (user decision 2027-01-01: the runtime baseline is established before container setup
+changes again). The order is now M384, M385, M383, M382. Only M384's implementation is approved.
 
 **M180 gets a dedicated HA session of its own** (user decision 2026-12-28) before any claim that several servers work
 correctly, and before M184. Its first task is fencing on lease loss: a server that cannot prove its leadership stops its
@@ -285,7 +286,8 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M380 — With iptables, a Node Follows Service Changes Only after Several Seconds | 380 | Bug (found 2026-12-29 while testing M379): a machine that uses iptables runs separate commands for every service address each time it updates its rules. With 47 addresses one update takes 4 to 5 seconds, and more services make it slower. Until then its new connections still go to instances that have left a service. | 0S | open, no OpenSpec change yet, priority not set by the user, implementation not approved |
 | M382 — A CPU Value below 10m Is Accepted but the Container Never Starts | 382 | Bug (found 2026-12-26): `cca apply` accepts a `cpu` value from 1m to 9m, but the kernel refuses such a small limit, so the container fails at every start. Such a value is now refused with a clear error. | 0S | open, lower priority (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
 | M383 — Cloud Credentials Are Never Issued or Delivered | 383 | Bug (found 2026-12-30): a service with a `cloud_identity` is accepted, but no part of the running product exchanges, stores or delivers its cloud credentials, although the feature was marked done. | 0S | open, high priority, security review required (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
-| M384 — A Container Gets No Answer When a Service Address Picks the Container Itself | 384 | Bug (found 2027-01-01 from a failed E2E run): when a container calls the address of its own service and the address picks that same container, the call gets no answer. With three instances about one call in three fails, with every data plane. | 0S | open, before M383 (user, 2027-01-01), OpenSpec change `container-reaches-itself`, approved for implementation (user, 2027-01-01), in progress |
+| M384 — A Container Gets No Answer When a Service Address Picks the Container Itself | 384 | Bug fix: a container did not reach itself. Nothing in it could connect to `127.0.0.1` or its own IP, and a call to the address of its own service got no answer when the address picked that same container (with three instances about one call in three). Both now answer, with every data plane. Changed behaviour: software that listens on or connects to `127.0.0.1` inside its container now works. Running containers get this at their next start; an upgrade that restarts the agent starts them again. | 0S | open, before M383 (user, 2027-01-01), OpenSpec change `container-reaches-itself`, approved for implementation (user, 2027-01-01), implemented and reviewed, closing runs open |
+| M385 — Container Runtime Contract Suite | 385 | Tests (2027-01-01, from M384): one contract suite asks real containers, made by the production code of every supported runtime, whether they work as promised, first whether a container reaches itself. Test setup that repairs the product, hidden defaults and silently skipped tests are caught. | 0S | open, after M384 and before M383 (user, 2027-01-01), no OpenSpec change yet, implementation not approved |
 
 ### Future (unscheduled)
 
@@ -3152,7 +3154,7 @@ Related: M379 (its design's row for cloud credentials has no effect until this w
 
 ### M384 — A Container Gets No Answer When a Service Address Picks the Container Itself
 
-**Tier:** 0S · **Status:** open, before M383 (user, 2027-01-01), OpenSpec change [`container-reaches-itself`](openspec/changes/container-reaches-itself/proposal.md) proposal and implementation approved (user, 2027-01-01), in progress
+**Tier:** 0S · **Status:** open, before M383 (user, 2027-01-01), OpenSpec change [`container-reaches-itself`](openspec/changes/container-reaches-itself/proposal.md) proposal and implementation approved (user, 2027-01-01), implemented and reviewed, closing runs open
 
 #### Phase 384 — A Container Gets No Answer When a Service Address Picks the Container Itself (M384, product bug)
 
@@ -3163,7 +3165,7 @@ Filed on 2027-01-01 by the user's decision, found from E2E Cluster Test run 5305
 - **From the code:** `buildCNIConflist` (`runtime/containerd.go`) sets up the bridge without `hairpinMode`, so the bridge does not send a packet back through the port it came from. The nodes have `bridge-nf-call-iptables` on.
 - **Who is affected:** every service with an instance that calls its own service's address; with one instance every such call would fail (follows from the cause, not tried).
 - **Effect on the tests:** the check takes the instance with the lowest ID on worker-1 as its client, so it fails only when that is a `whoami` instance. E2E fails now and then until this is fixed; do not rerun it until green.
-- [ ] A regression test first, for every data plane: an instance calls its service's address until every instance, itself included, has answered. It fails on today's code.
+- [x] A regression test first, for every data plane: an instance calls its service's address until every instance, itself included, has answered. It fails on today's code. `deploy-run:service-reaches-itself` and the Go tests in the change's specs, recorded failing first.
 - [x] Find out why eBPF does not answer with `hairpin_mode` on. **Found (2027-01-01): the loopback interface `lo` is down in every container, with every data plane.** eBPF rewrites the address when the container connects, so a call to itself
   goes straight to the container's own IP, which Linux sends over `lo` and never over the bridge. `createNetworkNamespace` (`runtime/containerd_netns_linux.go`) leaves `lo` as the kernel makes it, down, and go-cni is set up without its loopback network.
   - cca-iso, build 4df2444c8c21, `m370pn` with 3 instances, 16 calls per state, `lo` set back afterwards: `lo` was down in all 22 containers of the three nodes. eBPF: 5 calls without an answer with `lo` down, 0 with `lo` up. A call to the
@@ -3179,6 +3181,50 @@ Filed on 2027-01-01 by the user's decision, found from E2E Cluster Test run 5305
 
 Related: M375 (the check that met it). Evidence: `~/ccattler-handoff/m381-2026-12-31/results/` (`selfvip-release.txt`, `e2e-53050042878.log`); scripts on cca-iso's host in `~/m336-iso/m358/selfvip/` (the `lo` check: `lorun.sh`, `lonode.sh`, `lorun.out`).
 
+### M385 — Container Runtime Contract Suite
+
+**Tier:** 0S · **Status:** open, after M384 and before M383 (user, 2027-01-01), no OpenSpec change yet, implementation not approved
+
+#### Phase 385 — Container Runtime Contract Suite (M385, tests)
+
+Filed on 2027-01-01 by the user's decision, from the analysis of M384. It follows M304's rule (one contract suite per replaceable component) for the one component that M306 to M309 leave out.
+- **Why (M384):** the containerd runtime has made its containers' network itself since 36fd78a7 (2026-10-26) and left `lo` down; with nerdctl `lo` is up. Six Go files of the tests build containers of their own and set `lo` up by hand, so they
+  tested a state that CCattler was supposed to create, not the one it created. Nothing asked a real container.
+- **Why (M384's testbed check):** the service name was a setting in one place and fixed as `whoami` in another, and its self-test used only that default.
+- **The common fault:** the test and the product shared an assumption, instead of the test checking what the product does from outside.
+
+**First deliverable:** the contract for loopback and self-reachability, with real containers.
+
+| Contract | What must be observed |
+|---|---|
+| Loopback | `lo` exists, is up, and `127.0.0.1` answers inside the container |
+| Self-reachability | the container reaches itself by its own IP and through its own service address |
+| Production creation | both hold for a container made by the same code path as a real workload, with no repair by the test |
+| Restart | both still hold after a container restart and an agent restart |
+| Runtime coverage | the same assertions run for every supported runtime, taken from the production wiring (`runtime/backends.go`) |
+| Configuration | the checks work with service names and addresses that are not the defaults |
+
+**Acceptance criteria (user, 2027-01-01):**
+- [ ] The subject is created by the production path. Each contract states what is true from outside, not how it is done.
+- [ ] Fixture contamination: a guard finds test setup that does the product's work, such as `ip link set lo up`. It tells deliberate tests of hand-made networks, each documented with its reason, from ordinary container creation; a text search alone is not enough.
+- [ ] Configuration consistency: one source for a check's service name, address and other parameters, used by setup and assertions alike; one test with names that are not the defaults.
+- [ ] Mutation checks: each contract is broken on purpose and must then fail for the expected reason.
+- [ ] Skip accounting: every required pair of runtime and contract has a result: passed, failed or blocked. A required test that is skipped is a failed verification; a runtime that was not exercised means the milestone has not passed.
+- [ ] Each result records the runtime and its version, the network implementation, the relevant configuration and the build's SHA.
+- [ ] A regression of this kind adds a named contract assertion, not only a test of its own. The rule goes into `design/TESTING.md`, "Contract suites".
+
+**Three levels:** normal CI (unit tests, fixture guard, contract definitions, configuration and mutation tests that need no cluster); a privileged runner (real containers and runtimes, nothing repaired by the fixture); the Deploy Testbed (the
+required matrix on a real cluster).
+
+**Out of scope:** what belongs to the data plane (M306) and storage (M307) suites. Service routing between nodes, DNS and storage come in only where they are the runtime adapter's own responsibility.
+
+**To decide in the proposal:**
+- [ ] Which runtimes are "supported" and so required. Production can select `containerd`, `container` (nerdctl) and `process`; a process has no network of its own, so its result for these contracts has to be stated, not left out.
+- [ ] Where the privileged level runs, and how nerdctl gets there: no cca-iso node has it installed.
+- [ ] Which of today's tests are skipped in CI. Whether GitHub's runners allow the unprivileged namespaces that M384's tests need is not checked yet.
+
+Related: M384 (the bug), M304 (the pattern, the store suite), M306 to M309 (the other suites), M259 (the CI style checks, for the guard).
+
 ## Unscheduled work
 
 - [ ] Test bug, not identified: one `go test -race ./controllers/...` run failed on 2026-12-27 during M370's final review (45e6f634) and passed three times after it without a code change. The name of the test was not kept. Next time it fails: keep the whole output.
@@ -3187,6 +3233,8 @@ Related: M375 (the check that met it). Evidence: `~/ccattler-handoff/m381-2026-1
 - [ ] Test bug: `TestE2EAirflowDagLoadJudgementReadsTheEvidence` expects a pass at exactly second 120 and got 119 in the same run (`airflow_dag_load_selftest.sh`, untouched by M372).
 - [ ] Test bug: `TestServiceChangesUnderTraffic/nftables` (`network/nftables_lifecycle_linux_test.go`) uses up the client's local ports on a fast machine. Full suite on d5560, 2027-01-01 (product code of fda52462): 1098 of 29311 new connections failed with
   `cannot assign requested address`. The client has 28,232 local ports (32768 to 60999); 28,213 succeeded and 20 were held open. Not rerun. Options: limit the number of connections, or widen the port range in the test's own namespace. Look at `TestInstanceChangesUnderTraffic` too, which connects the same way.
+- [ ] Test bug: `TestNetworkPartition_EndpointStaleness` (`integration`) timed out on "endpoints created" when `go test -race` ran `./runtime ./runtime/egresstest ./integration` together on d5560 (2027-01-01, M384). The same command on ecc8c7dd, without M384, failed it the same way, and `TestNodeFailureUpdatesNetworking` and
+  `TestControlPlaneRestart_NoDataLoss` too. `./integration` alone with `-race` passed on both. So: too little time under load. Logs: `~/ccattler-handoff/m384-2027-01-01/` (`race.log`, `base_race_loaded.log`).
 - [ ] Test bug: `TestScheduledScalingSetsMinimumDuringWindow` (`integration/phase10_test.go`) fails when it runs between 23:59 and midnight: its window ends at `23:59`, which `isWithinScheduleWindow` excludes. Seen 2026-12-26, 23:59:19.
 - [ ] `website/operations/disaster-recovery.md`, "Verifying the active leader", reads the key `/ccattler/leader`; the leader is in `/ccattler/leader/controlplane/holder`.
 - [ ] Found while fixing M372 (2026-12-27), read in the code, **not reproduced**, older than M372: (a) `bridgeFDBEntryExists` (`agent/vxlan.go`) matches part of an address, so with nodes `x.x.x.20` and `x.x.x.2` the second gets no flood entry; its unicast entry is still written. (b) iptables: after a killed agent, the jumps of services deleted meanwhile stay in `CCA_SERVICES`; with addresses used again (M213) they would win over the new service. Needs a way to delete services, so fix it before or with M206. (c) iptables: a service's jump comes before a sticky gate's jump on the same address and port, so the gate's chain is never reached and **sticky gates do not stick at the service address** (the order was seen with real iptables in a namespace on 2026-12-27; needs its own milestone).

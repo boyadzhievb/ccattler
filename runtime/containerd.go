@@ -722,6 +722,9 @@ func buildCNIConflist(networkName string, subnetCIDR string) []byte {
 				"bridge":    cniBridgeName,
 				"isGateway": true,
 				"ipMasq":    true,
+				// A container that calls its own service is answered: the bridge returns the packet
+				// through the port it came from (M384 D2).
+				"hairpinMode": true,
 				"ipam": map[string]interface{}{
 					"type":   "host-local",
 					"subnet": subnetCIDR,

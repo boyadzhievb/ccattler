@@ -122,6 +122,12 @@ A single IP (`--advertise-address`) propagates to:
 - `AllocateIP` is idempotent (same ID returns same IP)
 - The container bridge `cca0` carries exactly one IPv4 address: the gateway (first host address) of the node's subnet `network/node/{id}/subnet`. The node subnet changes when the cluster CIDR changes (every Ansible redeploy picks a new `cluster_cidr`). Before the first container start, the agent removes every other IPv4 address from an existing `cca0`; the CNI bridge plugin then assigns the gateway. VIPs live on `cca-vip0`, never on `cca0`, so this never touches them (M222)
 
+**What every container's network namespace has (M384, specs [container-network](../openspec/specs/container-network/spec.md) and [service-traffic](../openspec/specs/service-traffic/spec.md)).** With the containerd runtime, before a container, its init steps or its probes run:
+- The loopback interface `lo` is up. The agent sets it up while it makes the namespace, before the namespace is mounted under its name; the kernel then adds `127.0.0.1` and `::1`. If that fails, nothing is mounted, the start fails and its reason names the loopback interface. Without it the container does not answer on `127.0.0.1` or its own IP, and with eBPF, which rewrites the service address while the container connects, not on the service address either.
+- The container's port on the bridge has hairpin mode on (`hairpinMode` of the bridge plugin, every data plane). nftables and iptables rewrite the service address while the packet is inside the bridge; when the instance picked is the caller, the bridge must send the packet back through the port it came from.
+
+Containers that already run get both at their next start.
+
 **What must NOT happen:**
 - A stale `cca0` address from an earlier subnet: the CNI bridge plugin refuses every container with "cca0 already has an IP address different from …" (e2e-ha runs 43719182631, 43719570654)
 

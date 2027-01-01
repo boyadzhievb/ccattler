@@ -420,7 +420,7 @@ ContainerdRuntime.ensureCNIInitialized()                       [once, before the
 │   ├── net.InterfaceByName("cca0")                            [missing → nothing to do, CNI creates it]
 │   ├── staleBridgeAddresses(addresses, networkCIDR)           [every IPv4 address except firstHostAddress/prefix]
 │   └── FOR EACH stale: deleteBridgeAddress → ip addr del {addr} dev cca0
-└── newContainerdCNINetwork(buildCNIConflist(networkName, networkCIDR))  [bridge plugin, isGateway → assigns {subnet}.1]
+└── newContainerdCNINetwork(buildCNIConflist(networkName, networkCIDR))  [bridge plugin, isGateway → assigns {subnet}.1, hairpinMode (M384)]
     └── gocni.New(WithPluginDir(cniPluginDirectories))         [/opt/cni/bin, /usr/libexec/cni, /usr/lib/cni; first hit wins, M279]
 ```
 cca0 holds only the gateway of the node subnet; VIPs are on `cca-vip0`. A redeploy with a new `cluster_cidr` gives the node a new subnet, so the old gateway must go or the bridge plugin refuses every container (Flow 7).
@@ -450,7 +450,8 @@ launch
 ├── createWithNamespace   [lockNetwork shared]
 │   ├── writeNetworkRecord → writeFileDurably                  network_record.go
 │   ├── createNamespaceWithin → runNamespaceCreation → host.createNamespace     network_namespace.go
-│   │       (createNetworkNamespace → createOnLockedThread → unshareAndMount)
+│   │       (createNetworkNamespace → createOnLockedThread → unshareAndMount
+│   │        → bringUpLoopback (lo up, before the bind mount, M384) containerd_netns_linux.go)
 │   └── creator.createContainer (annotation io.ccattler.start-attempt)
 ├── attachNetwork → setUpNetwork (the answer's wait ends with the agent's stop)
 └── runTask: NewTask → withdrawBeforeStart → task.Start

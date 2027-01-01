@@ -41,20 +41,23 @@ extra_address_check_existing() {
     done
 }
 
-# extra_address_check_local prints the ID of a container on the node $1, of any service. The status JSON on
-# standard input can call an instance running whose container is gone (after an agent restart), so the node
-# is asked which of them exists.
+# extra_address_check_local prints the ID of a container on the node $1, of the service $2 or, without it, of
+# any. The status JSON on standard input can call an instance running whose container is gone (after an agent
+# restart), so the node is asked which of them exists.
 extra_address_check_local() {
     local candidates
-    candidates=$(jq -r --arg node "$1" \
-        '[.instances[]? | select(.state == "running" and .node == $node and (.ip // "") != "")]
+    candidates=$(jq -r --arg node "$1" --arg service "${2:-}" \
+        '[.instances[]? | select(.state == "running" and .node == $node and (.ip // "") != ""
+            and ($service == "" or .service == $service))]
             | sort_by(.id) | .[] | "\(.id)=\(.ip)"' | tr '\n' ' ')
     [[ -z "$candidates" ]] || extra_address_check_run_on_node "$1" extra_address_check_existing "$candidates" || true
 }
 
-# extra_address_check_vip prints "<address> <port>" of the whoami service address; nothing without one.
+# extra_address_check_vip prints "<address> <port>" of the address of the service $1, whoami without it;
+# nothing without one.
 extra_address_check_vip() {
-    jq -r '[.networking[]? | select(.service == "whoami")] | .[0] // empty | "\(.vip) \(.port)"'
+    jq -r --arg service "${1:-whoami}" \
+        '[.networking[]? | select(.service == $service)] | .[0] // empty | "\(.vip) \(.port)"'
 }
 
 # extra_address_check_tunnel_address prints the first address of the subnet of the bridge address line $1
@@ -155,7 +158,7 @@ extra_address_check_body() {
     status_json=$(fetch_cluster_status) || fail "$EXTRA_ADDRESS_CHECK_ID FAILED: no cluster status"
     remote_ip=$(extra_address_check_remote "$node_name" <<< "$status_json")
     local_id=$(extra_address_check_local "$node_name" <<< "$status_json")
-    read -r address port <<< "$(extra_address_check_vip <<< "$status_json")"
+    read -r address port <<< "$(extra_address_check_vip whoami <<< "$status_json")"
     [[ -n "$remote_ip" && -n "$local_id" && -n "$address" && -n "$port" ]] \
         || fail "$EXTRA_ADDRESS_CHECK_ID FAILED: not proven: needs a whoami instance elsewhere, an existing" \
             "container on $node_name and the whoami address (got '$remote_ip', '$local_id', '$address', '$port')"

@@ -4,6 +4,7 @@
 package runtime
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"slices"
@@ -87,5 +88,32 @@ func TestContainerdRuntimeCNIPluginDirectories(t *testing.T) {
 	wantedDirectories := []string{"/opt/cni/bin", "/usr/libexec/cni", "/usr/lib/cni"}
 	if pluginDirectories := cniNetwork.GetConfig().PluginDirs; !slices.Equal(pluginDirectories, wantedDirectories) {
 		t.Errorf("CNI plugin directories = %v, want %v", pluginDirectories, wantedDirectories)
+	}
+}
+
+// productionBridgePlugin is the bridge plugin's part of the configuration the agent writes for the network.
+func productionBridgePlugin(t *testing.T, networkName string, subnetCIDR string) map[string]any {
+	t.Helper()
+	var conflist struct {
+		Plugins []map[string]any `json:"plugins"` // Plugins are the chained plugins.
+	}
+	if decodeError := json.Unmarshal(buildCNIConflist(networkName, subnetCIDR), &conflist); decodeError != nil {
+		t.Fatal(decodeError)
+	}
+	for _, plugin := range conflist.Plugins {
+		if plugin["type"] == "bridge" {
+			return plugin
+		}
+	}
+	t.Fatalf("no bridge plugin in the configuration: %v", conflist.Plugins)
+	return nil
+}
+
+// TestContainerNetworkConfigurationHasHairpin: spec service-traffic, "The setting reaches the bridge port".
+// The bridge is told to send a container's own traffic back through its port (M384 D2).
+func TestContainerNetworkConfigurationHasHairpin(t *testing.T) {
+	plugin := productionBridgePlugin(t, "cca-test", "10.100.1.0/24")
+	if plugin["hairpinMode"] != true {
+		t.Errorf("hairpinMode = %v, want true: %v", plugin["hairpinMode"], plugin)
 	}
 }

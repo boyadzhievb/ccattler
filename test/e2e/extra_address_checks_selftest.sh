@@ -49,7 +49,7 @@ expect "not one that has another address by now" "a" "$(extra_address_check_loca
 NAMESPACES=""
 expect "none when no container exists" "" "$(extra_address_check_local n1 <<< "$OUTDATED")"
 unset -f ssh_vm sudo bash
-expect "the service address" "10.200.0.1 80" "$(extra_address_check_vip <<< "$STATUS")"
+expect "the service address" "10.200.0.1 80" "$(extra_address_check_vip whoami <<< "$STATUS")"
 
 BRIDGE='7: cca0    inet 10.100.3.1/24 brd 10.100.3.255 scope global cca0\       valid_lft forever'
 expect "the tunnel address of the subnet" "10.100.3.0" "$(extra_address_check_tunnel_address "$BRIDGE")"

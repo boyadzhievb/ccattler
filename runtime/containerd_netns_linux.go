@@ -18,8 +18,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// processDirectoryRoot lists the processes of the machine.
-const processDirectoryRoot = "/proc"
+const (
+	processDirectoryRoot  = "/proc" // processDirectoryRoot lists the processes of the machine.
+	loopbackInterfaceName = "lo"    // loopbackInterfaceName is the loopback interface of every namespace.
+)
 
 // createNetworkNamespace creates an isolated network namespace at netnsPath
 // using unshare + bind-mount.
@@ -61,15 +63,41 @@ func createOnLockedThread(netnsPath string, result chan<- error) {
 	result <- unshareAndMount(netnsPath)
 }
 
-// unshareAndMount moves the calling goroutine's thread into a new namespace and mounts it at netnsPath. The
-// caller's goroutine has locked it and must end: the thread is never reused and ends with it.
+// unshareAndMount moves the calling goroutine's thread into a new namespace, sets up its loopback interface
+// and mounts it at netnsPath. The caller's goroutine has locked it and must end: the thread ends with it.
 func unshareAndMount(netnsPath string) error {
 	if unshareError := unix.Unshare(unix.CLONE_NEWNET); unshareError != nil {
 		return fmt.Errorf("unshare CLONE_NEWNET: %w", unshareError)
 	}
+	// Before the mount: no namespace is seen with its loopback down, and a failure leaves none (M384 D1).
+	if loopbackError := bringUpLoopback(); loopbackError != nil {
+		return fmt.Errorf("set up loopback interface %s: %w", loopbackInterfaceName, loopbackError)
+	}
 	threadNetnsPath := fmt.Sprintf("/proc/%d/task/%d/ns/net", os.Getpid(), unix.Gettid())
 	if mountError := unix.Mount(threadNetnsPath, netnsPath, "", unix.MS_BIND, ""); mountError != nil {
 		return fmt.Errorf("bind mount netns: %w", mountError)
+	}
+	return nil
+}
+
+// bringUpLoopback sets the loopback interface of the calling thread's namespace up. The kernel gives it
+// 127.0.0.1 and ::1 then.
+func bringUpLoopback() error {
+	socketDescriptor, socketError := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if socketError != nil {
+		return fmt.Errorf("open socket: %w", socketError)
+	}
+	defer func() { _ = unix.Close(socketDescriptor) }()
+	request, requestError := unix.NewIfreq(loopbackInterfaceName)
+	if requestError != nil {
+		return fmt.Errorf("build request: %w", requestError)
+	}
+	if readError := unix.IoctlIfreq(socketDescriptor, unix.SIOCGIFFLAGS, request); readError != nil {
+		return fmt.Errorf("read flags: %w", readError)
+	}
+	request.SetUint16(request.Uint16() | unix.IFF_UP)
+	if writeError := unix.IoctlIfreq(socketDescriptor, unix.SIOCSIFFLAGS, request); writeError != nil {
+		return fmt.Errorf("write flags: %w", writeError)
 	}
 	return nil
 }

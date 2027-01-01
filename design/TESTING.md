@@ -299,6 +299,18 @@ before M372 and passes with M372. **Not yet validated in a Deploy Testbed run.**
   Without one the check fails as not proven. Self-test: `extra_address_checks_selftest.sh`, in CI
   through `TestE2EExtraAddressJudgementReadsTheEvidence`.
 
+**An instance reaches itself (M384, Step 5.11d2, `service_reaches_itself_checks.sh`)** is part of the `node-failure` group
+and runs whenever `whoami` is deployed. Run by hand on cca-iso (2027-01-01, eBPF, nftables and iptables): fails before M384,
+passes with it. **Not yet validated in an E2E or Deploy Testbed run.**
+- `deploy-run:service-reaches-itself`: from the network namespace of a `whoami` instance on a node, the service address is
+  called until every running instance has answered, at most 60 times and for at most 40 s, then `127.0.0.1` and the
+  instance's own IP. It fails when a call has no answer, and names each instance that never answered, the calling one as
+  such. It fails as not proven with fewer than two running instances, or without an instance on the node whose network
+  namespace exists. It changes nothing and restarts nothing. The calls use `ip netns exec`, so they stay in the host's
+  cgroup, where the eBPF connect hook is reached. `run_service_reaches_itself_check <node>` takes the node, so it can be
+  run on a node of any data plane; `cluster_test.sh` passes the node of a running `whoami` instance. Self-test:
+  `service_reaches_itself_checks_selftest.sh`, in CI through `TestE2EServiceReachesItselfJudgementReadsTheEvidence`.
+
 **An agent restart breaks no new connection (M379, Step 5.11e, `agent_restart_traffic_checks.sh`)** is part of the
 `node-failure` group and runs whenever `whoami` is deployed, in the deploy cluster only: its connections come from the
 control node, which has to run an agent that is neither of the two workers. It passed in full Deploy Testbed run

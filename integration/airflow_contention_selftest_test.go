@@ -95,3 +95,9 @@ func TestE2ELongStopJudgementReadsTheEvidence(testContext *testing.T) {
 	testContext.Parallel()
 	runShellSelfTest(testContext, "test/e2e/long_stop_checks_selftest.sh")
 }
+
+// TestE2EServiceReachesItselfJudgementReadsTheEvidence runs the self-test of the own service address check (M384).
+func TestE2EServiceReachesItselfJudgementReadsTheEvidence(testContext *testing.T) {
+	testContext.Parallel()
+	runShellSelfTest(testContext, "test/e2e/service_reaches_itself_checks_selftest.sh")
+}
