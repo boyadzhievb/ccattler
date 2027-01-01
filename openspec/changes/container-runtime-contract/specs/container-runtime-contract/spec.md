@@ -68,27 +68,21 @@ at `127.0.0.1` and at its own IP, and get an answer from itself at its own servi
 
 ### Requirement: Each moment says what is ended and what must follow
 Before the contracts of a moment are checked, the suite SHALL prove from process IDs that exactly the named process was ended and that what must follow has happened. The instance SHALL keep its ID, node and IP address at every moment.
-
-| Moment | What is ended | What keeps running | What must follow |
-|---|---|---|---|
-| `first_start` | nothing | | the instance is running |
-| `process_killed` | only the main process in the container, by SIGKILL | the agent | the same agent process starts the instance again: a new container process |
-| `agent_restarted` | the agent, by SIGTERM; it stops its containers itself before it ends | | a new agent process starts the instance again: a new container process |
-| `agent_killed` | only the agent, by SIGKILL | the container | a new agent process takes the running container over: the **same** container process |
+The moments are those of the following scenarios and `first_start`, at which nothing is ended.
 
 #### Scenario: The container's process is killed
-- **WHEN** the container's main process gets SIGKILL
+- **WHEN** only the main process in the container gets SIGKILL, and the agent keeps running
 - **THEN** the instance runs again with a new container process, the agent process is the same, and the contracts hold
 - Test: `TestRuntimeContract/<runtime>/process_killed`
 
 #### Scenario: The agent is restarted in an orderly way
-- **WHEN** the agent gets SIGTERM, ends, and is started again
+- **WHEN** the agent gets SIGTERM, stops its containers itself, ends, and is started again
 - **THEN** the container of before had ended before the agent did, a new one runs, and the contracts hold
 - Test: `TestRuntimeContract/<runtime>/agent_restarted`
 
 #### Scenario: Only the agent is killed
-- **WHEN** the agent gets SIGKILL and is started again
-- **THEN** the container's process is the same as before, and the contracts hold
+- **WHEN** only the agent gets SIGKILL, the container keeps running, and the agent is started again
+- **THEN** the new agent process takes the container over: the container's process is the same as before, and the contracts hold
 - Test: `TestRuntimeContract/<runtime>/agent_killed`
 
 #### Scenario: The wrong thing happened
@@ -145,8 +139,7 @@ product, not repaired by the suite.
 
 ### Requirement: Every required result is accounted for
 Each required result SHALL be passed, failed or blocked. `failed` means that the product did not keep a contract; `blocked` means that the infrastructure did not let the suite find out. The job SHALL fail unless all are passed, and its
-summary SHALL say first which of the two it was. A missing prerequisite SHALL give blocked and name what is missing; no test of the suite SHALL skip. The suite SHALL NOT fall back to a fake, to Docker, or to fewer runtimes, moments or contracts. The report SHALL name the
-runtime and its version, the data plane, the parameters, the kernel and the commit.
+summary SHALL say first which of the two it was.
 
 #### Scenario: A prerequisite is missing
 - **GIVEN** a machine without nerdctl, or without `bridge-nf-call-iptables` = 1
@@ -171,8 +164,17 @@ runtime and its version, the data plane, the parameters, the kernel and the comm
 
 #### Scenario: The report is readable
 - **WHEN** the job has ended, green or red
-- **THEN** its summary shows a table of all results with the details named above
+- **THEN** its summary shows a table of all results and names the runtime and its version, the data plane, the parameters, the kernel and the commit
 - Test: `TestContractReport` (sub-case `table`); CI job `runtime-contract`
+
+### Requirement: The suite never does less without saying so
+A missing prerequisite SHALL give blocked and name what is missing; no test of the suite SHALL skip. The suite SHALL NOT fall back to a fake, to Docker, or to fewer runtimes, moments or contracts.
+
+#### Scenario: No way around
+- **GIVEN** code in the suite that skips a test
+- **WHEN** the normal tests run
+- **THEN** they fail and name the place
+- Test: `TestContractSuiteNeverSkips`
 
 ### Requirement: Test setup that does the product's work is known and justified
 A test or test helper that sets up by hand what CCattler sets up for its containers (loopback up, hairpin mode) SHALL be in an inventory with its reason and with the test that checks the product's own way. The inventory SHALL match

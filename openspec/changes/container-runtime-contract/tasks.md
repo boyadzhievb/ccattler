@@ -9,7 +9,7 @@ Milestone M385. Base commit: the last commit before the implementation starts. I
 
 ## 2. Tests first
 
-- [ ] 2.1 The accounting and its judgement, with no cluster: `TestRuntimeContractCoversEveryBackend`, `TestContractReport`, `TestContractParametersHaveOneSource`, `TestContractParametersAreNotDefaults`, `TestContractSuiteChangesNoNetwork`, `TestContractJobNeedsEveryRuntime`, `TestInstalledNerdctlIsSupported`, `TestSkipListReadsTheTestOutput`. Verify: each sub-case recorded failing first.
+- [ ] 2.1 The accounting and its judgement, with no cluster: `TestRuntimeContractCoversEveryBackend`, `TestContractReport`, `TestContractParametersHaveOneSource`, `TestContractParametersAreNotDefaults`, `TestContractSuiteChangesNoNetwork`, `TestContractSuiteNeverSkips`, `TestContractJobNeedsEveryRuntime`, `TestInstalledNerdctlIsSupported`, `TestSkipListReadsTheTestOutput`. Verify: each sub-case recorded failing first.
 - [ ] 2.2 `TestFixturesDoNotRepairTheProduct` with an empty inventory. Verify: it fails and names every function that sets `lo` up today.
 - [ ] 2.3 `TestRuntimeContract` with both faults. Verify: run on 7aa9d36b39fd896ab63185e9f21fc43d1e6113f4 (before M384, one time) it fails for containerd on `loopback`, `own_address` and `own_service`, each for its own reason; the nerdctl result is recorded as it is.
 - [ ] 2.4 The self-test of `service_reaches_itself_checks.sh` for a second service and for the restart. Verify: recorded failing first.

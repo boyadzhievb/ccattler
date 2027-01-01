@@ -41,7 +41,16 @@ The contract's container runs a small static program of ours. It answers with it
 
 ### D4. Three contracts at four moments
 
-24 required results. The spec's table "Each moment says what is ended and what must follow" defines the moments. What they show is different each time:
+24 required results. The moments, as in the spec:
+
+| Moment | What is ended | What keeps running | What must follow |
+|---|---|---|---|
+| `first_start` | nothing | | the instance is running |
+| `process_killed` | only the main process in the container, by SIGKILL | the agent | the same agent process starts the instance again: a new container process |
+| `agent_restarted` | the agent, by SIGTERM; it stops its containers itself before it ends | | a new agent process starts the instance again: a new container process |
+| `agent_killed` | only the agent, by SIGKILL | the container | a new agent process takes the running container over: the **same** container process |
+
+What they show is different each time:
 
 - `process_killed`: the running agent notices an ended container and makes a new one, with a new network under the same address. Only the main process in the container gets SIGKILL, from the machine; not the runtime's helper process (shim), not the agent.
 - `agent_restarted`: what every upgrade does. The agent stops its containers, and the next one starts them.
@@ -62,7 +71,7 @@ are neither the product's defaults nor in use on the machine.
 ### D7. Results and the exit
 
 Every result goes into a JSON report: runtime, version, moment, contract, result, reason, data plane, parameters, kernel, commit. The list of required results is made from `Backends()`, the declarations and the moments, never from the report. A
-checker compares both, writes the table into the job summary, and fails the job unless all are passed: exit 1 when a contract failed, 2 when results are only blocked. It runs also when the suite failed or was killed (`if: always()`). The suite has no `t.Skip`; a test reads its source for that.
+checker compares both, writes the table into the job summary, and fails the job unless all are passed: exit 1 when a contract failed, 2 when results are only blocked. It runs also when the suite failed or was killed (`if: always()`). The suite has no `t.Skip`; `TestContractSuiteNeverSkips` reads its source for that.
 
 ### D8. Deliberate faults
 
