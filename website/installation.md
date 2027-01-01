@@ -372,6 +372,29 @@ and Debian 13 and ufw):
 - **ufw: the route rules on `cca-vxlan0`, and firewalld's masquerade: not needed on a single host.** firewalld needs
   no forwarding rule on a single host.
 
+**Hosts with Docker:** Docker sets the policy of the `FORWARD` chain to DROP, and it stays so when Docker is stopped.
+Instances run, but their containers reach no service address, no other container and nothing outside the host. Allow
+CCattler's forwarding yourself; CCattler does not change the host firewall. Set `CCA_CIDR` first if your cluster uses
+another `--cluster-cidr`:
+
+<!-- docker-forwarding:start -->
+```bash
+CCA_CIDR="${CCA_CIDR:-10.100.0.0/16}"
+# What CCattler's containers open: services, other containers, the internet
+sudo iptables -A FORWARD -i cca0 -s "$CCA_CIDR" -j ACCEPT
+# The replies to it
+sudo iptables -A FORWARD -o cca0 -d "$CCA_CIDR" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+```
+<!-- docker-forwarding:end -->
+
+- **Chain and order:** the rules belong at the end of `FORWARD` (`-A`), after the jumps to `DOCKER-USER` and
+  `DOCKER-FORWARD`. Docker's own rules then decide first and keep protecting its containers. Do not put them into
+  `DOCKER-USER`, which runs before those rules. The policy stays DROP.
+- **Check:** `sudo iptables -S FORWARD` shows both rules once, after Docker's. Running the commands again adds them twice.
+- **Reboot:** the rules are gone after a reboot. Add them to what sets up your host's firewall.
+- **Several nodes:** tested on a single host. New connections from containers on other nodes arrive through
+  `cca-vxlan0` and are not covered by these two rules.
+
 **Hosts set up by an older release:** rerunning `setup.sh` removes nothing. Rules an older `setup.sh` added stay until
 you remove them. Check that the 53 rules and, on ufw, `ufw route allow in on cca0` are in place.
 
