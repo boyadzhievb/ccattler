@@ -1,7 +1,16 @@
 # Changelog
 
 All notable releases of CCattler are documented here.
-## v1.121.5-beta <Badge type="tip" text="latest" /> {#v1-121-5-beta}
+## v1.121.6-beta <Badge type="tip" text="latest" /> {#v1-121-6-beta}
+
+**2027-01-01** — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster; Stopping an Instance Holds Up All Work on Its Machine.
+
+- **After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster** (M376) — Bug (found 2026-12-27 during M373's cluster tests): when all firewall rules of a node are flushed, running containers lose their connections to machines outside the cluster and do not get them back while they run. Services and containers on other nodes recover by themselves. Fix: the agent keeps one masquerade rule of its own for the node's container subnet, checked every second with every data plane; `cca describe node` shows when it cannot.
+- **Stopping an Instance Holds Up All Work on Its Machine** (M381) — Bug (found 2026-12-30 while testing M379): while an instance with a long `termination_grace_period` is being stopped, the agent of its machine starts and stops no other instance. With Airflow's worker (600 s) a new instance waited for more than 3 minutes. Fix: stops run beside the agent's loop, and what follows a stop still waits until the container is confirmed gone; an instance restarted in place leaves its service when its stop begins, and it and a replacement waiting for its volume say what they wait for and until when; a container that was created and never started is killed at once instead of holding up every start on the machine.
+
+---
+
+## v1.121.5-beta {#v1-121-5-beta}
 
 **2026-12-30** — An Instance Is Shown as Running While It Has No Container.
 

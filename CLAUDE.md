@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**Latest release:** M379 — An Instance Is Shown as Running While It Has No Container (v1.121.5-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
+**Latest release:** M376 — After a Firewall Flush, Containers Cannot Reach Machines Outside the Cluster; M381 — Stopping an Instance Holds Up All Work on Its Machine (v1.121.6-beta). Milestones ship in priority order, not number order; open ones are in milestones.md. Gates A–I resolved.
 
 **In progress:** None. See milestones.md for upcoming work.
 
