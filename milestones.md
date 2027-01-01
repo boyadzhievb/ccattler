@@ -142,7 +142,8 @@ review. No implementation is approved. M376 and M381 are closed (user decision 2
 53050112752). Done: released in v1.121.6-beta (2027-01-01).
 **M384 goes before M383** (user decision 2027-01-01: it can make any E2E run fail). The order is now M384, M383, M382.
 **M385 goes right after M384 and before M383** (user decision 2027-01-01: the runtime baseline is established before container setup
-changes again). The order is now M384, M385, M383, M382. Only M384's implementation is approved.
+changes again). M384 is done: released in
+v1.121.7-beta (2027-01-01). The order is now M385, M383, M382. No implementation is approved.
 
 **M180 gets a dedicated HA session of its own** (user decision 2026-12-28) before any claim that several servers work
 correctly, and before M184. Its first task is fencing on lease loss: a server that cannot prove its leadership stops its
@@ -286,7 +287,6 @@ Tiers: 0S — Security review fixes (2026-11-03); 1 — High value for effort; 2
 | M380 — With iptables, a Node Follows Service Changes Only after Several Seconds | 380 | Bug (found 2026-12-29 while testing M379): a machine that uses iptables runs separate commands for every service address each time it updates its rules. With 47 addresses one update takes 4 to 5 seconds, and more services make it slower. Until then its new connections still go to instances that have left a service. | 0S | open, no OpenSpec change yet, priority not set by the user, implementation not approved |
 | M382 — A CPU Value below 10m Is Accepted but the Container Never Starts | 382 | Bug (found 2026-12-26): `cca apply` accepts a `cpu` value from 1m to 9m, but the kernel refuses such a small limit, so the container fails at every start. Such a value is now refused with a clear error. | 0S | open, lower priority (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
 | M383 — Cloud Credentials Are Never Issued or Delivered | 383 | Bug (found 2026-12-30): a service with a `cloud_identity` is accepted, but no part of the running product exchanges, stores or delivers its cloud credentials, although the feature was marked done. | 0S | open, high priority, security review required (user, 2026-12-30), no OpenSpec change yet, implementation not approved |
-| M384 — A Container Gets No Answer When a Service Address Picks the Container Itself | 384 | Bug fix: a container did not reach itself. Nothing in it could connect to `127.0.0.1` or its own IP, and a call to the address of its own service got no answer when the address picked that same container (with three instances about one call in three). Both now answer, with every data plane. Changed behaviour: software that listens on or connects to `127.0.0.1` inside its container now works. Running containers get this at their next start; an upgrade that restarts the agent starts them again. | 0S | open, before M383 (user, 2027-01-01), OpenSpec change `container-reaches-itself`, approved for implementation (user, 2027-01-01), closed on full Deploy Testbed run 53151803333, not released yet |
 | M385 — Container Runtime Contract Suite | 385 | Tests (2027-01-01, from M384): one contract suite asks real containers, made by the production code of every supported runtime, whether they work as promised, first whether a container reaches itself. Test setup that repairs the product, hidden defaults and silently skipped tests are caught. | 0S | open, after M384 and before M383 (user, 2027-01-01), no OpenSpec change yet, implementation not approved |
 | M386 — Gate Traffic Selection: Design | 386 | Design only (2027-01-01): how a gate chooses between several services by weight, the base for canary, blue/green, A/B testing and shadow traffic. Settles backend selection, weights, sticky sessions, atomic updates, unavailable backends and observability. Replaces the future item Gate Traffic Splitting. | 2 | open, feature, after the open bugs, no OpenSpec change yet |
 
@@ -3151,34 +3151,6 @@ Filed on 2026-12-30 by the user's decision, found during M379's design. Not caus
 - [ ] Correct what the documents and the changelog say about the feature until then.
 
 Related: M379 (its design's row for cloud credentials has no effect until this works), M283 (the signing key).
-
-### M384 — A Container Gets No Answer When a Service Address Picks the Container Itself
-
-**Tier:** 0S · **Status:** open, before M383 (user, 2027-01-01), OpenSpec change [`container-reaches-itself`](openspec/changes/archive/2027-01-01-container-reaches-itself/proposal.md) proposal and implementation approved (user, 2027-01-01), closed on full Deploy Testbed run 53151803333 (2027-01-01), not released yet
-
-#### Phase 384 — A Container Gets No Answer When a Service Address Picks the Container Itself (M384, product bug)
-
-Filed on 2027-01-01 by the user's decision, found from E2E Cluster Test run 53050042878 (fda52462), which failed on `deploy-run:extra-node-address`. Older than M376 and M381.
-- **Seen (cca-iso, 2027-01-01):** 16 calls from an instance of a service with 3 instances to the service's address: 4 to 8 got no answer, and only the caller's own answers were missing. The same with v1.121.5-beta (07987345af67) and with
-  fda52462 (4df2444c8c21), on the eBPF, nftables and iptables nodes. Earlier releases were not tried.
-- **Tried:** with `hairpin_mode` turned on for the container's bridge port all 16 calls were answered on nftables and iptables. On eBPF it changed nothing, so eBPF needs a fix of its own; why is not known yet.
-- **From the code:** `buildCNIConflist` (`runtime/containerd.go`) sets up the bridge without `hairpinMode`, so the bridge does not send a packet back through the port it came from. The nodes have `bridge-nf-call-iptables` on.
-- **Who is affected:** every service with an instance that calls its own service's address; with one instance every such call would fail (follows from the cause, not tried).
-- **Effect on the tests:** the check takes the instance with the lowest ID on worker-1 as its client, so it fails only when that is a `whoami` instance. E2E fails now and then until this is fixed; do not rerun it until green.
-- [x] A regression test first, for every data plane: an instance calls its service's address until every instance, itself included, has answered. It fails on today's code. `deploy-run:service-reaches-itself` and the Go tests in the change's specs, recorded failing first.
-- [x] Find out why eBPF does not answer with `hairpin_mode` on. **Found (2027-01-01): the loopback interface `lo` is down in every container, with every data plane.** eBPF rewrites the address when the container connects, so a call to itself
-  goes straight to the container's own IP, which Linux sends over `lo` and never over the bridge. `createNetworkNamespace` (`runtime/containerd_netns_linux.go`) leaves `lo` as the kernel makes it, down, and go-cni is set up without its loopback network.
-  - cca-iso, build 4df2444c8c21, `m370pn` with 3 instances, 16 calls per state, `lo` set back afterwards: `lo` was down in all 22 containers of the three nodes. eBPF: 5 calls without an answer with `lo` down, 0 with `lo` up. A call to the
-    container's own IP: 0 of 16 answered with `lo` down, 16 of 16 with `lo` up, on all three nodes.
-  - nftables and iptables still need `hairpin_mode`: with `lo` up, 2 and 1 of the 16 calls to the service's address got no answer.
-  - Wider effect: nothing in a container can reach `127.0.0.1` or its own IP. `127.0.0.1` was tried only in a private namespace on d5560 (no answer with `lo` down, answer with `lo` up), not in a container.
-  - The network tests set `lo` up themselves (`linkNamespace`, `egresstest`), so they cannot see this.
-- [x] Decide (user): `lo` is fixed within M384, or as a milestone of its own before it. **Decided (user, 2027-01-01): within M384.** The proposal covers both parts, `lo` up and `hairpin_mode`.
-- [x] Decide how containers that already run get the setting after an upgrade, and which source address the container sees on a call from itself. **Decided (user, 2027-01-01):** at their next start, an orderly agent restart included; the source address stays what each data plane gives.
-- Checklist from here on: the change's `tasks.md`.
-- A second sighting, a connection reset with a cookie-sticky gate on nftables, is a fault of its own: moved to "Unscheduled work".
-
-Related: M375 (the check that met it). Evidence: `~/ccattler-handoff/m381-2026-12-31/results/` (`selfvip-release.txt`, `e2e-53050042878.log`); scripts on cca-iso's host in `~/m336-iso/m358/selfvip/` (the `lo` check: `lorun.sh`, `lonode.sh`, `lorun.out`).
 
 ### M385 — Container Runtime Contract Suite
 
